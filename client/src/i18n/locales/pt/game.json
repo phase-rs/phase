@@ -2767,8 +2767,7 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Passar prioridade",
-    "toPhase": "Para {{phase}}",
-    "toNextTurn": "Para o próximo turno"
+    "toNextTurn": "Próximo turno"
   },
   "outsideGame": {
     "fromExile": "Do exílio",
@@ -3192,7 +3191,7 @@
     "description": {
       "FullControl": "Para sempre que você recebe prioridade.",
       "Standard": "Para quando você pode agir e nas paradas que marcou.",
-      "SkipLowUseWindows": "Também passa na sua manutenção, compra e etapa final se a pilha estiver vazia. Suas paradas continuam valendo.",
+      "SkipLowUseWindows": "Também passa manutenção, compra e etapa final com a pilha vazia em todo turno, mesmo com uma mágica instantânea ou habilidade para usar. Suas paradas continuam valendo.",
       "AutoPass": "Passa até um oponente colocar uma mágica ou habilidade na pilha, você precisar fazer uma escolha ou você desativar este modo."
     }
   }

@@ -229,6 +229,7 @@ mod fertile_imagination_token_multiplier_9844;
 mod fertile_thicket_reveal_to_top_2349;
 mod festival_of_embers_graveyard_additional_cost;
 mod fevered_visions;
+mod fewer_stops_opponent_windows;
 mod fewer_than_existential_threshold;
 mod field_marshal_soldier_anthem_first_strike;
 mod field_of_ruin_search;

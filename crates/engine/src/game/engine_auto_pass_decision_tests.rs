@@ -12,8 +12,8 @@ use crate::types::actions::{GameAction, ResolveAllScope};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CastingVariant, PriorityPassingMode, StackResolutionBudget, StackResolutionPolicy,
-    TurnBoundary, YieldTarget,
+    AutoPassRequest, CastingVariant, PriorityPassingMode, StackResolutionBudget,
+    StackResolutionPolicy, TurnBoundary, YieldTarget,
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::mana::ManaColor;
@@ -6453,4 +6453,135 @@ fn pass_turn_auto_pass_opposing_seat_is_not_a_mutual_yield_in_a_worldgorger_loop
         !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
         "the loop did not run to a draw"
     );
+}
+
+/// CR 117.3d + CR 117.4: Fewer stops skips only EMPTY-stack Upkeep, Draw and End
+/// windows. On an opponent's End step a non-empty stack leaves the window to the
+/// ordinary ladder, which holds for the viewer's meaningful activated ability;
+/// the same window with an empty stack passes.
+#[test]
+fn fewer_stops_never_skips_a_non_empty_stack_on_an_opponents_turn() {
+    // Every window kind the rung skips, on the opponent's turn, plus the End
+    // window on the seat's own turn: an empty window passes, and the same
+    // window with a stack object does not.
+    for (active, holder, phase) in [
+        (PlayerId(0), PlayerId(1), Phase::Upkeep),
+        (PlayerId(0), PlayerId(1), Phase::Draw),
+        (PlayerId(0), PlayerId(1), Phase::End),
+        (PlayerId(1), PlayerId(1), Phase::End),
+    ] {
+        let mut state = priority_state();
+        state.phase = phase;
+        state.active_player = active;
+        state.priority_player = holder;
+        state.waiting_for = WaitingFor::Priority { player: holder };
+        add_non_mana_activated_artifact(&mut state, holder);
+        let recommended = |state: &GameState| {
+            let (actions, _, _) = crate::ai_support::legal_actions_for_viewer(state, holder);
+            crate::ai_support::auto_pass_recommended_for_viewer(state, holder, &actions)
+        };
+
+        // Reach: Normal holds the meaningful activated ability on the empty window.
+        assert!(
+            !recommended(&state),
+            "{phase:?} active {active:?}: Normal holds the empty window"
+        );
+
+        state
+            .priority_passing_modes
+            .insert(holder, PriorityPassingMode::SkipLowUseWindows);
+        assert!(
+            recommended(&state),
+            "{phase:?} active {active:?}: Fewer stops skips the empty window"
+        );
+
+        push_simple_stack_entry(&mut state, 40_101, PlayerId(0));
+        assert!(
+            !recommended(&state),
+            "{phase:?} active {active:?}: a stack object is not skipped by Fewer stops"
+        );
+    }
+}
+
+fn arm_end_of_turn() -> GameAction {
+    GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
+        },
+    }
+}
+
+/// CR 723.5 + CR 805.8 + CR 732.2c: P2 controls the other team's shared turn and
+/// the window is on P1, who owes a different action before passing. P2's
+/// auto-pass request resolves to the holder P1 and is refused, and the engine
+/// publishes that refusal to P2 only.
+#[test]
+fn pass_turn_refusal_is_published_to_a_controller_of_the_obliged_seat() {
+    let mut state = GameState::new(
+        crate::types::format::FormatConfig::two_headed_giant(),
+        4,
+        42,
+    );
+    state.turn_number = 2;
+    state.phase = Phase::PreCombatMain;
+    state.active_player = PlayerId(0);
+    state.priority_player = PlayerId(2);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(1),
+    };
+    state.turn_decision_controller = Some(PlayerId(2));
+    let views =
+        |state: &GameState| crate::game::derived_views::derive_views(state, Some(PlayerId(2)));
+
+    // Reach: without the obligation the request is accepted and not refused.
+    assert!(views(&state).pass_destination.is_some());
+    assert!(!views(&state).auto_pass_refused);
+    assert!(apply(&mut state.clone(), PlayerId(2), arm_end_of_turn()).is_ok());
+
+    state.precast_shortcut_runtime.must_diverge = Some(PlayerId(1));
+    assert!(views(&state).auto_pass_refused);
+    assert!(matches!(
+        apply(&mut state.clone(), PlayerId(2), arm_end_of_turn()),
+        Err(EngineError::ActionNotAllowed(_))
+    ));
+    // A viewer who may not answer this window (P3, with P2 in control) is refused
+    // nothing here, although the request would resolve to the obliged holder.
+    assert!(!crate::game::derived_views::derive_views(&state, Some(PlayerId(3))).auto_pass_refused);
+}
+
+/// CR 805.5a + CR 805.5b: a teammate who already passed has no manual pass left,
+/// but may still arm the end-of-turn auto-pass for their own seat even while the
+/// new holder is obliged to act, on a Two-Headed Giant team turn and on the
+/// Archenemy heroes' turn.
+#[test]
+fn a_teammate_who_already_passed_is_not_refused_pass_turn() {
+    use crate::types::format::FormatConfig;
+    for (config, active, mate) in [
+        (FormatConfig::two_headed_giant(), PlayerId(0), PlayerId(1)),
+        (FormatConfig::archenemy(), PlayerId(1), PlayerId(2)),
+    ] {
+        let mut state = GameState::new(config, 4, 42);
+        state.turn_number = 2;
+        state.phase = Phase::PreCombatMain;
+        state.active_player = active;
+        state.priority_player = active;
+        state.waiting_for = WaitingFor::Priority { player: active };
+        apply(&mut state, active, GameAction::PassPriority).expect("the seat passes");
+        assert!(state.priority_passes.contains(&active), "reach: {mate:?}");
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: mate });
+        state.precast_shortcut_runtime.must_diverge = Some(mate);
+        assert!(
+            crate::game::derived_views::derive_views(&state, Some(mate)).auto_pass_refused,
+            "the obliged holder is refused"
+        );
+
+        let views = crate::game::derived_views::derive_views(&state, Some(active));
+        assert_eq!(views.pass_destination, None, "no manual pass is left");
+        assert!(!views.auto_pass_refused);
+        let holder = state.waiting_for.clone();
+        apply(&mut state, active, arm_end_of_turn()).expect("the preference is stored");
+        assert!(state.auto_pass.contains_key(&active));
+        assert_eq!(state.waiting_for, holder, "arming passes nothing");
+    }
 }

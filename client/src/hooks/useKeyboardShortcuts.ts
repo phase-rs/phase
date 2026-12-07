@@ -9,6 +9,7 @@ import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStor
 import { useUiStore } from "../stores/uiStore";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
 import { dispatchPassTurn } from "../game/passTurnRequest";
+import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
 import { isSpectatorModeNow } from "./useSpectatorMode";
 import { useAltToggle } from "./useAltToggle";
@@ -199,8 +200,10 @@ export function useKeyboardShortcuts({
 
         case " ":
           if (waitingFor?.type === "Priority" && getCanActForWaitingState()) {
+            // Space stays claimed so it cannot activate a focused button instead.
             e.preventDefault();
-            dispatchAction({ type: "PassPriority" });
+            // Same one answer as the pass buttons: nothing is sent while the pass is withheld.
+            if (!isPassWithheld(useGameStore.getState())) dispatchAction({ type: "PassPriority" });
           }
           break;
 
@@ -211,7 +214,7 @@ export function useKeyboardShortcuts({
           // current turn's end.
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (mayArmPassTurn) {
+          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refused) {
             void dispatchPassTurn();
           }
           break;

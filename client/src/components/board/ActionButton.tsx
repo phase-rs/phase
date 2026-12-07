@@ -5,6 +5,7 @@ import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts"
 import { usePlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
+import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -103,12 +104,16 @@ export function ActionButton() {
   );
 
   // CR 117.4: the engine names where this pass leads; the client only formats
-  // it. Absent or `Unknown` reads as a plain pass, and an explicit null (the
-  // engine withholding the pass) disables the control.
+  // it. A step reads as its own name, the button's own text naming what the
+  // pass does. Absent or `Unknown` reads as a plain pass. A pass the engine does
+  // not offer disables the pass control. The secondary's `SetAutoPass` has its
+  // own engine-published refusal.
   const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
+  const passWithheld = useGameStore(isPassWithheld);
+  const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refused === true);
   const passLabel =
     destination?.type === "Step"
-      ? t("advance.toPhase", { phase: t(`phaseName.${destination.data}`) })
+      ? t(`phaseName.${destination.data}`)
       : destination?.type === "NextTurn"
         ? t("advance.toNextTurn")
         : t("advance.passPriority");
@@ -324,10 +329,10 @@ export function ActionButton() {
   const rowButtonClass = "!min-w-0 flex-1 basis-0 !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto max-sm:portrait:flex-1 max-sm:portrait:basis-0";
   const passTurnButton = (rowClass = "") => (
     <button
-      disabled={blocked}
+      disabled={blocked || autoPassRefused}
       onClick={() => void dispatchPassTurn()}
       aria-describedby={passToEndTooltipId}
-      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked, className: `${secondaryButtonClass}${rowClass}` })}`}
+      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked || autoPassRefused, className: `${secondaryButtonClass}${rowClass}` })}`}
     >
       <span className="flex items-center gap-1">
         {t("actionButton.pass")}
@@ -473,10 +478,10 @@ export function ActionButton() {
                   engine offer as the empty-stack button: a withheld offer
                   (`pass_destination: null`) leaves nothing to send. */}
               <button
-                disabled={actionBlocked || destination === null}
+                disabled={actionBlocked || passWithheld}
                 onClick={() => dispatchAction({ type: "PassPriority" })}
                 aria-describedby={resolveTooltipId}
-                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} ${rowButtonClass} !flex-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
+                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || passWithheld, className: `${primaryButtonClass} ${rowButtonClass} !flex-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
               >
                 {t("actionButton.resolve")}
                 <GameplayTooltip id={resolveTooltipId}>
@@ -543,13 +548,13 @@ export function ActionButton() {
                 when the local player actually has the priority window. */}
             {!idle && (
               <button
-                disabled={blocked || destination === null}
+                disabled={blocked || passWithheld}
                 onClick={() => dispatchAction({ type: "PassPriority" })}
                 aria-describedby={priorityTooltipId}
                 className={gameButtonClass({
                   tone: "emerald",
                   size: "md",
-                  disabled: blocked || destination === null,
+                  disabled: blocked || passWithheld,
                   className: `${primaryButtonClass} group relative ${attentionClass}`,
                 })}
               >
