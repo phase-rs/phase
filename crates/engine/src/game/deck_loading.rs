@@ -628,6 +628,11 @@ pub struct AcceptedLimitedRegistration {
     pub companion_index: Option<usize>,
 }
 
+/// Technical slot budget for exact Limited registrations. The local builder
+/// supports 1,000 virtual basics plus an entire four-seat shared-stack pool
+/// (eight packs per seat of up to 255 cards each).
+pub const MAX_ACCEPTED_LIMITED_SLOTS: usize = 1_000 + 4 * 8 * u8::MAX as usize;
+
 /// Resolve an accepted Limited registration with its original copy ordinals.
 /// Update the name-list projection to the playable inclusive sideboard for
 /// callers that also run name-based deck legality checks.
@@ -643,7 +648,11 @@ pub fn resolve_accepted_limited_registration(
         sideboard,
         companion_index,
     } = registration;
-    if main_slots.len() != list.main_deck.len() || main_slots.len() > 500 || sideboard.len() > 500 {
+    // CR 100.2b + CR 100.5: Ordinary Limited decks have a minimum size and no rules maximum.
+    if main_slots.len() != list.main_deck.len()
+        || main_slots.len() > MAX_ACCEPTED_LIMITED_SLOTS
+        || sideboard.len() > MAX_ACCEPTED_LIMITED_SLOTS
+    {
         return Err("Invalid accepted Limited registration size".into());
     }
     if companion_index.is_some_and(|index| index >= sideboard.len()) {

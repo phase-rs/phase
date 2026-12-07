@@ -19,7 +19,12 @@ import {
   type HostedDraftRecoveryOutcome,
   type MultiplayerDraftPhase,
 } from "../multiplayerDraftStore";
-import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import {
+  clearDraftSettlementOutbox, draftMatchGameId, loadDraftSettlementOutbox,
+  type PersistedDraftHostSession,
+} from "../../services/draftPersistence";
+import { clearGame, loadP2PHostSessionStrict, saveDraftRoomHostStrict } from "../../services/gamePersistence";
+import { clearP2PTerminalResult, commitP2PTerminalResult } from "../../services/p2pTerminalResult";
 import {
   createDefaultDraftWorkspacePreferences,
   setArrivingCardBoardPreferences,
@@ -34,7 +39,7 @@ import { setSavedDeckTxnLockWaitForTests, withSavedDeckLibrary } from "../../ser
 import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
 import { DraftPodGuestAdapter } from "../../adapter/draftPodGuestAdapter";
 import { draftViewPresentation, type DraftPlayerView } from "../../adapter/draft-adapter";
-import type { ActionRejection, EngineAdapter } from "../../adapter/types";
+import type { ActionRejection, EngineAdapter, GameState } from "../../adapter/types";
 import { actionRejectionError } from "../../adapter/types";
 import { ACTIVE_DRAFT_GUEST_KEY, ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import { DraftPauseReason, type DraftMatchLaunch } from "../../network/draftProtocol";
@@ -98,6 +103,7 @@ vi.mock("../../adapter/p2p-adapter", () => ({
       onEvent: (next: (event: unknown) => void) => { listener = next; return () => {}; },
       initialize: vi.fn(async () => { listener?.({ type: "roomFull" }); }),
       startPregameGame: vi.fn(async () => ({ log_entries: [] })),
+      resumeRestoredGameState: vi.fn(async () => true),
       getSnapshot: wasmMatchAdapterMock.adapter.getSnapshot,
       terminateGame: vi.fn(async () => {}),
       dispose: vi.fn(),
@@ -156,6 +162,7 @@ const mockGuestAdapter = {
   updateWorkspace: vi.fn(async () => {}),
   submitAuthorized: vi.fn(),
   acknowledgeAuthorized: vi.fn(),
+  sendMatchSettlement: vi.fn(),
   dispose: vi.fn(async () => {}),
   status: "idle" as const,
   seatIndex: null,
@@ -3970,6 +3977,117 @@ describe("multiplayerDraftStore", () => {
         data: { play_first: true },
       }, 0);
       expect(useAppNotificationStore.getState().notification).toBeNull();
+    });
+  });
+
+  describe("exact draft room recovery", () => {
+    function frozenRoom(podId: string, localSeat = 0, opponentSeat = 1) {
+      const matchId = "r1-t0";
+      const binding = {
+        podId, matchId, round: 1, sessionKey: crypto.randomUUID(),
+        lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0,
+        matchAuthoritySeat: localSeat,
+      };
+      const deck = { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] };
+      return {
+        type: "HumanHost" as const, matchId, round: 1, localSeat, opponentSeat,
+        matchRoomCode: "MATCH", matchHostPeerId: "phase2-MATCH", opponentName: "Opponent",
+        matchConfig: { match_type: "Bo1" as const }, binding,
+        deckPayload: { player: deck, opponent: deck, ai_decks: [] },
+        roomAdmission: {
+          binding: {
+            route: "OrdinaryLimited" as const, match: binding, roomCode: "MATCH",
+            lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+            gameToPod: [localSeat, opponentSeat] as [number, number],
+            podToGame: { [localSeat]: 0 as const, [opponentSeat]: 1 as const },
+          },
+          guestVerifier: crypto.randomUUID(),
+          registrations: [null, null] as [null, null],
+        },
+      };
+    }
+
+    function retainedHost(launch: ReturnType<typeof frozenRoom>) {
+      return {
+        gameId: draftMatchGameId(launch), roomCode: launch.matchRoomCode,
+        sessionKey: crypto.randomUUID(), useBroker: false, playerTokens: {}, guestDecks: {},
+        kickedTokens: [], eliminatedSeats: [], playerCount: 2, hostDeckData: launch.deckPayload,
+        gameStarted: true,
+        draftRoom: { admission: launch.roomAdmission, recoverUntil: Date.now() + 60_000 },
+      };
+    }
+
+    it("opens the same table in a second pod and resumes its own checkpoint", async () => {
+      submissionIo.face.mockResolvedValue(null);
+      submissionIo.bounds.mockResolvedValue(undefined);
+      const first = frozenRoom("first-pod");
+      const second = frozenRoom("second-pod");
+      const firstHost = retainedHost(first);
+      const secondHost = retainedHost(second);
+      const store = useMultiplayerDraftStore.getState();
+      const recover = () => store.recoverDraftMatch(secondHost.gameId, new AbortController().signal);
+      const install = async (launch: typeof first) => {
+        await enterPodRole("host", launch.binding.podId);
+        deliverRoleView("host", mockView("MatchInProgress"));
+        capturedHostEventHandler!({ type: "matchStart", launch });
+      };
+      try {
+        await install(first);
+        expect(await store.startMatch()).toBe(firstHost.gameId);
+        await saveDraftRoomHostStrict({
+          ...firstHost, draftRoom: { ...firstHost.draftRoom, closed: true },
+        }, () => true);
+        store.reset();
+
+        await install(second);
+        expect(await store.startMatch()).toBe(secondHost.gameId);
+        expect(secondHost.gameId).not.toBe(firstHost.gameId);
+        expect((await loadP2PHostSessionStrict(firstHost.gameId))?.draftRoom?.closed).toBe(true);
+        expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
+          gameId: secondHost.gameId, roomCode: second.matchRoomCode,
+        });
+
+        const checkpoint = (await wasmMatchAdapterMock.adapter.getSnapshot()).state as unknown as GameState;
+        await saveDraftRoomHostStrict(secondHost, () => true, checkpoint);
+        store.reset();
+        await install(second);
+        expect(await recover()).toBe(secondHost.gameId);
+        expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
+          gameId: secondHost.gameId, roomCode: second.matchRoomCode,
+          resumeData: { session: secondHost, state: checkpoint },
+        });
+      } finally {
+        await clearGame(firstHost.gameId);
+        await clearGame(secondHost.gameId);
+      }
+    });
+
+    it("settles a replayed nonzero pairing from the committed game result with an empty outbox", async () => {
+      const launch = frozenRoom("crashed-pod", 2, 3);
+      const saved = retainedHost(launch);
+      await saveDraftRoomHostStrict(saved, () => true);
+      const terminalId = crypto.randomUUID();
+      try {
+        expect(await commitP2PTerminalResult({
+          key: saved.sessionKey, lease: { sessionKey: saved.sessionKey, hostIncarnation: crypto.randomUUID() },
+          recipient: 0, revision: 5, terminalId, finalStateCommitment: "sha256:checkpoint",
+          display: { winner: 1, reason: "Concede" },
+        })).toBe(true);
+        expect(await loadDraftSettlementOutbox(launch.binding)).toBeNull();
+        await enterPodRole("guest");
+        capturedGuestEventHandler!({ type: "reconnected", seatIndex: 2 });
+        deliverRoleView("guest", mockView("MatchInProgress"));
+        capturedGuestEventHandler!({ type: "matchStart", launch });
+        const expected = { binding: launch.binding, receiptId: terminalId, winnerSeat: 3 };
+        await vi.waitFor(() => expect(mockGuestAdapter.sendMatchSettlement).toHaveBeenCalledExactlyOnceWith(expected));
+        expect(await loadDraftSettlementOutbox(launch.binding)).toEqual(expected);
+        expect(await useMultiplayerDraftStore.getState().startMatch()).toBeNull();
+        expect(P2PHostAdapter).not.toHaveBeenCalled();
+      } finally {
+        await clearDraftSettlementOutbox(launch.binding);
+        await clearP2PTerminalResult(saved.sessionKey);
+        await clearGame(saved.gameId);
+      }
     });
   });
 

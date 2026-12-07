@@ -572,12 +572,13 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
     runtime.guestSessions.set(seat, session);
   }
 
-  const mainDeck = [ratName, ...Array<string>(39).fill("Forest")];
+  const basics = kind === "Sealed" ? 1_000 : 39;
+  const mainDeck = [ratName, ...Array<string>(basics).fill("Forest")];
   for (const seat of [2, 3]) {
     const { pool } = await adapter.getViewForSeat(seat);
     expect(pool.slice(0, 2).map((copy) => copy.printing?.resolved_finish)).toEqual(["nonfoil", foilFinish]);
     expect(pool[1].instance_id).not.toBe(pool[0].instance_id);
-    const copySelection = [pool[1].instance_id, ...Array<null>(39).fill(null)];
+    const copySelection = [pool[1].instance_id, ...Array<null>(basics).fill(null)];
     await runtime.handleGuestMessage(seat, {
       type: "draft_submit_deck", submissionId: `submit-${seat}`, mainDeck, commanders: [], copySelection,
       printings: [{ section: "main_deck", name: "Forest", count: 1, printing: virtualForestPrinting }],
@@ -620,7 +621,7 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
     session: {
       matchLaunches: frozenLaunches,
       acceptedDeckOwners: expect.arrayContaining([2, 3].map((seat) => expect.objectContaining({
-        seat, mainDeck, copySelection: [expect.any(String), ...Array<null>(39).fill(null)],
+        seat, mainDeck, copySelection: [expect.any(String), ...Array<null>(basics).fill(null)],
       }))),
     },
   });
@@ -643,14 +644,16 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
   // Change both current reducer submissions, then target replay at one endpoint.
   for (const seat of [2, 3]) {
     const { pool } = await adapter.getViewForSeat(seat);
-    await adapter.submitDeckForSeat(seat, mainDeck, [], undefined, [pool[0].instance_id, ...Array<null>(39).fill(null)]);
+    await adapter.submitDeckForSeat(seat, mainDeck, [], undefined, [pool[0].instance_id, ...Array<null>(basics).fill(null)]);
   }
   await runtime.dispatchMatchLaunch(pairing, view, 3);
   await vi.waitFor(() => expect(launchesFor(3)).toEqual([guestLaunch, guestLaunch]));
   expect(launchesFor(2)).toEqual([hostLaunch]);
 
   // A second frozen room produces a credential that must not admit this pairing.
-  for (const seat of [0, 1]) await adapter.submitDeckForSeat(seat, mainDeck, []);
+  for (const seat of [0, 1]) {
+    await adapter.submitDeckForSeat(seat, [ratName, ...Array<string>(39).fill("Forest")], []);
+  }
   await runtime.dispatchMatchLaunch(podPairing("other-rats", 0, 1), view);
   await vi.waitFor(() => expect(launchesFor(1)).toHaveLength(1));
   const crossed = launchesFor(1)[0];
@@ -858,7 +861,7 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
   const updateBroker = vi.fn();
   const broker = { updateMetadata: updateBroker, unregister: async () => {} } as never;
   const initHost = vi.spyOn(WasmAdapter.prototype, "initializeMultiplayerHostGame");
-  const gameId = `draft-match-${guestLaunch.matchId}`;
+  const gameId = draftPersistence.draftMatchGameId(guestLaunch);
   const persistence = { gameId, roomCode: hostLaunch.matchRoomCode };
   let accept!: (connection: TransportConnection) => void;
   function openHost(resumeData?: NonNullable<typeof savedResume>) {
@@ -1061,6 +1064,7 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
     const authoritative = JSON.parse(await wasm.exportPersistenceState()).state as GameState;
     const ratIds = authoritative.players.map((player) => {
       const inventory = [...player.hand, ...player.library].map((id) => authoritative.objects[id]);
+      expect(inventory.filter((card) => card.name === "Forest")).toHaveLength(kind === "Sealed" ? 1_000 : 39);
       expect(inventory).toContainEqual(expect.objectContaining({
         name: "Forest", printing: expect.objectContaining(virtualForestPrinting),
       }));

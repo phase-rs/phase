@@ -101,7 +101,9 @@ import {
   loadDraftIntergameCommands,
   loadDraftHostSession,
   loadDraftRoomLaunch,
+  draftMatchGameId,
   isDraftRoomLaunchForRoute,
+  isDraftRoomLaunchForSeat,
   loadActiveDraftPod,
   inspectActiveDraftGuest,
   loadDraftGuestSession,
@@ -733,9 +735,7 @@ let commanderJoinInFlight: { abort: AbortController } | null = null;
 let matchStartInFlight: { launch: DraftMatchLaunch; abort: AbortController; terminate?: () => Promise<void> } | null = null;
 
 function sameMatchAttempt(first: DraftMatchLaunch, second: DraftMatchLaunch): boolean {
-  return first.matchId === second.matchId
-    && (first.type === "Bot" ? undefined : first.roomAdmission?.binding.lifetime)
-      === (second.type === "Bot" ? undefined : second.roomAdmission?.binding.lifetime);
+  return draftMatchGameId(first) === draftMatchGameId(second);
 }
 
 function abandonMatchStart(): void {
@@ -1794,12 +1794,41 @@ function disposeMatchController(): void {
   activeMatchController = null;
 }
 
+async function loadDraftGameHost(launch: Extract<DraftMatchLaunch, { type: "HumanHost" }>) {
+  const room = launch.roomAdmission;
+  if (!room) return null;
+  const saved = await loadP2PHostSessionStrict(draftMatchGameId(launch));
+  if (saved && (saved.draftRoom?.admission.guestVerifier !== room.guestVerifier
+    || saved.draftRoom?.admission.binding.lifetime !== room.binding.lifetime
+    || saved.roomCode !== launch.matchRoomCode)) {
+    throw new Error("Retained game host does not match the draft room");
+  }
+  return saved;
+}
+
 async function retryDraftSettlement(launch: DraftMatchLaunch, role: DraftRole): Promise<void> {
   if (launch.binding.matchAuthoritySeat !== launch.localSeat) return;
-  const settlement = await loadDraftSettlementOutbox(launch.binding);
-  if (!settlement) return;
+  const owner = installedDraftOwner;
   const host = installedHost();
   const guest = installedGuest();
+  const stillInstalled = () => installedDraftOwner === owner;
+  let settlement = await loadDraftSettlementOutbox(launch.binding);
+  // The game host can crash after committing the result and before writing
+  // the pod outbox. Replay that result under the frozen pod seat assignment.
+  if (!settlement && launch.type === "HumanHost" && isDraftRoomLaunchForSeat(launch, launch.localSeat)) {
+    const saved = await loadDraftGameHost(launch);
+    const terminal = saved && await loadP2PTerminalResult(saved.sessionKey);
+    if (terminal && terminal.key === saved?.sessionKey && terminal.recipient === 0 && (terminal.display.winner === null
+      || terminal.display.winner === 0 || terminal.display.winner === 1) && stillInstalled()) {
+      settlement = {
+        binding: launch.binding,
+        receiptId: terminal.terminalId,
+        winnerSeat: winnerSeatForLaunch(launch, terminal.display.winner),
+      };
+      await saveDraftSettlementOutbox(settlement);
+    }
+  }
+  if (!settlement || !stillInstalled()) return;
   if (role === "host" && host) {
     await host.submitMatchSettlement(settlement);
     await clearDraftSettlementOutbox(launch.binding);
@@ -4029,7 +4058,7 @@ export const useMultiplayerDraftStore = create<
   startMatch: async (signal, recoveryOwner) => {
     const { matchPairing, matchAdapter } = get();
     if (!matchPairing) return null;
-    const gameId = `draft-match-${matchPairing.matchId}`;
+    const gameId = draftMatchGameId(matchPairing);
     if (matchAdapter) return gameId;
     // CR 100.2b + CR 702.139b: the match runs under the pod's own resolved
     // minimum deck size (a Cube may configure other than 40), which the
@@ -4069,7 +4098,7 @@ export const useMultiplayerDraftStore = create<
       if (draftRoom) {
         const kind = get().view?.kind;
         if ((kind && !ordinaryP2PDraftRoute(kind, matchPairing.matchConfig))
-          || !isDraftRoomLaunchForRoute(matchPairing, gameId, get().seatIndex ?? -1)) {
+          || !isDraftRoomLaunchForSeat(matchPairing, get().seatIndex ?? -1)) {
           throw new Error("Draft room does not match the installed seat");
         }
         if (owner?.role === "guest" || recoveryOwner) {
@@ -4099,13 +4128,8 @@ export const useMultiplayerDraftStore = create<
           import("../adapter/p2p-adapter"),
         ]);
 
-        const saved = draftRoom ? await loadP2PHostSessionStrict(gameId) : null;
+        const saved = await loadDraftGameHost(matchPairing);
         assertCurrent();
-        if (saved && (saved.draftRoom?.admission.guestVerifier !== matchPairing.roomAdmission?.guestVerifier
-          || saved.draftRoom?.admission.binding.lifetime !== draftRoom?.binding.lifetime
-          || saved.roomCode !== matchPairing.matchRoomCode)) {
-          throw new Error("Retained game host does not match the draft room");
-        }
         if (saved && (saved.draftRoom?.closed || await loadP2PTerminalResult(saved.sessionKey))) return null;
         const state = saved?.gameStarted ? await loadGameStrict(gameId) : null;
         if (saved?.gameStarted && !state) throw new Error("Draft room is missing its game checkpoint");
@@ -4639,7 +4663,7 @@ export const useMultiplayerDraftStore = create<
         const privateOwner = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
         if (epoch !== draftAdapterEpoch) return;
         if (privateOwner?.seatIndex === launch.localSeat) {
-          const gameId = `draft-match-${launch.matchId}`;
+          const gameId = draftMatchGameId(launch);
           const lifetime = admission.binding.lifetime;
           await clearDraftRoomLaunch(privateOwner, gameId, lifetime).catch(console.warn);
           await clearP2PSession(`${privateOwner.capabilityId}:${gameId}:${lifetime}`);
@@ -4870,7 +4894,7 @@ function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
       // A pairing replaced by another match ends the start bound to the old one.
       if (matchStartInFlight && !sameMatchAttempt(matchStartInFlight.launch, event.launch)) abandonMatchStart();
       set((state) => matchStartState(state, event.launch));
-      void retryDraftSettlement(event.launch, "host");
+      void retryDraftSettlement(event.launch, "host").catch(console.error);
       break;
     case "commanderLaunch":
       // One of the field's two non-null writers; the guest's arm in
@@ -5065,7 +5089,7 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
       // A pairing replaced by another match ends the start bound to the old one.
       if (matchStartInFlight && !sameMatchAttempt(matchStartInFlight.launch, event.launch)) abandonMatchStart();
       set((state) => matchStartState(state, event.launch));
-      void retryDraftSettlement(event.launch, "guest");
+      void retryDraftSettlement(event.launch, "guest").catch(console.error);
       break;
     case "commanderLaunch":
       // The mirror of `handleHostEvent`'s arm, and the reason the pod's guests

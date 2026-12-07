@@ -45,7 +45,7 @@ import type {
 import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
 import {
   clearDraftHostSession,
-  isDraftRoomLaunchForRoute,
+  isDraftRoomLaunchForSeat,
   saveDraftHostSession,
   type PersistedDraftHostSession,
 } from "../services/draftPersistence";
@@ -4197,7 +4197,7 @@ export class P2PDraftHost {
         (session.kind !== this.kind || !session.draftSessionJson
           || !ordinaryP2PDraftRoute(this.kind, launch.matchConfig)
           || !podBinding || !launch.binding || !this.sameBinding(podBinding, launch.binding)
-          || !isDraftRoomLaunchForRoute(launch, `draft-match-${matchId}`, seat))) {
+          || launch.matchId !== matchId || !isDraftRoomLaunchForSeat(launch, seat))) {
         throw new Error("Retained draft room does not match the pod route");
       }
       if (!binding || binding.matchId !== matchId) continue;

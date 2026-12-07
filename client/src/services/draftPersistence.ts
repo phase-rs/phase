@@ -343,16 +343,21 @@ const GUEST_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 
 export type RecoverableDraftRoomLaunch = Extract<DraftMatchLaunch, { type: "HumanHost" | "HumanGuest" }>;
 
-export function isDraftRoomLaunchForRoute(
+export function draftMatchGameId(launch: DraftMatchLaunch): string {
+  const room = launch.type === "Bot" ? undefined : launch.roomAdmission?.binding;
+  return room
+    ? `draft-match-${[room.match.podId, room.lifetime, launch.matchId].map(encodeURIComponent).join(":")}`
+    : `draft-match-${launch.matchId}`;
+}
+
+export function isDraftRoomLaunchForSeat(
   launch: DraftMatchLaunch,
-  gameId: string,
   seat: number,
 ): launch is RecoverableDraftRoomLaunch {
   if (launch.type === "Bot" || !launch.roomAdmission || launch.matchConfig.match_type !== "Bo1") return false;
   const { binding } = launch.roomAdmission;
   const gameSeat = launch.type === "HumanHost" ? 0 : 1;
-  return gameId === `draft-match-${launch.matchId}`
-    && binding.route === "OrdinaryLimited"
+  return binding.route === "OrdinaryLimited"
     && binding.roomCode === launch.matchRoomCode
     && Boolean(binding.lifetime)
     && binding.match.matchId === launch.matchId
@@ -368,6 +373,14 @@ export function isDraftRoomLaunchForRoute(
     && binding.gameToPod[1 - gameSeat] === launch.opponentSeat
     && binding.podToGame[seat] === gameSeat
     && binding.podToGame[launch.opponentSeat] === 1 - gameSeat;
+}
+
+export function isDraftRoomLaunchForRoute(
+  launch: DraftMatchLaunch,
+  gameId: string,
+  seat: number,
+): launch is RecoverableDraftRoomLaunch {
+  return isDraftRoomLaunchForSeat(launch, seat) && gameId === draftMatchGameId(launch);
 }
 
 export async function saveDraftRoomLaunch(
