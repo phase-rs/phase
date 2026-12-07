@@ -328,7 +328,7 @@
     "anonymous": "Anonimowy",
     "joining": "Dołączanie",
     "joinNeedsServer": "Wybierz serwer, zanim dołączysz do gry.",
-    "serverDraftJoinUnsupported": "Nie można dołączyć z lobby do grup draftu hostowanych na serwerze.",
+    "serverDraftHostUnavailable": "Obecnie żaden serwer dedykowany nie może hostować poda draftowego.",
     "p2pDraftSpectateUnsupported": "Nie można oglądać grup draftu hostowanych przez gracza.",
     "alreadyInDraftPod": "Jesteś już w grupie draftu. Opuść ją, zanim dołączysz do innej.",
     "invalidGameLink": "Ten link do gry jest nieprawidłowy lub niekompletny.",

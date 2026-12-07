@@ -7,6 +7,7 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 
@@ -61,12 +62,16 @@ import { clearWsSession } from "../services/multiplayerSession";
 import { installServerMetricsLifecycle } from "../services/serverMetrics";
 import {
   adHocLobbySource,
+  dedicatedHostServer,
   findLobbyGameByCode,
   hostingLobbySource,
+  isServerCompatible,
+  lobbySources,
   useMultiplayerStore,
   type ConnectionMode,
   type LobbySource,
 } from "../stores/multiplayerStore";
+import { refreshServerDirectory } from "../services/serverDirectory";
 import { DEFAULT_MULTIPLAYER_SERVER_URL, OFFICIAL_MULTIPLAYER_SERVER_URL } from "../config/multiplayerServer";
 import {
   DRAFT_OFFLINE_ERROR,
@@ -74,6 +79,7 @@ import {
   useMultiplayerDraftStore,
   type DraftSessionOpenOutcome,
 } from "../stores/multiplayerDraftStore";
+import { storedDraftErrorMessage, useDraftPodStore } from "../stores/draftPodStore";
 import { assertNever } from "../utils/assertNever";
 import { useGameStore, saveActiveGame } from "../stores/gameStore";
 import { useCardDataStore } from "../stores/cardDataStore";
@@ -92,6 +98,22 @@ type BuildUpdateDialog =
 /** The player builds no deck for this format (engine-fixed or host-supplied pile). */
 function isSuppliedFormat(format: GameFormat | undefined): boolean {
   return format !== undefined && formatSuppliesDeck(format);
+}
+
+/**
+ * What a failed server-hosted join shows: the lobby's own readings first (a
+ * compatibility refusal in the player's language; an address the native route
+ * cannot name, or an offline refusal, as a failed join), then the one mapping
+ * of stored error keys, which shows an adapter's or a server's text as written.
+ */
+function nativeDraftJoinRefusal(
+  outcome: Extract<DraftSessionOpenOutcome, { status: "failed" }>,
+  t: TFunction<"multiplayer">,
+  draftT: TFunction<"draft">,
+): string {
+  if (outcome.code !== undefined) return draftT("podError.incompatible");
+  if (outcome.error === null || outcome.error === DRAFT_OFFLINE_ERROR) return t("page.failedToJoinDraft");
+  return storedDraftErrorMessage(draftT, outcome.error);
 }
 
 function parseViewParam(value: string | null): MultiplayerView {
@@ -206,6 +228,7 @@ function MultiplayerPageContent({
   const preparationAttempt = useRef(0);
   useEffect(() => () => { preparationAttempt.current += 1; }, []);
   const { t } = useTranslation("multiplayer");
+  const { t: draftT } = useTranslation("draft");
   useAudioContext("lobby");
   const navigate = useNavigate();
   const location = useLocation();
@@ -831,15 +854,63 @@ function MultiplayerPageContent({
     [activeDeckName, executeAction],
   );
 
-  // Navigate to draft setup page. The multiplayer draft page handles its
-  // own set selection and pod configuration — we just route the user there.
-  const handleHostDraft = useCallback(() => {
-    navigate("/draft?mode=multiplayer");
-  }, [navigate]);
+  // Host Draft follows the player's transport choice, as Host Game does. A
+  // player-hosted or unmade choice opens the multiplayer draft setup page. A
+  // dedicated choice opens the server-hosted setup route on the server Host
+  // Game would place a game on, and never silently falls back to a
+  // player-hosted pod: with no server able to host, the lobby says so.
+  const handleHostDraft = useCallback(async () => {
+    const attempt = ++preparationAttempt.current;
+    const current = () => attempt === preparationAttempt.current;
+    const store = useMultiplayerStore.getState();
+    if (store.connectionMode !== "server") {
+      navigate("/draft?mode=multiplayer");
+      return;
+    }
+    // Host Game awaits its chosen server's socket, and its default choice is
+    // the anchor whenever the anchor can host. So the anchor's socket is
+    // awaited first, and a ready anchor is taken at once, waiting on no other
+    // server. The directory refresh starts beside it and never throws.
+    const anchor = store.hostingServer;
+    const directory = refreshServerDirectory();
+    if (anchor !== null) await store.ensureSubscriptionSocket(anchor);
+    if (!current()) return;
+    let serverUrl = dedicatedHostServer(useMultiplayerStore.getState());
+    if (anchor === null || serverUrl !== anchor) {
+      // The anchor cannot host here. Settle what Host Game's form shows before
+      // choosing: the directory, then every other source's socket. The anchor
+      // is not dialed again; its own wait has just settled.
+      await directory;
+      const settled = useMultiplayerStore.getState();
+      await Promise.all(
+        lobbySources(settled)
+          .filter((source) => source.url !== anchor)
+          .map((source) => settled.ensureSubscriptionSocket(source.url)),
+      );
+      if (!current()) return;
+      serverUrl = dedicatedHostServer(useMultiplayerStore.getState());
+    }
+    if (serverUrl === null) {
+      showToast(t("page.serverDraftHostUnavailable"));
+      return;
+    }
+    const admission = useDraftPodStore.getState().admitNativeDraftSetup(serverUrl);
+    switch (admission.type) {
+      case "admitted":
+        navigate(admission.to, { state: admission.state });
+        return;
+      case "refused":
+        showToast(t("page.serverDraftHostUnavailable"));
+        return;
+      default:
+        assertNever(admission);
+    }
+  }, [navigate, showToast, t]);
 
-  // Join a P2P draft pod from the lobby. A row's `game_code` names the
-  // broker listing, not the host's PeerJS room — the room to dial is the
-  // host peer the broker returns from `resolveP2PDialTarget`.
+  // Join a draft pod from the lobby. A server-hosted row joins on the server
+  // that lists it. A P2P row's `game_code` names the broker listing, not the
+  // host's PeerJS room — the room to dial is the host peer the broker returns
+  // from `resolveP2PDialTarget`.
   const handleJoinDraftFromLobby = useCallback(
     async (
       code: string,
@@ -847,10 +918,6 @@ function MultiplayerPageContent({
       password: string | undefined,
       target: Pick<LobbyGame, "is_p2p">,
     ) => {
-      if (target.is_p2p !== true) {
-        showToast(t("page.serverDraftJoinUnsupported"));
-        return;
-      }
       if (isMultiplayerDraftPodLive(useMultiplayerDraftStore.getState())) {
         showToast(t("page.alreadyInDraftPod"));
         return;
@@ -858,6 +925,51 @@ function MultiplayerPageContent({
       if (origin === null) {
         showToast(t("page.joinNeedsServer"));
         return;
+      }
+      // Rows from servers that predate `is_p2p` are server-run, as the lobby
+      // reads them.
+      if (target.is_p2p !== true) {
+        // The row arrived over this origin's lobby socket, so its handshake is
+        // in the store: a server this client cannot play on is refused here,
+        // in the player's language, before any socket.
+        const serverInfo = useMultiplayerStore.getState().sourceStatus.get(origin.url)?.serverInfo ?? null;
+        if (serverInfo !== null && !isServerCompatible(serverInfo)) {
+          showToast(draftT("podError.incompatible"));
+          return;
+        }
+        const nativeJoin = new AbortController();
+        pendingLobbyJoins.current.add(nativeJoin);
+        let nativeOutcome: DraftSessionOpenOutcome;
+        try {
+          nativeOutcome = await useMultiplayerDraftStore.getState().joinNativeDraft({
+            endpoint: origin.url,
+            draftCode: code,
+            // The server refuses a blank name.
+            displayName: useMultiplayerStore.getState().displayName.trim() || "Player",
+            password,
+            signal: nativeJoin.signal,
+          });
+        } catch {
+          showToast(t("page.failedToJoinDraft"));
+          return;
+        } finally {
+          // As for the P2P join below: the unmount abort may end this attempt
+          // before its install, never the session it opened.
+          pendingLobbyJoins.current.delete(nativeJoin);
+        }
+        switch (nativeOutcome.status) {
+          case "opened":
+            // The route's seat recovery finds this live seat and keeps it.
+            navigate("/draft-pod?entry=native");
+            return;
+          case "superseded":
+            return;
+          case "failed":
+            showToast(nativeDraftJoinRefusal(nativeOutcome, t, draftT));
+            return;
+          default:
+            assertNever(nativeOutcome);
+        }
       }
       const join = new AbortController();
       pendingLobbyJoins.current.add(join);
@@ -908,7 +1020,7 @@ function MultiplayerPageContent({
           assertNever(outcome);
       }
     },
-    [joinDraft, navigate, resolveP2PDialTarget, showToast, t],
+    [draftT, joinDraft, navigate, resolveP2PDialTarget, showToast, t],
   );
 
   const handleSpectate = useCallback(

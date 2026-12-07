@@ -417,6 +417,8 @@
     "guestPodInProgress": "Dołączony pod gotowy do ponownego połączenia",
     "podLabel": "Grupa {{kind}}",
     "guestPodLabel": "Pod draftowy",
+    "serverPodInProgress": "Trwa draft na serwerze",
+    "serverPodLabel": "Pod na serwerze",
     "seatCount_one": "{{count}} miejsce",
     "seatCount_few": "{{count}} miejsca",
     "seatCount_many": "{{count}} miejsc",

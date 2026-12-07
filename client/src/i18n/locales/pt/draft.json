@@ -417,6 +417,8 @@
     "guestPodInProgress": "Pod ingressado pronto para reconectar",
     "podLabel": "Pod {{kind}}",
     "guestPodLabel": "Pod de draft",
+    "serverPodInProgress": "Draft no Servidor em Andamento",
+    "serverPodLabel": "Pod no Servidor",
     "seatCount_one": "{{count}} assento",
     "seatCount_few": "{{count}} assentos",
     "seatCount_many": "{{count}} assentos",

@@ -417,6 +417,8 @@
     "guestPodInProgress": "Beigetretener Pod bereit zum Wiederverbinden",
     "podLabel": "{{kind}}-Pod",
     "guestPodLabel": "Draft-Pod",
+    "serverPodInProgress": "Server-Draft läuft",
+    "serverPodLabel": "Server-Pod",
     "seatCount_one": "{{count}} Platz",
     "seatCount_few": "{{count}} Plätze",
     "seatCount_many": "{{count}} Plätze",

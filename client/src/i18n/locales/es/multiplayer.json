@@ -328,7 +328,7 @@
     "anonymous": "Anónimo",
     "joining": "Uniéndose",
     "joinNeedsServer": "Elige un servidor antes de unirte a una partida.",
-    "serverDraftJoinUnsupported": "No es posible unirse desde el lobby a los pods de draft alojados en el servidor.",
+    "serverDraftHostUnavailable": "Ahora mismo ningún servidor dedicado puede alojar un pod de draft.",
     "p2pDraftSpectateUnsupported": "Los pods de draft alojados por jugadores no se pueden observar.",
     "alreadyInDraftPod": "Ya estás en un pod de draft. Sal de él antes de unirte a otro.",
     "invalidGameLink": "Este enlace de partida no es válido o está incompleto.",

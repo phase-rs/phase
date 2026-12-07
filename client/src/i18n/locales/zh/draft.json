@@ -168,6 +168,8 @@
     "eyebrow": "轮抽",
     "guestPodInProgress": "已加入的轮抽桌可以重新连接",
     "guestPodLabel": "轮抽桌",
+    "serverPodInProgress": "服务器轮抽进行中",
+    "serverPodLabel": "服务器轮抽桌",
     "podDraft": {
       "description": "开设或加入最多 8 人的轮抽桌，一起实时轮抽，然后进行瑞士轮或淘汰制比赛。",
       "title": "牌桌轮抽"

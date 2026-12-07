@@ -478,6 +478,8 @@
     "guestPodInProgress": "参加した卓に再接続できます",
     "podLabel": "{{kind}}の卓",
     "guestPodLabel": "ドラフト卓",
+    "serverPodInProgress": "サーバーでのドラフトが進行中",
+    "serverPodLabel": "サーバー卓",
     "seatCount_one": "{{count}}席",
     "seatCount_few": "{{count}}席",
     "seatCount_many": "{{count}}席",

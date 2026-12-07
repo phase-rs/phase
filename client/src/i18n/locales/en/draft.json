@@ -425,6 +425,8 @@
     "guestPodInProgress": "Joined Pod Ready to Reconnect",
     "podLabel": "{{kind}} Pod",
     "guestPodLabel": "Draft Pod",
+    "serverPodInProgress": "Server Draft in Progress",
+    "serverPodLabel": "Server-Hosted Pod",
     "seatCount_one": "{{count}} seat",
     "seatCount_few": "{{count}} seats",
     "seatCount_many": "{{count}} seats",
