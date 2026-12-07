@@ -493,16 +493,6 @@
     "targetTotal_one": "攻撃クリーチャー{{count}}体 · {{damage}}点",
     "targetTotal_other": "攻撃クリーチャー{{count}}体 · {{damage}}点"
   },
-  "fullControl": {
-    "label": "コントロール",
-    "on": "フルコントロール オン",
-    "off": "フルコントロール オフ",
-    "tooltip": "通常は自動パスする場面でも優先権を保持します。ショートカット: F。"
-  },
-  "passButton": {
-    "resolve": "解決",
-    "done": "完了"
-  },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "sharedTeam": "共有チームライフ",
@@ -3192,5 +3182,19 @@
   },
   "triggerTag": {
     "more": "他に{{n}}件"
+  },
+  "priorityControl": {
+    "info": "各優先権モードの説明",
+    "label": "優先権の設定",
+    "FullControl": "フル操作",
+    "Standard": "通常",
+    "SkipLowUseWindows": "停止を減らす",
+    "AutoPass": "自動パス",
+    "description": {
+      "FullControl": "優先権を得るたびに停止します。",
+      "Standard": "行動できるときと、指定したステップで停止します。",
+      "SkipLowUseWindows": "スタックが空なら、自分のアップキープ、ドロー、終了ステップでもパスします。指定した停止位置は有効です。",
+      "AutoPass": "対戦相手が呪文や能力をスタックに置くか、あなたが選択するか、この設定を解除するまでパスします。"
+    }
   }
 }

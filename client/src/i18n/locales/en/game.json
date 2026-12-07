@@ -493,16 +493,6 @@
     "targetTotal_one": "{{count}} attacker · {{damage}} damage",
     "targetTotal_other": "{{count}} attackers · {{damage}} damage"
   },
-  "fullControl": {
-    "label": "Control",
-    "on": "Full Control On",
-    "off": "Full Control Off",
-    "tooltip": "Hold priority windows instead of letting quiet spots auto-pass. Shortcut: F."
-  },
-  "passButton": {
-    "resolve": "Resolve",
-    "done": "Done"
-  },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "sharedTeam": "Shared team life",
@@ -3192,5 +3182,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} more"
+  },
+  "priorityControl": {
+    "info": "What the priority modes do",
+    "label": "Priority control",
+    "FullControl": "Full control",
+    "Standard": "Normal",
+    "SkipLowUseWindows": "Fewer stops",
+    "AutoPass": "Auto-pass",
+    "description": {
+      "FullControl": "Stops every time you receive priority.",
+      "Standard": "Stops when you can act and at your phase stops.",
+      "SkipLowUseWindows": "Also skips your upkeep, draw and end step with an empty stack. Your phase stops still apply.",
+      "AutoPass": "Passes until an opponent adds a spell or ability to the stack, you have a choice to make, or you switch it off."
+    }
   }
 }

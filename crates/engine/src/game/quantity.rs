@@ -1747,6 +1747,9 @@ fn modal_constraint_is_cast_stable_for_pre_cast(constraint: &ModalSelectionConst
             }
             ModalSelectionCondition::AdditionalCostPaid { .. } => false,
         },
+        ModalSelectionConstraint::ConditionalSelection { condition, .. } => {
+            static_condition_is_cast_stable_for_pre_cast(condition)
+        }
         ModalSelectionConstraint::NoRepeatThisTurn | ModalSelectionConstraint::NoRepeatThisGame => {
             false
         }
@@ -3227,12 +3230,15 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         }
 
         // ---- Single-object characteristic reads. ----
-        // CR 208.1 / CR 209.1: power and toughness are single-object
+        // CR 208.1: power and toughness are single-object
         // characteristic reads.
-        QuantityRef::Power { .. }
-        | QuantityRef::Toughness { .. } => {
-            CharacteristicKinds::POWER_TOUGHNESS
-        }
+        QuantityRef::Power { target_slot, .. } => target_slot
+            .announced_filter()
+            .map_or(CharacteristicKinds::POWER_TOUGHNESS, |filter| {
+                CharacteristicKinds::POWER_TOUGHNESS
+                    .union(target_filter_characteristic_reads_at(filter, depth))
+            }),
+        QuantityRef::Toughness { .. } => CharacteristicKinds::POWER_TOUGHNESS,
         // CR 208.4b + CR 613.4b: BasePower reads the current base value after
         // characteristic-defining and setting effects, before layer-7c
         // modifications and counters.
@@ -4090,9 +4096,14 @@ fn enclosing_trigger_event_amount(state: &GameState) -> Option<i32> {
         return None;
     }
     state
-        .current_trigger_event
-        .as_ref()
-        .and_then(crate::game::targeting::extract_amount_from_event)
+        .current_trigger_damage_total
+        .map(u32_to_i32_saturating)
+        .or_else(|| {
+            state
+                .current_trigger_event
+                .as_ref()
+                .and_then(crate::game::targeting::extract_amount_from_event)
+        })
         .or_else(|| {
             detection_trigger_event()
                 .as_ref()
@@ -6052,6 +6063,7 @@ fn resolve_ref(
         // controller's current bearer once when the instruction starts.
         QuantityRef::Power {
             scope: ObjectScope::RingBearer,
+            ..
         } if ctx.scoped_player.is_some()
             && let Some(value) = state
                 .clause_minimum_snapshot
@@ -6063,7 +6075,7 @@ fn resolve_ref(
         // CR 208.3 + CR 113.6: A creature's power/toughness from current state,
         // falling back to Last Known Information if the source has left the
         // battlefield. Scoped via ObjectScope (Π-6).
-        QuantityRef::Power { scope } => resolve_object_pt(
+        QuantityRef::Power { scope, .. } => resolve_object_pt(
             state,
             *scope,
             ctx,
@@ -8903,9 +8915,9 @@ fn battlefield_departure_counter_context(
 ///      the combat damage / life change that triggered it.
 ///   3. `last_effect_counts_by_player` — APNAP per-player counts from
 ///      the preceding effect in the same resolution.
-///   4. `extract_amount_from_event(current_trigger_event)` — scalar
-///      events with an inherent amount (damage dealt, life changed,
-///      cards drawn, counters added/removed, die rolls).
+///   4. The grouped damage total, or the triggering event's own scalar amount
+///      (damage dealt, life changed, cards drawn, counters added/removed,
+///      die rolls).
 ///   5. `last_effect_count` / `last_effect_amount` — sub_ability
 ///      continuation fallbacks (e.g. "discard up to N, then draw that
 ///      many"; "dealt excess damage this way, add that much {R}").
@@ -11415,6 +11427,14 @@ pub(crate) fn player_count_matching_ids(
                         .as_ref()
                         .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
                         .is_some_and(|pid| pid == p.id),
+                    // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
+                    // controller. Delegates to the single-authority predicate in
+                    // `matches_player_scope`.
+                    PlayerFilter::TriggeringSourceController => {
+                        crate::game::effects::matches_player_scope(
+                            state, p.id, filter, controller, source_id,
+                        )
+                    }
                     // CR 120.3 + CR 603.2c: Each opponent other than the triggering opponent.
                     // Falls back to plain Opponent semantics when no trigger event is in scope.
                     PlayerFilter::OpponentOtherThanTriggering => {
@@ -11960,6 +11980,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             QuantityExpr::Ref {
@@ -14066,7 +14087,10 @@ mod tests {
             relation: Default::default(),
         };
         let power = |scope| QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         };
         let mut rows = vec![
             // Identity reads.
@@ -14326,6 +14350,7 @@ mod tests {
             },
             QuantityRef::Power {
                 scope: ObjectScope::Anaphoric,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             QuantityRef::Intensity {
                 scope: ObjectScope::Demonstrative,
@@ -14339,6 +14364,7 @@ mod tests {
                     relation: PlayerRelation::All,
                     attr: Box::new(QuantityRef::Power {
                         scope: ObjectScope::Recipient,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }),
                     comparator: Comparator::GE,
                     value: Box::new(QuantityExpr::Fixed { value: 1 }),
@@ -22128,6 +22154,7 @@ mod tests {
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 5);
@@ -22256,6 +22283,7 @@ mod tests {
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let ability = ResolvedAbility::new(
@@ -22309,6 +22337,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(
@@ -22357,6 +22386,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(
@@ -22404,6 +22434,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         // An activated ability has no `trigger_source` — it functions from
@@ -22467,6 +22498,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::EventSource,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(
@@ -22517,6 +22549,7 @@ mod tests {
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Anaphoric,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let ability = ResolvedAbility::new(
@@ -24024,6 +24057,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -26545,6 +26579,7 @@ mod tests {
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(
@@ -26594,6 +26629,7 @@ mod tests {
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(
@@ -26621,6 +26657,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::CostPaidObject,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -26663,6 +26700,7 @@ mod tests {
             &QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             &ability,
@@ -26718,6 +26756,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::CostPaidObject,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -26731,6 +26770,7 @@ mod tests {
             &QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             &ability,
@@ -26776,6 +26816,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::CostPaidObject,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -26819,6 +26860,7 @@ mod tests {
             &QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             &ability,
@@ -26909,6 +26951,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(
@@ -27304,7 +27347,10 @@ mod tests {
 
         for scope in [ObjectScope::Anaphoric, ObjectScope::Demonstrative] {
             let power = QuantityExpr::Ref {
-                qty: QuantityRef::Power { scope },
+                qty: QuantityRef::Power {
+                    scope,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                },
             };
             assert_eq!(
                 resolve_quantity_with_targets(&state, &power, &ability),
@@ -27317,6 +27363,7 @@ mod tests {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             right: Box::new(QuantityExpr::Ref {
@@ -27381,6 +27428,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::BatchSource,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(
@@ -27543,6 +27591,7 @@ mod tests {
             inner: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
         };
@@ -27570,6 +27619,7 @@ mod tests {
         let ref_batch = || QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::BatchSource,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         // Not present.
@@ -27689,7 +27739,10 @@ mod tests {
     /// object through an `ObjectScope`.
     fn object_information_refs() -> [(&'static str, ObjectScopeRefCtor); 10] {
         [
-            ("Power", |scope| QuantityRef::Power { scope }),
+            ("Power", |scope| QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            }),
             ("BasePower", |scope| QuantityRef::BasePower { scope }),
             ("Intensity", |scope| QuantityRef::Intensity { scope }),
             ("Toughness", |scope| QuantityRef::Toughness { scope }),
@@ -28356,6 +28409,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             "Greater Good's draw quantity must route through \
@@ -30002,6 +30056,7 @@ mod tests {
                 &QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::ChainRootTarget,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 &ability,
@@ -30058,6 +30113,7 @@ mod tests {
             quantity_expr_uses_resolution_only_object_scope(&QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::ChainRootTarget,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             "control: a characteristic read on the same scope IS resolution-only"

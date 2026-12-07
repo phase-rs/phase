@@ -5,7 +5,7 @@ import type { PlayerId } from "../../adapter/types.ts";
 import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
@@ -19,6 +19,8 @@ import {
   isOneOnOne,
   resolveFocusedOpponent,
 } from "../../viewmodel/gameStateView.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
+import { StateLight } from "../state/StateLight.tsx";
 import { BoardInteractionContext } from "./BoardInteractionContext.tsx";
 import { ArchenemyPanel } from "./ArchenemyPanel.tsx";
 import { CombatLine } from "./CombatLine.tsx";
@@ -49,10 +51,10 @@ export const GameBoard = memo(function GameBoard({
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const stateDisplay = useStateDisplay();
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
-  const localPlayerId = usePlayerId();
   const myId = usePerspectivePlayerId();
   const canActForWaitingState = useCanActForWaitingState();
 
@@ -124,25 +126,12 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    // The undo (UntapLandForMana) is legal only in the three WaitingFor states
-    // whose `apply` match arms accept it: Priority (engine.rs:1345), ManaPayment
-    // (engine.rs:2705 — un-tap a land mid-cost-payment to change the mana mix),
-    // and UnlessPayment (engine.rs:2359 — same, during a "pay unless" choice).
-    // Note UnlessPaymentChooseCost is NOT accepted, so it stays excluded. When a
-    // mana ability instead pauses mid-resolution for a mandatory choice (e.g.
-    // ChooseManaColor for an AnyOneColor land), the source is already in
-    // `lands_tapped_for_mana` but the engine is in none of those states —
-    // surfacing the undo affordance there produces a rejected dispatch when the
-    // tapped land is clicked. Gate the affordance on these states so it matches
-    // engine legality exactly.
-    const undoLegal =
-      waitingFor?.type === "Priority"
-      || waitingFor?.type === "ManaPayment"
-      || waitingFor?.type === "UnlessPayment";
-    if (undoLegal && gameState?.lands_tapped_for_mana?.[localPlayerId]) {
-      for (const objectId of gameState.lands_tapped_for_mana[localPlayerId]) {
-        undoableTapObjectIds.add(objectId);
-      }
+    // CR 605.3b: the engine publishes exactly the taps the live prompt lets
+    // this viewer undo (`derived.undoable_mana_taps`), using the reducer's own
+    // check — the prompt accepts `UntapLandForMana` and the tap's mana is still
+    // in the pool — so the board never offers an undo the engine refuses.
+    for (const objectId of gameState?.derived?.undoable_mana_taps ?? []) {
+      undoableTapObjectIds.add(objectId);
     }
 
     if (waitingFor?.type === "DeclareAttackers") {
@@ -220,7 +209,7 @@ export const GameBoard = memo(function GameBoard({
       validAttackerIds,
       validTargetObjectIds,
     };
-  }, [canActForWaitingState, gameState, legalActionsByObject, localPlayerId, waitingFor]);
+  }, [canActForWaitingState, gameState, legalActionsByObject, waitingFor]);
 
   if (!gameState) {
     return (
@@ -239,6 +228,15 @@ export const GameBoard = memo(function GameBoard({
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* The table wash shows who the game is waiting on. It is decoration
+            only, and an ordinary priority window waits for the shared pause. */}
+        <div aria-hidden className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+          <StateLight
+            act={stateDisplay.act}
+            side={stateDisplay.light.side}
+            tone={stateDisplay.priorityPauseLit && stateDisplay.act !== "none" ? stateDisplay.light.tone : null}
+          />
+        </div>
         <PlanechasePanel />
         <ArchenemyPanel />
         {/* Opponent area */}

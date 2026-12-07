@@ -457,16 +457,6 @@
     "targetTotal_one": "{{count}} atacante · {{damage}} de daño",
     "targetTotal_other": "{{count}} atacantes · {{damage}} de daño"
   },
-  "fullControl": {
-    "label": "Control",
-    "on": "Control total activado",
-    "off": "Control total desactivado",
-    "tooltip": "Mantén las ventanas de prioridad en lugar de dejar que los momentos tranquilos pasen automáticamente. Atajo: F."
-  },
-  "passButton": {
-    "resolve": "Resolver",
-    "done": "Listo"
-  },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "sharedTeam": "Vida compartida del equipo",
@@ -3192,5 +3182,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} más"
+  },
+  "priorityControl": {
+    "info": "Qué hace cada modo de prioridad",
+    "label": "Control de prioridad",
+    "FullControl": "Control total",
+    "Standard": "Normal",
+    "SkipLowUseWindows": "Menos paradas",
+    "AutoPass": "Pase automático",
+    "description": {
+      "FullControl": "Se detiene cada vez que recibes prioridad.",
+      "Standard": "Se detiene cuando puedes actuar y en las paradas que hayas marcado.",
+      "SkipLowUseWindows": "También pasa en tus pasos de mantenimiento, robo y final si la pila está vacía. Respeta tus paradas.",
+      "AutoPass": "Pasa hasta que un oponente ponga un hechizo o habilidad en la pila, tengas que elegir o lo desactives."
+    }
   }
 }

@@ -531,6 +531,9 @@ fn restart_between_games_with_starting_player(
     // the replaced state's revision, so no later snapshot repeats one already used.
     // `start_game_with_starting_player` and the outer action boundary then advance it.
     next_state.state_revision = state.state_revision;
+    // Same reason for the priority-window counter: a later window must not repeat a value this
+    // session already published.
+    next_state.priority_windows_opened = state.priority_windows_opened;
     // CR 732.2a: the between-games rebuild is a fresh `GameState::new` (loop_detection
     // defaults Off), so adopt the match config through the single authority — a raw
     // `next_state.match_config = …` would copy the struct but leave the runtime
@@ -2539,12 +2542,17 @@ mod tests {
         bind_interaction_authority(&mut state, session.clone())
             .expect("game 1 binds authority the way its creator does");
         state.state_revision = 41;
+        state.priority_windows_opened = 9;
 
         let mut events = Vec::new();
         handle_choose_play_draw(&mut state, PlayerId(0), true, &mut events)
             .expect("game 2 of the Bo3 must start");
         assert_eq!(state.match_phase, MatchPhase::InGame);
         assert!(state.state_revision > 41);
+        // Runtime-only counter: `GameState::new` restarts it at 0, so this is 0 without the
+        // carry; a later window of game 2 must not repeat a value game 1 published. The handler
+        // runs below the action boundary, so it carries the value exactly and advances nothing.
+        assert_eq!(state.priority_windows_opened, 9);
 
         // The rebuild replaces `state` wholesale with a `GameState::new`, so if
         // that constructor ever started binding authority itself the assertion
@@ -2581,6 +2589,14 @@ mod tests {
                 "no slot bound for {owner:?}, who is acting in game 2"
             );
         }
+
+        // The next boundary that ends at ordinary Priority continues from the carried value: it
+        // is exactly the carried 9 plus one, never a repeat of a value game 1 published.
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        crate::game::public_state::advance_priority_window(&mut state);
+        assert_eq!(state.priority_windows_opened, 10);
     }
 
     #[test]

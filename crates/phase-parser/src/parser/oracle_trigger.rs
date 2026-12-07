@@ -25,9 +25,9 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::{parsed_clause, ParsedEffectClause};
 use super::oracle_ir::context::{
-    ConditionObjectAntecedent, DeclaredSlotRegistry, ObjectPronounRole, ParseContext,
-    RelativeOpponent, ResolvedChainRoot, TriggerConditionObjects, TriggerConditionScope,
-    TriggerZoneChangeProvenance,
+    ConditionObjectAntecedent, DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole,
+    ParseContext, RelativeOpponent, ResolvedChainRoot, TriggerConditionObjects,
+    TriggerConditionScope, TriggerZoneChangeProvenance,
 };
 use super::oracle_ir::doc::PrintedTriggerIndex;
 use super::oracle_ir::effect_chain::{
@@ -50,8 +50,9 @@ use super::oracle_nom::condition::{parse_source_counters_exist, parse_source_has
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
 use super::oracle_nom::filter::{
-    parse_card_type_count_property, parse_color_property, parse_enters_origin_zone,
-    parse_property_filter, parse_with_property,
+    parse_card_type_count_property, parse_color_property, parse_cost_slot,
+    parse_enters_origin_zone, parse_property_filter, parse_with_property,
+    parse_x_in_cost_predicate, CostSlot,
 };
 use super::oracle_nom::primitives::{
     self as nom_primitives, scan_contains, scan_preceded, scan_split_at_phrase,
@@ -1103,7 +1104,7 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
                     ctx,
                 );
                 if let Some(slot) = half.x_cost_fold {
-                    conjoin_valid_card(&mut ir.partial_def, slot.x_in_cost_filter());
+                    conjoin_valid_card(&mut ir.partial_def, x_in_cost_filter(slot));
                 }
                 ir
             })
@@ -1900,7 +1901,7 @@ pub(crate) fn relative_opponent_scope_for_condition(
                         controller: Some(ControllerRef::Opponent),
                         ..
                     }) if filter.is_player_scope()
-                        && head.damage_received_grouping == DamageReceivedGrouping::PerPlayerRecipient
+                        && head.damage_received_grouping == DamageReceivedGrouping::PerRecipient
                 )
         });
     batched_player_recipient.then_some(RelativeOpponent::TriggeringPlayer)
@@ -2180,6 +2181,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         };
 
     let if_pronoun_ref = trigger_object_pronoun_ref_for_intervening_if(&if_condition);
+    let demonstrative_object_ref = anaphors.demonstrative_pin(&partial_def);
     let mut effect_ctx = ParseContext {
         subject: Some(trigger_subject.clone()),
         card_name: Some(card_name.to_string()),
@@ -2240,7 +2242,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
             .is_none()
             .then_some(anaphors.condition_object_antecedent)
             .flatten(),
-        demonstrative_object_ref: anaphors.demonstrative_object_ref,
+        demonstrative_object_ref,
         plural_object_pronoun_ref: trigger_plural_object_pronoun_ref_for_intervening_if(
             &if_condition,
         ),
@@ -2656,14 +2658,16 @@ fn has_later_sentence_if(lower: &str) -> bool {
     })
 }
 
-/// True when a resolution-time optional cast names a player-chosen target that
+/// True when a resolution-time optional instruction names a player-chosen target that
 /// must be announced when the triggered ability is put on the stack (CR 603.3d).
 fn trigger_effect_requires_stack_time_targets(ability: &AbilityDefinition) -> bool {
-    matches!(ability.effect.as_ref(), Effect::CastFromZone { .. })
+    (matches!(ability.effect.as_ref(), Effect::CastFromZone { .. })
         && ability
             .effect
             .target_filter()
-            .is_some_and(|filter| !filter.is_context_ref())
+            .is_some_and(|filter| !filter.is_context_ref()))
+        || crate::types::ability::effect_target_slot_filter(&ability.effect)
+            .is_some_and(|slot| slot.binding == Some(crate::types::ability::CountBinding::Explicit))
 }
 
 /// Lowering: assemble a `TriggerDefinition` from a `TriggerIr`.
@@ -3495,6 +3499,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // may" is resolution-time optionality on the cast (`execute.optional`), not
     // permission to skip putting the triggered ability on the stack. Target
     // selection happens when the ability is put on the stack (CR 603.3d).
+    // An explicit derived slot likewise requires a choice on announcement.
     // CR 601.3: nor is it for a granted graveyard cast permission, whose "may"
     // is the later cast (as for the execute ability above).
     if def.optional
@@ -10604,12 +10609,14 @@ fn entering_pt_vs_source_prop(stats: &[PtStat]) -> FilterProp {
             let qty = match stat {
                 PtStat::Power => QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 PtStat::Toughness => QuantityRef::Toughness {
                     scope: ObjectScope::Source,
                 },
                 PtStat::TotalPowerToughness => QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             };
             FilterProp::PtComparison {
@@ -11539,7 +11546,8 @@ fn strict_pronoun_pt_comparison(fragment: &str, sc: &StaticCondition) -> bool {
     matches!(
         qty,
         QuantityRef::Power {
-            scope: ObjectScope::Source
+            scope: ObjectScope::Source,
+            ..
         } | QuantityRef::Toughness {
             scope: ObjectScope::Source
         }
@@ -15271,7 +15279,37 @@ pub(crate) struct TriggerConditionAnaphors {
     pub(crate) object_pronoun_ref: Option<TargetFilter>,
     pub(crate) object_pronoun_role: ObjectPronounRole,
     pub(crate) condition_object_antecedent: Option<ConditionObjectAntecedent>,
-    pub(crate) demonstrative_object_ref: Option<TargetFilter>,
+    demonstrative_object_ref: Option<TargetFilter>,
+}
+
+impl TriggerConditionAnaphors {
+    pub(crate) fn demonstrative_pin(
+        &self,
+        definition: &TriggerDefinition,
+    ) -> Option<Box<DemonstrativeObjectPin>> {
+        if let Some(filter) = &self.demonstrative_object_ref {
+            return Some(DemonstrativeObjectPin::object(filter.clone()));
+        }
+
+        // CR 608.2k: a characteristic comparand can name the singular event
+        // object. This pin is limited to the mana-value grammar so that the
+        // object-target grammar still leaves cast-spell replacements alone.
+        let types = match definition.mode {
+            TriggerMode::SpellCast => vec![TypeFilter::Card],
+            TriggerMode::Attacks | TriggerMode::ChangesZone
+                if !definition.batched
+                    && (definition.mode == TriggerMode::Attacks
+                        || definition.destination == Some(Zone::Battlefield)) =>
+            {
+                let Some(TargetFilter::Typed(subject)) = &definition.valid_card else {
+                    return None;
+                };
+                subject.type_filters.clone()
+            }
+            _ => return None,
+        };
+        (!types.is_empty()).then(|| Box::new(DemonstrativeObjectPin::EventManaValue(types)))
+    }
 }
 
 pub(crate) fn trigger_condition_anaphors(
@@ -15910,7 +15948,9 @@ fn parse_bare_becomes_blocked(input: &str) -> OracleResult<'_, ()> {
 /// because which references a given antecedent may capture is a property of the
 /// grammar, not of the antecedent alone.
 ///
-/// Only the damage-RECIPIENT provenance qualifies. A demonstrative names an
+/// Only the damage-RECIPIENT provenance qualifies for a direct-object pin.
+/// A mana-value comparand uses the typed pin on `TriggerConditionAnaphors`.
+/// A direct-object demonstrative names an
 /// object the condition acted UPON, which is exactly what the `"to <object>"`
 /// tail (active voice) and the grammatical subject (passive voice) supply.
 ///
@@ -16763,25 +16803,25 @@ fn parse_single_player_damage_recipient(input: &str) -> OracleResult<'_, Batched
     .parse(input)
 }
 
+fn opponent_player_filter() -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+}
+
 fn parse_damage_to_qualifier_with_rest(
     after_verb: &str,
 ) -> OracleResult<'_, (TargetFilter, DamageReceivedGrouping)> {
     let (rest, ()) =
         value((), tag::<_, _, OracleError<'_>>("to ")).parse(after_verb.trim_start())?;
 
-    fn opponent_player_filter() -> TargetFilter {
-        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
-    }
-
     fn parse_opponent_player_recipient(
         input: &str,
     ) -> OracleResult<'_, (TargetFilter, DamageReceivedGrouping)> {
-        use DamageReceivedGrouping::{PerPlayerRecipient, WholeBatch};
+        use DamageReceivedGrouping::{PerRecipient, WholeBatch};
 
         map(
             alt((
                 value(
-                    PerPlayerRecipient,
+                    PerRecipient,
                     alt((
                         tag("an opponent"),
                         tag("one of your opponents"),
@@ -18723,6 +18763,7 @@ fn try_parse_event(
             /// Selects the trigger mode: `Total` => `DamageReceived`,
             /// `Excess` => `ExcessDamageAll`.
             channel: DamageChannel,
+            grouping: DamageReceivedGrouping,
             /// CR 510 + CR 120.2a: combat damage, dealt in the combat damage step.
             /// CR 120.2b: noncombat damage, dealt as an effect of a spell or ability.
             /// `Any` matches either.
@@ -18932,7 +18973,11 @@ fn try_parse_event(
     /// here would therefore silently drop it, so this combinator fails instead and
     /// the line stays honestly `Effect::Unimplemented`. No printed card composes the two.
     fn parse_dealt_damage_event(input: &str) -> OracleResult<'_, SimpleEvent> {
-        let (rest, _) = alt((tag("is dealt "), tag("are dealt "))).parse(input)?;
+        let (rest, grouping) = alt((
+            value(DamageReceivedGrouping::PerRecipient, tag("is dealt ")),
+            value(DamageReceivedGrouping::WholeBatch, tag("are dealt ")),
+        ))
+        .parse(input)?;
         let (rest, channel) = opt(value(DamageChannel::Excess, tag("excess "))).parse(rest)?;
         let (rest, (kind, amount)) = parse_damage_predicate_tail(rest)?;
         let channel = channel.unwrap_or(DamageChannel::Total);
@@ -18981,6 +19026,7 @@ fn try_parse_event(
             rest,
             SimpleEvent::DealtDamage {
                 channel,
+                grouping,
                 kind,
                 amount,
                 source,
@@ -19326,6 +19372,7 @@ fn try_parse_event(
             //
             SimpleEvent::DealtDamage {
                 channel,
+                grouping,
                 kind,
                 amount,
                 source,
@@ -19367,18 +19414,22 @@ fn try_parse_event(
                 def.damage_kind = kind;
                 def.damage_amount = amount;
                 // CR 603.2c: The source quantifier groups sources for each
-                // singular player recipient. A recipient quantifier groups all
-                // matching recipients into one occurrence.
+                // singular player recipient. A collective or quantified subject
+                // groups all matching recipients into one occurrence.
                 if channel == DamageChannel::Total {
                     let quantified_recipients = scan_contains(subject_text, "one or more ");
-                    def.damage_received_grouping = if quantified_recipients {
+                    // "You are dealt" uses plural agreement for a single recipient.
+                    let collective_recipients = grouping == DamageReceivedGrouping::WholeBatch
+                        && !matches!(subject, TargetFilter::Controller);
+                    def.damage_received_grouping = if quantified_recipients || collective_recipients
+                    {
                         DamageReceivedGrouping::WholeBatch
                     } else {
                         match source.as_ref().map(|(_, determiner)| determiner) {
                             Some(DamageSourceDeterminer::OneOrMore)
                                 if subject_is_player(subject) =>
                             {
-                                DamageReceivedGrouping::PerPlayerRecipient
+                                DamageReceivedGrouping::PerRecipient
                             }
                             Some(DamageSourceDeterminer::OneOrMore) => {
                                 DamageReceivedGrouping::WholeBatch
@@ -19386,7 +19437,7 @@ fn try_parse_event(
                             Some(
                                 DamageSourceDeterminer::Article | DamageSourceDeterminer::Another,
                             )
-                            | None => DamageReceivedGrouping::PerEvent,
+                            | None => DamageReceivedGrouping::PerRecipient,
                         }
                     };
                 }
@@ -20738,6 +20789,7 @@ fn parse_damage_equal_to_recipient_pt(input: &str) -> OracleResult<'_, QuantityR
         value(
             QuantityRef::Power {
                 scope: ObjectScope::EventTarget,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power"),
         ),
@@ -24009,47 +24061,39 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         return Some((TriggerMode::Cycled, def));
     }
 
-    // CR 120.2a (combat damage) + CR 120.1 (damage): the player is dealt combat
-    // damage. Both active ("you're dealt combat damage") and passive ("combat
-    // damage is dealt to you") voice describe the same event; this arm must
-    // precede the generic "dealt damage" arm below.
-    if matches!(
-        lower,
-        "whenever you're dealt combat damage"
-            | "when you're dealt combat damage"
-            | "whenever combat damage is dealt to you"
-            | "when combat damage is dealt to you"
-    ) {
-        let mut def = make_base();
-        def.mode = TriggerMode::DamageReceived;
-        def.damage_kind = DamageKindFilter::CombatOnly;
-        def.valid_target = Some(TargetFilter::Controller);
-        return Some((TriggerMode::DamageReceived, def));
+    // CR 603.2c + CR 510.2: Contracted player subjects and damage-first
+    // passive wording name the damaged player as the recipient.
+    fn damage_kind_and_noun(input: &str) -> OracleResult<'_, DamageKindFilter> {
+        map(
+            terminated(opt(parse_damage_kind_adjective), tag("damage")),
+            |kind| kind.unwrap_or(DamageKindFilter::Any),
+        )
+        .parse(input)
     }
 
-    // CR 120.1: "whenever you're dealt damage"
-    if matches!(
-        lower,
-        "whenever you're dealt damage" | "when you're dealt damage"
-    ) {
+    if let Ok((_, (recipient, kind))) = all_consuming(preceded(
+        alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when "))),
+        alt((
+            map(
+                alt((
+                    preceded(tag("you're dealt "), damage_kind_and_noun),
+                    terminated(damage_kind_and_noun, tag(" is dealt to you")),
+                )),
+                |kind| (TargetFilter::Controller, kind),
+            ),
+            map(
+                preceded(tag("an opponent is dealt "), damage_kind_and_noun),
+                |kind| (opponent_player_filter(), kind),
+            ),
+        )),
+    ))
+    .parse(lower)
+    {
         let mut def = make_base();
         def.mode = TriggerMode::DamageReceived;
-        def.valid_target = Some(TargetFilter::Controller);
-        return Some((TriggerMode::DamageReceived, def));
-    }
-
-    // CR 120.2b: "whenever an opponent is dealt noncombat damage"
-    if matches!(
-        lower,
-        "whenever an opponent is dealt noncombat damage"
-            | "when an opponent is dealt noncombat damage"
-    ) {
-        let mut def = make_base();
-        def.mode = TriggerMode::DamageReceived;
-        def.damage_kind = DamageKindFilter::NoncombatOnly;
-        def.valid_target = Some(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::Opponent),
-        ));
+        def.damage_kind = kind;
+        def.valid_target = Some(recipient);
+        def.damage_received_grouping = DamageReceivedGrouping::PerRecipient;
         return Some((TriggerMode::DamageReceived, def));
     }
 
@@ -24976,77 +25020,30 @@ pub(crate) fn extract_colored_mana_symbol_spell_qualifier(text: &str) -> Option<
         .map(|(_, color, _)| color)
 }
 
-/// The cost slot an `{X}`-in-cost qualifier names: a spell's mana cost
-/// (CR 202.1) or an ability's activation cost (CR 602.1a: everything before
-/// the colon). A spell qualifier accepts only `Mana` and an activation
-/// qualifier only `Activation`, so the two slots never cross.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CostSlot {
-    Mana,
-    Activation,
+/// The event filter "whose <slot> cost contains `{X}`".
+fn x_in_cost_filter(slot: CostSlot) -> TargetFilter {
+    let prop = match slot {
+        CostSlot::Mana => FilterProp::HasXInManaCost,
+        CostSlot::Activation => FilterProp::HasXInActivationCost,
+    };
+    TargetFilter::Typed(TypedFilter::default().properties(vec![prop]))
 }
 
-impl CostSlot {
-    /// CR 107.3a: the filter property asserting that this slot contains the
-    /// mana symbol `{X}`.
-    const fn x_in_cost_prop(self) -> FilterProp {
-        match self {
-            CostSlot::Mana => FilterProp::HasXInManaCost,
-            CostSlot::Activation => FilterProp::HasXInActivationCost,
-        }
-    }
-
-    /// The event filter "whose <slot> cost contains `{X}`".
-    fn x_in_cost_filter(self) -> TargetFilter {
-        TargetFilter::Typed(TypedFilter::default().properties(vec![self.x_in_cost_prop()]))
-    }
-}
-
-fn parse_cost_slot(input: &str) -> OracleResult<'_, CostSlot> {
-    alt((
-        value(CostSlot::Mana, tag("mana")),
-        value(CostSlot::Activation, tag("activation")),
-    ))
-    .parse(input)
-}
-
-/// CR 107.3a + CR 202.1 / CR 602.1a: The single grammar for an `{X}` in a
-/// spell's mana cost or in an ability's activation cost, in both printed forms:
-/// "with (an) {x} in its <slot> cost" (Brass Infiniscope, Magus Lucea Kane) and
-/// "with a(n) <slot> cost that contains {x}" (Unbound Flourishing). Returns the
-/// named slot; callers decide which slot they accept.
-fn parse_x_in_cost_qualifier(input: &str) -> OracleResult<'_, CostSlot> {
-    preceded(
-        tag("with "),
-        alt((
-            delimited(
-                (opt(tag("an ")), tag("{x} in its ")),
-                parse_cost_slot,
-                tag(" cost"),
-            ),
-            delimited(
-                alt((tag("an "), tag("a "))),
-                parse_cost_slot,
-                tag(" cost that contains {x}"),
-            ),
-        )),
-    )
-    .parse(input)
-}
-
-/// The full-consumption, slot-checked answer of [`parse_x_in_cost_qualifier`]:
+/// The full-consumption, slot-checked answer of [`parse_x_in_cost_predicate`]:
 /// the `{X}`-in-cost filter when `modifier` is exactly a qualifier naming
 /// `slot`, otherwise `None`.
 fn x_in_cost_modifier(modifier: &str, slot: CostSlot) -> Option<TargetFilter> {
-    let (rest, parsed) = parse_x_in_cost_qualifier(modifier).ok()?;
-    (parsed == slot && rest.trim().is_empty()).then(|| slot.x_in_cost_filter())
+    let (rest, parsed) = preceded(tag("with "), parse_x_in_cost_predicate)
+        .parse(modifier)
+        .ok()?;
+    (parsed == slot && rest.trim().is_empty()).then(|| x_in_cost_filter(slot))
 }
 
 /// Parse a post-spell modifier phrase (text between "spell" and the timing tail).
 ///
 /// Supports, among others:
 /// - "with {x} in its mana cost" / "with a mana cost that contains {x}" —
-///   CR 107.3a + CR 202.1, through the shared [`parse_x_in_cost_qualifier`].
+///   CR 107.3a + CR 202.1, through the shared [`parse_x_in_cost_predicate`].
 ///   Produces a `TargetFilter` containing `FilterProp::HasXInManaCost`.
 ///
 /// Extend by adding more combinator branches as additional post-spell modifiers
@@ -25227,7 +25224,7 @@ pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> 
 /// Currently supports:
 /// - "with {x} in its activation cost" / "with an activation cost that contains
 ///   {x}" — CR 107.3a + CR 602.1a, through the shared
-///   [`parse_x_in_cost_qualifier`]. Produces a `TargetFilter` containing
+///   [`parse_x_in_cost_predicate`]. Produces a `TargetFilter` containing
 ///   `FilterProp::HasXInActivationCost`.
 ///
 /// Shared with `oracle_effect::try_parse_when_next_event` — exposed as
