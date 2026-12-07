@@ -60,10 +60,14 @@ describe("PriorityControl", () => {
       const glyph = segment.querySelector("svg");
       expect(glyph?.getAttribute("aria-hidden")).toBe("true");
       // The container query on the control's own width swaps label for glyph
-      // below 14rem, where the grid wraps to two rows (priorityControlTargets.spec.ts
-      // checks it in a real browser).
-      expect(segment.querySelector("span")?.className).toContain("@max-[14rem]:hidden");
-      expect(glyph?.getAttribute("class")).toContain("@max-[14rem]:block");
+      // below 14rem, where the grid wraps to two rows, and in portrait at any
+      // width (priorityControlTargets.spec.ts checks both in a real browser).
+      const labelClass = segment.querySelector("span")?.className ?? "";
+      const glyphClass = glyph?.getAttribute("class") ?? "";
+      expect(labelClass).toContain("@max-[14rem]:hidden");
+      expect(glyphClass).toContain("@max-[14rem]:block");
+      expect(labelClass.split(" ")).toContain("portrait:hidden");
+      expect(glyphClass.split(" ")).toContain("portrait:block");
     });
     expect(new Set(segments().map((segment) => segment.querySelector("svg")?.innerHTML)).size).toBe(4);
   });

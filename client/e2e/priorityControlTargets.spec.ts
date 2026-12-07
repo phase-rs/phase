@@ -33,17 +33,23 @@ const handForest = {
   trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
   replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1,
 };
-const state = {
-  ...native,
-  turn_number: 2,
-  active_player: 0,
-  phase: "PreCombatMain",
-  players: [0, 1].map((id) => ({ ...template, id, library: [], hand: id === 0 ? [FOREST] : [], graveyard: [] })),
-  seat_order: [0, 1],
-  objects: { [FOREST]: handForest }, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: 2,
-  priority_player: 0,
-  waiting_for: { type: "Priority", data: { player: 0 } },
-};
+function stateFor(seats: number) {
+  const ids = Array.from({ length: seats }, (_, id) => id);
+  return {
+    ...native,
+    turn_number: 2,
+    active_player: 0,
+    phase: "PreCombatMain",
+    ...(seats > 2 ? {
+      format_config: { ...(native.format_config as Record<string, unknown>), format: "FreeForAll", starting_life: 40, min_players: 2, max_players: seats },
+    } : {}),
+    players: ids.map((id) => ({ ...template, id, library: [], hand: id === 0 ? [FOREST] : [], graveyard: [] })),
+    seat_order: ids,
+    objects: { [FOREST]: handForest }, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: 2,
+    priority_player: 0,
+    waiting_for: { type: "Priority", data: { player: 0 } },
+  };
+}
 const database = {
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
@@ -52,7 +58,7 @@ const database = {
   },
 };
 
-async function loadControl(page: Page): Promise<Locator> {
+async function loadControl(page: Page, seats = 2): Promise<Locator> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -68,7 +74,7 @@ async function loadControl(page: Page): Promise<Locator> {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(state));
+  await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   const control = page.getByTestId("priority-control");
   await expect(control).toBeVisible();
@@ -184,32 +190,57 @@ for (const layout of LAYOUTS) {
   });
 }
 
-// iPad portrait shows each mode as its glyph; the one-row layouts (landscape,
-// desktop) keep their text. Either way each tile keeps its name.
+// Every iPad portrait size, the 1024-wide iPad Pro included, shows each mode as
+// its glyph; landscape and desktop keep their text. Either way each tile keeps
+// its name and tooltip, and a tap target at least 44px each way.
 const FORMS = [
   { name: "iPad mini portrait", viewport: { width: 744, height: 1133 }, glyphs: true },
   { name: "iPad Air portrait", viewport: { width: 820, height: 1180 }, glyphs: true },
+  { name: "iPad Pro portrait", viewport: { width: 1024, height: 1366 }, glyphs: true },
+  { name: "iPad Pro landscape", viewport: { width: 1366, height: 1024 }, glyphs: false },
   { name: "iPad Air landscape", viewport: { width: 1180, height: 820 }, glyphs: false },
+  { name: "1024x768", viewport: { width: 1024, height: 768 }, glyphs: false },
   { name: "desktop", viewport: { width: 1440, height: 900 }, glyphs: false },
+  { name: "1920x1080", viewport: { width: 1920, height: 1080 }, glyphs: false },
+  { name: "2560x1440", viewport: { width: 2560, height: 1440 }, glyphs: false },
+  { name: "3840x2160", viewport: { width: 3840, height: 2160 }, glyphs: false },
 ];
 
+const MODE_NAMES = ["Full control", "Normal", "Fewer stops", "Auto-pass"];
+
 for (const form of FORMS) {
-  test(`the mode tiles show ${form.glyphs ? "glyphs" : "text"}: ${form.name}`, async ({ page }) => {
-    await page.setViewportSize(form.viewport);
-    const control = await loadControl(page);
-    const tiles = control.getByRole("group").getByRole("button");
-    await expect(tiles).toHaveCount(4);
-    const shown = await tiles.evaluateAll((buttons) => buttons.map((button) => {
-      const drawn = (element: Element | null) => !!element && getComputedStyle(element).display !== "none"
-        && element.getBoundingClientRect().width > 0;
-      return {
-        name: button.getAttribute("aria-label"),
-        glyph: drawn(button.querySelector("svg")),
-        text: drawn(button.querySelector("span")),
-      };
-    }));
-    expect(shown).toEqual(["Full control", "Normal", "Fewer stops", "Auto-pass"].map((name) => (
-      { name, glyph: form.glyphs, text: !form.glyphs }
-    )));
-  });
+  for (const seats of [2, 3, 4]) {
+    test(`the mode tiles show ${form.glyphs ? "glyphs" : "text"}: ${form.name}, ${seats} seats`, async ({ page }) => {
+      await page.setViewportSize(form.viewport);
+      const control = await loadControl(page, seats);
+      const tiles = control.getByRole("group").getByRole("button");
+      await expect(tiles).toHaveCount(4);
+      const shown = await tiles.evaluateAll((buttons) => buttons.map((button) => {
+        const drawn = (element: Element | null) => !!element && getComputedStyle(element).display !== "none"
+          && element.getBoundingClientRect().width > 0;
+        return {
+          name: button.getAttribute("aria-label"),
+          tooltip: button.getAttribute("title"),
+          glyph: drawn(button.querySelector("svg")),
+          text: drawn(button.querySelector("span")),
+        };
+      }));
+      expect(shown).toEqual(MODE_NAMES.map((name) => (
+        { name, tooltip: name, glyph: form.glyphs, text: !form.glyphs }
+      )));
+      // The tap target is the tile plus its ::after hit area: walking down the
+      // tile's centre line, presses land on that tile for at least 44px.
+      const reach = await tiles.evaluateAll((buttons) => buttons.map((button) => {
+        const box = button.getBoundingClientRect();
+        const cx = box.left + box.width / 2;
+        let tall = 0;
+        for (let y = Math.floor(box.top) - 30; y <= Math.ceil(box.bottom) + 30; y += 1) {
+          const hit = document.elementFromPoint(cx, y);
+          if (hit && (hit === button || button.contains(hit))) tall += 1;
+        }
+        return { wide: box.width >= 44, tall: tall >= 44 };
+      }));
+      expect(reach).toEqual(MODE_NAMES.map(() => ({ wide: true, tall: true })));
+    });
+  }
 }
