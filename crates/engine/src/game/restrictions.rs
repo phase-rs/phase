@@ -2221,6 +2221,9 @@ fn evaluate_condition_for_granter(
             .iter()
             .any(|r| r.core_types.contains(&CoreType::Creature) && r.controller == player),
         ParsedCondition::YouHadAngelOrBerserkerEnterThisTurn => {
+            // CR 702.73a: a Changeling entrant is every creature type, so it is an Angel
+            // and a Berserker. The entry record's subtypes are not layer-expanded, so match
+            // through `subtype_matches_with_changeling` rather than comparing literals.
             state.battlefield_entries_this_turn.iter().any(|r| {
                 r.core_types.contains(&CoreType::Creature)
                     && r.controller == player
@@ -4926,6 +4929,74 @@ mod tests {
             artifact,
             "this artifact or another artifact entered the battlefield under your control this turn"
         ));
+    }
+
+    /// CR 702.73a: Cleaving Reaper's "Activate only if you had an Angel or Berserker enter
+    /// the battlefield under your control this turn" is satisfied by a Changeling entrant,
+    /// which is every creature type. The entry snapshot holds only printed subtypes, so a
+    /// literal subtype comparison misses it (#9615).
+    #[test]
+    fn angel_or_berserker_entered_condition_counts_changeling_entrant() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        state.all_creature_types = vec![
+            "Angel".to_string(),
+            "Berserker".to_string(),
+            "Goblin".to_string(),
+            "Shapeshifter".to_string(),
+        ];
+        let player = PlayerId(0);
+        let opponent = PlayerId(1);
+        let source_id = create_object(
+            &mut state,
+            CardId(1),
+            player,
+            "Cleaving Reaper".to_string(),
+            Zone::Graveyard,
+        );
+        let condition = ParsedCondition::YouHadAngelOrBerserkerEnterThisTurn;
+
+        let enter_creature = |state: &mut crate::types::game_state::GameState,
+                              card: u64,
+                              controller: PlayerId,
+                              subtype: &str,
+                              keywords: &[Keyword]| {
+            let id = create_object(
+                state,
+                CardId(card),
+                controller,
+                "Entrant".to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.card_types.subtypes = vec![subtype.to_string()];
+            obj.keywords = keywords.to_vec();
+            record_battlefield_entry(state, id);
+        };
+
+        // Control: a plain Goblin under your control is neither Angel nor Berserker.
+        enter_creature(&mut state, 2, player, "Goblin", &[]);
+        assert!(!evaluate_condition(&state, player, source_id, &condition));
+
+        // Control: an opponent's Changeling entrant was not under your control.
+        enter_creature(
+            &mut state,
+            3,
+            opponent,
+            "Shapeshifter",
+            &[Keyword::Changeling],
+        );
+        assert!(!evaluate_condition(&state, player, source_id, &condition));
+
+        // The claim: your Changeling entrant (printed Shapeshifter) is an Angel and a Berserker.
+        enter_creature(
+            &mut state,
+            4,
+            player,
+            "Shapeshifter",
+            &[Keyword::Changeling],
+        );
+        assert!(evaluate_condition(&state, player, source_id, &condition));
     }
 
     #[test]
