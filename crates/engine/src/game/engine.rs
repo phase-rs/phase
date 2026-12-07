@@ -789,6 +789,64 @@ pub(crate) fn apply_actionless_priority_pass_for_prospective(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorityPreflightSummary {
+    Actionless,
+    Actionable,
+    NotPriorityWindow,
+    IndeterminateReducerRejected,
+    IndeterminateOther,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeywordPriorityPreflightCounts {
+    pub crew: usize,
+    pub station: usize,
+    pub saddle: usize,
+    pub ninjutsu: usize,
+    pub preflight: PriorityPreflightSummary,
+}
+
+/// Read-only inspection of priority preflight and keyword-activation
+/// announcement counts for integration tests (`test-support` feature only).
+/// Keeps `PriorityPreflight`, `PriorityPrincipal`, and provider announcements
+/// strictly `pub(in crate::game)` in production builds.
+#[cfg(any(test, feature = "test-support"))]
+pub fn keyword_priority_preflight_for_tests(state: &GameState) -> KeywordPriorityPreflightCounts {
+    let (crew, station, saddle, ninjutsu) = match priority_principal_for_preflight(state) {
+        Ok(principal) => {
+            let (crew, station, saddle) =
+                super::crew_payment::priority_tap_payment_announcements(state, &principal)
+                    .into_partitioned();
+            let ninjutsu = super::keywords::priority_ninjutsu_announcements(state, &principal);
+            (crew.len(), station.len(), saddle.len(), ninjutsu.len())
+        }
+        Err(_) => (0, 0, 0, 0),
+    };
+    let preflight = match preflight_priority_window(state) {
+        PriorityPreflight::Actionless => PriorityPreflightSummary::Actionless,
+        PriorityPreflight::Actionable { .. } => PriorityPreflightSummary::Actionable,
+        PriorityPreflight::NotPriorityWindow => PriorityPreflightSummary::NotPriorityWindow,
+        PriorityPreflight::Indeterminate {
+            block: PriorityPreflightBlock::ReducerRejected,
+            ..
+        } => PriorityPreflightSummary::IndeterminateReducerRejected,
+        PriorityPreflight::Indeterminate {
+            block: PriorityPreflightBlock::Principal(_) | PriorityPreflightBlock::RequiresChosenX,
+            ..
+        } => PriorityPreflightSummary::IndeterminateOther,
+    };
+    KeywordPriorityPreflightCounts {
+        crew,
+        station,
+        saddle,
+        ninjutsu,
+        preflight,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicFinalizeMode {
     Immediate,

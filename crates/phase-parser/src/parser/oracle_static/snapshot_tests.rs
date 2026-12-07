@@ -1,6 +1,9 @@
 /// Snapshot tests locking current static parser output before/after the IR split.
 /// These verify behavioral parity: identical snapshots before and after the
 /// `parse_static_line_ir` / `lower_static_ir` refactor.
+use crate::parser::oracle::parse_oracle_text;
+use crate::types::ability::Effect;
+
 use super::prelude::*;
 use super::support::*;
 use super::type_change::*;
@@ -1397,9 +1400,6 @@ fn neutral_plural_pronoun_they_becomes_creature_static() {
 /// and zero `parse_warnings` (`swallow_check`).
 #[test]
 fn parses_temporal_prefix_cast_activate_class_verbatim() {
-    use crate::parser::oracle::parse_oracle_text;
-    use crate::types::ability::Effect;
-
     // 1. Yuriko, Blade of the Mighty
     let yuriko_oracle = "During combat, players can't cast spells or activate abilities that aren't mana abilities.\nWhenever a creature you control attacks a player alone, it gains double strike until end of turn.";
     let yuriko = parse_oracle_text(
@@ -1442,13 +1442,27 @@ fn parses_temporal_prefix_cast_activate_class_verbatim() {
         1,
         "Yuriko must also parse her attack-alone trigger"
     );
-    assert!(
-        !yuriko.triggers.iter().any(|t| matches!(
-            t.execute.as_deref().map(|a| &*a.effect),
-            Some(Effect::Unimplemented { .. })
-        )),
-        "Yuriko's attack trigger must not contain Unimplemented"
-    );
+    let yuriko_exec = yuriko.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Yuriko's attack-alone trigger must carry an execute body");
+    match &*yuriko_exec.effect {
+        Effect::GenericEffect {
+            static_abilities, ..
+        } => assert!(
+            static_abilities.iter().any(|def| {
+                def.modifications
+                    .contains(&ContinuousModification::AddKeyword {
+                        keyword: Keyword::DoubleStrike,
+                    })
+            }),
+            "Yuriko's attack-alone trigger must grant DoubleStrike, got {:?}",
+            static_abilities
+        ),
+        other => panic!(
+            "expected Effect::GenericEffect granting DoubleStrike for Yuriko's trigger, got {other:?}"
+        ),
+    }
 
     // 2. Hand to Hand
     let hth_oracle = "During combat, players can't cast instant spells or activate abilities that aren't mana abilities.";
@@ -1581,12 +1595,23 @@ fn parses_temporal_prefix_cast_activate_class_verbatim() {
         1,
         "Myrel must parse her Soldier-token attack trigger"
     );
-    assert!(
-        !myrel.triggers.iter().any(|t| matches!(
-            t.execute.as_deref().map(|a| &*a.effect),
-            Some(Effect::Unimplemented { .. })
-        )),
-        "Myrel's attack trigger must not contain Unimplemented: {:?}",
-        myrel.triggers
-    );
+    let myrel_exec = myrel.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Myrel's attack trigger must carry an execute body");
+    match &*myrel_exec.effect {
+        Effect::Token {
+            name, types, count, ..
+        } => {
+            assert_eq!(name, "Soldier");
+            assert!(types.iter().any(|ty| ty == "Artifact"));
+            assert!(types.iter().any(|ty| ty == "Creature"));
+            assert!(types.iter().any(|ty| ty == "Soldier"));
+            assert!(
+                !matches!(count, QuantityExpr::Fixed { .. }),
+                "Myrel's token count must be dynamic (X Soldiers you control), got {count:?}"
+            );
+        }
+        other => panic!("expected Effect::Token for Myrel's attack trigger, got {other:?}"),
+    }
 }

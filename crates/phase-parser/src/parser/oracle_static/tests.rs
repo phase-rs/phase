@@ -26583,6 +26583,10 @@ fn temporal_prefix_helper_declines_unmodeled_clauses_and_apostrophe_variants() {
         "During combat, players can't cast spells or activate abilities of .",
         "During combat, players can't cast spells or activate abilities of that aren't mana abilities.",
         "During combat, players can't cast spells or activate abilities of foo.",
+        "During combat, players can're cast spells.",
+        "During combat, players can\u{2019}re cast spells.",
+        "During combat, players can't cast spells or activate abilities unless they't mana abilities.",
+        "During combat, players can't cast spells or activate abilities that aren're mana abilities.",
     ] {
         let tp_lower = hostile.to_lowercase();
         let tp = TextPair::new(hostile, &tp_lower);
@@ -26614,6 +26618,85 @@ fn temporal_prefix_helper_declines_unmodeled_clauses_and_apostrophe_variants() {
             who: ProhibitionScope::Opponents,
             when: CastingProhibitionCondition::DuringYourTurn,
         }
+    );
+}
+
+#[test]
+fn temporal_prefix_activate_filter_honors_cr_109_2_card_and_zone_rules() {
+    // CR 109.2: "cards" names `TypeFilter::Card`, which suppresses the battlefield default.
+    let cards_defs = parse_static_line_multi(
+        "During combat, players can't cast spells or activate abilities of cards.",
+    );
+    assert_eq!(cards_defs.len(), 2);
+    assert_eq!(
+        cards_defs[1].affected,
+        Some(TargetFilter::Typed(TypedFilter::card())),
+        "CR 109.2: 'of cards' must not stamp InZone(Battlefield)"
+    );
+
+    // CR 109.2: explicit non-battlefield zone preserves Zone::Graveyard and does not push
+    // InZone(Battlefield).
+    let gy_defs = parse_static_line_multi(
+        "During combat, players can't cast spells or activate abilities of creature cards in graveyards.",
+    );
+    assert_eq!(gy_defs.len(), 2);
+    assert_eq!(
+        gy_defs[1].affected,
+        Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![FilterProp::InZone {
+                zone: Zone::Graveyard
+            }]
+        ))),
+        "CR 109.2: explicit graveyard zone must be preserved without InZone(Battlefield)"
+    );
+
+    // CR 109.2: explicit "on the battlefield" must not push a duplicate InZone(Battlefield).
+    let bf_defs = parse_static_line_multi(
+        "During combat, players can't cast spells or activate abilities of creatures on the battlefield.",
+    );
+    assert_eq!(bf_defs.len(), 2);
+    assert_eq!(
+        bf_defs[1].affected,
+        Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![FilterProp::InZone {
+                zone: Zone::Battlefield
+            }]
+        ))),
+        "CR 109.2: explicit battlefield zone must not duplicate InZone(Battlefield)"
+    );
+
+    // CR 109.2 + CR 205: shared `oracle_target::type_filter_includes_card` recursion handles
+    // `AnyOf` and `Non` wrappers containing `TypeFilter::Card` without stamping battlefield,
+    // while non-card `AnyOf` receives the battlefield default.
+    let any_of_card =
+        constrain_typed_to_battlefield_if_unzoned(TypedFilter::new(TypeFilter::AnyOf(vec![
+            TypeFilter::Artifact,
+            TypeFilter::Card,
+        ])));
+    assert!(
+        any_of_card.properties.is_empty(),
+        "AnyOf containing Card must not receive InZone(Battlefield): {any_of_card:?}"
+    );
+
+    let non_card = constrain_typed_to_battlefield_if_unzoned(TypedFilter::new(TypeFilter::Non(
+        Box::new(TypeFilter::Card),
+    )));
+    assert!(
+        non_card.properties.is_empty(),
+        "Non(Card) must not receive InZone(Battlefield): {non_card:?}"
+    );
+
+    let any_of_permanents =
+        constrain_typed_to_battlefield_if_unzoned(TypedFilter::new(TypeFilter::AnyOf(vec![
+            TypeFilter::Artifact,
+            TypeFilter::Creature,
+        ])));
+    assert_eq!(
+        any_of_permanents.properties,
+        vec![FilterProp::InZone {
+            zone: Zone::Battlefield
+        }],
+        "AnyOf([Artifact, Creature]) must receive InZone(Battlefield): {any_of_permanents:?}"
     );
 }
 
@@ -31891,10 +31974,14 @@ fn mana_ability_exemption_suffix_accepts_both_apostrophes() {
             .unwrap_or_else(|_| panic!("{input:?} should match the mana-ability exemption"));
         assert!(rest.is_empty(), "{input:?} should fully consume");
     }
-    // A non-mana exemption must not match (no false positive).
+    // A non-mana exemption or mismatched contraction must not match (no false positive).
     for rejected in [
         " unless they're loyalty abilities",
         " that aren't loyalty abilities",
+        " unless they't mana abilities",
+        " unless they\u{2019}t mana abilities",
+        " that aren're mana abilities",
+        " that aren\u{2019}re mana abilities",
     ] {
         assert!(
             super::shared::parse_mana_ability_exemption_suffix(rejected).is_err(),

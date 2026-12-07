@@ -1,6 +1,7 @@
-//! CR 101.2 + CR 109.2 + CR 109.5 + CR 506.1 + CR 506.6 + CR 601.3 + CR 602.5 +
-//! CR 603.2a + CR 605.1a + CR 605.3a + CR 606.2 + CR 606.3 + CR 702.29a +
-//! CR 702.49a + CR 702.102b + CR 702.122a:
+//! CR 101.2 + CR 109.2 + CR 109.5 + CR 307.5 + CR 506.1 + CR 506.6 + CR 601.3 +
+//! CR 602.5 + CR 603.2a + CR 605.1a + CR 605.3a + CR 606.2 + CR 606.3 +
+//! CR 702.29a + CR 702.49a + CR 702.102b + CR 702.122a + CR 702.171a +
+//! CR 702.184a + CR 709.4a + CR 709.4d:
 //! Production-pipeline integration tests for the temporal-prefix cast+activate
 //! prohibition class:
 //! - **Yuriko, Blade of the Mighty** (`DuringCombat`, `AllPlayers`, `ManaAbilities`)
@@ -10,8 +11,14 @@
 //!
 //! Every test card uses verbatim MTGJSON / Scryfall Oracle text.
 
+use std::sync::Arc;
+
 use engine::ai_support::legal_actions;
 use engine::game::combat::{AttackTarget, AttackerInfo, CombatState};
+use engine::game::engine::{
+    keyword_priority_preflight_for_tests, EngineError, KeywordPriorityPreflightCounts,
+    PriorityPreflightSummary,
+};
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
 use engine::game::mana_sources::activatable_mana_source_selections;
@@ -19,19 +26,26 @@ use engine::game::planeswalker::can_activate_loyalty_ability;
 use engine::game::public_state::{finalize_public_state, mark_public_state_from_events};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityBlockKind, AbilityCost, AbilityTag};
+use engine::game::zones::create_object;
+use engine::types::ability::{
+    AbilityBlockKind, AbilityCost, AbilityTag, ChosenAttribute, StaticDefinition, TargetFilter,
+    TargetRef,
+};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, CastingVariantFace, WaitingFor};
 use engine::types::game_state_kinds::CastingVariant;
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
 use engine::types::mana::{
     ManaColor, ManaCost, ManaCostShard, ManaPipId, ManaSourceSelection, ManaType, ManaUnit,
 };
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::{
+    ActivationExemption, CastingProhibitionCondition, ProhibitionScope, StaticMode,
+};
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -490,6 +504,78 @@ fn v3_yuriko_and_hand_to_hand_exempt_mana_abilities_during_combat() {
 #[test]
 fn v4_hand_to_hand_blocks_instants_and_fuse_allows_flash_creatures_during_combat() {
     let db = shared_card_db().expect("integration card fixture must load");
+
+    // Same-window unlocked combat control (WITHOUT Hand to Hand): all three
+    // Wear // Tear choices — Wear, Tear, and fused Wear // Tear (CR 702.102b) —
+    // are offered in DeclareAttackers, and fused Wear // Tear resolves cleanly
+    // destroying both the artifact and the enchantment.
+    {
+        let mut s_unlocked = GameScenario::new();
+        s_unlocked.at_phase(Phase::DeclareAttackers);
+        let wear_tear = s_unlocked.add_real_card(P0, "Wear", Zone::Hand, db);
+        let artifact_target = add_sol_ring(&mut s_unlocked, P1);
+        let enchantment_target = add_greed(&mut s_unlocked, P1);
+
+        let mut unlocked = s_unlocked.build();
+        engine::game::rehydrate_game_from_card_db(unlocked.state_mut(), db);
+        unlocked.state_mut().turn_number = 2;
+        fill_rich_mana(&mut unlocked, P0);
+        set_priority_window(&mut unlocked, P0, Phase::DeclareAttackers, P0);
+
+        assert!(
+            has_cast_offer(&unlocked, wear_tear),
+            "unlocked combat control: Wear // Tear must be offered in DeclareAttackers"
+        );
+        let mut prompt_runner = GameRunner::from_state(unlocked.state().clone());
+        prompt_runner
+            .act(cast_action(&prompt_runner, wear_tear))
+            .expect("unlocked Wear // Tear in combat opens CastingVariantChoice");
+        match &prompt_runner.state().waiting_for {
+            WaitingFor::CastingVariantChoice { options, .. } => {
+                assert!(
+                    options.iter().any(|o| {
+                        o.variant == CastingVariant::Normal && o.face == CastingVariantFace::Left
+                    }),
+                    "unlocked combat must offer (Normal, Left) Wear; got {options:?}"
+                );
+                assert!(
+                    options.iter().any(|o| {
+                        o.variant == CastingVariant::Normal && o.face == CastingVariantFace::Right
+                    }),
+                    "unlocked combat must offer (Normal, Right) Tear; got {options:?}"
+                );
+                assert!(
+                    options.iter().any(|o| {
+                        o.variant == CastingVariant::Fuse && o.face == CastingVariantFace::Left
+                    }),
+                    "CR 702.102b: unlocked combat must offer (Fuse, Left) Wear // Tear; got {options:?}"
+                );
+            }
+            other => panic!(
+                "unlocked combat Wear // Tear must surface WaitingFor::CastingVariantChoice, got {other:?}"
+            ),
+        }
+
+        let outcome = unlocked
+            .cast(wear_tear)
+            .casting_variant(CastingVariant::Fuse)
+            .target_object(artifact_target)
+            .target_object(enchantment_target)
+            .commit()
+            .resolve();
+        assert_eq!(
+            outcome.state().objects[&artifact_target].zone,
+            Zone::Graveyard,
+            "unlocked combat fused Wear // Tear must destroy Sol Ring"
+        );
+        assert_eq!(
+            outcome.state().objects[&enchantment_target].zone,
+            Zone::Graveyard,
+            "unlocked combat fused Wear // Tear must destroy Greed"
+        );
+    }
+
+    // Same-window locked combat (WITH Hand to Hand):
     let mut s = GameScenario::new();
     s.at_phase(Phase::DeclareAttackers);
     let _hth = add_hand_to_hand(&mut s, P0);
@@ -507,17 +593,47 @@ fn v4_hand_to_hand_blocks_instants_and_fuse_allows_flash_creatures_during_combat
     fill_rich_mana(&mut runner, P0);
     set_priority_window(&mut runner, P0, Phase::DeclareAttackers, P0);
 
-    // During combat under Hand to Hand:
-    // 1. Instant spell (Lightning Bolt) is REJECTED & absent from legal_actions.
-    assert!(runner.act(cast_action(&runner, bolt)).is_err());
+    // 1. Instant spell (Lightning Bolt) is REJECTED with exact prohibition error & absent from legal_actions.
+    let bolt_err = runner
+        .act(cast_action(&runner, bolt))
+        .expect_err("Hand to Hand must reject Lightning Bolt during combat");
+    assert!(
+        matches!(
+            &bolt_err,
+            EngineError::ActionNotAllowed(msg)
+                if msg == "A static ability prevents casting during this phase/turn"
+        ),
+        "expected time-scoped casting prohibition error for Lightning Bolt, got {bolt_err:?}"
+    );
     assert!(!has_cast_offer(&runner, bolt));
 
-    // 2. Non-mana activated ability (Prodigal Sorcerer) is REJECTED.
-    assert!(runner.act(activate_action(sorcerer, 0)).is_err());
+    // 2. Non-mana activated ability (Prodigal Sorcerer) is REJECTED with exact prohibition error.
+    let sorc_err = runner
+        .act(activate_action(sorcerer, 0))
+        .expect_err("Hand to Hand must reject Prodigal Sorcerer activation during combat");
+    assert!(
+        matches!(
+            &sorc_err,
+            EngineError::ActionNotAllowed(msg)
+                if msg == "Activated abilities can't be activated at this time (CR 602.5 + CR 117.1b)"
+        ),
+        "expected time-scoped activation prohibition error for Prodigal Sorcerer, got {sorc_err:?}"
+    );
 
-    // 3. Wear // Tear (Instant // Instant, Fuse) is REJECTED both single-half and fused.
-    assert!(runner.act(cast_action(&runner, wear_tear)).is_err());
+    // 3. Wear // Tear (Instant // Instant, Fuse): both faces and the fused spell are Instants,
+    // so Hand to Hand suppresses all three cast choices available in the unlocked combat window.
     assert!(!has_cast_offer(&runner, wear_tear));
+    let wt_err = runner
+        .act(cast_action(&runner, wear_tear))
+        .expect_err("Hand to Hand must reject Wear // Tear during combat");
+    assert!(
+        matches!(
+            &wt_err,
+            EngineError::ActionNotAllowed(msg)
+                if msg == "A static ability prevents casting during this phase/turn"
+        ),
+        "expected time-scoped casting prohibition error for Wear // Tear, got {wt_err:?}"
+    );
 
     // 4. Non-instant Flash creature (Briarhorn) SUCCEEDS during combat and enters battlefield!
     assert!(has_cast_offer(&runner, briarhorn));
@@ -534,7 +650,7 @@ fn v4_hand_to_hand_blocks_instants_and_fuse_allows_flash_creatures_during_combat
     ) {
         runner
             .act(GameAction::SelectTargets {
-                targets: vec![engine::types::ability::TargetRef::Object(briarhorn)],
+                targets: vec![TargetRef::Object(briarhorn)],
             })
             .expect("select target for Briarhorn ETB");
     }
@@ -560,6 +676,154 @@ fn v4_hand_to_hand_blocks_instants_and_fuse_allows_flash_creatures_during_combat
     assert_eq!(
         outcome.state().objects[&enchantment_target].zone,
         Zone::Graveyard
+    );
+}
+
+/// CR 702.102b + CR 709.4a + CR 709.4d: Discriminates the `fused` parameter passed
+/// into `is_blocked_by_cant_cast_during_for` / `cant_cast_filter_matches_for`.
+///
+/// Synthetic justification: Nearest printed cards are **Hand to Hand** (time-scoped
+/// combat `CantCastDuring`) and **Meddling Mage** / **Nevermore** (named-card casting
+/// prohibition via `TargetFilter::HasChosenName` + `ChosenAttribute::CardName`). A
+/// synthetic discriminator is required because (a) all 15 printed Fuse cards share
+/// identical card types across both halves (so `Hand to Hand` alone cannot isolate
+/// `fused`), and (b) `apply_casting_variant_characteristics` sets `fused_split_spell`,
+/// which `spell_cast_record_for` ORs with `fused_hint`. By contrast,
+/// `cant_cast_filter_matches_for` dispatches `TargetFilter::HasChosenName` to
+/// `filter::spell_has_chosen_name(spell_obj, fused, chosen)`, which reads ONLY the
+/// `fused` flag (`card_names_match(&spell.name, chosen) || (fused && right_half_has_name(spell, chosen))`).
+/// Naming `"Tear"` during combat suppresses both `(Normal, Right)` (`Tear`) and
+/// `(Fuse, Left)` (`Wear // Tear`), leaving only `(Normal, Left)` (`Wear`), which
+/// auto-selects into `WaitingFor::TargetSelection` across two legal `Sol Ring` targets.
+#[test]
+fn v4_cant_cast_during_fused_projection_discriminates_fused_flag() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let wear_tear = s.add_real_card(P0, "Wear", Zone::Hand, db);
+    let artifact_target_a = add_sol_ring(&mut s, P1);
+    let artifact_target_b = add_sol_ring(&mut s, P1);
+    let enchantment_target = add_greed(&mut s, P1);
+    // Non-artifact, non-enchantment creature permanent carrying the synthetic combat name lock.
+    let lock = s
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+
+    let mut base_runner = s.build();
+    engine::game::rehydrate_game_from_card_db(base_runner.state_mut(), db);
+    base_runner.state_mut().turn_number = 2;
+    fill_rich_mana(&mut base_runner, P0);
+
+    // Attach the synthetic CantCastDuring(DuringCombat) + HasChosenName("Tear") AFTER
+    // rehydration, on BOTH `base_static_definitions` and `static_definitions` so
+    // `evaluate_layers` preserves it.
+    let name_lock_def = StaticDefinition::new(StaticMode::CantCastDuring {
+        who: ProhibitionScope::AllPlayers,
+        when: CastingProhibitionCondition::DuringCombat,
+    })
+    .affected(TargetFilter::HasChosenName);
+    {
+        let lock_obj = base_runner
+            .state_mut()
+            .objects
+            .get_mut(&lock)
+            .expect("synthetic lock creature");
+        Arc::make_mut(&mut lock_obj.base_static_definitions).push(name_lock_def.clone());
+        lock_obj.static_definitions.push(name_lock_def);
+        lock_obj
+            .chosen_attributes
+            .push(ChosenAttribute::CardName("Tear".to_string()));
+    }
+
+    // Unlocked window (PreCombatMain): all three Wear // Tear choices are offered.
+    let mut precombat = GameRunner::from_state(base_runner.state().clone());
+    set_priority_window(&mut precombat, P0, Phase::PreCombatMain, P0);
+    assert!(
+        has_cast_offer(&precombat, wear_tear),
+        "PreCombatMain must offer Wear // Tear"
+    );
+    precombat
+        .act(cast_action(&precombat, wear_tear))
+        .expect("PreCombatMain opens all 3 Wear // Tear choices");
+    match &precombat.state().waiting_for {
+        WaitingFor::CastingVariantChoice { options, .. } => {
+            assert_eq!(
+                options.len(),
+                3,
+                "PreCombatMain must offer all 3 Wear // Tear options; got {options:?}"
+            );
+            assert!(options.iter().any(|o| {
+                o.variant == CastingVariant::Normal && o.face == CastingVariantFace::Left
+            }));
+            assert!(options.iter().any(|o| {
+                o.variant == CastingVariant::Normal && o.face == CastingVariantFace::Right
+            }));
+            assert!(options.iter().any(|o| {
+                o.variant == CastingVariant::Fuse && o.face == CastingVariantFace::Left
+            }));
+        }
+        other => panic!(
+            "PreCombatMain Wear // Tear must surface WaitingFor::CastingVariantChoice, got {other:?}"
+        ),
+    }
+
+    // Locked window (DeclareAttackers): naming "Tear" during combat suppresses both
+    // (Normal, Right) and (Fuse, Left), leaving only (Normal, Left) Wear, which
+    // auto-selects into WaitingFor::TargetSelection with both Sol Ring targets.
+    let mut combat = base_runner;
+    set_priority_window(&mut combat, P0, Phase::DeclareAttackers, P0);
+    assert!(
+        has_cast_offer(&combat, wear_tear),
+        "Wear half alone is not named Tear and must still be offered in combat"
+    );
+    combat
+        .act(cast_action(&combat, wear_tear))
+        .expect("sole remaining Wear half auto-selects into target selection");
+    assert!(
+        matches!(
+            &combat.state().waiting_for,
+            WaitingFor::TargetSelection {
+                player,
+                pending_cast,
+                target_slots,
+                ..
+            } if *player == P0
+                && pending_cast.object_id == wear_tear
+                && pending_cast.casting_variant == CastingVariant::Normal
+                && target_slots.len() == 1
+                && target_slots[0].legal_targets.len() == 2
+                && target_slots[0]
+                    .legal_targets
+                    .contains(&TargetRef::Object(artifact_target_a))
+                && target_slots[0]
+                    .legal_targets
+                    .contains(&TargetRef::Object(artifact_target_b))
+        ),
+        "CR 702.102b + CR 709.4a + CR 709.4d: naming Tear during combat must suppress both Tear and fused Wear // Tear, auto-selecting Wear into TargetSelection with both Sol Ring targets; got {:?}",
+        combat.state().waiting_for
+    );
+
+    combat
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(artifact_target_a)],
+        })
+        .expect("select first Sol Ring for Wear");
+    resolve_all(&mut combat);
+    assert_eq!(
+        combat.state().objects[&artifact_target_a].zone,
+        Zone::Graveyard,
+        "targeted Sol Ring must be destroyed by Wear"
+    );
+    assert_eq!(
+        combat.state().objects[&artifact_target_b].zone,
+        Zone::Battlefield,
+        "untargeted Sol Ring must remain on the battlefield"
+    );
+    assert_eq!(
+        combat.state().objects[&enchantment_target].zone,
+        Zone::Battlefield,
+        "Greed must remain on the battlefield because fused Tear was suppressed"
     );
 }
 
@@ -910,13 +1174,15 @@ fn v7_multi_authority_attribution_yuriko_and_grand_abolisher_together() {
 }
 
 // ---------------------------------------------------------------------------
-// Row V8: Keyword activation gates — Crew (CR 702.122a) & Ninjutsu (CR 702.49a)
+// Row V8: Keyword activation gates — Crew (CR 702.122a), Ninjutsu (CR 702.49a),
+// Station (CR 702.184a), & Saddle (CR 702.171a)
 // ---------------------------------------------------------------------------
 
 #[test]
 fn v8_keyword_activation_gates_crew_and_ninjutsu_runtime_and_candidates() {
-    // Part A: Yuriko during DeclareBlockers blocks P0's Ninjutsu & Crew; removing Yuriko unlocks both.
-    for with_yuriko in [true, false] {
+    // Part A: Yuriko during DeclareBlockers blocks P0's Ninjutsu & Crew (preflight +
+    // legal_actions + runtime); removing Yuriko unlocks both independently.
+    for with_yuriko in [false, true] {
         let mut s = GameScenario::new();
         s.at_phase(Phase::DeclareBlockers);
         if with_yuriko {
@@ -969,6 +1235,7 @@ fn v8_keyword_activation_gates_crew_and_ninjutsu_runtime_and_candidates() {
                 } if *ninjutsu_object_id == shinobi
             )
         });
+        let preflight = keyword_priority_preflight_for_tests(runner.state());
 
         if with_yuriko {
             assert!(
@@ -979,13 +1246,38 @@ fn v8_keyword_activation_gates_crew_and_ninjutsu_runtime_and_candidates() {
                 !has_ninjutsu,
                 "Yuriko must remove Ninjutsu from legal_actions during combat"
             );
-            assert!(
-                runner.act(crew_action).is_err(),
-                "Yuriko must reject Crew during combat"
+            assert_eq!(
+                preflight,
+                KeywordPriorityPreflightCounts {
+                    crew: 0,
+                    station: 0,
+                    saddle: 0,
+                    ninjutsu: 0,
+                    preflight: PriorityPreflightSummary::Actionless,
+                },
+                "Yuriko must suppress Crew/Ninjutsu preflight to Actionless (never ReducerRejected)"
             );
+            let crew_err = runner
+                .act(crew_action)
+                .expect_err("Yuriko must reject Crew during combat");
             assert!(
-                runner.act(ninjutsu_action).is_err(),
-                "Yuriko must reject Ninjutsu during combat"
+                matches!(
+                    &crew_err,
+                    EngineError::ActionNotAllowed(msg)
+                        if msg == "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
+                ),
+                "expected time-scoped Crew prohibition error under Yuriko, got {crew_err:?}"
+            );
+            let ninjutsu_err = runner
+                .act(ninjutsu_action)
+                .expect_err("Yuriko must reject Ninjutsu during combat");
+            assert!(
+                matches!(
+                    &ninjutsu_err,
+                    EngineError::InvalidAction(msg)
+                        if msg == "Activated abilities can't be activated at this time (CR 602.5 + CR 702.49a)"
+                ),
+                "expected time-scoped Ninjutsu prohibition error under Yuriko, got {ninjutsu_err:?}"
             );
         } else {
             assert!(
@@ -996,57 +1288,358 @@ fn v8_keyword_activation_gates_crew_and_ninjutsu_runtime_and_candidates() {
                 has_ninjutsu,
                 "positive reach-guard: Ninjutsu offered without Yuriko"
             );
+            assert_eq!(preflight.crew, 1);
+            assert_eq!(preflight.ninjutsu, 1);
+            assert_eq!(preflight.preflight, PriorityPreflightSummary::Actionable);
+
+            // Clone 1: Crew Vehicle resolves Smuggler's Copter into a creature.
+            let mut crew_runner = GameRunner::from_state(runner.state().clone());
+            crew_runner
+                .act(crew_action)
+                .expect("unlocked Crew opens payer prompt");
             assert!(
-                runner.act(ninjutsu_action).is_ok(),
-                "positive reach-guard: Ninjutsu succeeds without Yuriko"
+                matches!(
+                    crew_runner.state().waiting_for,
+                    WaitingFor::CrewVehicle {
+                        player,
+                        vehicle_id,
+                        crew_power: 1,
+                        ref eligible_creatures,
+                        ..
+                    } if player == P0 && vehicle_id == copter && eligible_creatures == &[attacker]
+                ),
+                "unlocked Crew must surface WaitingFor::CrewVehicle; got {:?}",
+                crew_runner.state().waiting_for
             );
-            assert_eq!(runner.state().objects[&shinobi].zone, Zone::Battlefield);
+            crew_runner
+                .act(GameAction::CrewVehicle {
+                    vehicle_id: copter,
+                    creature_ids: vec![attacker],
+                })
+                .expect("submit Elite Vanguard to Crew");
+            resolve_all(&mut crew_runner);
+            assert!(
+                crew_runner.state().objects[&copter]
+                    .card_types
+                    .core_types
+                    .contains(&CoreType::Creature),
+                "unlocked Crew must turn Smuggler's Copter into a creature"
+            );
+
+            // Clone 2: Ninjutsu puts Mistblade Shinobi onto the battlefield.
+            let mut ninjutsu_runner = runner;
+            ninjutsu_runner
+                .act(ninjutsu_action)
+                .expect("positive reach-guard: Ninjutsu succeeds without Yuriko");
+            assert_eq!(
+                ninjutsu_runner.state().objects[&shinobi].zone,
+                Zone::Battlefield
+            );
         }
     }
 
-    // Part B: Grand Abolisher on P0's turn blocks P1's Crew; on P1's turn P1's Crew succeeds.
+    // Part B: Grand Abolisher on P0's turn blocking P1's Smuggler's Copter Crew —
+    // BOTH unlocked (`with_abolisher = false`) and locked (`with_abolisher = true`)
+    // run in the IDENTICAL priority window (active = P0, phase = PreCombatMain, priority = P1).
+    for with_abolisher in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        if with_abolisher {
+            add_grand_abolisher(&mut s, P0);
+        }
+        let pilot = s.add_creature(P1, "Elite Vanguard", 2, 1).id();
+        let mut copter_b =
+            s.add_artifact_from_oracle(P1, "Smuggler's Copter", SMUGGLERS_COPTER_ORACLE);
+        copter_b
+            .from_oracle_text_with_keywords(&["Flying", "Crew"], SMUGGLERS_COPTER_ORACLE)
+            .with_subtypes(vec!["Vehicle"]);
+        let copter = copter_b.id();
+
+        let mut runner = s.build();
+        runner.state_mut().turn_number = 2;
+        clear_summoning_sickness(&mut runner, &[pilot]);
+        set_priority_window(&mut runner, P0, Phase::PreCombatMain, P1);
+
+        let has_crew = legal_actions(runner.state()).iter().any(
+            |a| matches!(a, GameAction::CrewVehicle { vehicle_id, .. } if *vehicle_id == copter),
+        );
+        let preflight = keyword_priority_preflight_for_tests(runner.state());
+
+        if !with_abolisher {
+            assert!(
+                has_crew,
+                "unlocked control: P1's Crew must be offered on P0's turn without Grand Abolisher"
+            );
+            assert_eq!(preflight.crew, 1);
+            assert_eq!(preflight.preflight, PriorityPreflightSummary::Actionable);
+
+            runner
+                .act(GameAction::CrewVehicle {
+                    vehicle_id: copter,
+                    creature_ids: vec![],
+                })
+                .expect("unlocked Crew opens payer prompt");
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::CrewVehicle {
+                        player,
+                        vehicle_id,
+                        crew_power: 1,
+                        ref eligible_creatures,
+                        ..
+                    } if player == P1 && vehicle_id == copter && eligible_creatures == &[pilot]
+                ),
+                "unlocked P1 Crew on P0's turn must surface WaitingFor::CrewVehicle with Elite Vanguard; got {:?}",
+                runner.state().waiting_for
+            );
+            runner
+                .act(GameAction::CrewVehicle {
+                    vehicle_id: copter,
+                    creature_ids: vec![pilot],
+                })
+                .expect("submit Elite Vanguard to Crew");
+            assert!(
+                runner.state().objects[&pilot].tapped,
+                "Elite Vanguard must be tapped to pay Crew 1"
+            );
+            assert_eq!(
+                runner.state().stack.len(),
+                1,
+                "Crew activation must go on the stack"
+            );
+            resolve_all(&mut runner);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert!(
+                runner.state().objects[&copter]
+                    .card_types
+                    .core_types
+                    .contains(&CoreType::Creature),
+                "CR 702.122a: unlocked P1 Smuggler's Copter must become a creature on P0's turn"
+            );
+        } else {
+            assert!(
+                !has_crew,
+                "Grand Abolisher must suppress P1's Crew candidate on P0's turn"
+            );
+            assert_eq!(
+                preflight,
+                KeywordPriorityPreflightCounts {
+                    crew: 0,
+                    station: 0,
+                    saddle: 0,
+                    ninjutsu: 0,
+                    preflight: PriorityPreflightSummary::Actionless,
+                },
+                "Grand Abolisher must suppress P1's Crew preflight to Actionless on P0's turn"
+            );
+            let err = runner
+                .act(GameAction::CrewVehicle {
+                    vehicle_id: copter,
+                    creature_ids: vec![],
+                })
+                .expect_err("Grand Abolisher must reject P1's Crew on P0's turn");
+            assert!(
+                matches!(
+                    &err,
+                    EngineError::ActionNotAllowed(msg)
+                        if msg == "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
+                ),
+                "expected time-scoped Crew prohibition error, got {err:?}"
+            );
+        }
+    }
+}
+
+/// CR 307.5 + CR 602.5 + CR 702.171a + CR 702.184a (Row V8):
+/// Defense-in-depth Station & Saddle preflight and runtime symmetry under
+/// `CantActivateDuring`.
+///
+/// Synthetic justification: No printed card carries
+/// `CantActivateDuring(AllPlayers, DuringYourTurn, None)`. The nearest printed cards
+/// are **Grand Abolisher** ("During your turn, your opponents can't cast spells or
+/// activate abilities of artifacts, creatures, or enchantments.") and **Yuriko, Blade
+/// of the Mighty** ("During combat, players can't cast spells or activate abilities
+/// that aren't mana abilities."). Because Station (CR 702.184a) and Saddle
+/// (CR 702.171a) can only be activated as a sorcery (CR 307.5: active player's main
+/// phase, empty stack), neither printed card coincides with a legal Station/Saddle
+/// timing window. Independent unlocked clones prove `WaitingFor::StationTarget` and
+/// `WaitingFor::SaddleMount` before the synthetic lock suppresses both to `Actionless`
+/// and exact `ActionNotAllowed` errors.
+#[test]
+fn v8_station_and_saddle_preflight_and_runtime_symmetry() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    add_grand_abolisher(&mut s, P0);
-    let pilot = s.add_creature(P1, "Elite Vanguard", 2, 1).id();
-    let mut copter_b = s.add_artifact_from_oracle(P1, "Smuggler's Copter", SMUGGLERS_COPTER_ORACLE);
-    copter_b
-        .from_oracle_text_with_keywords(&["Flying", "Crew"], SMUGGLERS_COPTER_ORACLE)
-        .with_subtypes(vec!["Vehicle"]);
-    let copter = copter_b.id();
+    let pilot = s
+        .add_creature(P0, "Elite Vanguard", 2, 1)
+        .with_subtypes(vec!["Human", "Soldier"])
+        .id();
+    // Sledge-Class Seedship ({2}{G}, Artifact — Spacecraft, 4/5, Station).
+    let mut seedship_b = s.add_artifact_from_oracle(P0, "Sledge-Class Seedship", "");
+    seedship_b
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 2,
+        })
+        .with_subtypes(vec!["Spacecraft"])
+        .with_keyword(Keyword::Station);
+    let seedship = seedship_b.id();
+    // Rambling Possum ({2}{G}, Creature — Possum Mount, 3/3, Saddle 1).
+    let mut possum_b = s.add_creature(P0, "Rambling Possum", 3, 3);
+    possum_b
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 2,
+        })
+        .with_subtypes(vec!["Possum", "Mount"])
+        .with_keyword(Keyword::Saddle(1));
+    let possum = possum_b.id();
 
-    let mut runner = s.build();
-    runner.state_mut().turn_number = 2;
-    clear_summoning_sickness(&mut runner, &[pilot]);
+    let mut unlocked = s.build();
+    unlocked.state_mut().turn_number = 2;
+    {
+        let obj = unlocked.state_mut().objects.get_mut(&seedship).unwrap();
+        obj.base_power = Some(4);
+        obj.base_toughness = Some(5);
+        obj.power = Some(4);
+        obj.toughness = Some(5);
+    }
+    clear_summoning_sickness(&mut unlocked, &[pilot, possum]);
+    set_priority_window(&mut unlocked, P0, Phase::PreCombatMain, P0);
 
-    set_priority_window(&mut runner, P0, Phase::PreCombatMain, P1);
+    let unlocked_state = unlocked.state().clone();
+
+    // Unlocked preflight checks: both Station and Saddle announced, window Actionable.
+    let pre_unlocked = keyword_priority_preflight_for_tests(&unlocked_state);
+    assert_eq!(pre_unlocked.station, 1);
+    assert_eq!(pre_unlocked.saddle, 1);
+    assert_eq!(pre_unlocked.preflight, PriorityPreflightSummary::Actionable);
+
+    // Station unlocked clone: independently surfaces WaitingFor::StationTarget.
+    let mut station_unlocked = GameRunner::from_state(unlocked_state.clone());
+    station_unlocked
+        .act(GameAction::ActivateStation {
+            spacecraft_id: seedship,
+            creature_id: None,
+        })
+        .expect("unlocked Station opens StationTarget prompt");
     assert!(
-        !legal_actions(runner.state()).iter().any(
-            |a| matches!(a, GameAction::CrewVehicle { vehicle_id, .. } if *vehicle_id == copter)
+        matches!(
+            station_unlocked.state().waiting_for,
+            WaitingFor::StationTarget {
+                player,
+                spacecraft_id,
+                ref eligible_creatures,
+            } if player == P0 && spacecraft_id == seedship && eligible_creatures.contains(&pilot)
         ),
-        "Grand Abolisher must suppress P1's Crew candidate on P0's turn"
-    );
-    assert!(
-        runner
-            .act(GameAction::CrewVehicle {
-                vehicle_id: copter,
-                creature_ids: vec![],
-            })
-            .is_err(),
-        "Grand Abolisher must reject P1's Crew on P0's turn"
+        "unlocked Station must surface WaitingFor::StationTarget; got {:?}",
+        station_unlocked.state().waiting_for
     );
 
-    // Paired positive reach-guard: advance to P1's turn -> Crew succeeds!
-    set_priority_window(&mut runner, P1, Phase::PreCombatMain, P1);
-    assert!(legal_actions(runner.state())
-        .iter()
-        .any(|a| matches!(a, GameAction::CrewVehicle { vehicle_id, .. } if *vehicle_id == copter)));
-    assert!(runner
-        .act(GameAction::CrewVehicle {
-            vehicle_id: copter,
+    // Saddle unlocked clone: independently surfaces WaitingFor::SaddleMount.
+    let mut saddle_unlocked = GameRunner::from_state(unlocked_state.clone());
+    saddle_unlocked
+        .act(GameAction::SaddleMount {
+            mount_id: possum,
             creature_ids: vec![],
         })
-        .is_ok());
+        .expect("unlocked Saddle opens SaddleMount prompt");
+    assert!(
+        matches!(
+            saddle_unlocked.state().waiting_for,
+            WaitingFor::SaddleMount {
+                player,
+                mount_id,
+                saddle_power: 1,
+                ref eligible_creatures,
+                ..
+            } if player == P0 && mount_id == possum && eligible_creatures.contains(&pilot)
+        ),
+        "unlocked Saddle must surface WaitingFor::SaddleMount; got {:?}",
+        saddle_unlocked.state().waiting_for
+    );
+
+    // Locked state: attach synthetic CantActivateDuring(AllPlayers, DuringYourTurn, None)
+    // to BOTH `base_static_definitions` and `static_definitions` on a permanent controlled
+    // by P0, then evaluate layers.
+    let mut locked_state = unlocked_state;
+    let lock_cid = CardId(locked_state.next_object_id);
+    let lock_id = create_object(
+        &mut locked_state,
+        lock_cid,
+        P0,
+        "Synthetic Main-Phase Activation Lock".to_string(),
+        Zone::Battlefield,
+    );
+    let lock_def = StaticDefinition::new(StaticMode::CantActivateDuring {
+        who: ProhibitionScope::AllPlayers,
+        when: CastingProhibitionCondition::DuringYourTurn,
+        exemption: ActivationExemption::None,
+    });
+    {
+        let obj = locked_state.objects.get_mut(&lock_id).unwrap();
+        obj.base_card_types.core_types.push(CoreType::Enchantment);
+        obj.card_types = obj.base_card_types.clone();
+        Arc::make_mut(&mut obj.base_static_definitions).push(lock_def.clone());
+        obj.static_definitions.push(lock_def);
+    }
+    evaluate_layers(&mut locked_state);
+
+    let pre_locked = keyword_priority_preflight_for_tests(&locked_state);
+    assert_eq!(pre_locked.station, 0);
+    assert_eq!(pre_locked.saddle, 0);
+    assert_eq!(pre_locked.preflight, PriorityPreflightSummary::Actionless);
+
+    let locked_actions = legal_actions(&locked_state);
+    assert!(
+        !locked_actions
+            .iter()
+            .any(|a| matches!(a, GameAction::ActivateStation { .. })),
+        "locked legal_actions must omit ActivateStation"
+    );
+    assert!(
+        !locked_actions
+            .iter()
+            .any(|a| matches!(a, GameAction::SaddleMount { .. })),
+        "locked legal_actions must omit SaddleMount"
+    );
+
+    // Station locked clone: exact time-scoped CR 602.5 + CR 702.184a rejection.
+    let mut station_locked = GameRunner::from_state(locked_state.clone());
+    let station_err = station_locked
+        .act(GameAction::ActivateStation {
+            spacecraft_id: seedship,
+            creature_id: None,
+        })
+        .expect_err("CantActivateDuring must reject Station");
+    assert!(
+        matches!(
+            &station_err,
+            EngineError::ActionNotAllowed(msg)
+                if msg == "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
+        ),
+        "expected time-scoped Station prohibition error, got {station_err:?}"
+    );
+
+    // Saddle locked clone: exact time-scoped CR 602.5 + CR 702.171a rejection.
+    let mut saddle_locked = GameRunner::from_state(locked_state);
+    let saddle_err = saddle_locked
+        .act(GameAction::SaddleMount {
+            mount_id: possum,
+            creature_ids: vec![],
+        })
+        .expect_err("CantActivateDuring must reject Saddle");
+    assert!(
+        matches!(
+            &saddle_err,
+            EngineError::ActionNotAllowed(msg)
+                if msg == "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
+        ),
+        "expected time-scoped Saddle prohibition error, got {saddle_err:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1215,36 +1808,45 @@ fn v10_phase_changed_refreshes_blocked_abilities_on_combat_entry_and_exit() {
         "Prodigal Sorcerer must not be blocked in PreCombatMain"
     );
 
-    // Pass priority twice (P0 -> P1 -> BeginCombat via PhaseChanged only).
-    runner.act(GameAction::PassPriority).expect("P0 pass");
-    runner.act(GameAction::PassPriority).expect("P1 pass");
+    // Advance into BeginCombat via GameRunner::advance_to_phase (PhaseChanged only).
+    runner.advance_to_phase(Phase::BeginCombat);
     assert_eq!(runner.state().phase, Phase::BeginCombat);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert_eq!(
         blocked_summary(&runner, sorcerer),
         vec![(0, vec![yuriko], AbilityBlockKind::CantActivateDuring)],
         "CR 506.1: entering BeginCombat via PhaseChanged must refresh blocked_abilities"
     );
 
-    // Advance out of combat via PassPriority until PostCombatMain.
-    let mut guard = 0;
-    while runner.state().phase != Phase::PostCombatMain {
-        guard += 1;
-        assert!(
-            guard < 30,
-            "failed to reach PostCombatMain; phase={:?}, wf={:?}",
-            runner.state().phase,
-            runner.state().waiting_for
-        );
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            WaitingFor::DeclareAttackers { .. } => {
-                runner.declare_attackers(&[]).expect("declare no attackers");
-            }
-            other => panic!("unexpected WaitingFor while advancing out of combat: {other:?}"),
-        }
-    }
+    // Advance to DeclareAttackers, assert and answer the DeclareAttackers prompt,
+    // verifying blocked_abilities remains active inside combat.
+    runner.advance_to_phase(Phase::DeclareAttackers);
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P0
+        ),
+        "expected WaitingFor::DeclareAttackers for P0, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        blocked_summary(&runner, sorcerer),
+        vec![(0, vec![yuriko], AbilityBlockKind::CantActivateDuring)],
+        "CR 506.1: blocked_abilities must remain active in DeclareAttackers"
+    );
+    runner.declare_attackers(&[]).expect("declare no attackers");
+
+    // Advance out of combat into PostCombatMain via GameRunner::advance_to_phase.
+    runner.advance_to_phase(Phase::PostCombatMain);
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert!(
         blocked_summary(&runner, sorcerer).is_empty(),
         "CR 506.1: leaving combat into PostCombatMain via PhaseChanged must clear blocked_abilities"

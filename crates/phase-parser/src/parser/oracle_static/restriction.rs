@@ -1819,54 +1819,151 @@ fn is_non_empty_typed(tf: &TypedFilter) -> bool {
     !tf.type_filters.is_empty() || tf.controller.is_some() || !tf.properties.is_empty()
 }
 
-/// Fail-closed structural guard for `parse_type_phrase_folding`, which is
-/// infallible and returns an empty `TypedFilter` on unrecognized text.
-/// Accepts only a non-empty `Typed` filter or a non-empty `Or` of non-empty
-/// `Typed` legs; rejects `SelfRef`, `Any`, `And`, and empty filters.
-fn is_non_empty_typed_or_disjunction(filter: &TargetFilter) -> bool {
+enum TemporalFilterShape {
+    Typed(TypedFilter),
+    Or(Vec<TargetFilter>),
+    Unsupported,
+}
+
+/// Exhaustive over every `TargetFilter` variant (no catch-all wildcard) so a
+/// newly added variant forces an explicit decision here rather than silently
+/// falling through.
+fn classify_temporal_filter(filter: TargetFilter) -> TemporalFilterShape {
     match filter {
-        TargetFilter::Typed(tf) => is_non_empty_typed(tf),
-        TargetFilter::Or { filters } => {
-            !filters.is_empty()
-                && filters
-                    .iter()
-                    .all(|leg| matches!(leg, TargetFilter::Typed(tf) if is_non_empty_typed(tf)))
-        }
-        _ => false,
+        TargetFilter::Typed(tf) => TemporalFilterShape::Typed(tf),
+        TargetFilter::Or { filters } => TemporalFilterShape::Or(filters),
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => TemporalFilterShape::Unsupported,
     }
 }
 
-/// CR 109.2: If an ability uses a description of an object that includes a card
-/// type or subtype, without naming a specific zone or "card"/"spell"/"source"/
-/// "scheme", it refers to a permanent of that type on the battlefield.
-fn constrain_filter_to_battlefield_if_unzoned(filter: TargetFilter) -> TargetFilter {
-    match filter {
-        TargetFilter::Typed(mut tf) => {
-            let names_card = tf.type_filters.contains(&TypeFilter::Card);
-            let has_zone = tf
-                .properties
-                .iter()
-                .any(|p| matches!(p, FilterProp::InZone { .. } | FilterProp::InAnyZone { .. }));
-            if !names_card && !has_zone {
-                tf.properties.push(FilterProp::InZone {
-                    zone: Zone::Battlefield,
-                });
-            }
-            TargetFilter::Typed(tf)
+enum TemporalTypedFilter {
+    Single(TypedFilter),
+    Disjunction(Vec<TypedFilter>),
+}
+
+/// Fail-closed structural guard for `parse_type_phrase_folding`: accepts only
+/// a non-empty `Typed` filter or a non-empty `Or` of non-empty `Typed` legs.
+fn extract_temporal_typed_filter(filter: TargetFilter) -> Option<TemporalTypedFilter> {
+    match classify_temporal_filter(filter) {
+        TemporalFilterShape::Typed(tf) => {
+            is_non_empty_typed(&tf).then_some(TemporalTypedFilter::Single(tf))
         }
-        TargetFilter::Or { filters } => TargetFilter::Or {
-            filters: filters
+        TemporalFilterShape::Or(filters) if !filters.is_empty() => {
+            let legs = filters
                 .into_iter()
-                .map(constrain_filter_to_battlefield_if_unzoned)
-                .collect(),
-        },
-        TargetFilter::And { filters } => TargetFilter::And {
-            filters: filters
-                .into_iter()
-                .map(constrain_filter_to_battlefield_if_unzoned)
-                .collect(),
-        },
-        other => other,
+                .map(|leg| match classify_temporal_filter(leg) {
+                    TemporalFilterShape::Typed(tf) if is_non_empty_typed(&tf) => Some(tf),
+                    TemporalFilterShape::Typed(_)
+                    | TemporalFilterShape::Or(_)
+                    | TemporalFilterShape::Unsupported => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(TemporalTypedFilter::Disjunction(legs))
+        }
+        TemporalFilterShape::Or(_) | TemporalFilterShape::Unsupported => None,
+    }
+}
+
+/// CR 109.2: An unqualified object description naming a card type or subtype
+/// without naming a non-battlefield zone or "card" refers to a permanent on
+/// the battlefield. Delegates card-type detection to
+/// `oracle_target::type_filter_includes_card` and zone classification to
+/// `shared::properties_allow_only_battlefield`.
+pub(super) fn constrain_typed_to_battlefield_if_unzoned(mut tf: TypedFilter) -> TypedFilter {
+    let names_card = tf.type_filters.iter().any(type_filter_includes_card);
+    if !names_card
+        && properties_allow_only_battlefield(&tf.properties)
+        && !tf.properties.contains(&FilterProp::InZone {
+            zone: Zone::Battlefield,
+        })
+    {
+        tf.properties.push(FilterProp::InZone {
+            zone: Zone::Battlefield,
+        });
+    }
+    tf
+}
+
+impl TemporalTypedFilter {
+    fn into_target_filter(self) -> TargetFilter {
+        match self {
+            Self::Single(tf) => TargetFilter::Typed(tf),
+            Self::Disjunction(legs) => TargetFilter::Or {
+                filters: legs.into_iter().map(TargetFilter::Typed).collect(),
+            },
+        }
+    }
+
+    fn into_battlefield_defaulted_filter(self) -> TargetFilter {
+        match self {
+            Self::Single(tf) => TargetFilter::Typed(constrain_typed_to_battlefield_if_unzoned(tf)),
+            Self::Disjunction(legs) => TargetFilter::Or {
+                filters: legs
+                    .into_iter()
+                    .map(constrain_typed_to_battlefield_if_unzoned)
+                    .map(TargetFilter::Typed)
+                    .collect(),
+            },
+        }
     }
 }
 
@@ -1905,10 +2002,11 @@ fn parse_temporal_cast_spell_filter(cast_clause_lower: &str) -> Option<Option<Ta
     .ok()?;
 
     let (filter, remainder) = parse_type_phrase_folding(type_text);
-    if !remainder.trim().is_empty() || !is_non_empty_typed_or_disjunction(&filter) {
+    if !remainder.trim().is_empty() {
         return None;
     }
-    Some(Some(filter))
+    let typed_filter = extract_temporal_typed_filter(filter)?;
+    Some(Some(typed_filter.into_target_filter()))
 }
 
 /// CR 602.5 + CR 109.2 + CR 605.1a: Parse the optional tail following
@@ -1919,7 +2017,7 @@ fn parse_temporal_cast_spell_filter(cast_clause_lower: &str) -> Option<Option<Ta
 /// - `" that aren't mana abilities."` / `" unless they're mana abilities."` →
 ///   `(None, ActivationExemption::ManaAbilities)`
 /// - `" of <type-phrase>[ <exemption>]."` →
-///   `(Some(constrain_filter_to_battlefield_if_unzoned(filter)), exemption)`
+///   `(Some(typed_filter.into_battlefield_defaulted_filter()), exemption)`
 ///
 /// Fails closed (`None`) on empty/unrecognized `"of ..."` phrases or any
 /// unconsumed trailing clause.
@@ -1939,18 +2037,17 @@ fn parse_temporal_activate_clause(
         let prefix_len = body_lower.len() - filter_lower.len();
         let filter_orig = body_orig.get(prefix_len..)?;
         let (raw_filter, after_filter) = parse_type_phrase_folding(filter_orig);
-        if after_filter.len() >= filter_orig.len()
-            || !is_non_empty_typed_or_disjunction(&raw_filter)
-        {
+        if after_filter.len() >= filter_orig.len() {
             return None;
         }
+        let typed_filter = extract_temporal_typed_filter(raw_filter)?;
         let consumed = filter_orig.len() - after_filter.len();
         let after_filter_lower = filter_lower.get(consumed..)?;
         let (_, exemption) = all_consuming(terminated(parse_activation_exemption_suffix, space0))
             .parse(after_filter_lower)
             .ok()?;
         return Some((
-            Some(constrain_filter_to_battlefield_if_unzoned(raw_filter)),
+            Some(typed_filter.into_battlefield_defaulted_filter()),
             exemption,
         ));
     }
@@ -1977,12 +2074,13 @@ pub(crate) fn parse_temporal_prefix_cant_cast_or_activate(
 ) -> Option<Vec<StaticDefinition>> {
     let (after_prefix, when) = parse_temporal_prohibition_prefix(tp.lower).ok()?;
     let (who, predicate) = strip_casting_prohibition_subject(after_prefix)?;
-    let (after_cant_cast, _) = alt((
-        tag::<_, _, OracleError<'_>>("can't cast "),
-        tag("can\u{2019}t cast "),
-    ))
-    .parse(predicate)
-    .ok()?;
+    let (after_cant_cast, _) = (
+        tag::<_, _, OracleError<'_>>("can"),
+        nom_condition::parse_apostrophe,
+        tag("t cast "),
+    )
+        .parse(predicate)
+        .ok()?;
 
     let (cast_clause_lower, activate_tail) = if let Ok((activate_tail_lower, (cast_lower, _))) = (
         take_until::<_, _, OracleError<'_>>(" or activate abilities"),

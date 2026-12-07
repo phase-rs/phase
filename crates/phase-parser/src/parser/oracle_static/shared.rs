@@ -1655,10 +1655,22 @@ pub(crate) fn parse_mana_ability_exemption_suffix(input: &str) -> OracleResult<'
         (),
         (
             alt((
-                tag(" unless they're "),
-                tag(" unless they\u{2019}re "),
-                tag(" that aren't "),
-                tag(" that aren\u{2019}t "),
+                value(
+                    (),
+                    (
+                        tag(" unless they"),
+                        nom_condition::parse_apostrophe_re,
+                        tag(" "),
+                    ),
+                ),
+                value(
+                    (),
+                    (
+                        tag(" that aren"),
+                        nom_condition::parse_apostrophe,
+                        tag("t "),
+                    ),
+                ),
             )),
             tag("mana abilities"),
         ),
