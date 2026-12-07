@@ -34,9 +34,9 @@ export function OptionalEffectModalContent({
   }, [waitingFor]);
 
   const sourceObj = objects?.[waitingFor.data.source_id];
-  // The engine's captured trigger source (CR 603.10a) is authoritative: a copied
-  // trigger can outlive its source's copied name (a Clone in the graveyard is
-  // named Clone again), while the prompt still belongs to the card it copied.
+  // Use the source name recorded by the engine. The copied dies trigger is
+  // detected using the source's characteristics before it left the battlefield
+  // (CR 603.10a). The recorded name survives the card returning to its printed name.
   const sourceName =
     waitingFor.data.source_display_name ??
     sourceObj?.name ??
