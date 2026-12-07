@@ -1,5 +1,7 @@
 use crate::support::shared_card_db;
-use engine::game::combat::AttackTarget;
+use std::time::{Duration, Instant};
+
+use engine::game::combat::{complete_blocker_proposal, AttackTarget, CombatTaxPosture};
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -284,6 +286,40 @@ fn mirri_caps_the_maximum_ochran_assassin_block_requirement_score() {
             block(&mut runner, &two);
         }
     }
+}
+
+#[test]
+fn mirri_caps_ochran_assassin_on_a_wide_board() {
+    let mut scenario = table(2);
+    let mirri = printed(&mut scenario, P0, MIRRI, Zone::Battlefield);
+    let assassin = printed(&mut scenario, P0, "Ochran Assassin", Zone::Battlefield);
+    let blockers: [_; 25] = std::array::from_fn(|_| bear(&mut scenario, P1));
+    let mut runner = scenario.build();
+
+    attack(
+        &mut runner,
+        &[
+            (mirri, AttackTarget::Player(P1)),
+            (assassin, AttackTarget::Player(P1)),
+        ],
+    );
+    resolve_mirri(&mut runner, mirri, &[P1]);
+    reach_blockers(&mut runner, P1, &blockers);
+
+    let start = Instant::now();
+    let GameAction::DeclareBlockers { assignments } =
+        complete_blocker_proposal(runner.state(), P1, &[], CombatTaxPosture::Refuse)
+    else {
+        panic!("expected a completed blocker proposal");
+    };
+    // CR 509.1b + CR 509.1c: Exactly one block is legal and obeys a requirement.
+    assert_eq!(assignments, [(blockers[0], assassin)]);
+    block(&mut runner, &assignments);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(750),
+        "blocker search took {elapsed:?}"
+    );
 }
 
 #[test]

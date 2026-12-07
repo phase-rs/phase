@@ -10,8 +10,8 @@ use crate::game::functioning_abilities::{battlefield_active_statics, static_kind
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AttackRelationReading, AttackerBlockStatus, ContinuousModification, ControllerRef,
-    GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
-    StaticCondition, StaticDefinition, TargetFilter, TargetRef,
+    GameRestriction, ProhibitedActivity, StaticCondition, StaticDefinition, TargetFilter,
+    TargetRef,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::events::GameEvent;
@@ -3407,6 +3407,7 @@ const MAX_ADVISORY_BLOCK_DECLARATION_PRODUCT: usize = 64;
 /// the exact candidate-pair universe used to find the tax-free maximum.
 struct BlockDeclarationConstraints {
     player: PlayerId,
+    max_new_blockers: usize,
     /// Legal per-blocker declarations, including the empty choice. Enumerating
     /// this product respects each blocker's capacity before search rather than
     /// exploring every raw pair subset and rejecting almost all of them at a
@@ -3610,6 +3611,15 @@ impl BlockDeclarationConstraints {
 
         Self {
             player,
+            max_new_blockers: max_blockers_for_player(state, player)
+                .map(|max| max as usize)
+                .into_iter()
+                .chain(
+                    max_blockers_each_combat(state)
+                        .map(|max| (max as usize).saturating_sub(declared_blocker_count(state))),
+                )
+                .min()
+                .unwrap_or(usize::MAX),
             choices,
             requirements,
             future_requirement_satisfaction,
@@ -3675,7 +3685,14 @@ impl BlockDeclarationConstraints {
         let mut best = (Vec::new(), 0);
         let mut chosen = Vec::new();
         let mut upper_bound_memo = HashMap::new();
-        self.search_free(state, 0, &mut chosen, &mut best, &mut upper_bound_memo);
+        self.search_free(
+            state,
+            0,
+            self.max_new_blockers,
+            &mut chosen,
+            &mut best,
+            &mut upper_bound_memo,
+        );
         best
     }
 
@@ -3683,11 +3700,19 @@ impl BlockDeclarationConstraints {
         &self,
         state: &GameState,
         index: usize,
+        remaining_blockers: usize,
         chosen: &mut Vec<(ObjectId, ObjectId)>,
         best: &mut (Vec<(ObjectId, ObjectId)>, u32),
         upper_bound_memo: &mut HashMap<(usize, Vec<bool>), u32>,
     ) {
-        let upper_bound = self.partial_score_upper_bound(state, index, chosen, upper_bound_memo);
+        // CR 509.1b: Each nonempty choice uses one distinct blocker. Once the
+        // cap is filled, the only remaining legal choices are empty.
+        let complete = index == self.choices.len() || remaining_blockers == 0;
+        let upper_bound = if complete {
+            self.score_with_state(state, chosen)
+        } else {
+            self.partial_score_upper_bound(state, index, chosen, upper_bound_memo)
+        };
         // A final declaration can only grow from this prefix. When the best
         // possible score merely ties the incumbent, a longer prefix cannot
         // improve the shortest-witness tie break; an equal-length prefix can
@@ -3701,25 +3726,27 @@ impl BlockDeclarationConstraints {
         {
             return;
         }
-        if index == self.choices.len() {
+        if complete {
             if validate_blockers_core(state, self.player, chosen).is_ok()
                 && compute_block_tax(state, chosen).is_none()
             {
-                let score = self.score_with_state(state, chosen);
-                let better = score > best.1
-                    || (score == best.1
-                        && (chosen.len() < best.0.len()
-                            || (chosen.len() == best.0.len() && *chosen < best.0)));
-                if better {
-                    *best = (chosen.clone(), score);
-                }
+                // The bound is exact here, and the tie-break check above has
+                // already established that this declaration improves on best.
+                *best = (chosen.clone(), upper_bound);
             }
             return;
         }
         for choice in &self.choices[index] {
             let start = chosen.len();
             chosen.extend(choice.iter().copied());
-            self.search_free(state, index + 1, chosen, best, upper_bound_memo);
+            self.search_free(
+                state,
+                index + 1,
+                remaining_blockers - usize::from(!choice.is_empty()),
+                chosen,
+                best,
+                upper_bound_memo,
+            );
             chosen.truncate(start);
         }
     }
@@ -3961,17 +3988,12 @@ fn validate_blockers_core(
 ) -> Result<(), String> {
     // CR 509.1b: Block restrictions make the declaration illegal if disobeyed.
     if let Some(max) = max_blockers_each_combat(state) {
-        let already_declared = state
-            .combat
-            .as_ref()
-            .map(|combat| combat.blocker_to_attacker.keys().count())
-            .unwrap_or(0);
         let newly_declared = assignments
             .iter()
             .map(|(blocker_id, _)| *blocker_id)
             .collect::<std::collections::HashSet<_>>()
             .len();
-        if (already_declared + newly_declared) as u32 > max {
+        if declared_blocker_count(state) + newly_declared > max as usize {
             return Err(format!(
                 "No more than {} creature(s) can block each combat",
                 max
@@ -4238,19 +4260,11 @@ fn validate_blockers_core(
 
     // CR 509.1b + CR 805.10d: Count distinct blockers under their controller's
     // cap, including creatures blocking attackers aimed at a teammate.
-    for restriction in &state.restrictions {
-        if let GameRestriction::ProhibitActivity {
-            affected_players: RestrictionPlayerScope::SpecificPlayer(affected),
-            expiry: RestrictionExpiry::EndOfCombat,
-            activity: ProhibitedActivity::BlockWithMoreThan { max },
-            ..
-        } = restriction
-        {
-            if *affected == player && attackers_per_blocker.len() > *max as usize {
-                return Err(format!(
-                    "You can't block with more than {max} creature(s) this combat"
-                ));
-            }
+    if let Some(max) = max_blockers_for_player(state, player) {
+        if attackers_per_blocker.len() > max as usize {
+            return Err(format!(
+                "You can't block with more than {max} creature(s) this combat"
+            ));
         }
     }
 
@@ -8248,6 +8262,44 @@ pub fn declare_blockers_for_player(
     }
 
     Ok(())
+}
+
+fn declared_blocker_count(state: &GameState) -> usize {
+    state
+        .combat
+        .as_ref()
+        .map_or(0, |combat| combat.blocker_to_attacker.len())
+}
+
+/// CR 509.1b + CR 611.2a: Use the tightest in-force cap affecting this defender.
+fn max_blockers_for_player(state: &GameState, player: PlayerId) -> Option<u32> {
+    state
+        .restrictions
+        .iter()
+        .filter_map(|restriction| {
+            let GameRestriction::ProhibitActivity {
+                source,
+                affected_players,
+                expiry,
+                activity: ProhibitedActivity::BlockWithMoreThan { max },
+            } = restriction
+            else {
+                return None;
+            };
+            (super::turns::restriction_is_in_force(state, expiry)
+                && super::restrictions::restriction_scope_matches_player(
+                    affected_players,
+                    player,
+                    || {
+                        // CR 102.3: A source controller's teammates are outside this scope.
+                        state.objects.get(source).is_some_and(|object| {
+                            players::is_opponent(state, object.controller, player)
+                        })
+                    },
+                ))
+            .then_some(*max)
+        })
+        .min()
 }
 
 fn max_blockers_each_combat(state: &GameState) -> Option<u32> {
@@ -21508,6 +21560,69 @@ mod tests {
             !can_block_pair(&state, wirecat, opp_attacker),
             "Wirecat must not be able to block while an enchantment is on the battlefield"
         );
+    }
+
+    fn blocker_cap_scenario(
+        state: &mut GameState,
+        defender: PlayerId,
+    ) -> [(ObjectId, ObjectId); 2] {
+        let attacker = create_creature(state, PlayerId(0), "Attacker", 2, 2);
+        state.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::attacking_player(attacker, defender)],
+            ..Default::default()
+        });
+        ["Guard A", "Guard B"].map(|name| (create_creature(state, defender, name, 1, 1), attacker))
+    }
+
+    #[test]
+    fn all_players_end_of_turn_blocker_cap() {
+        use crate::types::ability::{RestrictionExpiry, RestrictionPlayerScope};
+
+        let mut state = setup();
+        let defender = PlayerId(1);
+        let blocks = blocker_cap_scenario(&mut state, defender);
+        validate_blockers_for_player(&state, defender, &blocks).unwrap();
+        state.restrictions.push(GameRestriction::ProhibitActivity {
+            source: blocks[0].0,
+            affected_players: RestrictionPlayerScope::AllPlayers,
+            expiry: RestrictionExpiry::EndOfTurn,
+            activity: ProhibitedActivity::BlockWithMoreThan { max: 1 },
+        });
+        // CR 509.1b: The active cap rejects two distinct blockers but allows one.
+        assert!(validate_blockers_for_player(&state, defender, &blocks)
+            .unwrap_err()
+            .contains("can't block with more than 1"));
+        validate_blockers_for_player(&state, defender, &blocks[..1]).unwrap();
+    }
+
+    #[test]
+    fn opponents_until_next_turn_blocker_cap() {
+        use crate::types::ability::{RestrictionExpiry, RestrictionPlayerScope};
+
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let defender = PlayerId(2);
+        let blocks = blocker_cap_scenario(&mut state, defender);
+        let teammate = create_creature(&mut state, PlayerId(3), "Teammate", 1, 1);
+        let cap_from = |source| GameRestriction::ProhibitActivity {
+            source,
+            affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
+            expiry: RestrictionExpiry::UntilPlayerNextTurn {
+                player: PlayerId(0),
+            },
+            activity: ProhibitedActivity::BlockWithMoreThan { max: 1 },
+        };
+
+        // CR 102.3 + CR 509.1b: The source's controller and their teammate are
+        // outside the scope, whereas an opposing source restricts this defender.
+        for source in [blocks[0].0, teammate] {
+            state.restrictions.push(cap_from(source));
+            validate_blockers_for_player(&state, defender, &blocks).unwrap();
+            state.restrictions.pop().unwrap();
+        }
+        state.restrictions.push(cap_from(blocks[0].1));
+        assert!(validate_blockers_for_player(&state, defender, &blocks)
+            .unwrap_err()
+            .contains("can't block with more than 1"));
     }
 
     #[test]
