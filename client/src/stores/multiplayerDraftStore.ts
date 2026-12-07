@@ -5103,15 +5103,20 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
     case "viewUpdated":
       if (event.acceptedDeckOwner && event.confirmDeckOwner) {
         const requested = event.acceptedDeckOwner;
+        const { submissionId, acceptedRevision, confirm } = event.confirmDeckOwner;
         const carriesPartition = requested.copySelection !== undefined && requested.sideboardCopyIds !== undefined;
-        const confirmsInstallation = () => installedDeckRevision?.seat === requested.seat
-          && (installedDeckRevision.revision > requested.revision
-            || (carriesPartition && installedDeckRevision.revision === requested.revision
-              && installedDeckRevision.copySelection !== undefined
-              && installedDeckRevision.sideboardCopyIds !== undefined
-              && installedDeckRevision.submissionId === requested.submissionId));
-        if (carriesPartition && !confirmsInstallation()) installEventView(event.view, requested);
-        if (confirmsInstallation()) event.confirmDeckOwner();
+        if ((carriesPartition || requested.revision > acceptedRevision)
+          && (installedDeckRevision?.revision ?? 0) < requested.revision) {
+          installEventView(event.view, requested);
+        }
+        const installed = installedDeckRevision;
+        if (installed?.seat === requested.seat
+          && (installed.revision > acceptedRevision
+            || (carriesPartition && installed.revision === acceptedRevision
+              && installed.copySelection !== undefined && installed.sideboardCopyIds !== undefined
+              && installed.submissionId === submissionId))) {
+          confirm();
+        }
       } else {
         installEventView(event.view, event.acceptedDeckOwner);
       }

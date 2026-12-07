@@ -674,7 +674,7 @@ describe("draftProtocol", () => {
       };
       const launch = {
         type: "HumanGuest", matchId: "match", round: 1, matchRoomCode: "ABCDE", matchHostPeerId: "ABCDE",
-        localSeat: 1, opponentSeat: 0, binding, matchConfig: { match_type: "Bo1" },
+        localSeat: 1, opponentSeat: 0, opponentName: "Host", binding, matchConfig: { match_type: "Bo1" },
         localDeck: { main_deck: ["Forest"], sideboard: [], commander: [] },
       };
       const room = {

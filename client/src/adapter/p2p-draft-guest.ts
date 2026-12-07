@@ -69,6 +69,12 @@ import {
 
 // ── Types ──────────────────────────────────────────────────────────────
 
+interface DeckOwnerConfirmation {
+  submissionId: string;
+  acceptedRevision: number;
+  confirm: () => void;
+}
+
 /**
  * The public pointer to a committed private recovery record. Only the
  * lifecycle owner publishes it; the guest hands it over, with the
@@ -83,7 +89,7 @@ export type DraftGuestEvent =
   | { type: "joined"; seatIndex: number; draftCode: string }
   | { type: "reconnected"; seatIndex: number }
   | { type: "workspaceRestored"; workspaceState: DraftWorkspaceState | null }
-  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner; confirmDeckOwner?: () => void }
+  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner; confirmDeckOwner?: DeckOwnerConfirmation }
   | { type: "pickAcknowledged"; view: DraftPlayerView }
   | { type: "deckSubmissionAcknowledged"; submissionId: string; view: DraftPlayerView }
   | { type: "recoveredDeckSubmissionAccepted"; mainDeck: string[]; commanders: string[]; companion?: string | null; view: DraftPlayerView }
@@ -733,7 +739,7 @@ export class P2PDraftGuest {
     this.emit({ type: "error", message: reason.message });
   }
 
-  private publishView(view: DraftPlayerView, record: AcceptedDraftDeckOwner | undefined, confirmDeckOwner?: () => void): void {
+  private publishView(view: DraftPlayerView, record: AcceptedDraftDeckOwner | undefined, confirmDeckOwner?: DeckOwnerConfirmation): void {
     const acceptedDeckOwner = this.draftToken && record?.seat === this.seatIndex ? record : undefined;
     if (acceptedDeckOwner) this.acceptedDeckOwnerSeat = acceptedDeckOwner.seat;
     this.emit({ type: "viewUpdated", view, ...(acceptedDeckOwner ? { acceptedDeckOwner, ...(confirmDeckOwner ? { confirmDeckOwner } : {}) } : {}) });
@@ -868,10 +874,21 @@ export class P2PDraftGuest {
           ?? (pending?.submissionId === msg.submissionId && hasExactDraftDeckIntent(pending));
         if (exact && (!msg.acceptedDeckOwner || this.session !== session)) break;
         let installed = false;
-        if (msg.acceptedDeckOwner) {
-          if (this.session !== session || msg.acceptedDeckOwner.seat !== this.seatIndex) break;
+        const projection = msg.acceptedDeckOwner;
+        if (projection) {
+          if (this.session !== session || projection.seat !== this.seatIndex) break;
+          const sameSubmission = projection.submissionId === msg.submissionId;
+          // Older peers only prove a revision when the projection names this command.
+          const acceptedRevision = msg.acceptedRevision ?? (sameSubmission ? projection.revision : undefined);
+          if (exact && (acceptedRevision === undefined || (sameSubmission
+            ? projection.revision !== acceptedRevision
+            : projection.revision <= acceptedRevision))) break;
           this.currentView = msg.view;
-          this.publishView(msg.view, msg.acceptedDeckOwner, exact ? () => { installed = true; } : undefined);
+          this.publishView(msg.view, projection, exact && acceptedRevision !== undefined ? {
+            submissionId: msg.submissionId,
+            acceptedRevision,
+            confirm: () => { installed = true; },
+          } : undefined);
         }
         if (exact && (!installed || this.session !== session)) break;
         const outboxOwner = this.recoveryOwner();

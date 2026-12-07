@@ -31,7 +31,7 @@ import type {
   SharedStackRefusal,
   SharedStackView,
 } from "../adapter/draft-adapter";
-import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "../adapter/types";
+import type { CardPrinting, DeckCardCount, DeckPrinting, DeckSection, MatchConfig, MatchScore } from "../adapter/types";
 import {
   MAX_MATERIALIZED_VIRTUAL_BASICS,
   MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS,
@@ -39,6 +39,10 @@ import {
   validateWorkspaceState,
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
+import { DECK_LIST_FIELDS } from "../multiplayer/deckListData";
+import type { DeckListData } from "../multiplayer/seatTypes";
+import { normalizeSleeveColor, PATTERNS } from "../services/sleeves";
+import { BRACKET_TIER_NUMERIC, isComboDeclaration, type CommanderBracketTier } from "../types/bracketEstimate";
 import { BASIC_LAND_NAMES } from "../constants/game";
 import type {
   DraftIntergameCommand,
@@ -308,12 +312,7 @@ export const DraftPauseReason = {
   DisconnectGraceExpired: "DisconnectGraceExpired" as const,
 };
 
-export interface DraftDeckPayload {
-  main_deck: string[];
-  sideboard: string[];
-  commander: string[];
-  companion?: string[];
-  printings?: DeckPrinting[];
+export interface DraftDeckPayload extends DeckListData {
   acceptedRegistration?: AcceptedLimitedRegistration;
 }
 
@@ -321,6 +320,7 @@ export interface DraftMatchDeckPayload {
   player: DraftDeckPayload;
   opponent: DraftDeckPayload;
   ai_decks: DraftDeckPayload[];
+  ai_difficulties?: string[];
   /**
    * In-game booster source. Original Cube entries, including duplicates, only
    * when the launch's engine runs on the host's own seat; null for a guest
@@ -690,6 +690,8 @@ export type DraftP2PMessage =
       /** The submission is in the host's durable receipt ledger. */
       type: "draft_deck_submit_ack";
       submissionId: string;
+      /** Revision assigned to this submission. A replay may carry a later owner projection. */
+      acceptedRevision?: number;
       view: DraftPlayerView;
       acceptedDeckOwner?: AcceptedDraftDeckOwner;
     }
@@ -1922,7 +1924,7 @@ function requireWorkspaceState(
  * `services/scryfall.ts` rather than reaching across layers for one.
  */
 function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+  return Array.isArray(value) && Array.from(value).every((entry) => typeof entry === "string");
 }
 
 function validateCommanderLaunch(raw: Record<string, unknown>): DraftP2PMessage {
@@ -1983,111 +1985,206 @@ function isPrintingFinishJson(value: unknown, depth = 128): boolean {
     && Object.values(value).every((entry) => isPrintingFinishJson(entry, depth - 1));
 }
 
-function checkAcceptedRoomCopy(copy: Record<string, unknown>, section: "main" | "sideboard"): void {
+function readRoomPrinting(value: unknown, context: string): DeckPrinting["printing"] {
+  const { set_code, collector_number, finish } = requireObject(value, context);
+  if (typeof set_code !== "string" || typeof collector_number !== "string"
+    || (finish !== undefined && !isPrintingFinishJson(finish))) {
+    throw new Error(`Invalid ${context}`);
+  }
+  return { set_code, collector_number, ...(finish !== undefined ? { finish: structuredClone(finish) } : {}) };
+}
+
+function readAcceptedRoomCopy(value: unknown, section: "main" | "sideboard"): AcceptedLimitedRegistration["sideboard"][number] {
+  const copy = requireObject(value, `accepted room ${section} copy`);
   if (typeof copy.name !== "string" || !copy.name
     || Object.keys(copy).some((key) => key !== "name" && key !== "printing" && (section !== "main" || key !== "kind"))) {
     throw new Error(`Invalid accepted room ${section} copy`);
   }
-  if (copy.printing === undefined || copy.printing === null) return;
-  const printing = requireObject(copy.printing, "accepted room printing");
-  const catalog = printing.automatic_art_catalog_version;
-  if (typeof printing.set_code !== "string" || typeof printing.collector_number !== "string"
-    || (catalog !== undefined && catalog !== null
-      && (typeof catalog !== "number" || !Number.isInteger(catalog) || catalog < 1 || catalog > 255))
-    || ("finish" in printing && !isPrintingFinishJson(printing.finish))) {
-    throw new Error("Invalid accepted room printing");
+  if (copy.printing == null) return { name: copy.name };
+  const printing: CardPrinting = readRoomPrinting(copy.printing, "accepted room printing");
+  const details = requireObject(copy.printing, "accepted room printing");
+  if (details.automatic_art_catalog_version != null) {
+    printing.automatic_art_catalog_version = requireBoundedInt(details, "automatic_art_catalog_version", "accepted room printing", 1, 255);
   }
+  return { name: copy.name, printing };
+}
+
+function readAcceptedRoomRegistration(value: unknown): AcceptedLimitedRegistration {
+  const registration = requireObject(value, "accepted room registration");
+  if (!Array.isArray(registration.main_slots) || !Array.isArray(registration.sideboard)
+    || registration.main_slots.length > MAX_EXACT_DECK_SLOTS
+    || registration.sideboard.length > MAX_EXACT_DECK_SLOTS
+    || Object.keys(registration).some((key) => key !== "main_slots" && key !== "sideboard" && key !== "companion_index")) {
+    throw new Error("Invalid accepted room registration");
+  }
+  const main_slots = Array.from(registration.main_slots, (value): AcceptedLimitedRegistration["main_slots"][number] => {
+    const slot = requireObject(value, "accepted room main slot");
+    if (slot.kind === "physical") return { kind: "physical", ...readAcceptedRoomCopy(slot, "main") };
+    if (slot.kind === "virtual" && Object.keys(slot).length === 1) return { kind: "virtual" };
+    throw new Error("Invalid accepted room main slot");
+  });
+  const sideboard = Array.from(registration.sideboard, (copy) => readAcceptedRoomCopy(copy, "sideboard"));
+  const companion_index = registration.companion_index == null ? undefined
+    : requireBoundedInt(registration, "companion_index", "accepted room registration", 0, sideboard.length - 1);
+  return { main_slots, sideboard, ...(companion_index !== undefined ? { companion_index } : {}) };
+}
+
+function readRoomStringList(value: unknown, context: string): string[] {
+  if (!isStringArray(value)) throw new Error(`Invalid ${context}: expected a string array`);
+  return [...value];
+}
+
+const ROOM_PRINTING_SECTIONS: readonly string[] = DECK_LIST_FIELDS.filter((section) => section !== "sticker_sheets");
+
+function readRoomDeck(value: unknown): DraftDeckPayload {
+  const raw = requireObject(value, "reserved room deck");
+  const deck: DraftDeckPayload = {
+    main_deck: readRoomStringList(raw.main_deck, "reserved room main deck"),
+    sideboard: readRoomStringList(raw.sideboard, "reserved room sideboard"),
+    commander: readRoomStringList(raw.commander, "reserved room commanders"),
+  };
+  for (const field of DECK_LIST_FIELDS) {
+    if (field === "main_deck" || field === "sideboard" || field === "commander") continue;
+    if (raw[field] !== undefined) deck[field] = readRoomStringList(raw[field], `reserved room ${field}`);
+  }
+  const { bracket_tier, combo_declaration, sleeve, printings, acceptedRegistration } = raw;
+  if (bracket_tier !== undefined) {
+    if (bracket_tier !== null && (typeof bracket_tier !== "string" || !Object.hasOwn(BRACKET_TIER_NUMERIC, bracket_tier))) {
+      throw new Error("Invalid reserved room bracket tier");
+    }
+    deck.bracket_tier = bracket_tier as CommanderBracketTier | null;
+  }
+  if (combo_declaration !== undefined) {
+    if (!isComboDeclaration(combo_declaration)) throw new Error("Invalid reserved room combo declaration");
+    const { kind } = combo_declaration;
+    deck.combo_declaration = kind === "intended" ? { kind, window: combo_declaration.window } : { kind };
+  }
+  if (sleeve != null) {
+    const { type, pattern, color } = requireObject(sleeve, "reserved room sleeve");
+    const knownPattern = PATTERNS.find((candidate) => candidate === pattern);
+    const normalizedColor = normalizeSleeveColor(color);
+    if (type !== "Pattern" || !knownPattern || !normalizedColor) throw new Error("Invalid reserved room sleeve");
+    deck.sleeve = { type, pattern: knownPattern, color: normalizedColor };
+  }
+  if (printings !== undefined) {
+    if (!Array.isArray(printings)) throw new Error("Invalid reserved room printings");
+    deck.printings = Array.from(printings, (value) => {
+      const row = requireObject(value, "reserved room printing row");
+      if (typeof row.section !== "string" || typeof row.name !== "string") throw new Error("Invalid reserved room printing row");
+      return {
+        section: ROOM_PRINTING_SECTIONS.includes(row.section) ? row.section as DeckSection : "unknown",
+        name: row.name,
+        count: requireBoundedInt(row, "count", "reserved room printing row", 0, 0xffff_ffff),
+        printing: readRoomPrinting(row.printing, "reserved room owner printing"),
+      };
+    });
+  }
+  if (acceptedRegistration !== undefined) deck.acceptedRegistration = readAcceptedRoomRegistration(acceptedRegistration);
+  return deck;
+}
+
+function readRoomDeckPayload(value: unknown): DraftMatchDeckPayload {
+  const raw = requireObject(value, "reserved room deck payload");
+  if (!Array.isArray(raw.ai_decks) || raw.ai_decks.length !== 0) throw new Error("Invalid reserved room decks");
+  const decks: DraftMatchDeckPayload = { player: readRoomDeck(raw.player), opponent: readRoomDeck(raw.opponent), ai_decks: [] };
+  if (raw.ai_difficulties !== undefined) decks.ai_difficulties = readRoomStringList(raw.ai_difficulties, "reserved room AI difficulties");
+  if (raw.booster_pack_pool !== undefined) {
+    decks.booster_pack_pool = raw.booster_pack_pool === null ? null : readRoomStringList(raw.booster_pack_pool, "reserved room booster pool");
+  }
+  if (raw.draft_set_codes !== undefined && raw.draft_set_code !== undefined) throw new Error("Duplicate reserved room draft set codes");
+  const sets = raw.draft_set_codes === undefined ? raw.draft_set_code : raw.draft_set_codes;
+  if (sets !== undefined) {
+    decks.draft_set_codes = sets === null ? null : typeof sets === "string" ? [sets] : readRoomStringList(sets, "reserved room draft sets");
+  }
+  return decks;
+}
+
+function readRoomMatchBinding(value: unknown, context: string): DraftMatchBinding {
+  const raw = requireObject(value, context);
+  const { podId, matchId, sessionKey, lease, nonce } = raw;
+  const opaqueId = (value: unknown): value is string => typeof value === "string" && value.length > 0
+    && value.length <= 256 && !/[^A-Za-z0-9_-]/.test(value);
+  if (!opaqueId(podId) || !opaqueId(matchId) || !isWireUuidV4(sessionKey) || !isWireUuidV4(lease) || !isWireUuidV4(nonce)) {
+    throw new Error("Invalid draft room admission match binding");
+  }
+  return {
+    podId, matchId, sessionKey, lease, nonce,
+    round: requireCount(raw, "round", context),
+    revision: requireCount(raw, "revision", context),
+    matchAuthoritySeat: requireBoundedInt(raw, "matchAuthoritySeat", context, 0, 255),
+  };
 }
 
 function validateDraftMatchStart(raw: Record<string, unknown>): DraftP2PMessage {
   const launch = requireObject(raw.launch, "match launch");
-  if (launch.type !== "Bot" && launch.type !== "HumanHost" && launch.type !== "HumanGuest") {
-    throw new Error("Invalid draft match launch type");
-  }
+  const { type, opponentName } = launch;
+  if (type !== "Bot" && type !== "HumanHost" && type !== "HumanGuest") throw new Error("Invalid draft match launch type");
   if (launch.roomAdmission === undefined) return raw as DraftP2PMessage;
+  if (type === "Bot" || typeof opponentName !== "string") throw new Error("Invalid reserved draft match launch");
+
   const admission = requireObject(launch.roomAdmission, "room admission");
   const room = requireObject(admission.binding, "room binding");
-  const match = requireObject(room.match, "room match binding");
-  const launchMatch = requireObject(launch.binding, "launch match binding");
-  const matchConfig = requireObject(launch.matchConfig, "launch match configuration");
+  const match = readRoomMatchBinding(room.match, "room match binding");
+  const binding = readRoomMatchBinding(launch.binding, "launch match binding");
+  const config = requireObject(launch.matchConfig, "launch match configuration");
   const inverse = requireObject(room.podToGame, "room seat mapping");
-  const gameSeat = launch.type === "HumanHost" ? 0 : 1;
-  const local = requireBoundedInt(launch, "localSeat", "match launch", 0, 255);
-  const opponent = requireBoundedInt(launch, "opponentSeat", "match launch", 0, 255);
-  const uuidFields = ["sessionKey", "lease", "nonce"];
-  const opaqueId = (value: unknown) => typeof value === "string" && value.length > 0
-    && value.length <= 256 && !/[^A-Za-z0-9_-]/.test(value);
-  const integerFields = ["round", "revision", "matchAuthoritySeat"];
-  if ((launch.type !== "HumanHost" && launch.type !== "HumanGuest")
-    || matchConfig.match_type !== "Bo1" || room.route !== "OrdinaryLimited"
-    || !isDraftRoomHostEndpoint(room.hostEndpoint)
-    || !isWireUuidV4(room.lifetime)
-    || !opaqueId(room.roomCode) || room.roomCode !== launch.matchRoomCode || room.roomCode !== launch.matchHostPeerId
+  const gameSeat = type === "HumanHost" ? 0 : 1;
+  const localSeat = requireBoundedInt(launch, "localSeat", "match launch", 0, 255);
+  const opponentSeat = requireBoundedInt(launch, "opponentSeat", "match launch", 0, 255);
+  const { roomCode, lifetime, hostEndpoint } = room;
+  if (config.match_type !== "Bo1" || room.route !== "OrdinaryLimited"
+    || !isDraftRoomHostEndpoint(hostEndpoint) || !isWireUuidV4(lifetime)
+    || typeof roomCode !== "string" || !roomCode.length || roomCode.length > 256 || /[^A-Za-z0-9_-]/.test(roomCode)
+    || roomCode !== launch.matchRoomCode || roomCode !== launch.matchHostPeerId
     || match.matchId !== launch.matchId || match.round !== launch.round
-    || ["podId", "matchId"].some((field) => !opaqueId(match[field]) || match[field] !== launchMatch[field])
-    || uuidFields.some((field) => !isWireUuidV4(match[field]) || match[field] !== launchMatch[field])
-    || integerFields.some((field) => requireCount(match, field, "room match binding") !== launchMatch[field])
+    || Object.keys(match).some((key) => match[key as keyof DraftMatchBinding] !== binding[key as keyof DraftMatchBinding])
     || !Array.isArray(room.gameToPod) || room.gameToPod.length !== 2
-    || local === opponent || room.gameToPod[gameSeat] !== local || room.gameToPod[1 - gameSeat] !== opponent
-    || Object.keys(inverse).length !== 2 || inverse[local] !== gameSeat || inverse[opponent] !== 1 - gameSeat
-    || (gameSeat === 1 && !isWireUuidV4(admission.credential))
-    || (gameSeat === 0 && (typeof admission.guestVerifier !== "string"
-      || admission.guestVerifier.length !== 64
-      || !/^[0-9a-f]{64}$/.test(admission.guestVerifier)
-      || !Array.isArray(admission.registrations) || admission.registrations.length !== 2))) {
+    || localSeat === opponentSeat || room.gameToPod[gameSeat] !== localSeat || room.gameToPod[1 - gameSeat] !== opponentSeat
+    || Object.keys(inverse).length !== 2 || inverse[localSeat] !== gameSeat || inverse[opponentSeat] !== 1 - gameSeat) {
     throw new Error("Invalid draft room admission");
   }
-  requireBoundedInt(room, "minimumDeckSize", "room binding", 1, 65_535);
-  if (!isDraftRoomLaunchForSeat(launch as unknown as DraftMatchLaunch, local)) {
-    throw new Error("Invalid draft room seat binding");
+  const matchConfig: MatchConfig = { match_type: config.match_type };
+  if (config.loop_detection !== undefined) {
+    const { type } = requireObject(config.loop_detection, "room loop detection");
+    if (type !== "Off" && type !== "Interactive" && type !== "On") throw new Error("Invalid room loop detection");
+    matchConfig.loop_detection = { type: type === "On" ? "Interactive" : type };
   }
-  const checkDeck = (value: unknown) => {
-    const deck = requireObject(value, "reserved room deck");
-    if (!isStringArray(deck.main_deck) || !isStringArray(deck.sideboard) || !isStringArray(deck.commander)
-      || (deck.companion !== undefined && !isStringArray(deck.companion))) {
-      throw new Error("Invalid reserved room deck");
-    }
+  const roomBinding: DraftRoomBinding = {
+    route: room.route, roomCode, lifetime, match,
+    hostEndpoint: { roomId: hostEndpoint.roomId, proofKey: hostEndpoint.proofKey },
+    minimumDeckSize: requireBoundedInt(room, "minimumDeckSize", "room binding", 1, 65_535),
+    gameToPod: type === "HumanHost" ? [localSeat, opponentSeat] : [opponentSeat, localSeat],
+    podToGame: { [localSeat]: gameSeat, [opponentSeat]: type === "HumanHost" ? 1 : 0 },
   };
-  if (gameSeat === 1) {
-    checkDeck(launch.localDeck);
+  const common = {
+    matchId: match.matchId, round: match.round, localSeat, opponentSeat, opponentName,
+    matchRoomCode: roomCode, matchHostPeerId: roomCode, binding, matchConfig,
+  };
+  let decoded: DraftMatchLaunch;
+  if (type === "HumanGuest") {
+    if (!isWireUuidV4(admission.credential)) throw new Error("Invalid draft room admission credential");
+    if ("registrations" in admission || "guestVerifier" in admission) throw new Error("Invalid draft room guest admission");
+    decoded = {
+      ...common, type, localDeck: readRoomDeck(launch.localDeck),
+      roomAdmission: { binding: roomBinding, credential: admission.credential },
+    };
   } else {
-    const decks = requireObject(launch.deckPayload, "reserved room deck payload");
-    checkDeck(decks.player);
-    checkDeck(decks.opponent);
-    if (!Array.isArray(decks.ai_decks) || decks.ai_decks.length !== 0) throw new Error("Invalid reserved room decks");
-  }
-  if (gameSeat === 1 && ("registrations" in admission || "guestVerifier" in admission)) {
-    throw new Error("Invalid draft room guest admission");
-  }
-  if (gameSeat === 0) {
-    if ("credential" in admission) throw new Error("Invalid draft room host admission");
-    for (const entry of admission.registrations as unknown[]) {
-      if (entry === null) continue;
-      const registration = requireObject(entry, "accepted room registration");
-      if (!Array.isArray(registration.main_slots) || !Array.isArray(registration.sideboard)
-        || registration.main_slots.length > MAX_EXACT_DECK_SLOTS
-        || registration.sideboard.length > MAX_EXACT_DECK_SLOTS
-        || Object.keys(registration).some((key) => key !== "main_slots" && key !== "sideboard" && key !== "companion_index")) {
-        throw new Error("Invalid accepted room registration");
-      }
-      for (const rawSlot of registration.main_slots) {
-        const slot = requireObject(rawSlot, "accepted room main slot");
-        if (slot.kind === "physical") {
-          checkAcceptedRoomCopy(slot, "main");
-        } else if (slot.kind !== "virtual" || Object.keys(slot).length !== 1) {
-          throw new Error("Invalid accepted room main slot");
-        }
-      }
-      for (const rawCopy of registration.sideboard) {
-        const copy = requireObject(rawCopy, "accepted room sideboard copy");
-        checkAcceptedRoomCopy(copy, "sideboard");
-      }
-      if (registration.companion_index !== undefined && registration.companion_index !== null) {
-        requireBoundedInt(registration, "companion_index", "accepted room registration", 0, registration.sideboard.length - 1);
-      }
+    const { guestVerifier, registrations } = admission;
+    if ("credential" in admission || typeof guestVerifier !== "string" || guestVerifier.length !== 64
+      || !/^[0-9a-f]{64}$/.test(guestVerifier) || !Array.isArray(registrations) || registrations.length !== 2) {
+      throw new Error("Invalid draft room host admission");
     }
+    const readRegistration = (value: unknown) => value === null ? null : readAcceptedRoomRegistration(value);
+    decoded = {
+      ...common, type, deckPayload: readRoomDeckPayload(launch.deckPayload),
+      roomAdmission: {
+        binding: roomBinding, guestVerifier,
+        registrations: [readRegistration(registrations[0]), readRegistration(registrations[1])],
+      },
+    };
   }
-  return raw as DraftP2PMessage;
+  if (!isDraftRoomLaunchForSeat(decoded, localSeat)) throw new Error("Invalid draft room seat binding");
+  return { type: "draft_match_start", launch: decoded };
 }
 
 /** Validate a parsed object as a DraftP2PMessage. Throws on malformed data. */
@@ -2134,7 +2231,7 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
   }
   if (msg.type === "draft_deck_submit_ack") {
     const acknowledgement = raw as Record<string, unknown>;
-    requireDraftCardInstanceId(acknowledgement.submissionId, "submissionId", "deck acknowledgement");
+    const submissionId = requireDraftCardInstanceId(acknowledgement.submissionId, "submissionId", "deck acknowledgement");
     if (typeof acknowledgement.view !== "object" || acknowledgement.view === null) {
       throw new Error("Invalid draft deck acknowledgement");
     }
@@ -2142,13 +2239,17 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
     // it reaches the guest's typed refusal instead of failing as a decode
     // error; the guest refuses it before using any of its fields.
     if (!classifyDraft27Compatibility(acknowledgement.view).ok) return acknowledgement as DraftP2PMessage;
+    const acceptedRevision = acknowledgement.acceptedRevision === undefined ? undefined
+      : requireBoundedInt(acknowledgement, "acceptedRevision", "deck acknowledgement", 1, Number.MAX_SAFE_INTEGER);
     return {
-      ...acknowledgement,
+      type: "draft_deck_submit_ack",
+      submissionId,
+      ...(acceptedRevision !== undefined ? { acceptedRevision } : {}),
       view: normalizeDraftPlayerView(acknowledgement.view),
       ...(acknowledgement.acceptedDeckOwner === undefined ? {} : {
         acceptedDeckOwner: validateWireAcceptedDraftDeckOwner(acknowledgement.acceptedDeckOwner),
       }),
-    } as DraftP2PMessage;
+    };
   }
   if (msg.type === "draft_error") {
     const error = raw as Record<string, unknown>;

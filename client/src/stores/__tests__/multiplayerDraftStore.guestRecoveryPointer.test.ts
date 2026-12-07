@@ -307,7 +307,7 @@ describe("guest recovery pointer publication", () => {
     return { resumed };
   }
 
-  it.each(["missing", "uninstallable", "names-only"] as const)("keeps an exact outbox with a %s ACK owner", async (invalidOwner) => {
+  it.each(["missing", "uninstallable", "names-only", "earlier submission", "wrong revision", "malformed revision"] as const)("keeps an exact outbox with a %s ACK owner", async (invalidOwner) => {
     const { joined } = await startNewJoin();
     const conn = connFor("ABCDE");
     await conn.receiveRaw(rawMessage(welcome()));
@@ -321,17 +321,38 @@ describe("guest recovery pointer publication", () => {
       seat: 2, revision: 2, submissionId: "second", mainDeck: ["Forest"], commanders: [],
       companion: null, copySelection: [null], sideboardCopyIds: [],
     };
-    const ack = (submissionId: string, acceptedDeckOwner?: typeof owner) => conn.receiveRaw(rawMessage({
+    const ack = (submissionId: string, acceptedDeckOwner?: typeof owner, acceptedRevision?: unknown) => conn.receiveRaw(rawMessage({
       type: "draft_deck_submit_ack", submissionId, view: { ...lobbyView(), status: "Deckbuilding" },
-      ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}),
+      ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}), acceptedRevision,
     }));
     await queue("second", "Forest");
     const { copySelection: _main, sideboardCopyIds: _sideboard, ...namesOnly } = owner;
-    const badOwner = { missing: undefined, uninstallable: { ...owner, sideboardCopyIds: ["missing-card"] }, "names-only": namesOnly };
-    await ack("second", badOwner[invalidOwner]);
+    const earlier = { ...owner, revision: 1, submissionId: "first", mainDeck: ["Island"] };
+    const stale = invalidOwner === "earlier submission" || invalidOwner === "wrong revision";
+    if (stale) {
+      await conn.receiveRaw(rawMessage({
+        type: "draft_state_update", acceptedDeckOwner: earlier, view: { ...lobbyView(), status: "Deckbuilding" },
+      }));
+      expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Island"]);
+    }
+    const badOwner = {
+      missing: undefined,
+      uninstallable: { ...owner, sideboardCopyIds: ["missing-card"] },
+      "names-only": namesOnly,
+      "earlier submission": earlier,
+      "wrong revision": owner,
+      "malformed revision": owner,
+    };
+    const revision = invalidOwner === "wrong revision" ? 3
+      : invalidOwner === "malformed revision" ? "2" : 2;
+    await ack("second", badOwner[invalidOwner], revision);
     await expect(loadDraftDeckSubmission(host, identity)).resolves.toMatchObject({ submissionId: "second" });
-    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual([]);
-    await ack("second", owner);
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(stale ? ["Island"] : []);
+    if (invalidOwner === "earlier submission") {
+      await ack("second", earlier);
+      await expect(loadDraftDeckSubmission(host, identity)).resolves.toMatchObject({ submissionId: "second" });
+    }
+    await ack("second", owner, 2);
     await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
 
@@ -339,6 +360,16 @@ describe("guest recovery pointer publication", () => {
     await ack("first", { ...namesOnly, revision: 1, submissionId: "first", mainDeck: ["Island"] });
     await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+
+    await queue("first", "Island");
+    await ack("first", owner, 1);
+    await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+
+    await queue("second", "Forest");
+    await ack("second", { ...namesOnly, revision: 3, submissionId: "third", mainDeck: ["Island"] }, 2);
+    await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Island"]);
   });
 
   it("publishes the committed pointer once", async () => {
@@ -506,6 +537,78 @@ describe("guest recovery pointer publication", () => {
     expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
     await publish("draft-xyz", 2);
     expect(useMultiplayerDraftStore.getState().matchPairing).toMatchObject({ type: "HumanGuest", localSeat: 2 });
+  });
+
+  it.each(["HumanHost", "HumanGuest"] as const)("refuses malformed %s launch fields before publication", async (type) => {
+    const { joined } = await startNewJoin();
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+
+    const guest = reservedGuestLaunch("draft-xyz", 2);
+    const { localDeck, roomAdmission, ...common } = guest;
+    const room = roomAdmission!.binding;
+    const printing = { set_code: "m21", collector_number: "274", automatic_art_catalog_version: 1, finish: { foil: "standard" } };
+    const registration = {
+      main_slots: [{ kind: "physical", name: "Forest", printing }, { kind: "virtual" }],
+      sideboard: [{ name: "Island", printing }],
+      companion_index: 0,
+    };
+    const deck = {
+      ...localDeck, sideboard: ["Island"], commander: ["Forest"], companion: ["Island"],
+      attraction_deck: ["Forest"], planar_deck: ["Forest"], scheme_deck: ["Forest"],
+      contraption_deck: ["Forest"], sticker_sheets: ["Forest"], signature_spell: ["Forest"],
+      bracket_tier: "core", combo_declaration: { kind: "intended", window: "early_game" },
+      sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" },
+      printings: [{ section: "main_deck", name: "Forest", count: 1, printing: {
+        set_code: printing.set_code, collector_number: printing.collector_number, finish: printing.finish,
+      } }],
+      acceptedRegistration: registration,
+    };
+    const matchConfig = { match_type: "Bo1", loop_detection: { type: "Interactive" } };
+    const binding = { ...common.binding, matchAuthoritySeat: type === "HumanHost" ? 2 : 0 };
+    const launch = type === "HumanHost" ? {
+      ...common, type, binding, matchConfig,
+      deckPayload: {
+        player: deck, opponent: deck, ai_decks: [], ai_difficulties: ["Medium"],
+        booster_pack_pool: ["Forest"], draft_set_codes: ["m21"],
+      },
+      roomAdmission: {
+        binding: { ...room, match: binding, gameToPod: [2, 0], podToGame: { 0: 1, 2: 0 } },
+        guestVerifier: "a".repeat(64), registrations: [registration, registration],
+      },
+    } : { ...guest, matchConfig, localDeck: deck };
+
+    function wrongTypes(value: unknown, path: string[] = []): Array<{ path: string[]; wrong: unknown }> {
+      // Finish is opaque JSON. Its non-JSON rejection is covered at the decoder.
+      if (path.at(-1) === "finish") return [];
+      const cases = path.length ? [{ path, wrong: typeof value === "number" ? "42" : 42 }] : [];
+      if (value !== null && typeof value === "object") {
+        return [...cases, ...Object.entries(value).flatMap(([key, entry]) => wrongTypes(entry, [...path, key]))];
+      }
+      return cases;
+    }
+    const send = (payload: unknown) => conn.receiveRaw(rawMessage({ type: "draft_match_start", launch: payload }));
+    const baseline = JSON.stringify(launch);
+    for (const { path, wrong } of wrongTypes(JSON.parse(baseline))) {
+      const malformed = JSON.parse(baseline);
+      const parent = path.slice(0, -1).reduce((value, key) => value[key], malformed);
+      parent[path.at(-1)!] = wrong;
+      await send(malformed);
+      expect.soft(useMultiplayerDraftStore.getState().matchPairing === null, path.join(".")).toBe(true);
+      useMultiplayerDraftStore.setState({ matchPairing: null });
+    }
+
+    if (launch.type === "HumanHost") {
+      const { draft_set_codes: _setCodes, ...payload } = launch.deckPayload;
+      await send({ ...launch, deckPayload: { ...payload, draft_set_code: 42 } });
+      expect.soft(useMultiplayerDraftStore.getState().matchPairing === null, "deckPayload.draft_set_code").toBe(true);
+      await send({ ...launch, deckPayload: { ...payload, draft_set_code: "m21" } });
+      expect(useMultiplayerDraftStore.getState().matchPairing).toEqual(launch);
+    }
+
+    await send({ ...launch, ignoredLaunchField: 42 });
+    expect(useMultiplayerDraftStore.getState().matchPairing).toEqual(launch);
   });
 
   it("keeps match startup on the mounted route after the pod recovery deadline", async () => {

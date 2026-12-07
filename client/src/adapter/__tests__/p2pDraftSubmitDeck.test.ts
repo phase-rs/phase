@@ -690,7 +690,7 @@ it("commits exact intent once and projects the current owner after reconnect and
   const committed = await persistence.loadDraftHostSession(persistenceId);
   if (committed.type !== "admitted") throw new Error("expected a recoverable host snapshot");
   expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledTimes(1);
-  expect(committed.session.deckSubmissionReceipts).toEqual([expect.objectContaining({ seat: 2, submissionId: "a" })]);
+  expect(committed.session.deckSubmissionReceipts).toEqual([expect.objectContaining({ seat: 2, submissionId: "a", acceptedRevision: 1 })]);
   expect(committed.session.acceptedDeckOwners).toMatchObject([{ seat: 2, revision: 1, copySelection: first.copySelection }]);
   await expect(runtime.handleGuestMessage(2, { ...first, copySelection: ["isd-foil", null] })).rejects.toThrow("original payload");
   await expect(runtime.handleGuestMessage(2, { ...first, printings: [{
@@ -742,13 +742,23 @@ it("commits exact intent once and projects the current owner after reconnect and
 
   const reloaded = newHost("Premier");
   const reloadedRuntime = asPrivate(reloaded);
-  reloadedRuntime.adapter = stubAdapter({ importSession: vi.fn(async () => view) });
+  reloadedRuntime.adapter = stubAdapter({
+    importSession: vi.fn(async () => view),
+    getViewForSeat: vi.fn(async () => view),
+  });
   onTestFinished(() => reloaded.dispose());
   await reloaded.restoreFromPersisted(saved.session);
   expect(reloadedRuntime.acceptedDeckOwners.get(2)).toMatchObject({
     revision: 2, copySelection: second.copySelection,
   });
 
+  const restoredSend = seatGuestSession(reloadedRuntime, 2);
+  await reloadedRuntime.handleGuestMessage(2, first);
+  expect(restoredSend).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_deck_submit_ack", submissionId: "a", acceptedRevision: 1,
+    acceptedDeckOwner: expect.objectContaining({ revision: 2, submissionId: "b" }),
+  }));
+  expect(reloadedRuntime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
   expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledTimes(2);
 
   replacement.send.mockClear();
@@ -760,7 +770,7 @@ it("commits exact intent once and projects the current owner after reconnect and
     }),
   }));
   expect(replacement.send).toHaveBeenCalledWith(expect.objectContaining({
-    type: "draft_deck_submit_ack", submissionId: "a",
+    type: "draft_deck_submit_ack", submissionId: "a", acceptedRevision: 1,
     acceptedDeckOwner: expect.objectContaining({ revision: 2, copySelection: second.copySelection }),
   }));
   expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledTimes(2);
@@ -817,7 +827,7 @@ it("persists exact guest intent before sending and replays the same intent after
   await runtime(second).replayDeckSubmission();
   expect(send).toHaveBeenCalledExactlyOnceWith(submission);
   const view = { distribution: "PickAndPass", launch_capability: "None", commanders_required: 0 } as DraftPlayerView;
-  const acceptedDeckOwner = { seat: 2, revision: 2, mainDeck: submission.mainDeck, commanders: [],
+  const acceptedDeckOwner = { seat: 2, revision: 2, submissionId: submission.submissionId, mainDeck: submission.mainDeck, commanders: [],
     companion: null, copySelection: ["isd-nonfoil", null], sideboardCopyIds: ["isd-foil"] };
   const events = vi.fn();
   second.onEvent(events);
@@ -833,13 +843,16 @@ it("persists exact guest intent before sending and replays the same intent after
   second.onEvent((event) => {
     if (event.type === "viewUpdated" && event.acceptedDeckOwner) {
       ownerInstalledWhileQueued = persistence.loadDraftDeckSubmission(hostPeerId, identity);
-      event.confirmDeckOwner?.();
+      event.confirmDeckOwner?.confirm();
     }
   });
   await runtime(second).handleHostMessage({
     type: "draft_deck_submit_ack", view, submissionId: submission.submissionId, acceptedDeckOwner,
   }, nextSession);
-  expect(events).toHaveBeenCalledWith({ type: "viewUpdated", view, acceptedDeckOwner, confirmDeckOwner: expect.any(Function) });
+  expect(events).toHaveBeenCalledWith({
+    type: "viewUpdated", view, acceptedDeckOwner,
+    confirmDeckOwner: { submissionId: submission.submissionId, acceptedRevision: 2, confirm: expect.any(Function) },
+  });
   expect(await ownerInstalledWhileQueued).toMatchObject({ submissionId: submission.submissionId });
   expect(await persistence.loadDraftDeckSubmission(hostPeerId, identity)).toBeNull();
 });
@@ -982,7 +995,7 @@ it("replays a predecessor receipt with the current names-only owner from the red
   await runtime.handleGuestMessage(2, oldCommand);
   expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledWith(expect.objectContaining({
-    type: "draft_deck_submit_ack", submissionId: "old",
+    type: "draft_deck_submit_ack", submissionId: "old", acceptedRevision: 1,
     acceptedDeckOwner: expect.objectContaining({ mainDeck: ["Island"], submissionId: "current" }),
   }));
 });

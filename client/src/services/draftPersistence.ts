@@ -106,6 +106,8 @@ export interface PersistedDraftHostSession {
     seat: number;
     submissionId: string;
     payloadFingerprint: string;
+    /** Absent in snapshots written before receipts retained their own revision. */
+    acceptedRevision?: number;
   }>;
   /** Complete, validated workspace state per authoritative seat. */
   perSeatWorkspaceSnapshots?: Record<number, DraftWorkspaceState>;
@@ -830,7 +832,9 @@ function isPersistedDraftHostSession(value: unknown): value is PersistedDraftHos
       Array.isArray(value.deckSubmissionReceipts) &&
       Array.from(value.deckSubmissionReceipts).every((receipt) => isRecord(receipt) &&
         isNonnegativeInteger(receipt.seat) && receipt.seat < podSize &&
-        isNonEmptyString(receipt.submissionId) && isNonEmptyString(receipt.payloadFingerprint))
+        isNonEmptyString(receipt.submissionId) && isNonEmptyString(receipt.payloadFingerprint) &&
+        (receipt.acceptedRevision === undefined || (isNonnegativeInteger(receipt.acceptedRevision)
+          && Number.isSafeInteger(receipt.acceptedRevision) && receipt.acceptedRevision > 0)))
     )) &&
     isAcceptedDeckOwnerList(value.acceptedDeckOwners, podSize) &&
     isOptionalRecordArray(value.bo3State) &&

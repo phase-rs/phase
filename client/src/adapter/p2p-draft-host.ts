@@ -642,7 +642,7 @@ export class P2PDraftHost {
   /** Immutable receipt per match makes retries idempotent. */
   private settlementReceipts = new Map<string, { receiptId: string; revision: number }>();
   /** Submission id → immutable payload receipt. Persisted before its acknowledgement. */
-  private deckSubmissionReceipts = new Map<string, { seat: number; payloadFingerprint: string }>();
+  private deckSubmissionReceipts = new Map<string, { seat: number; payloadFingerprint: string; acceptedRevision?: number }>();
   private acceptedDeckOwners = new Map<number, AcceptedDraftDeckOwner>();
   /** A reducer result awaiting its authoritative write, including before export succeeds. */
   private deckAcceptanceRevision = 0;
@@ -1947,6 +1947,7 @@ export class P2PDraftHost {
     try {
       const payloadFingerprint = deckPayloadFingerprint(mainDeck, commanders, companion, intent);
       const previous = this.deckSubmissionReceipts.get(submissionId);
+      let acceptedRevision = previous?.acceptedRevision;
       let view: DraftPlayerView;
       if (previous) {
         if (previous.seat !== seat || previous.payloadFingerprint !== payloadFingerprint) {
@@ -1984,10 +1985,11 @@ export class P2PDraftHost {
         }
         // The receipt and owner projection belong to the same reducer result.
         // Both are retained if the subsequent snapshot write needs a retry.
+        acceptedRevision = (this.acceptedDeckOwners.get(seat)?.revision ?? 0) + 1;
         this.acceptedDeckOwners.set(seat, {
           seat,
           submissionId,
-          revision: (this.acceptedDeckOwners.get(seat)?.revision ?? 0) + 1,
+          revision: acceptedRevision,
           mainDeck: accepted?.mainDeck ?? view.submitted_main_deck ?? [...mainDeck],
           commanders: accepted?.commanders ?? [...commanders],
           companion: accepted ? accepted.companion : view.submitted_companion ?? companion ?? null,
@@ -1995,7 +1997,7 @@ export class P2PDraftHost {
           ...(accepted?.copySelection !== undefined ? { copySelection: accepted.copySelection } : {}),
           ...(accepted?.sideboardCopyIds !== undefined ? { sideboardCopyIds: accepted.sideboardCopyIds } : {}),
         });
-        this.deckSubmissionReceipts.set(submissionId, { seat, payloadFingerprint });
+        this.deckSubmissionReceipts.set(submissionId, { seat, payloadFingerprint, acceptedRevision });
         submissionAccepted = true;
         this.deckAcceptanceRevision += 1;
         await this.persistSessionStrict();
@@ -2020,6 +2022,7 @@ export class P2PDraftHost {
         if (recipient && this.guestSessions.get(seat) === recipient) {
           await recipient.send({
             type: "draft_deck_submit_ack", submissionId, view, ...this.ownerProjection(seat),
+            ...(acceptedRevision !== undefined ? { acceptedRevision } : {}),
           });
         }
       } catch (error) {
@@ -4195,6 +4198,7 @@ export class P2PDraftHost {
       this.deckSubmissionReceipts.set(receipt.submissionId, {
         seat: receipt.seat,
         payloadFingerprint: receipt.payloadFingerprint,
+        acceptedRevision: receipt.acceptedRevision,
       });
     }
     if (session.draftSessionJson && this.deckSubmissionReceipts.size > 0) {
