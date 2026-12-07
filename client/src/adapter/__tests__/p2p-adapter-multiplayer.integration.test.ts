@@ -1121,12 +1121,7 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
   vi.spyOn(connection, "hostRoom").mockResolvedValue({
     peer, peerId: peer.id, roomCode: "ABCDE", onGuestConnected: () => () => {}, destroy() {},
   });
-  const initialize = P2PDraftHost.prototype.initialize;
-  let pod!: P2PDraftHost;
-  vi.spyOn(P2PDraftHost.prototype, "initialize").mockImplementation(function (this: P2PDraftHost) {
-    pod = this;
-    return initialize.call(this);
-  });
+  const initialize = vi.spyOn(P2PDraftHost.prototype, "initialize");
 
   const store = useMultiplayerDraftStore.getState();
   const preferences = usePreferencesStore.getState();
@@ -1148,6 +1143,8 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
       poolInput: ratPool, kind: "Sealed", podSize: 4, hostDisplayName: "Host",
       tournamentFormat: "Swiss", podPolicy: "Competitive",
     })).toEqual({ status: "opened" });
+    const [pod] = initialize.mock.contexts;
+    expect(pod).toBeInstanceOf(P2PDraftHost);
 
     const adapter = new DraftAdapter();
     const sealedPool: PoolInput = {

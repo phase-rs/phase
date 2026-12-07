@@ -4,7 +4,7 @@ import { P2PDraftGuest, type DraftGuestEvent } from "../p2p-draft-guest";
 import type { DraftProcedure } from "../draft-adapter";
 import { P2PDraftHost } from "../p2p-draft-host";
 import { createDraftPeerSession } from "../../network/draftPeerSession";
-import { DRAFT_PROTOCOL_VERSION, type DraftP2PMessage } from "../../network/draftProtocol";
+import { decodeDraftWireMessage, DRAFT_PROTOCOL_VERSION } from "../../network/draftProtocol";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import type { TransportConnection } from "../../network/transport";
 
@@ -97,21 +97,25 @@ it.each(["join", "reconnect"] as const)("refuses a c09181dd8b %s at the current 
 });
 
 it.each(["join", "reconnect"] as const)("the c09181dd8b host rejects a current %s before acknowledgement", async (contact) => {
+  const refusal = capturedFrame(`${contact}_rejected`);
+  expect(await decodeDraftWireMessage(refusal)).toMatchObject({
+    type: "draft_reconnect_rejected", kind: "ProtocolMismatch",
+  });
   const [oldConn, guestConn] = link();
   const old = createDraftPeerSession(oldConn);
   const client = guest(guestConn, contact === "reconnect");
+  const send = vi.spyOn(guestConn, "send");
   const events: DraftGuestEvent[] = [];
   client.onEvent((event) => events.push(event));
-  const frames: DraftP2PMessage[] = [];
-  old.onMessage((message) => {
-    frames.push(message);
-    oldConn.send(capturedFrame(`${contact}_rejected`));
+  old.onMessage(() => {
+    oldConn.send(refusal);
     old.close("Draft protocol mismatch");
   });
   await expect(client.initialize(undefined, 1)).rejects.toThrow("Draft protocol mismatch: host v34");
-  expect(frames).toEqual([contact === "join"
-    ? { type: "draft_join", displayName: "Alice", draftProtocolVersion: DRAFT_PROTOCOL_VERSION }
-    : { type: "draft_reconnect", draftToken: "old-token", draftProtocolVersion: DRAFT_PROTOCOL_VERSION }]);
+  expect(send).toHaveBeenCalledExactlyOnceWith(capturedFrame(`${contact}_current_request`));
+  expect(events).toContainEqual(expect.objectContaining({
+    type: "reconnectFailed", failure: expect.objectContaining({ kind: "incompatible" }),
+  }));
   expect(events.some(({ type }) => type === "joined" || type === "viewUpdated")).toBe(false);
 });
 

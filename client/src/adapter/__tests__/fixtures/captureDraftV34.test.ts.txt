@@ -1,10 +1,10 @@
 import "fake-indexeddb/auto";
-import { writeFileSync } from "node:fs";
-import { expect, it, vi } from "vitest";
+import { readFileSync, writeFileSync } from "node:fs";
+import { afterAll, expect, it, vi } from "vitest";
 import { P2PDraftGuest } from "../p2p-draft-guest";
 import type { DraftProcedure } from "../draft-adapter";
 import { P2PDraftHost } from "../p2p-draft-host";
-import { decodeDraftWireMessage, encodeDraftWireMessage, type DraftP2PMessage } from "../../network/draftProtocol";
+import { decodeDraftWireMessage, DRAFT_PROTOCOL_VERSION } from "../../network/draftProtocol";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import type { TransportConnection } from "../../network/transport";
 
@@ -58,40 +58,66 @@ function guest(connection: TransportConnection, reconnect: boolean) {
   );
 }
 
-it("captures v34 join and reconnect wire frames", async () => {
-  const captured: Record<string, string> = {};
-  for (const contact of ["join", "reconnect"] as const) {
-    const reconnect = contact === "reconnect";
-    const open = () => {
-      const [hostConn, guestConn] = link();
-      const pod = host();
-      if (reconnect) {
-        pod.seatTokens.set(1, "old-token");
-        pod.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
-      }
-      pod.handleNewConnection(hostConn as unknown as TransportConnection);
-      return [hostConn, guestConn] as const;
-    };
-    const [hostConn, guestConn] = open();
-    const oldGuest = guest(guestConn as unknown as TransportConnection, reconnect);
-    await oldGuest.initialize(undefined, 1);
-    const request = guestConn.frames[0];
-    const accepted = hostConn.frames[0];
-    expect((await decodeDraftWireMessage(accepted)).type)
-      .toBe(reconnect ? "draft_reconnect_ack" : "draft_welcome");
-    const [rejectingHost, currentConn] = open();
-    const current = { ...await decodeDraftWireMessage(request), draftProtocolVersion: 35 };
-    currentConn.send(await encodeDraftWireMessage(current as DraftP2PMessage));
-    await vi.waitFor(() => expect(rejectingHost.frames).toHaveLength(1));
-    const rejected = rejectingHost.frames[0];
-    expect(await decodeDraftWireMessage(rejected)).toMatchObject({
-      type: "draft_reconnect_rejected", kind: "ProtocolMismatch",
-    });
-    for (const [label, bytes] of Object.entries({ request, accepted, rejected })) {
-      captured[`${contact}_${label}`] = Buffer.from(bytes).toString("base64");
+const captured: Record<string, string> = {};
+const input = process.env.DRAFT_CURRENT_INPUT;
+const currentRequests: Record<string, string> | undefined = input
+  ? JSON.parse(readFileSync(input, "utf8"))
+  : undefined;
+
+it.each(["join", "reconnect"] as const)("captures draft %s wire frames", async (contact) => {
+  expect(DRAFT_PROTOCOL_VERSION).toBe(currentRequests ? 34 : 35);
+  const reconnect = contact === "reconnect";
+  if (!currentRequests) {
+    const conn = new LinkedDraftConnection();
+    const client = guest(conn as unknown as TransportConnection, reconnect);
+    const abort = new AbortController();
+    const initialized = client.initialize(abort.signal, 1).catch(() => {});
+    try {
+      await vi.waitFor(() => expect(conn.frames).toHaveLength(1));
+      captured[`${contact}_current_request`] = Buffer.from(conn.frames[0]).toString("base64");
+    } finally {
+      abort.abort();
+      await initialized;
+      client.dispose();
     }
-    oldGuest.dispose();
-    hostConn.close();
+    return;
   }
+
+  const open = () => {
+    const [hostConn, guestConn] = link();
+    const pod = host();
+    if (reconnect) {
+      pod.seatTokens.set(1, "old-token");
+      pod.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
+    }
+    pod.handleNewConnection(hostConn as unknown as TransportConnection);
+    return [hostConn, guestConn] as const;
+  };
+  const [hostConn, guestConn] = open();
+  const oldGuest = guest(guestConn as unknown as TransportConnection, reconnect);
+  await oldGuest.initialize(undefined, 1);
+  const request = guestConn.frames[0];
+  const accepted = hostConn.frames[0];
+  expect((await decodeDraftWireMessage(accepted)).type)
+    .toBe(reconnect ? "draft_reconnect_ack" : "draft_welcome");
+  oldGuest.dispose();
+  hostConn.close();
+
+  const [rejectingHost] = open();
+  const current = Uint8Array.from(Buffer.from(currentRequests[`${contact}_current_request`], "base64"));
+  await rejectingHost.simulateData(current);
+  await vi.waitFor(() => expect(rejectingHost.frames).toHaveLength(1));
+  const rejected = rejectingHost.frames[0];
+  rejectingHost.close();
+  expect(await decodeDraftWireMessage(rejected)).toMatchObject({
+    type: "draft_reconnect_rejected", kind: "ProtocolMismatch",
+    reason: "Draft protocol mismatch: host v34, client v35. Refresh both windows.",
+  });
+  for (const [label, bytes] of Object.entries({ request, accepted, rejected })) {
+    captured[`${contact}_${label}`] = Buffer.from(bytes).toString("base64");
+  }
+});
+
+afterAll(() => {
   writeFileSync(process.env.DRAFT_V34_OUTPUT!, JSON.stringify(captured));
 });
