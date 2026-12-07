@@ -58170,6 +58170,256 @@ fn resolution_full_cost_graveyard_cast_uses_printed_cost_not_flashback() {
     );
 }
 
+/// As Foretold: "At the beginning of your upkeep, put a time counter on this
+/// enchantment.\nOnce each turn, you may pay {0} rather than pay the mana cost
+/// for a spell you cast with mana value X or less, where X is the number of
+/// time counters on this enchantment." Real card, two time counters (X = 2),
+/// plus a P1 Grizzly Bears to target.
+fn as_foretold_scenario() -> (GameScenario, ObjectId) {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let foretold = scenario.add_real_card(P0, "As Foretold", Zone::Battlefield, db);
+    scenario.with_counter(foretold, CounterType::Time, 2);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    (scenario, foretold)
+}
+
+/// Announce P0's Auto cast of `spell` through the production `CastSpell` and
+/// return the pending cast parked at its target-selection stop.
+fn pending_cast_at_target_selection(
+    runner: &mut crate::game::scenario::GameRunner,
+    spell: ObjectId,
+) -> PendingCast {
+    let card_id = runner.state().objects[&spell].card_id;
+    let waiting = runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is announced")
+        .waiting_for;
+    let WaitingFor::TargetSelection { pending_cast, .. } = waiting else {
+        panic!("reach: the targeted cast stops at target selection: {waiting:?}");
+    };
+    *pending_cast
+}
+
+/// The real Charred Foyer // Warped Space, read from the committed atomic
+/// MTGJSON fixture.
+fn warped_space_db() -> &'static crate::database::card_db::CardDatabase {
+    static DB: std::sync::OnceLock<crate::database::card_db::CardDatabase> =
+        std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        crate::database::card_db::CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/charred_foyer_warped_space_9751_atomic.json"),
+        )
+        .expect("parse both printed Room doors")
+    })
+}
+
+/// P0 unlocks Warped Space by casting that door of Charred Foyer // Warped
+/// Space, then announces an Auto cast of Firebolt from exile under a
+/// `PlayFromExile` permission whose `without_paying_mana_cost` is the argument,
+/// with P1's Grizzly Bears to target and no mana left. Returns the runner and
+/// Firebolt's pending cast parked at target selection.
+fn warped_space_free_exile_pending(
+    without_paying_mana_cost: bool,
+) -> (crate::game::scenario::GameRunner, PendingCast) {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let room = scenario.add_real_card(P0, "Charred Foyer", Zone::Hand, warped_space_db());
+    let firebolt = scenario.add_real_card(P0, "Firebolt", Zone::Exile, db);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    for color in [
+        ManaType::Red,
+        ManaType::Red,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ] {
+        runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+            color,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    runner.cast(room).modal_back_face(true).resolve();
+    let host = &runner.state().objects[&room];
+    assert_eq!(host.zone, Zone::Battlefield, "reach: the Room resolved");
+    assert_eq!(host.name, "Warped Space", "reach: the Warped Space door");
+    assert_eq!(
+        host.room_unlocks,
+        Some(crate::game::game_object::RoomUnlockState {
+            left_unlocked: false,
+            right_unlocked: true,
+        }),
+        "reach: only the Warped Space door is unlocked"
+    );
+    assert!(
+        runner.state().players[0].mana_pool.is_empty(),
+        "reach: the door cast spent the whole pool"
+    );
+
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&firebolt)
+        .expect("Firebolt is in exile")
+        .casting_permissions
+        .push(CastingPermission::PlayFromExile {
+            provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+            duration: Duration::UntilEndOfTurn,
+            granted_to: P0,
+            mode: crate::types::ability::CardPlayMode::Play,
+            frequency: CastFrequency::Unlimited,
+            source_id: None,
+            invalidation: None,
+            exiled_by_ability_controller: None,
+            mana_spend_permission: None,
+            card_filter: None,
+            single_use_group: None,
+            single_use: false,
+            cast_cost_modifier: None,
+            alt_ability_cost: None,
+            without_paying_mana_cost,
+            land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+        });
+    let pending = pending_cast_at_target_selection(&mut runner, firebolt);
+    assert_eq!(
+        pending.casting_variant,
+        CastingVariant::Normal,
+        "reach: the exile cast is a Normal cast"
+    );
+    assert_eq!(
+        pending.casting_permission_index,
+        Some(CastingPermissionIndex(0)),
+        "reach: the cast elected the exile permission"
+    );
+    (runner, pending)
+}
+
+/// CR 118.9 + CR 601.2b: As Foretold's {0} is offered only after targets, and
+/// it replaces the whole mana obligation, so a pending Firebolt ("Firebolt
+/// deals 2 damage to any target.\nFlashback {4}{R}") cast from hand with no
+/// mana is not settled before targets. Control: once As Foretold's
+/// once-per-turn slot is spent, nothing is offered and the unpayable {R} is
+/// settled.
+#[test]
+fn offered_alternative_cost_keeps_the_pre_target_obligation_unsettled() {
+    let db = crate::test_support::shared_card_db();
+    let (mut scenario, foretold) = as_foretold_scenario();
+    let firebolt = scenario.add_real_card(P0, "Firebolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let pending = pending_cast_at_target_selection(&mut runner, firebolt);
+
+    assert!(!pending_mana_obligation_is_stable_before_targets(
+        runner.state(),
+        P0,
+        &pending
+    ));
+    let mut probe = runner.state().clone();
+    assert_eq!(
+        crate::game::casting_costs::post_origin_auto_payment_verdict(&mut probe, &pending),
+        None
+    );
+
+    runner
+        .state_mut()
+        .alt_cost_grant_permissions_used
+        .insert(foretold);
+    assert!(pending_mana_obligation_is_stable_before_targets(
+        runner.state(),
+        P0,
+        &pending
+    ));
+    let mut probe = runner.state().clone();
+    assert_eq!(
+        crate::game::casting_costs::post_origin_auto_payment_verdict(&mut probe, &pending),
+        Some(false)
+    );
+}
+
+/// CR 118.9a: only one alternative cost can be applied to a spell. Warped
+/// Space: "Once each turn, you may pay {0} rather than pay the mana cost for a
+/// spell you cast from exile." Firebolt ("Firebolt deals 2 damage to any
+/// target.\nFlashback {4}{R} (You may cast this card from your graveyard for
+/// its flashback cost. Then exile it.)") is cast from exile. CR 118.9: casting
+/// it without paying its mana cost is itself an alternative cost (Mizzix's
+/// Mastery ruling: "If you cast a spell "without paying its mana cost," you
+/// can't pay any alternative costs."), so under a free exile permission Warped
+/// Space's {0} is never offered and the obligation stays settled before
+/// targets. Control: under a permission that charges the mana cost, the same
+/// grant reaches this exile cast and its offer keeps the obligation unsettled.
+#[test]
+fn elected_alternative_cost_suppresses_the_alternative_cost_axis() {
+    let (control_runner, control) = warped_space_free_exile_pending(false);
+    assert!(
+        !pending_mana_obligation_is_stable_before_targets(control_runner.state(), P0, &control),
+        "control: Warped Space's grant is offered to the paid exile cast"
+    );
+
+    let (runner, pending) = warped_space_free_exile_pending(true);
+    assert!(pending_mana_obligation_is_stable_before_targets(
+        runner.state(),
+        P0,
+        &pending
+    ));
+}
+
+/// CR 118.9: the resolution trial's mana lower bound covers only the printed
+/// mana obligation, so an alternative cost still to be offered is outside its
+/// proof. "Test Offering" is synthetic ({2} Sorcery: "As an additional cost to
+/// cast this spell, sacrifice a creature.\nTest Offering deals 2 damage to any
+/// target."): no printed generic-cost targeted instant or sorcery has a
+/// required sacrifice; the nearest printed card is Titan's Presence ({3}
+/// Instant: "As an additional cost to cast this spell, reveal a colorless
+/// creature card from your hand.\nExile target creature if its power is less
+/// than or equal to the revealed card's power."), absent from the test cards.
+/// The required additional cost is what routes the resolution trial to this
+/// bound. Control: with As Foretold's slot spent, the bound refuses.
+#[test]
+fn resolution_trial_mana_lower_bound_defers_to_an_offered_alternative_cost() {
+    let db = crate::test_support::shared_card_db();
+    let (mut scenario, foretold) = as_foretold_scenario();
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let offering = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Test Offering",
+            false,
+            "As an additional cost to cast this spell, sacrifice a creature.\nTest Offering deals 2 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::generic(2))
+        .id();
+    let mut runner = scenario.build();
+    let pending = pending_cast_at_target_selection(&mut runner, offering);
+
+    assert!(!resolution_trial_mana_lower_bound_is_unpayable(
+        runner.state(),
+        P0,
+        &pending
+    ));
+
+    runner
+        .state_mut()
+        .alt_cost_grant_permissions_used
+        .insert(foretold);
+    assert!(resolution_trial_mana_lower_bound_is_unpayable(
+        runner.state(),
+        P0,
+        &pending
+    ));
+}
+
 /// CR 712.14a: a transformed-resolution permission keeps a transforming DFC's
 /// front face on the stack and lets the established post-entry transform make
 /// it enter on its back face.  Pre-swapping here would double-transform it.

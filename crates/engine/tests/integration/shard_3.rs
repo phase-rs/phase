@@ -454,6 +454,7 @@ mod issue_1022_savai_triome_cycling;
 mod issue_10234_player_protection_hexproof_from;
 mod issue_1023_oversold_cemetery;
 mod issue_1025_rishkars_expertise;
+mod issue_10306_face_election_castable_faces;
 mod issue_10315_one_ring_attackable;
 mod issue_10401_off_zone_ability_cost_reduction;
 mod issue_10431_resumed_batch_terminal_completion;
