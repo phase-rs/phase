@@ -117,9 +117,13 @@ export function BattlefieldRow({
     const el = containerRef.current?.parentElement;
     if (!el) return;
     const observer = new ResizeObserver(([entry]) => {
+      // A fitted seat is zoomed (useFitSeatZoom), which widens its layout in CSS pixels. Size the cards for the unzoomed seat:
+      // sizing them for the zoomed one makes them too big at full size, so the seat could never come off the zoom again.
+      let zoom = 1;
+      for (let node: Element | null = el; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
       setContainerSize({
-        width: entry.contentRect.width,
-        height: entry.contentRect.height,
+        width: entry.contentRect.width * zoom,
+        height: entry.contentRect.height * zoom,
       });
     });
     observer.observe(el);

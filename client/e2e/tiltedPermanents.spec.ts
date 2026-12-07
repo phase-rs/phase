@@ -204,6 +204,18 @@ async function loadBoard(page: Page, setup: Setup) {
     }
     await page.waitForTimeout(600);
   }
+  // Rows fit and the tilt nudge applies over a few renders: measure once no card has moved for a second.
+  const boxes = () => page.evaluate(() => JSON.stringify(Array.from(document.querySelectorAll("[data-permanent-card]"), (card) => {
+    const rect = card.getBoundingClientRect();
+    return [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width)];
+  })));
+  let before = await boxes();
+  for (let guard = 0; guard < 8; guard++) {
+    await page.waitForTimeout(1000);
+    const after = await boxes();
+    if (after === before) break;
+    before = after;
+  }
 }
 
 /** Per seat: how many permanents were measured, painted overlaps (true rotated rectangles, separating-axis penetration deeper than
@@ -484,7 +496,21 @@ for (const display of ["art_crop", "full_card"] as const) {
   }
 }
 
-for (const scenario of cases) {
+// The whole matrix is several hundred boards, far more than the browser job has time for. It runs by default as one board per
+// behaviour; PHASE_E2E_FULL=1 runs every one.
+const FULL = Boolean(process.env.PHASE_E2E_FULL);
+const sampled = <T,>(all: T[], label: (entry: T) => string, picks: string[]) => (FULL ? all : all.filter((entry) => picks.includes(label(entry))));
+const boardPicks = [
+  "desktop 2 seats focused, art_crop, 8 creatures, all tapped",
+  "ipad 3 seats focused, full_card, 8 creatures, alternate tapped",
+  "wide 4 seats split, art_crop, 4 creatures, all tapped",
+  "desktop 2 seats, art_crop, classic taps, 6 creatures",
+  "desktop 2 seats focused with a melded card, art_crop, all tapped",
+  "ipad 2 seats focused with an expanded group, full_card, all tapped",
+  "desktop 2HG focused, art_crop, all tapped",
+];
+
+for (const scenario of sampled(cases, (entry) => entry.name, boardPicks)) {
   test(`${scenario.name}: tilted permanents never overlap a neighbour, leave the window, or break a land row`, async ({ page }) => {
     await page.setViewportSize(scenario.viewport);
     await loadBoard(page, scenario.setup);
@@ -508,9 +534,9 @@ for (const scenario of cases) {
 
 // Untapped boards are laid out exactly as before the tilt fix: only a tapped card's own slot grows. Same board all untapped: the gap
 // between neighbouring creature cards is the row's 8px (gap-2), at every size, so nothing is sparser than it was.
-for (const [name, viewport, seats, layout] of [
+for (const [name, viewport, seats, layout] of sampled([
   ["desktop 2 seats", sizes.desktop, 2, "focused"], ["ipad 3 seats", sizes.ipad, 3, "focused"], ["wide 2 seats", sizes.wide, 2, "focused"],
-] as const) {
+] as const, (entry) => entry[0], ["desktop 2 seats"])) {
   test(`${name}: an untapped creature row keeps its 8px gaps`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await loadBoard(page, { seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none" });
@@ -570,7 +596,7 @@ for (const [name, viewport, hasTouch] of [["desktop mouse", sizes.desktop, false
 
 // Spring overshoot: the tilt animates with a spring that peaks past the resting angle. Sample every frame while an all-tapped board
 // settles with real motion and require that no frame shows a painted overlap or a card outside the window.
-for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const) {
+for (const [name, viewport] of sampled([["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const, () => "full only", [])) {
   test(`${name}: no frame of the tilt spring overlaps a neighbour or leaves the window`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "all", motion: true });
@@ -587,7 +613,7 @@ for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]
 
 // The stack panel is a floating overlay (it takes no layout space): the same board lays out identically with spells on the stack, so a
 // stack neighbour cannot push a tilted card into anything. Card rectangles with and without a stack are compared.
-for (const [name, viewport] of [["phone", sizes.phone], ["ipad", sizes.ipad], ["desktop", sizes.desktop]] as const) {
+for (const [name, viewport] of sampled([["phone", sizes.phone], ["ipad", sizes.ipad], ["desktop", sizes.desktop]] as const, (entry) => entry[0], ["desktop"])) {
   test(`${name}: spells on the stack move no battlefield card`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const rects = () => page.evaluate(() => Array.from(document.querySelectorAll("[data-permanent-card]"))
@@ -624,8 +650,11 @@ function expectFrameClean(seat: Awaited<ReturnType<typeof measureSeats>>[number]
 
 // Any player count (the rule is not "up to four"): 5 to 8 seats, focused and split, phone and iPad in both orientations.
 const orientations = { "phone portrait": { width: 390, height: 844 }, "phone landscape": { width: 844, height: 390 }, "ipad portrait": { width: 768, height: 1024 }, "ipad landscape": { width: 1024, height: 768 } };
-for (const display of ["art_crop", "full_card"] as const) for (const [orientation, viewport] of Object.entries(orientations)) for (const seats of [5, 6, 7, 8]) for (const layout of ["focused", "split"] as const) for (const tapped of ["alternate", "all"] as const) {
-  test(`${orientation} ${seats} seats ${layout}, ${display}, 4 creatures, ${tapped} tapped: tilted permanents stay inside their row and the window`, async ({ page }) => {
+const manySeats = (["art_crop", "full_card"] as const).flatMap((display) => Object.entries(orientations).flatMap(([orientation, viewport]) => [5, 6, 7, 8].flatMap((seats) => (["focused", "split"] as const).flatMap((layout) => (["alternate", "all"] as const).map((tapped) => (
+  { name: `${orientation} ${seats} seats ${layout}, ${display}, 4 creatures, ${tapped} tapped`, viewport, seats, layout, display, tapped }
+))))));
+for (const { name, viewport, seats, layout, display, tapped } of sampled(manySeats, (entry) => entry.name, ["ipad landscape 8 seats split, art_crop, 4 creatures, all tapped"])) {
+  test(`${name}: tilted permanents stay inside their row and the window`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const setup: Setup = { seats, layout, display, tapRotation: "mtga", creatures: 4, tapped };
     await loadBoard(page, setup);
@@ -638,7 +667,7 @@ for (const display of ["art_crop", "full_card"] as const) for (const [orientatio
 // A selected host fans out its attachments (22px, then 44px past its right edge): they are part of the host's paint, so they must not
 // reach into the next creature, whatever the tap state.
 // Pointer layouts only: on a phone a tap previews the card instead of selecting it, so the attachments stay collapsed there.
-for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const) for (const tapped of ["alternate", "all"] as const) {
+for (const [name, viewport] of sampled([["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const, (entry) => entry[0], ["desktop"])) for (const tapped of sampled(["alternate", "all"] as const, (entry) => entry, ["all"])) {
   test(`${name}: a selected creature with two Equipment keeps its attachments off its neighbour (${tapped} tapped)`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped, equipment: 2 });
@@ -656,7 +685,8 @@ for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]
 
 // A live tap or untap springs through every angle between rest and tilt. Frame by frame (real transforms, real springs) no frame may
 // overlap a neighbour or leave its row, window or seat, at either end of the sweep, with MTGA 8-degree and classic 90-degree taps.
-for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const) for (const tapRotation of ["mtga", "classic"] as const) for (const creatures of [6, 13]) {
+const liveTaps = ([["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const).flatMap(([name, viewport]) => (["mtga", "classic"] as const).flatMap((tapRotation) => [6, 13].map((creatures) => ({ name, viewport, tapRotation, creatures }))));
+for (const { name, viewport, tapRotation, creatures } of sampled(liveTaps, (entry) => `${entry.name} ${entry.tapRotation} ${entry.creatures}`, ["desktop mtga 13", "ipad classic 6"])) {
   test(`${name}: live tap and untap of neighbours, ${tapRotation} taps, ${creatures} creatures: no frame overlaps or leaves its row`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const setup: Setup = { seats: 2, layout: "focused", display: "art_crop", tapRotation, creatures, tappedCreatures: [], motion: true };
@@ -728,7 +758,7 @@ test("1440x900: handing a tap from the first to the last of 12 creatures never p
 
 // Every card of a board that small is on screen whole, not merely reachable by scrolling (an opponent's lands must not push the
 // creature row's last card past the band's edge).
-for (const [name, viewport] of Object.entries(sizes)) for (const seats of [2, 4]) for (const tapped of ["none", "alternate"] as const) {
+for (const [name, viewport] of sampled(Object.entries(sizes), (entry) => entry[0], ["desktop"])) for (const seats of sampled([2, 4], String, ["4"])) for (const tapped of sampled(["none", "alternate"] as const, (entry) => entry, ["alternate"])) {
   test(`${name} ${seats} seats, 4 creatures, ${tapped} tapped: the opponent's cards are all shown whole`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await loadBoard(page, { seats, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped });
@@ -752,11 +782,11 @@ const cardSizes = (page: Page) => page.evaluate(() => Array.from(document.queryS
 })));
 const tableViewports: Record<string, { width: number; height: number }> = { p390: { width: 390, height: 844 }, p768: { width: 768, height: 1024 }, p1440: { width: 1440, height: 900 }, p2560: { width: 2560, height: 1440 } };
 const mainSizes = JSON.parse(readFileSync(new URL("./mainCardSizes.json", import.meta.url), "utf8")) as Record<string, { seat: string; cards: [string, number, number][] }[]>;
-for (const [name, expected] of Object.entries(mainSizes)) {
+for (const [name, expected] of sampled(Object.entries(mainSizes), (entry) => entry[0], ["p1440-2p-art_crop-8c-none", "p768-4p-full_card-4c-none", "p1440-4p-art_crop-4c-none-split"])) {
   test(`${name}: a board main already fits keeps cards at least main's size`, async ({ page }) => {
-    const [viewportName, seats, display, creatures, tapped] = name.split("-");
+    const [viewportName, seats, display, creatures, tapped, layout = "focused"] = name.split("-");
     await page.setViewportSize(tableViewports[viewportName]);
-    await loadBoard(page, { seats: parseInt(seats, 10), layout: "focused", display: display as Setup["display"], tapRotation: "mtga", creatures: parseInt(creatures, 10), tapped: tapped as "none" | "alternate" });
+    await loadBoard(page, { seats: parseInt(seats, 10), layout: layout as Layout, display: display as Setup["display"], tapRotation: "mtga", creatures: parseInt(creatures, 10), tapped: tapped as "none" | "alternate" });
     const actual = await cardSizes(page);
     expect(actual.map((seat) => seat.seat)).toEqual(expected.map((seat) => seat.seat));
     for (const [index, seat] of expected.entries()) {

@@ -731,7 +731,7 @@ for (const display of ["art_crop", "full_card"] as const) {
       // the mounted PermanentCard's spring. No DOM transform or store injection.
       // Local Full Control holds priority so the AI cannot advance this scene.
       await page.keyboard.press("k");
-      const tapAngle = tapRotation === "mtga" ? 17 : 90;
+      const tapAngle = tapRotation === "mtga" ? 8 : 90;
       const badgeSweeps: { label: string; badges: number[][] }[] = [];
       for (const { label, target } of [{ label: "Tap", target: tapAngle }, { label: "Untap", target: 0 }]) {
         await land.click();
@@ -856,12 +856,12 @@ for (const display of ["art_crop", "full_card"] as const) {
       // mana ability has left it tapped; local priority holds the snapshot.
       await expect(support).toHaveCount(0);
       await expect(area.locator('[data-permanent-card="131"]')).toHaveCount(0);
-      await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "17" : "90");
+      await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "8" : "90");
       await rows.evaluate((element) => { element.scrollTop = 0; });
       await expect.poll(() => land.evaluate((element) => {
         const transform = new DOMMatrixReadOnly(getComputedStyle(element).transform);
         return Math.atan2(transform.b, transform.a) * 180 / Math.PI;
-      })).toBeCloseTo(tapRotation === "mtga" ? 17 : 90, 1);
+      })).toBeCloseTo(tapRotation === "mtga" ? 8 : 90, 1);
       const premise = await land.evaluate((element) => {
         if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
         return { width: element.offsetWidth, height: element.offsetHeight };
@@ -974,10 +974,10 @@ for (const display of ["art_crop", "full_card"] as const) {
       }
 
       // Restore the constrained support/Battle scene through the same shipped
-      // UI and WASM, not injected DOM geometry. Compact tapping uses 12°.
+      // UI and WASM, not injected DOM geometry. Compact tapping uses 12° classic, 8° MTGA.
       await page.setViewportSize({ width: 844, height: 330 });
       await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation, withBattle: true, auraCount: settledAuraCount });
-      await expect(land).toHaveAttribute("data-tap-angle", "12");
+      await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "8" : "12");
       await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(1);
       await rows.evaluate((element) => { element.scrollTop = 0; });
       await expect.poll(async () => {

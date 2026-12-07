@@ -226,6 +226,10 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
     observer.observe(probe);
     // Cards loading, wrapping or an added land change the row's own height.
     observer.observe(fittedRow);
+    // The fit also depends on the neighbour: a taller support row centres this one lower. When the neighbour is fitted after this
+    // row, only the shared middle row changes size, and without this the row would keep the smaller zoom it was given.
+    const sharedRow = fittedRow.closest('[data-debug-label="Middle Row"]');
+    if (fitActual && sharedRow) observer.observe(sharedRow);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);

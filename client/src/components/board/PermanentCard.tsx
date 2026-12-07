@@ -97,6 +97,8 @@ function attachmentReachPx(card: Element): number {
 // attached?" + "what type?" signal; the actual card is hover-accessible
 // via the recursive PermanentCard's existing handlers.
 const HOVERED_CARD_Z_INDEX = 60;
+/** Above the lands and support layer (z-10), below the seat HUD (z-20). */
+const TILTED_CARD_Z_INDEX = 11;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
 const EMPTY_KEYWORD_BADGES: Keyword[] = [];
 const EMPTY_LINKED_EXILE_IDS: ObjectId[] = [];
@@ -1038,7 +1040,8 @@ export const PermanentCard = memo(function PermanentCard({
       layoutId={`permanent-${objectId}`}
       className="relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none"
       style={{
-        zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : undefined,
+        // A small tilt's corners reach into the row beside it, and that row's layer (z-10) would take their clicks.
+        zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : isRotatedFull && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : undefined,
         visibility: isVeiledByAnimation || flightHidden ? "hidden" : undefined,
         transformOrigin: "center center",
         // A tapped permanent on the board takes the room its tilt paints into on the inline axis (its own slot grows, untapped cards

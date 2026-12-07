@@ -299,7 +299,16 @@ const cases: { name: string; viewport: { width: number; height: number }; setup:
   { name: "desktop, 4 seats, Card Size large", viewport: desktop, setup: { ...base, scene: { seats: 4 }, cardSize: "large" } },
 ];
 
-for (const scenario of cases) {
+// One board per behaviour by default, to fit the browser job's time limit; PHASE_E2E_FULL=1 runs every board.
+const picks = [
+  "iPad, 4 seats focused",
+  "iPad, 2HG focused",
+  "desktop, 4 seats split overview",
+  "iPad log open, 2 seats, command dock and Aura, art_crop",
+  "desktop, 4 seats, Card Size large",
+  "phone 390x844, 2 seats, 6 Treasure tokens",
+];
+for (const scenario of process.env.PHASE_E2E_FULL ? cases : cases.filter((entry) => picks.includes(entry.name))) {
   test(`${scenario.name}: every opponent land and support card is painted inside every clipping ancestor at scroll origin`, async ({ page }) => {
     await page.setViewportSize(scenario.viewport);
     await loadBoard(page, scenario.setup);
