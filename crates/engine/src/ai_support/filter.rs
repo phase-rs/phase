@@ -616,7 +616,7 @@ impl FilterPipeline {
         // action refresh). An exhausted budget only costs the authoritative
         // simulation below, which returns the same verdict, so no candidate's
         // legality changes — only the witness's bounded work does.
-        let _window_witness_scope = casting::window_witness_snapshot_scope();
+        let _window_witness_scope = casting::window_witness_snapshot_scope(state);
         candidates
             .into_iter()
             .filter(|c| {

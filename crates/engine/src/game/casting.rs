@@ -32293,20 +32293,24 @@ pub(crate) fn can_pay_ability_cost_now(
     let locked = super::costs::lock_half_life_activation_cost(state, player, source_id, cost);
     let cost = locked.as_ref().unwrap_or(cost);
     let dry_run = activation_payment_dry_run(player, source_id, cost, ability_index);
-    let payable =
-        payable_with_mana_ability_window_life(state, player, source_id, cost, life, &dry_run)
-            || payable_with_mana_ability_window_mana(
-                state,
-                player,
-                source_id,
-                cost,
-                ability_index,
-                life,
-                &dry_run,
-            );
-    // Only a verdict the window's search decided is worth a proof: the dry run
-    // alone is cheap to repeat and spends no budget.
-    if payable && manual_window && !dry_run(state, cost) {
+    // The current board is probed once. A cost it pays needs no window, so its
+    // verdict is not a window proof: the dry run is cheap to repeat and spends
+    // no window budget.
+    if dry_run(state, cost) {
+        return true;
+    }
+    // Only a verdict a window search decided is recorded as a proof.
+    let payable = mana_ability_window_life_retry(state, player, source_id, cost, life, &dry_run)
+        || payable_with_mana_ability_window_mana(
+            state,
+            player,
+            source_id,
+            cost,
+            ability_index,
+            life,
+            &dry_run,
+        );
+    if payable && manual_window {
         record_window_cost_proven(state, &proof);
     }
     payable
@@ -32386,11 +32390,9 @@ fn payable_with_mana_ability_window_mana(
             // draws on the same budget as the search: a board of many manual
             // routes refused before the search cannot outgrow the bound, and a
             // spent budget proves nothing, so it offers nothing.
-            if !spend_window_witness_snapshot_unit() {
+            if !charge_window_work(WindowWork::CapacityScreen) {
                 return false;
             }
-            #[cfg(feature = "test-support")]
-            crate::game::perf_counters::record_window_witness_precheck();
             if !activation_window_mana_may_suffice(
                 state,
                 player,
@@ -32454,39 +32456,65 @@ fn one_of_announcements(cost: &AbilityCost) -> Vec<std::borrow::Cow<'_, AbilityC
         .collect()
 }
 
-/// The most work [`mana_ability_window_mana_witness`] does for one verdict:
-/// each board it builds (the window's own, and one per activation and answer
-/// tried) and each payability probe it runs. Each probe dry-runs the payment
-/// on a clone of its own, so both are counted. The readiness screen never
-/// simulates ([`super::mana_sources::player_choice_mana_ability_passes_screen`]):
-/// a candidate it refuses (a tapped source's {T} cost) costs nothing, and one
-/// it admits is judged by being activated, on a board the budget pays for.
-/// A board's revisit check ([`ManaWindowWitnessSearch::first_reached`])
-/// normalizes it once and is covered by that board's unit. A
-/// search that runs out answers
-/// [`WitnessOutcome::BudgetExhausted`], which offers nothing — the budget must
-/// cover the work that finds the winning route, not only the boards after it
-/// (Phyrexian Vault's only creature spent to the first Ironworks sacrifice
-/// before the Clue sacrifice that leaves it).
+/// The most whole-board work [`mana_ability_window_mana_witness`] does for one
+/// verdict: each board it builds (the window's own, and one per activation and
+/// answer tried) and each payability probe it runs. Each probe dry-runs the
+/// payment on a clone of its own, so both are counted. Its readiness passes
+/// and revisit checks are charged to the snapshot ([`WindowWork`]) but not to
+/// this bound: a board of refused producers (tapped sources' {T} costs) costs
+/// one readiness pass per reached board however many it holds, so no number
+/// of irrelevant producers keeps a search from the route that works. A
+/// search that runs out answers [`WitnessOutcome::BudgetExhausted`], which
+/// offers nothing — the budget must cover the work that finds the winning
+/// route, not only the boards after it (Phyrexian Vault's only creature spent
+/// to the first Ironworks sacrifice before the Clue sacrifice that leaves it).
 const MANA_ABILITY_WINDOW_WITNESS_BUDGET: usize = 256;
 
-/// The board-building and payability-probe work one legal-action enumeration may
-/// spend on [`payable_with_mana_ability_window_mana`]'s searches, across every
-/// offered ability. Each search has its own
-/// [`MANA_ABILITY_WINDOW_WITNESS_BUDGET`], but a board can carry many activatable
-/// abilities, so the per-verdict bound alone grows with the board size. A spent
-/// snapshot budget refuses the remaining manual offers instead of running
-/// unbounded work: like an exhausted search it proves nothing, so it offers
-/// nothing (CR 733.1's reversal is not modelled, and no activation is offered
-/// on an unproven window). The scope is opened by each authority that judges
-/// manual activations — `ai_support::candidates::priority_actions_with_probe`
-/// (which `legal_actions_full`, the flat priority list, and the per-seat
-/// candidate lists all reach), `engine::preflight_priority_window` (the
-/// preflight enumeration), `ai_support::validated_candidate_actions_with_probe`
+/// The window-search work one legal-action enumeration may spend on manual
+/// activation offers, across every offered ability, in [`WindowWork`] units.
+/// Each search has its own [`MANA_ABILITY_WINDOW_WITNESS_BUDGET`], but a board
+/// can carry many activatable abilities, so the per-verdict bound alone grows
+/// with the board size. Every unit is charged before its work is done
+/// ([`charge_window_work`]), and a spent snapshot stays spent: it refuses the
+/// remaining manual offers at their first screen instead of running more work.
+/// Like an exhausted search it proves nothing, so it offers nothing (CR 733.1's
+/// reversal is not modelled, and no activation is offered on an unproven
+/// window). The scope is opened by each authority that judges manual
+/// activations — `ai_support::candidates::priority_actions_with_probe` (which
+/// `legal_actions_full`, the flat priority list, and the per-seat candidate
+/// lists all reach), `engine::preflight_priority_window` (the preflight
+/// enumeration), `ai_support::validated_candidate_actions_with_probe`
 /// (generation and re-validation are one snapshot) and
 /// `ai_support::filter::FilterPipeline::apply_with_probe` (one candidate
 /// batch) — so no surface multiplies the work per candidate.
 pub const MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET: usize = 8_192;
+
+/// CR 601.2g: one unit of the work a manual activation's mana-window judgement
+/// does, charged to the snapshot's [`MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET`]
+/// before the work runs ([`charge_window_work`]). Each unit is at most one pass
+/// over the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowWork {
+    /// The offer's scan for a mana ability the window could activate that the
+    /// automatic payer never does ([`manual_activation_mana_route_possible`]).
+    OfferScreen,
+    /// One route's pre-search capacity screen
+    /// ([`activation_window_mana_may_suffice`]).
+    CapacityScreen,
+    /// One pass of the search's setup over the board: collecting and ordering
+    /// its candidates, or reading one candidate's cost choices.
+    SetupPass,
+    /// One readiness pass over every candidate on a reached board, the ones
+    /// the screen refuses included.
+    ReadinessPass,
+    /// One normalization of a reached board for the revisit check
+    /// ([`ManaWindowWitnessSearch::first_reached`]).
+    RevisitCheck,
+    /// One whole-state clone the search builds.
+    Board,
+    /// One payability dry run on a reached board.
+    Probe,
+}
 
 /// CR 601.2g: which manual activation a window-cost proof is for: the
 /// activator, the ability, and the exact cost it was judged with.
@@ -32497,49 +32525,51 @@ struct WindowCostProofKey<'a> {
     cost: &'a AbilityCost,
 }
 
-/// CR 601.2g: one manual activation a legal-action snapshot proved payable,
-/// with the board it was proved on. A proof answers only a query for the same
-/// activation, cost and board: a probe inside the snapshot (a held card, a
-/// hypothetical sacrifice) judges a different board and must search again.
-struct WindowCostProof {
-    player: PlayerId,
-    source_id: ObjectId,
-    ability_index: Option<usize>,
-    cost: AbilityCost,
-    board: Box<GameState>,
+/// CR 601.2g: the manual activations a legal-action snapshot proved payable on
+/// its root board, the board its outermost scope was opened on
+/// ([`window_witness_snapshot_scope`]). A proof is bound to that board by
+/// identity: the scope borrows the root for its whole life, so no other board
+/// can sit at the root's address while the proofs exist, and a probe's board
+/// inside the snapshot (a held card, a hypothetical sacrifice) is a different
+/// object that searches again. Each ability's proved costs are kept under
+/// its key, so a lookup is one hash probe and no board is retained.
+struct WindowCostProofs {
+    root: *const GameState,
+    proved: HashMap<(PlayerId, ObjectId, Option<usize>), Vec<AbilityCost>>,
 }
 
-impl WindowCostProof {
-    fn answers(&self, state: &GameState, key: &WindowCostProofKey<'_>) -> bool {
-        self.player == key.player
-            && self.source_id == key.source_id
-            && self.ability_index == key.ability_index
-            && self.cost == *key.cost
-            && *self.board == *state
+impl WindowCostProofs {
+    fn on_root(&self, state: &GameState) -> bool {
+        std::ptr::eq(self.root, state)
+    }
+
+    fn proves(&self, state: &GameState, key: &WindowCostProofKey<'_>) -> bool {
+        self.on_root(state)
+            && self
+                .proved
+                .get(&(key.player, key.source_id, key.ability_index))
+                .is_some_and(|costs| costs.contains(key.cost))
     }
 }
-
-/// CR 601.2g: the manual activations a legal-action snapshot has proved
-/// payable, or `None` outside a snapshot.
-type WindowCostProofs = Option<Vec<WindowCostProof>>;
 
 thread_local! {
     /// CR 601.2g: the remaining [`MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET`] while a
     /// legal-action snapshot enumerates manual offers
     /// ([`window_witness_snapshot_scope`]); `None` when no snapshot is open, so
-    /// each verdict is bounded only by its own search budget.
+    /// each verdict is bounded only by its own search budget. `Some(0)` is
+    /// spent for the rest of the snapshot.
     static WINDOW_WITNESS_SNAPSHOT_REMAINING: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
     /// Nesting depth of [`window_witness_snapshot_scope`]. Only the outermost
     /// scope (depth 1 → 0) clears the budget; inner scopes only increment/decrement.
     static WINDOW_WITNESS_SNAPSHOT_DEPTH: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
-    /// CR 601.2g: the `(source, ability index)` activations a legal-action
-    /// snapshot's generation has already proved payable, so validation of the
-    /// same board reuses that proof instead of re-running the witness search on
-    /// a possibly exhausted budget (which would drop a payable activation).
-    /// `None` outside a snapshot; the outermost scope clears it on drop.
-    static WINDOW_COST_PROOF: std::cell::RefCell<WindowCostProofs> =
+    /// CR 601.2g: the activations a snapshot's generation has proved payable on
+    /// its root board, so validation of that board reuses the proof instead of
+    /// re-running the search on a possibly spent budget (which would drop a
+    /// payable activation). `None` outside a snapshot; the outermost scope
+    /// clears it on drop.
+    static WINDOW_COST_PROOF: std::cell::RefCell<Option<WindowCostProofs>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -32550,37 +32580,59 @@ fn window_cost_proven(state: &GameState, key: &WindowCostProofKey<'_>) -> bool {
         cache
             .borrow()
             .as_ref()
-            .is_some_and(|proofs| proofs.iter().any(|proof| proof.answers(state, key)))
+            .is_some_and(|proofs| proofs.proves(state, key))
+    })
+}
+
+/// CR 601.2g: whether a snapshot already proved some cost of this activation
+/// payable on this board, so the offer's screen need not search for a
+/// producer again; the verdict still checks the exact cost.
+fn window_ability_proven(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+) -> bool {
+    WINDOW_COST_PROOF.with(|cache| {
+        cache.borrow().as_ref().is_some_and(|proofs| {
+            proofs.on_root(state)
+                && proofs
+                    .proved
+                    .contains_key(&(player, source_id, ability_index))
+        })
     })
 }
 
 /// CR 601.2g: record that this manual activation's cost is payable on `state`,
-/// for the snapshot's validation pass to reuse on the same board.
+/// for the snapshot's validation pass to reuse. Only the snapshot's root board
+/// records a proof.
 fn record_window_cost_proven(state: &GameState, key: &WindowCostProofKey<'_>) {
     WINDOW_COST_PROOF.with(|cache| {
-        if let Some(proofs) = cache.borrow_mut().as_mut() {
-            if !proofs.iter().any(|proof| proof.answers(state, key)) {
-                proofs.push(WindowCostProof {
-                    player: key.player,
-                    source_id: key.source_id,
-                    ability_index: key.ability_index,
-                    cost: key.cost.clone(),
-                    board: Box::new(state.clone()),
-                });
-            }
+        let mut cache = cache.borrow_mut();
+        let Some(proofs) = cache.as_mut().filter(|proofs| proofs.on_root(state)) else {
+            return;
+        };
+        let costs = proofs
+            .proved
+            .entry((key.player, key.source_id, key.ability_index))
+            .or_default();
+        if !costs.contains(key.cost) {
+            costs.push(key.cost.clone());
         }
     });
 }
 
 /// Opens the scope in which every manual-offer window search shares one
 /// [`MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET`]. Nested scopes share the outermost
-/// budget; only the outermost scope's drop clears it.
-pub(crate) struct WindowWitnessSnapshotScope {
+/// budget and root board; only the outermost scope's drop clears them. The
+/// scope borrows its board, so a proof's root outlives every lookup.
+pub(crate) struct WindowWitnessSnapshotScope<'a> {
     /// `true` if this scope initialized the budget (was the outermost).
     initialized: bool,
+    _root: std::marker::PhantomData<&'a GameState>,
 }
 
-impl Drop for WindowWitnessSnapshotScope {
+impl Drop for WindowWitnessSnapshotScope<'_> {
     fn drop(&mut self) {
         if self.initialized {
             WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| budget.set(None));
@@ -32596,25 +32648,35 @@ impl Drop for WindowWitnessSnapshotScope {
     }
 }
 
-/// CR 601.2g: start an enumeration's shared window-search budget. Opened by
-/// every authority that judges a board's manual activations: the priority-offer
-/// authority (`ai_support::candidates::priority_actions_with_probe`), which
+/// CR 601.2g: start an enumeration's shared window-search budget on `root`, the
+/// board it judges. Opened by every authority that judges a board's manual
+/// activations: the priority-offer authority
+/// (`ai_support::candidates::priority_actions_with_probe`), which
 /// `legal_actions_full`, `flat_priority_actions` and the per-seat candidate
 /// lists all reach; the preflight enumeration
 /// (`engine::preflight_priority_window`); the generation + re-validation
 /// snapshot (`ai_support::validated_candidate_actions_with_probe`); and one
 /// candidate batch (`ai_support::filter::FilterPipeline::apply_with_probe`).
 /// Every manual verdict in that enumeration draws on the returned scope's one
-/// budget.
-pub(crate) fn window_witness_snapshot_scope() -> WindowWitnessSnapshotScope {
+/// budget, and proofs are kept for the outermost scope's root.
+pub(crate) fn window_witness_snapshot_scope(root: &GameState) -> WindowWitnessSnapshotScope<'_> {
     let initialized = WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| {
         let previous = budget.get();
         if previous.is_none() {
             budget.set(Some(MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET));
             WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| depth.set(1));
-            WINDOW_COST_PROOF.with(|cache| *cache.borrow_mut() = Some(Default::default()));
+            WINDOW_COST_PROOF.with(|cache| {
+                *cache.borrow_mut() = Some(WindowCostProofs {
+                    root: std::ptr::from_ref(root),
+                    proved: HashMap::new(),
+                });
+            });
             true
         } else {
+            #[cfg(feature = "test-support")]
+            if previous == Some(0) {
+                crate::game::perf_counters::record_window_witness_scope_opened_spent();
+            }
             WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| {
                 let d = depth.get();
                 depth.set(d + 1);
@@ -32622,21 +32684,37 @@ pub(crate) fn window_witness_snapshot_scope() -> WindowWitnessSnapshotScope {
             false
         }
     });
-    WindowWitnessSnapshotScope { initialized }
+    WindowWitnessSnapshotScope {
+        initialized,
+        _root: std::marker::PhantomData,
+    }
 }
 
-/// CR 601.2g: spends one unit of the snapshot's window-search budget. `true`
-/// when no snapshot is open (each verdict then pays only its own budget) or the
-/// unit was spent, `false` once the snapshot's budget is gone.
-fn spend_window_witness_snapshot_unit() -> bool {
-    WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| match budget.get() {
+/// CR 601.2g: the one authority that charges window-search work to the open
+/// snapshot's budget, before the work runs. `true` when no snapshot is open
+/// (each verdict then pays only its own search budget) or the unit was spent;
+/// `false` once the snapshot's budget is gone, which it stays for the rest of
+/// the snapshot, so a refused caller does none of the work.
+fn charge_window_work(work: WindowWork) -> bool {
+    let charged = WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| match budget.get() {
         None => true,
         Some(0) => false,
         Some(remaining) => {
             budget.set(Some(remaining - 1));
             true
         }
-    })
+    });
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_window_witness_work(work, charged);
+    #[cfg(not(feature = "test-support"))]
+    let _ = work;
+    charged
+}
+
+/// CR 601.2g: [`charge_window_work`] for `units` units of `work` at once, all
+/// or none.
+fn charge_window_work_units(work: WindowWork, units: usize) -> bool {
+    (0..units).all(|_| charge_window_work(work))
 }
 
 /// What makes two ready mana abilities of a board interchangeable for the
@@ -32689,6 +32767,12 @@ fn mana_ability_window_mana_witness(
     ability_index: Option<usize>,
     payable: &impl Fn(&GameState, &AbilityCost) -> bool,
 ) -> WitnessOutcome {
+    // CR 601.2g: the setup below scans the board for the window's candidates
+    // and orders them; it is charged before it runs, so a spent snapshot does
+    // none of it.
+    if !charge_window_work(WindowWork::SetupPass) {
+        return WitnessOutcome::BudgetExhausted;
+    }
     let activation_context = activation_payment_context(state, source_id, ability_index);
     // CR 601.2g + CR 113.7a: candidates are not screened by their own cost's
     // current payability — an earlier activation of the window can pay it — and
@@ -32703,6 +32787,11 @@ fn mana_ability_window_mana_witness(
     let board_sized = super::mana_sources::window_board_sized_mana_abilities(state, player);
     let mut candidates: Vec<(ObjectId, usize)> = board_sized.clone();
     candidates.extend(super::mana_sources::player_choice_mana_abilities_for_payment(state, player));
+    // Each candidate's cost choices are read once below (the producers its
+    // cost can consume), and the list is ordered once: one pass each.
+    if !charge_window_work_units(WindowWork::SetupPass, candidates.len() + 1) {
+        return WitnessOutcome::BudgetExhausted;
+    }
     // CR 601.2g + CR 118.10: a choice-free producer whose source a candidate's
     // cost can sacrifice contributes only when the window activates it first:
     // tapping Deathbloom Ritualist, then sacrificing it to Ashnod's Altar.
@@ -32953,7 +33042,9 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     /// the search from a short route through another (Ashnod's Altar, then one
     /// conversion).
     fn run(&mut self, window: GameState) -> WitnessOutcome {
-        self.first_reached(&window);
+        if self.first_reached(&window).is_none() {
+            return WitnessOutcome::BudgetExhausted;
+        }
         self.frontier.push_back(window);
         let mut exhausted = false;
         while let Some(board) = self.frontier.pop_front() {
@@ -32986,6 +33077,12 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     /// search: a board with more distinct producers than the budget can try
     /// runs out inconclusively rather than dropping a late distinct producer.
     fn from(&mut self, board: &GameState) -> WitnessOutcome {
+        // CR 601.2g: one readiness pass over the board's candidates, charged
+        // before it runs: the gates are read from the whole board, and every
+        // candidate is screened, the refused ones too.
+        if !self.charge_snapshot(WindowWork::ReadinessPass) {
+            return WitnessOutcome::BudgetExhausted;
+        }
         let player = self.player;
         let gates = super::mana_abilities::ManaActivationGates::compute(board);
         let mut exhausted = false;
@@ -33000,10 +33097,11 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
             };
             // CR 601.2g + CR 118.3: a candidate the screen refuses (a tapped
             // source's {T} cost, an unmet condition or timing restriction) is
-            // not ready, and judging it simulates nothing, so it costs no
-            // budget: no number of irrelevant producers keeps the search from
-            // the route that works. Its own mana cost is judged by activating
-            // it on a board the budget pays for. Output restrictions (CR 106.6)
+            // not ready. Judging it simulates nothing, so it is covered by this
+            // board's readiness pass and costs the search no board: no number
+            // of irrelevant producers keeps the search from the route that
+            // works. Its own mana cost is judged by activating it on a board
+            // the budget pays for. Output restrictions (CR 106.6)
             // are NOT checked here; they are evaluated in pool_composition when
             // mana is actually spent.
             let ready = if self.consumable.contains(&(mana_source, index))
@@ -33028,6 +33126,8 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
                 )
             };
             if !ready {
+                #[cfg(feature = "test-support")]
+                crate::game::perf_counters::record_window_witness_screen_refused();
                 continue;
             }
             let class = self.candidate_class(board, mana_source, index);
@@ -33133,8 +33233,10 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
                 // Add {R} or {W}.") can return the window to a board it has
                 // already extended; extending it again finds nothing new and
                 // would spend the budget the other producers need.
-                if !self.first_reached(&next) {
-                    return WitnessOutcome::Unpayable;
+                match self.first_reached(&next) {
+                    None => return WitnessOutcome::BudgetExhausted,
+                    Some(false) => return WitnessOutcome::Unpayable,
+                    Some(true) => {}
                 }
                 // The payability probe dry-runs the payment on its own clone,
                 // so it spends the budget like a board does.
@@ -33142,11 +33244,9 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
                     return WitnessOutcome::BudgetExhausted;
                 };
                 self.budget = budget;
-                if !spend_window_witness_snapshot_unit() {
+                if !self.charge_snapshot(WindowWork::Probe) {
                     return WitnessOutcome::BudgetExhausted;
                 }
-                #[cfg(feature = "test-support")]
-                crate::game::perf_counters::record_window_witness_probe();
                 if (self.payable)(&next, self.cost) {
                     return WitnessOutcome::Payable;
                 }
@@ -33473,8 +33573,12 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     /// limited ability's activations ("Activate only once each turn"). An
     /// unlimited ability's count limits nothing, so it is not compared: two
     /// Skyshroud Elf conversions back to the same pool are one board. A
-    /// first-reached board is recorded.
-    fn first_reached(&mut self, board: &GameState) -> bool {
+    /// first-reached board is recorded. `None` when the snapshot refused the
+    /// check's normalization, which is charged before it runs.
+    fn first_reached(&mut self, board: &GameState) -> Option<bool> {
+        if !self.charge_snapshot(WindowWork::RevisitCheck) {
+            return None;
+        }
         let key: ReachedKey = (board.loop_fingerprint(), self.pool_composition(board));
         let mut position = board.normalize_for_loop();
         let activations: ActivationCounts = (
@@ -33493,7 +33597,7 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
                 activations,
             });
         }
-        !covered
+        Some(!covered)
     }
 
     /// The [`CandidateClass`] of ability `index` of `mana_source` on `board`,
@@ -33534,13 +33638,22 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
 
     fn clone_board(&mut self, board: &GameState) -> Option<GameState> {
         self.budget = self.budget.checked_sub(1)?;
-        if !spend_window_witness_snapshot_unit() {
+        if !self.charge_snapshot(WindowWork::Board) {
             return None;
         }
-        #[cfg(feature = "test-support")]
-        crate::game::perf_counters::record_window_witness_board();
         crate::game::perf_counters::record_state_clone_for_legality();
         Some(board.clone())
+    }
+
+    /// Charges one unit of `work` to the snapshot ([`charge_window_work`]). A
+    /// refusal also spends this search's own budget, so every loop of the
+    /// search stops at once instead of walking on through a spent snapshot.
+    fn charge_snapshot(&mut self, work: WindowWork) -> bool {
+        let charged = charge_window_work(work);
+        if !charged {
+            self.budget = 0;
+        }
+        charged
     }
 }
 
@@ -34013,9 +34126,24 @@ pub(crate) fn payable_with_mana_ability_window_life(
     life: &ActivationLifeWindow,
     payable: impl Fn(&GameState, &AbilityCost) -> bool,
 ) -> bool {
-    if payable(state, cost) {
-        return true;
-    }
+    payable(state, cost)
+        || mana_ability_window_life_retry(state, player, source_id, cost, life, payable)
+}
+
+/// CR 601.2g + CR 119.4: the retry half of
+/// [`payable_with_mana_ability_window_life`], for a caller that has already
+/// judged `cost` on the current board and found it unpayable: whether a route
+/// of `cost` that pays life is payable on the board where the window's
+/// life-gaining mana abilities have been activated. `false` for an automatic
+/// payment, which has no such window.
+fn mana_ability_window_life_retry(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    cost: &AbilityCost,
+    life: &ActivationLifeWindow,
+    payable: impl Fn(&GameState, &AbilityCost) -> bool,
+) -> bool {
     let ActivationLifeWindow::ManaAbilityWindow {
         player: window_player,
         source_id: window_source,
@@ -34597,6 +34725,17 @@ fn manual_activation_mana_route_possible(
     source_id: ObjectId,
     ability_index: usize,
 ) -> bool {
+    // CR 601.2g: an activation the snapshot already proved payable on this
+    // board needs no screen; its verdict reuses the proof for the exact cost.
+    if window_ability_proven(state, player, source_id, Some(ability_index)) {
+        return true;
+    }
+    // The screen scans the board for a producer and checks its readiness. It
+    // is charged before it runs, so once the snapshot is spent no later offer
+    // does any window work.
+    if !charge_window_work(WindowWork::OfferScreen) {
+        return false;
+    }
     // Cheapest first: a candidate's shape, then the cost's, then each
     // candidate's readiness.
     super::mana_sources::player_choice_mana_abilities_for_payment(state, player)
@@ -43615,7 +43754,7 @@ mod mana_ability_window_life_tests {
     use crate::game::perf_counters;
     use crate::game::scenario::{GameRunner, GameScenario, P0};
     use crate::types::ability::{AbilityCost, QuantityExpr};
-    use crate::types::game_state::CastPaymentMode;
+    use crate::types::game_state::{CastPaymentMode, GameState};
     use crate::types::identifiers::ObjectId;
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
     use crate::types::phase::Phase;
@@ -43678,28 +43817,42 @@ mod mana_ability_window_life_tests {
     /// CR 601.2g (#10190 seventh review, security): every manual offer in one
     /// legal-action snapshot shares one window-search budget, so the work one
     /// snapshot spends on window searches is bounded however many activatable
-    /// abilities the board carries. Closing the snapshot restores the
-    /// per-verdict bound.
+    /// abilities the board carries. Every kind of window work draws on it, and
+    /// once it is spent every kind is refused. Closing the snapshot restores
+    /// the per-verdict bound.
     #[test]
     fn one_legal_action_snapshot_shares_one_window_search_budget() {
+        use super::{charge_window_work, WindowWork};
+        let state = GameState::new_two_player(42);
         assert!(
-            super::spend_window_witness_snapshot_unit(),
+            charge_window_work(WindowWork::Board),
             "outside a snapshot only the per-verdict budget bounds a search"
         );
         {
-            let _scope = super::window_witness_snapshot_scope();
+            let _scope = super::window_witness_snapshot_scope(&state);
+            let kinds = [
+                WindowWork::OfferScreen,
+                WindowWork::CapacityScreen,
+                WindowWork::SetupPass,
+                WindowWork::ReadinessPass,
+                WindowWork::RevisitCheck,
+                WindowWork::Board,
+                WindowWork::Probe,
+            ];
             let mut spent = 0;
-            while super::spend_window_witness_snapshot_unit() {
+            while charge_window_work(kinds[spent % kinds.len()]) {
                 spent += 1;
             }
             assert_eq!(spent, super::MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET);
-            assert!(
-                !super::spend_window_witness_snapshot_unit(),
-                "a spent snapshot stays spent"
-            );
+            for kind in kinds {
+                assert!(
+                    !charge_window_work(kind),
+                    "a spent snapshot stays spent for {kind:?}"
+                );
+            }
         }
         assert!(
-            super::spend_window_witness_snapshot_unit(),
+            charge_window_work(WindowWork::Board),
             "closing the snapshot restores the per-verdict bound"
         );
     }

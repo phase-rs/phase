@@ -4733,7 +4733,7 @@ pub(crate) fn priority_actions_with_probe(
     // per-seat candidate lists all reach the offer loops through here — so the
     // scope bounds every legal-action enumeration, not only the server's full
     // snapshot.
-    let _window_witness_scope = casting::window_witness_snapshot_scope();
+    let _window_witness_scope = casting::window_witness_snapshot_scope(state);
     let mut actions = Vec::new();
     // CR 732.2c + CR 723.5: the pass is issued only where the reducer's own pass guard admits it.
     if crate::game::priority::pass_priority_legality(state, player).is_ok() {

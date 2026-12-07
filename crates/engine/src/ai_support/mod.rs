@@ -155,7 +155,7 @@ pub fn validated_candidate_actions_with_probe(
     // with many offers must not spend a fresh budget per candidate, per pass,
     // or per refresh. Exhausting it only defers a candidate to the
     // authoritative simulation, never to a wrong verdict.
-    let _window_witness_scope = crate::game::casting::window_witness_snapshot_scope();
+    let _window_witness_scope = crate::game::casting::window_witness_snapshot_scope(state);
     let pipeline = FilterPipeline::default_pipeline();
     let candidates = {
         let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(

@@ -64650,7 +64650,8 @@ fn interchangeable_choice_groups_bind_each_fingerprint_to_its_own_group() {
 /// Ashnod's Altar with a card in hand. In the same snapshot, the automatic
 /// payer still refuses it on that board (it never sacrifices for mana), and a
 /// probe's board with the hand emptied is refused too, though the proof for
-/// the first board stands.
+/// the first board stands. Even an unaltered copy of the board is not the
+/// snapshot's root, so it neither reuses nor records a proof.
 #[test]
 fn a_window_cost_proof_answers_only_its_own_board_and_manual_window() {
     let mut scenario = GameScenario::new();
@@ -64686,7 +64687,7 @@ fn a_window_cost_proof_answers_only_its_own_board_and_manual_window() {
         .expect("a cost");
     let manual = || ActivationLifeWindow::for_payment_mode(P0, automaton, CastPaymentMode::Manual);
 
-    let _scope = window_witness_snapshot_scope();
+    let _scope = window_witness_snapshot_scope(state);
     assert!(
         can_pay_ability_cost_now(state, P0, automaton, &cost, Some(index), &manual()),
         "the Altar's window pays the {{1}}"
@@ -64722,5 +64723,21 @@ fn a_window_cost_proof_answers_only_its_own_board_and_manual_window() {
     assert!(
         window_cost_proven(state, &key),
         "the first board's proof still stands"
+    );
+    // The proof is bound to the snapshot's root board by identity, not by
+    // content: an untouched copy is another board, so it is searched afresh
+    // (and records nothing), however equal its contents compare.
+    let copy = state.clone();
+    assert!(
+        !window_cost_proven(&copy, &key),
+        "a copy of the root board is not the board the proof was made on"
+    );
+    assert!(
+        can_pay_ability_cost_now(&copy, P0, automaton, &cost, Some(index), &manual()),
+        "the copy's own search still finds the Altar's window"
+    );
+    assert!(
+        !window_cost_proven(&copy, &key),
+        "only the root board records a proof"
     );
 }

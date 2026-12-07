@@ -719,7 +719,7 @@ pub(in crate::game) fn preflight_priority_window(state: &GameState) -> PriorityP
     // board carrying many activatable abilities would multiply the per-offer
     // witness search without bound. A nested scope keeps the outermost budget
     // when a caller (such as a legal-action snapshot) already opened one.
-    let _window_witness_scope = casting::window_witness_snapshot_scope();
+    let _window_witness_scope = casting::window_witness_snapshot_scope(state);
     debug_assert_eq!(PriorityReducerFamily::ALL.len(), 23);
     let principal = match priority_principal_for_preflight(state) {
         Ok(principal) => principal,
