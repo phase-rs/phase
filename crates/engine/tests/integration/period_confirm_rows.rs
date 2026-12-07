@@ -9761,6 +9761,62 @@ fn two_headed_giant_kilo_offer(
     )
 }
 
+/// CR 732.2c + CR 805.5a: on a Two-Headed Giant turn a loop shortcut P2 shortens
+/// ends at P2's priority, where P2's end-of-turn auto-pass is refused and
+/// published as such. P2's teammate P3 owes nothing and may still arm theirs.
+#[test]
+fn a_shortened_two_headed_giant_take_refuses_only_the_shorteners_auto_pass() {
+    use engine::game::derived_views::{derive_views, AutoPassRefusal};
+    use engine::types::game_state::{AutoPassRequest, TurnBoundary};
+    let Some(db) = shared_card_db() else { return };
+    let (p2, p3) = (PlayerId(2), PlayerId(3));
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    // A seat may shorten only while it holds something else to do.
+    scenario.add_real_card(p2, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_basic_land(p2, engine::types::mana::ManaColor::Red);
+    let mut runner = kilo_offer(
+        scenario,
+        &[(13, 0), (15, 0), (3, 5), (30, 5)],
+        &[p2, p3],
+        db,
+    );
+    act(
+        &mut runner,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(3),
+            template: None,
+        },
+    );
+    while let WaitingFor::RespondToShortcut { player, .. } = runner.state().waiting_for {
+        let response = if player == p2 {
+            ShortcutResponse::Shorten { at_iteration: 1 }
+        } else {
+            ShortcutResponse::Accept
+        };
+        act(&mut runner, GameAction::RespondToShortcut { response });
+    }
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: p2 },
+        "reach: the take ended at the shortener's priority"
+    );
+
+    let arm = GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    };
+    for viewer in [P0, P1, p2, p3] {
+        assert_eq!(
+            derive_views(runner.state(), Some(viewer)).auto_pass_refusal,
+            (viewer == p2).then_some(AutoPassRefusal::ShortenedShortcut),
+            "viewer {viewer:?}"
+        );
+    }
+    assert!(engine::game::engine::apply(&mut runner.state().clone(), p2, arm.clone()).is_err());
+    assert!(engine::game::engine::apply(&mut runner.state().clone(), p3, arm).is_ok());
+}
+
 fn seat_totals(state: &GameState) -> Vec<(i32, u32)> {
     state
         .players
