@@ -1650,13 +1650,14 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
   await expect(bears).not.toHaveAttribute("data-tap-angle");
   await expect(hint).toHaveCount(0);
 
-  // Park the rail so the hint, when it is due, would start 4 px below the
-  // untapped Bears: clear of them as they stand, inside their tapped picture.
+  // Park the rail so the hint, when it is due, would start 1 px below the
+  // untapped Bears (an 8-degree tilt reaches only a few px further):
+  // clear of them as they stand, inside their tapped picture.
   const untapped = (await bears.boundingBox())!;
   const untappedBottom = untapped.y + untapped.height;
   const railBox = (await rail.boundingBox())!;
   await openCustomizeLayout(page);
-  await dragRail(page, untappedBottom + 4 + footprint.height - railBox.y);
+  await dragRail(page, untappedBottom + 1 + footprint.height - railBox.y);
   await page.getByRole("button", { name: "Done", exact: true }).click();
   const parkedRail = (await rail.boundingBox())!;
   const band = {
@@ -1673,11 +1674,11 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
   // Resolve: the stack empties (the hint is due) as the Bears start to turn.
   await startHintFrames(page, '[data-testid="player-area-3"] [data-permanent-card="104"]');
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
-  await expect(bears).toHaveAttribute("data-tap-angle", "17");
+  await expect(bears).toHaveAttribute("data-tap-angle", "8");
   await expect.poll(() => bears.evaluate((element) => {
     const { a, b } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
     return Math.atan2(b, a) * 180 / Math.PI;
-  })).toBeCloseTo(17, 0);
+  })).toBeCloseTo(8, 0);
   // Settled and a while longer.
   await railHintCountsOverFrames(page, 30);
   const frames = await stopHintFrames(page);
@@ -1686,9 +1687,9 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
   // tapped (reaching into its band) it stays yielded.
   expect(frames.filter((frame) => frame.overlap), "frames with the hint over the Bears").toEqual([]);
   expect(new Set(frames.slice(-30).map((frame) => frame.drawn)), "yielded over the tapped Bears").toEqual(new Set([false]));
-  // Premise: the tapped Bears do reach 4 px or more into the band.
+  // Premise: the tapped Bears do reach 2 px or more into the band.
   const tapped = (await bears.boundingBox())!;
-  expect(tapped.y + tapped.height).toBeGreaterThan(band.top + 4);
+  expect(tapped.y + tapped.height).toBeGreaterThan(band.top + 2);
 
   // On the same board, moved 8 px clear of the tapped Bears, the hint draws.
   await openCustomizeLayout(page);
