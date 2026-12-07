@@ -11310,11 +11310,12 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
     }
     // CR 805.5b + CR 117.3d: a session records team representatives, so its
     // consent speaks for the representative's own window only. A teammate's
-    // window is recommended from that seat's own preference, except that a Full
-    // Control member ahead of the seat keeps the team's window from a bounded
-    // request of the seat that would pass it (`behind_full_control_member`). The
-    // runner (`select_auto_pass_drive`) can also hold a bounded request behind
-    // another holder while this still recommends the pass.
+    // window is recommended from that seat's own preference only, because the
+    // published bit must not vary with another seat's private settings. The
+    // runner (`select_auto_pass_drive`) may hold a bounded request behind
+    // another holder; the seat's own client then records its pass and the
+    // holder's decision stays open (CR 805.5b: the team passes only when no
+    // member wishes to act).
     let session = if super::topology::priority_pass_representative(state, owner) == owner {
         inspect_stack_resolution_session(state, owner, StackResolutionSessionPassKind::Automatic)
     } else {
@@ -11330,15 +11331,6 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
         Some(StackResolutionSessionPriorityDecision::NotActive) => {
             match priority_auto_pass_decision(state, owner) {
                 AutoPassDecision::Exit => None,
-                // CR 117.1 + CR 805.5b: a Full Control member ahead of this seat keeps
-                // the team's window from a bounded request that would pass it, as
-                // the runner does; a standing `AutoPass` is still passed.
-                AutoPassDecision::Pass
-                    if behind_full_control_member(state, owner)
-                        && !standing_auto_pass_passes(state, owner) =>
-                {
-                    Some(false)
-                }
                 AutoPassDecision::Pass => Some(true),
                 AutoPassDecision::Finish | AutoPassDecision::Break => {
                     stopped_request_authorization(state, owner)
@@ -11375,23 +11367,6 @@ fn side_pass_candidates(state: &GameState, holder: PlayerId) -> Vec<PlayerId> {
             .filter(|member| *member != holder && !state.priority_passes.contains(member)),
     );
     candidates
-}
-
-/// CR 117.1 + CR 805.5b: whether a Full Control member comes before `seat` in
-/// `side_pass_candidates`, and so keeps the side's window from a pass by a
-/// bounded request of `seat`.
-fn behind_full_control_member(state: &GameState, seat: PlayerId) -> bool {
-    // Cheap exit before the side list is built.
-    if !priority::any_seat_holds_full_control(state) {
-        return false;
-    }
-    let WaitingFor::Priority { player: holder } = state.waiting_for else {
-        return false;
-    };
-    side_pass_candidates(state, holder)
-        .into_iter()
-        .take_while(|member| *member != seat)
-        .any(|member| priority::holds_full_control(state, member))
 }
 
 /// CR 117.3d + CR 723.5: whether the seat's owner stands on `AutoPass` with

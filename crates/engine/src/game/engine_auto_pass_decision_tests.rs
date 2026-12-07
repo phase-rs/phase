@@ -4631,9 +4631,11 @@ fn a_full_control_member_with_a_stale_bounded_request_does_not_block_its_teammat
 
 /// CR 117.1 + CR 805.5b: the boundary of the Full Control carve-out. A teammate's
 /// bounded request (`SetAutoPass`, not the standing Auto-pass mode) armed under the
-/// holder's Full Control does NOT pass: the holder keeps the team's window until it
-/// hands priority on. Covered at the runner decision here and on the public action
-/// path in `arming_a_bounded_request_on_a_full_control_team_passes_nothing_at_ingress`.
+/// holder's Full Control is not driven by the runner: the holder keeps the team's
+/// window until it hands priority on. The recommendation follows the teammate's own
+/// settings, so its client records its own pass. Covered at the runner decision here
+/// and on the public action path in
+/// `arming_a_bounded_request_on_a_full_control_team_passes_nothing_at_ingress`.
 #[test]
 fn a_teammates_bounded_request_still_waits_for_a_full_control_holder() {
     let mut state = two_headed_giant_priority_state();
@@ -4652,10 +4654,10 @@ fn a_teammates_bounded_request_still_waits_for_a_full_control_holder() {
         AutoPassDrive::Stop
     ));
     assert!(state.priority_passes.is_empty());
-    // Recommendation equals execution: neither seat is recommended a pass.
+    // The runner holds; each seat's recommendation follows its own settings.
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(1)),
-        Some(false)
+        Some(true)
     );
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(0)),
@@ -4930,8 +4932,9 @@ fn a_full_control_member_behind_the_holder_leaves_its_request_alone() {
 /// CR 117.1 + CR 805.5b: a Full Control representative paused by a live session
 /// still holds back the requests behind it, and the Auto-pass member is still
 /// driven, whether the bounded member would stop here or pass. The runner drives
-/// neither request; one that would pass is not recommended a pass, and one that
-/// would stop here is left to the ladder.
+/// neither request. The recommendation follows the bounded member's own settings:
+/// one that would pass is recommended, and one that would stop here is left to the
+/// ladder.
 #[test]
 fn a_paused_full_control_representative_still_holds_back_requests_behind_it() {
     for (request, expected) in [
@@ -4946,7 +4949,7 @@ fn a_paused_full_control_representative_still_holds_back_requests_behind_it() {
                 initial_stack_len: 1,
                 policy: StackResolutionPolicy::Committed,
             },
-            Some(false),
+            Some(true),
         ),
     ] {
         let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
@@ -5360,9 +5363,9 @@ fn arming_a_bounded_request_on_a_full_control_team_passes_nothing_at_ingress() {
 
 /// CR 117.1 + CR 805.5b: the quiet-window half of the per-candidate carve-out. Same
 /// shared side of three, empty stack: P2's bounded request WOULD pass this window
-/// (`Pass`), but the holder's Full Control keeps the side's window for it. The
-/// runner skips P2 and drives P3 (standing Auto-pass); the recommendation for P2 is
-/// exactly `Some(false)`.
+/// (`Pass`), but the holder's Full Control keeps the runner from taking it. The
+/// runner skips P2 and drives P3 (standing Auto-pass); the recommendation for P2
+/// follows P2's own settings, exactly `Some(true)`.
 #[test]
 fn a_bounded_request_that_would_pass_a_quiet_window_waits_for_a_full_control_holder() {
     let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
@@ -5395,7 +5398,7 @@ fn a_bounded_request_that_would_pass_a_quiet_window_waits_for_a_full_control_hol
     );
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(2)),
-        Some(false)
+        Some(true)
     );
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(3)),
@@ -5413,6 +5416,121 @@ fn a_bounded_request_that_would_pass_a_quiet_window_waits_for_a_full_control_hol
     run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
     assert!(state.priority_passes.contains(&PlayerId(3)));
     assert!(!state.priority_passes.contains(&PlayerId(2)));
+}
+
+/// CR 805.5b + CR 117.3d: on a shared side of three (Archenemy's heroes) P2's
+/// recommendation reads P2's settings only. P1 holds the window; P1's mode and
+/// request and P3's mode vary, and P2's Pass turn request is recommended in every
+/// row.
+#[test]
+fn a_side_of_three_recommendation_ignores_the_other_members_settings() {
+    let modes = [
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::FullControl,
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::AutoPass,
+    ];
+    let pass_turn = AutoPassMode::UntilTurnBoundary {
+        until: TurnBoundary::EndOfCurrentTurn,
+    };
+    let holder_requests = [
+        None,
+        Some(pass_turn),
+        Some(AutoPassMode::UntilStackEmpty {
+            initial_stack_len: 0,
+            policy: StackResolutionPolicy::Committed,
+        }),
+    ];
+    for p1_mode in modes {
+        for p3_mode in modes {
+            for p1_request in holder_requests {
+                let mut state =
+                    GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+                state.turn_number = 1;
+                state.phase = Phase::PreCombatMain;
+                state.active_player = PlayerId(1);
+                state.priority_player = PlayerId(1);
+                state.waiting_for = WaitingFor::Priority {
+                    player: PlayerId(1),
+                };
+                state.priority_passing_modes.insert(PlayerId(1), p1_mode);
+                state.priority_passing_modes.insert(PlayerId(3), p3_mode);
+                if let Some(request) = p1_request {
+                    state.auto_pass.insert(PlayerId(1), request);
+                }
+                state.auto_pass.insert(PlayerId(2), pass_turn);
+                assert!(
+                    is_pass(&priority_auto_pass_decision(&state, PlayerId(2))),
+                    "reach guard: P2's own request passes this window"
+                );
+                assert_eq!(
+                    automatic_pass_authorization(&state, PlayerId(2)),
+                    Some(true),
+                    "P1 {p1_mode:?} {p1_request:?}, P3 {p3_mode:?}"
+                );
+            }
+        }
+    }
+}
+
+/// CR 805.5b + CR 117.3d: the rechecking session's loop over the team's members
+/// does not change a human representative's published bit. P0's own Lightning Bolt
+/// is on top, so P0's window passes whether the session or the ordinary ladder
+/// answers it, although the teammate's mode changes the session's verdict.
+#[test]
+fn a_rechecking_session_never_changes_the_representatives_own_recommendation() {
+    for p1_mode in [
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::FullControl,
+        PriorityPassingMode::AutoPass,
+    ] {
+        let mut state = two_headed_giant_priority_state();
+        state.priority_passing_modes.insert(PlayerId(1), p1_mode);
+        push_lightning_bolt(&mut state, PlayerId(0), PlayerId(2));
+        let representatives = crate::game::topology::priority_pass_participants(&state)
+            .into_iter()
+            .collect();
+        install_stack_resolution_session(
+            &mut state,
+            representatives,
+            StackResolutionBudget::Unlimited,
+            StackResolutionPolicy::RecheckNoMeaningfulPriorityAction,
+            BTreeMap::new(),
+        );
+
+        // Reach guard: the member loop is reached and its verdict differs.
+        let verdict = inspect_stack_resolution_session(
+            &state,
+            PlayerId(0),
+            StackResolutionSessionPassKind::Automatic,
+        );
+        if p1_mode == PriorityPassingMode::AutoPass {
+            assert!(
+                matches!(
+                    verdict,
+                    Some(StackResolutionSessionPriorityDecision::Resolve { .. })
+                ),
+                "{p1_mode:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    verdict,
+                    Some(StackResolutionSessionPriorityDecision::PauseRetained)
+                ),
+                "{p1_mode:?}"
+            );
+        }
+
+        assert!(
+            crate::ai_support::auto_pass_recommended_for_viewer(
+                &state,
+                PlayerId(0),
+                &[GameAction::PassPriority]
+            ),
+            "{p1_mode:?}"
+        );
+    }
 }
 
 /// CR 732.2c: the replay-hold clause itself. While a shortcut transcript is being

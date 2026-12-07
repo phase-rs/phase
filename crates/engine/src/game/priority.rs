@@ -391,17 +391,6 @@ pub(crate) fn holds_full_control(state: &GameState, player: PlayerId) -> bool {
         == PriorityPassingMode::FullControl
 }
 
-/// CR 117.1: whether any seat has selected Full Control. A cheap necessary
-/// condition for `holds_full_control` (a controlled seat answers with its
-/// controller's mode, which is itself a stored mode), for callers that would
-/// otherwise build a side list per call.
-pub(crate) fn any_seat_holds_full_control(state: &GameState) -> bool {
-    state
-        .priority_passing_modes
-        .values()
-        .any(|mode| *mode == PriorityPassingMode::FullControl)
-}
-
 /// CR 117.3d + CR 723.5: whether `player`'s window is answered by a standing
 /// `AutoPass` preference. Ownership follows the authorized submitter, exactly
 /// as for Full Control, so a controlled seat answers with its controller's mode
