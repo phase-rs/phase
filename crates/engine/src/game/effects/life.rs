@@ -8,12 +8,13 @@ use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
 };
-use crate::types::events::{GameEvent, LifeTotalReading};
+use crate::types::events::{DamageResultSource, GameEvent, LifeTotalReading};
 use crate::types::game_state::{
     GameState, IngressLifeWindow, PendingEffectResolutionEvent, PendingEffectResolved,
     PendingLifeTotalAssignment, ResidentDrainPolicy, StagedLifeGainSubstitute, StagedLifeGains,
     UnrepresentablePolicy, WaitingFor,
 };
+use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::{ResolvedPlayerEdit, ResolvedPlayerEditReplayInvariantError};
@@ -1023,6 +1024,15 @@ pub fn apply_life_loss(
     let Some(proposed) = proposed_life_loss(state, player_id, amount) else {
         return Ok(0);
     };
+    apply_ordinary_life_loss(state, proposed, events)
+}
+
+/// Runs a proposed loss through replacement under the ordinary entries' contract.
+fn apply_ordinary_life_loss(
+    state: &mut GameState,
+    proposed: ProposedEvent,
+    events: &mut Vec<GameEvent>,
+) -> Result<u32, ReplacementDeferred> {
     ordinary_life_outcome(apply_life_change_core(
         state,
         proposed,
@@ -1062,13 +1072,23 @@ pub(crate) fn try_apply_life_loss_with_prohibition_board(
 /// CR 120.3a: Damage dealt to a player normally causes that player to lose
 /// that much life. This damage-specific seam delegates the resulting life-loss
 /// event to the generic CR 119.3 authority.
+///
+/// The proposed loss names `source_id`, the damage's source, so the settled
+/// `LifeChanged` says which hit it is the result of, a parked loss included.
 pub fn apply_damage_life_loss(
     state: &mut GameState,
     player_id: PlayerId,
+    source_id: ObjectId,
     amount: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, ReplacementDeferred> {
-    apply_life_loss(state, player_id, amount, events)
+    let Some(mut proposed) = proposed_life_loss(state, player_id, amount) else {
+        return Ok(0);
+    };
+    if let ProposedEvent::LifeLoss { damage_source, .. } = &mut proposed {
+        *damage_source = DamageResultSource(Some(source_id));
+    }
+    apply_ordinary_life_loss(state, proposed, events)
 }
 
 /// CR 119.3: Settle a post-replacement `ProposedEvent::LifeLoss`: the loss twin
@@ -2247,7 +2267,7 @@ mod tests {
         );
 
         let mut events = Vec::new();
-        let lost = apply_damage_life_loss(&mut state, PlayerId(0), 4, &mut events).unwrap();
+        let lost = apply_damage_life_loss(&mut state, PlayerId(0), ObjectId(100), 4, &mut events).unwrap();
 
         assert_eq!(lost, 0);
         assert_eq!(state.players[0].life, 20);
