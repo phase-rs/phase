@@ -24,7 +24,7 @@ const inMemoryHostLeases = new Map<P2PSessionKey, string>();
  * that window, the token is considered stale and the guest rejoins
  * fresh (new seat if lobby, rejected if mid-game).
  */
-const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
+export const P2P_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 
 export interface P2PSessionData {
   hostPeerId: string;
@@ -147,10 +147,21 @@ function storageKey(hostPeerId: string): string {
 }
 
 function isFresh(session: P2PSessionData): boolean {
-  return Date.now() - session.timestamp < SESSION_TTL_MS;
+  return Date.now() - session.timestamp < P2P_SESSION_TTL_MS;
 }
 
 export async function saveP2PSession(
+  hostPeerId: string,
+  data: { playerToken: string; playerId: number; authority: P2PAuthorityStamp },
+): Promise<void> {
+  try {
+    await saveP2PSessionStrict(hostPeerId, data);
+  } catch (err) {
+    console.warn("[p2pSession] IDB write failed:", err);
+  }
+}
+
+export async function saveP2PSessionStrict(
   hostPeerId: string,
   data: { playerToken: string; playerId: number; authority: P2PAuthorityStamp },
 ): Promise<void> {
@@ -161,25 +172,25 @@ export async function saveP2PSession(
     authority: data.authority,
     timestamp: Date.now(),
   };
-  try {
-    await set(storageKey(hostPeerId), session, getSessionStore());
-  } catch (err) {
-    console.warn("[p2pSession] IDB write failed:", err);
-  }
+  await set(storageKey(hostPeerId), session, getSessionStore());
 }
 
 export async function loadP2PSession(hostPeerId: string): Promise<P2PSessionData | null> {
   try {
-    const session = await get<P2PSessionData>(storageKey(hostPeerId), getSessionStore());
-    if (!session) return null;
-    if (!isFresh(session) || !isP2PAuthorityStamp(session.authority)) {
-      await clearP2PSession(hostPeerId);
-      return null;
-    }
-    return session;
+    return await loadP2PSessionStrict(hostPeerId);
   } catch {
     return null;
   }
+}
+
+export async function loadP2PSessionStrict(hostPeerId: string): Promise<P2PSessionData | null> {
+  const session = await get<P2PSessionData>(storageKey(hostPeerId), getSessionStore());
+  if (!session) return null;
+  if (!isFresh(session) || !isP2PAuthorityStamp(session.authority)) {
+    await clearP2PSession(hostPeerId);
+    return null;
+  }
+  return session;
 }
 
 export async function clearP2PSession(hostPeerId: string): Promise<void> {

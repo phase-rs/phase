@@ -20,6 +20,7 @@ import {
 import { sameFullSessionKey } from "./fullSessionKey";
 import { ACTIVE_GAME_CHANGED_EVENT, notifyActiveGameChange } from "./activeGameChange";
 import type { P2PSessionKey } from "./p2pSession";
+import type { DraftRoomHostAdmission } from "../network/draftProtocol";
 import { isValidP2PTerminalResult, type P2PTerminalResult } from "./p2pTerminalResult";
 import { ACTIVE_GAME_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../constants/storage";
 
@@ -129,6 +130,12 @@ export interface PersistedP2PHostSession {
   /** True once `initializeGame` has run; false while still in lobby. */
   gameStarted: boolean;
   seatState?: SeatState;
+  draftRoom?: {
+    admission: DraftRoomHostAdmission;
+    recoverUntil: number;
+    tokenAuthenticated?: true;
+    closed?: true;
+  };
   /**
    * Native AI driver failure retained so reconnecting guests receive the same
    * terminal fault after the resumed host has restored their state snapshot.
@@ -548,6 +555,27 @@ export async function clearFullTerminalCleanupStrict(gameId: string): Promise<vo
 
 // ── P2P Host Session (IndexedDB) ────────────────────────────────────────
 
+export async function saveDraftRoomHostStrict(
+  session: PersistedP2PHostSession,
+  ownsWrite: () => boolean,
+  state?: PersistedGameState,
+): Promise<void> {
+  const { gameId } = session;
+  await withGameWriteLock(gameId, async () => {
+    if (await hasTerminalCleanup(gameId) || !ownsWrite()) {
+      throw new Error("Draft room authority is no longer current");
+    }
+    if (state === undefined) {
+      await set(P2P_HOST_KEY_PREFIX + gameId, session, getGameStore());
+    } else {
+      await setMany([
+        [P2P_HOST_KEY_PREFIX + gameId, session],
+        [GAME_KEY_PREFIX + gameId, state],
+      ], getGameStore());
+    }
+  });
+}
+
 export async function saveP2PHostSession(
   gameId: string,
   session: PersistedP2PHostSession,
@@ -566,15 +594,19 @@ export async function loadP2PHostSession(
   gameId: string,
 ): Promise<PersistedP2PHostSession | null> {
   try {
-    const s = await get<PersistedP2PHostSession>(
-      P2P_HOST_KEY_PREFIX + gameId,
-      getGameStore(),
-    );
-    if (!s || typeof s.sessionKey !== "string" || s.sessionKey.length === 0) return null;
-    return s;
+    return await loadP2PHostSessionStrict(gameId);
   } catch {
     return null;
   }
+}
+
+export async function loadP2PHostSessionStrict(gameId: string): Promise<PersistedP2PHostSession | null> {
+  const session = await get<PersistedP2PHostSession>(P2P_HOST_KEY_PREFIX + gameId, getGameStore());
+  if (session === undefined) return null;
+  if (!session || typeof session.sessionKey !== "string" || session.sessionKey.length === 0) {
+    throw new Error("Stored P2P host authority is invalid");
+  }
+  return session;
 }
 
 export async function clearP2PHostSession(gameId: string): Promise<void> {

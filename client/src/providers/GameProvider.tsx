@@ -1012,9 +1012,7 @@ export function GameProvider({
         if (!shouldUseNativeAi) {
           setupRandomAvatars(playerCount ?? 2, gameId);
         }
-      } else if (mode === "draft-match") {
-        setupDraftMatchAvatars(gameId);
-      } else {
+      } else if (mode !== "draft-match") {
         useMultiplayerStore.setState({ playerNames: new Map(), playerAvatars: new Map() });
       }
     }
@@ -1048,14 +1046,25 @@ export function GameProvider({
 
     if (mode === "draft-match") {
       const existing = useGameStore.getState();
+      const ready = () => {
+        setupDraftMatchAvatars(gameId);
+        activateGameSleeve(gameId);
+        onReadyRef.current?.();
+        audioManager.setContext("battlefield");
+      };
       if (existing.gameId !== gameId || !existing.adapter || !existing.gameState) {
-        onNoDeckRef.current?.();
-        return;
+        void useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, signal).then((recovered) => {
+          if (signal.aborted) return;
+          if (recovered === gameId) ready();
+          else onNoDeckRef.current?.();
+        }).catch(() => {
+          if (!signal.aborted) onNoDeckRef.current?.();
+        });
+      } else {
+        ready();
       }
-      activateGameSleeve(gameId);
-      onReadyRef.current?.();
-      audioManager.setContext("battlefield");
       return () => {
+        ac.abort();
         audioManager.setContext("menu");
         clearPromptOverlayState();
         clearWireAssignedSeat();
@@ -1217,6 +1226,10 @@ export function GameProvider({
               loadP2PHostSession(gameId),
             ]);
             signal.throwIfAborted();
+            if (savedSession?.draftRoom) {
+              onNoDeckRef.current?.();
+              return;
+            }
 
             const isNativeResume = savedSession?.nativeSession !== undefined;
             if (savedSession) {

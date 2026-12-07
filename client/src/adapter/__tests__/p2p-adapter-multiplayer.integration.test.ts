@@ -10,6 +10,11 @@ import type { DraftPeerSession } from "../../network/draftPeerSession";
 import type { DraftP2PMessage } from "../../network/draftProtocol";
 import { loadDraftHostSession, type PersistedDraftHostSession } from "../../services/draftPersistence";
 import * as draftPersistence from "../../services/draftPersistence";
+import * as gamePersistence from "../../services/gamePersistence";
+import { clearP2PSession, loadP2PSession } from "../../services/p2pSession";
+import * as p2pSession from "../../services/p2pSession";
+import * as connection from "../../network/connection";
+import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
@@ -598,7 +603,16 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
     { matchId: "rats", seat: 3, launch: guestLaunch },
   ];
   expect(failedFreeze).toEqual(frozenLaunches);
-  expect((await loadDraftHostSession(persistenceId)).type).toBe("admitted");
+  const privateSnapshot = await loadDraftHostSession(persistenceId);
+  expect(privateSnapshot).toMatchObject({
+    type: "admitted",
+    session: {
+      matchLaunches: frozenLaunches,
+      acceptedDeckOwners: expect.arrayContaining([2, 3].map((seat) => expect.objectContaining({
+        seat, mainDeck, copySelection: [expect.any(String), ...Array<null>(39).fill(null)],
+      }))),
+    },
+  });
 
   await runtime.broadcastViews();
   const thirdSeat = mailboxes.get(1)!;
@@ -649,24 +663,34 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
   const updateBroker = vi.fn();
   const broker = { updateMetadata: updateBroker, unregister: async () => {} } as never;
   const initHost = vi.spyOn(WasmAdapter.prototype, "initializeMultiplayerHostGame");
+  const gameId = `draft-match-${guestLaunch.matchId}`;
+  const persistence = { gameId, roomCode: hostLaunch.matchRoomCode };
   let accept!: (connection: TransportConnection) => void;
-  const host = new P2PHostAdapter(hostLaunch.deckPayload, peer, (handler) => {
-    accept = handler;
-    return () => {};
-  }, 2, FORMAT_DEFAULTS.Limited, hostLaunch.matchConfig, undefined, broker, false, "broker-test",
-  undefined, { expectedServerVersion: "must-use-wasm" }, undefined, hostLaunch.roomAdmission);
+  function openHost(resumeData?: NonNullable<typeof savedResume>) {
+    return new P2PHostAdapter(hostLaunch.deckPayload, peer, (handler) => {
+      accept = handler;
+      return () => {};
+    }, 2, FORMAT_DEFAULTS.Limited, hostLaunch.matchConfig, undefined, broker, false, "broker-test",
+    { ...persistence, resumeData }, { expectedServerVersion: "must-use-wasm" }, undefined, hostLaunch.roomAdmission);
+  }
+  let savedResume: {
+    session: NonNullable<Awaited<ReturnType<typeof gamePersistence.loadP2PHostSession>>>;
+    state: NonNullable<Awaited<ReturnType<typeof gamePersistence.loadGameStrict>>>;
+  } | undefined;
+  let host = openHost();
   expect(host).toHaveProperty("nativeBridge", null);
   const firstWaitingSeat = vi.spyOn(host as unknown as { firstWaitingSeat(): number | null }, "firstWaitingSeat");
   const roomFull = vi.fn();
   host.onEvent((event) => { if (event.type === "roomFull") roomFull(); });
   const guests: P2PGuestAdapter[] = [];
-  function join(credential?: string) {
+  function join(credential?: string, token?: string) {
     const pair = connectPair(accept);
     // A legal deck with no Rats, so successful initialization alone would miss
     // an admission path that trusts this payload.
     const guest = new P2PGuestAdapter({
       player: { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] },
-    }, peer, peer.id, pair.guest, undefined, undefined, credential);
+    }, peer, peer.id, pair.guest, token, undefined, credential, gameId, undefined, false, { playerId: 1 });
+    void guest.initializeGame().catch(() => {});
     guests.push(guest);
     return { guest, pair };
   }
@@ -684,26 +708,159 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
       expect(roomFull).not.toHaveBeenCalled();
       expect(host.getPlayerSlots()[1].kind.type).toBe("WaitingHuman");
     }
-    firstWaitingSeat.mockClear();
-    const { guest, pair } = join(guestLaunch.roomAdmission!.credential);
-    await guest.initialize();
+    const credential = guestLaunch.roomAdmission!.credential;
+    const deadline = (await gamePersistence.loadP2PHostSession(gameId))?.draftRoom?.recoverUntil;
+    expect(deadline).toBeGreaterThan(Date.now());
+    const clock = vi.spyOn(Date, "now").mockReturnValue(deadline!);
+    try {
+      const expired = join(credential);
+      await expired.guest.initialize();
+      await vi.waitFor(async () => expect(await expired.pair.host.getSentMessages()).toContainEqual(
+        expect.objectContaining({ type: "kick", reason: "Invalid draft room credential" }),
+      ));
+      expect(roomFull).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+    const save = gamePersistence.saveDraftRoomHostStrict;
+    const strict = vi.spyOn(gamePersistence, "saveDraftRoomHostStrict").mockImplementationOnce(async () => {
+      throw new Error("reservation write failed");
+    });
+    const failed = join(credential);
+    await failed.guest.initialize();
+    await vi.waitFor(() => expect(failed.pair.host.open).toBe(false));
+    expect(await failed.pair.host.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "kick" }));
+    expect((await gamePersistence.loadP2PHostSession(gameId))?.playerTokens[1]).toBeUndefined();
+    expect(roomFull).not.toHaveBeenCalled();
+    strict.mockImplementation(save);
+
+    const beforeStart = join(credential);
+    await beforeStart.guest.initialize();
     await vi.waitFor(() => expect(roomFull).toHaveBeenCalledOnce());
-    // The only scan reports room fullness after assignment.
-    expect(firstWaitingSeat).toHaveBeenCalledOnce();
-    expect(firstWaitingSeat.mock.results[0].value).toBeNull();
+    const admitted = await gamePersistence.loadP2PHostSession(gameId);
+    expect(admitted?.playerTokens[1]).toBeTruthy();
+    expect(admitted?.gameStarted).toBe(false);
+    expect(admitted?.draftRoom?.admission.binding.lifetime).toBe(hostLaunch.roomAdmission!.binding.lifetime);
+    beforeStart.pair.host.close();
+    beforeStart.guest.dispose();
+    expect(host.getPlayerSlots()[1].kind.type).toBe("JoinedHuman");
+    const lostSetup = join(credential);
+    await lostSetup.guest.initialize();
+    await vi.waitFor(() => expect(roomFull).toHaveBeenCalledTimes(2));
+    expect(firstWaitingSeat).not.toHaveBeenCalled();
     expect(updateBroker).toHaveBeenLastCalledWith("broker-test", 2, 2, []);
+    lostSetup.pair.host.other = undefined;
     await host.startPregameGame();
-    await guest.initializeGame();
-    expect(await pair.host.getSentMessages()).toContainEqual(expect.objectContaining({
-      type: "game_setup", assignedPlayerId: 1,
+    expect(await lostSetup.pair.host.getSentMessages()).toContainEqual(expect.objectContaining({
+      type: "game_setup", assignedPlayerId: 1, playerToken: admitted?.playerTokens[1],
     }));
+    expect(await loadP2PSession(gameId)).toBeNull();
+
+    const session = await gamePersistence.loadP2PHostSession(gameId);
+    const state = await gamePersistence.loadGameStrict(gameId);
+    expect(session?.gameStarted).toBe(true);
+    if (!session || !state) throw new Error("Missing committed engine checkpoint");
+    // Premier recovers against the running engine. Sealed independently
+    // reloads the host and claims the same durable engine checkpoint first.
+    if (kind === "Sealed") {
+      lostSetup.pair.host.close();
+      lostSetup.guest.dispose();
+      savedResume = { session, state };
+      host.dispose();
+      host = openHost(savedResume);
+      await host.initialize();
+    }
+
+    const ownerIdentity = {
+      hostPeerId: `pod-coordinator-${kind}`, roomCode: "ABCDE",
+      displayName: "Seat 3", capabilityId: crypto.randomUUID(),
+    };
+    await draftPersistence.saveDraftGuestSession(ownerIdentity.hostPeerId, {
+      ...ownerIdentity, draftCode: guestLaunch.binding.podId, draftToken: crypto.randomUUID(), seatIndex: 3,
+    });
+    await draftPersistence.saveActiveDraftGuest(ownerIdentity);
+    const owner = await draftPersistence.loadDraftGuestSession(ownerIdentity.hostPeerId, ownerIdentity);
+    if (!owner) throw new Error("Missing private draft guest capability");
+    await draftPersistence.saveDraftRoomLaunch(owner, gameId, guestLaunch);
+    const tokenKey = `${owner.capabilityId}:${gameId}:${guestLaunch.roomAdmission!.binding.lifetime}`;
+    const recoveredPair = connectPair(accept);
+    const dial = vi.spyOn(connection, "joinRoom").mockResolvedValue({
+      conn: recoveredPair.guest, peer, closeConn: () => recoveredPair.guest.close(), destroyPeer: () => {},
+    });
+    const store = useMultiplayerDraftStore.getState();
+    const signal = new AbortController().signal;
+    await draftPersistence.saveActiveDraftGuest({ ...ownerIdentity, capabilityId: crypto.randomUUID() });
+    expect(await store.recoverDraftMatch(gameId, signal)).toBeNull();
+    expect(dial).not.toHaveBeenCalled();
+    await draftPersistence.saveActiveDraftGuest(ownerIdentity);
+    const loadLaunch = draftPersistence.loadDraftRoomLaunch;
+    const staleRead = vi.spyOn(draftPersistence, "loadDraftRoomLaunch").mockImplementationOnce(async (...args) => {
+      const launch = await loadLaunch(...args);
+      store.reset();
+      return launch;
+    });
+    expect(await store.recoverDraftMatch(gameId, signal)).toBeNull();
+    expect(staleRead).toHaveBeenCalledOnce();
+    expect(dial).not.toHaveBeenCalled();
+    let releaseTokenWrite!: () => void;
+    const tokenWriteGate = new Promise<void>((resolve) => { releaseTokenWrite = resolve; });
+    const saveToken = p2pSession.saveP2PSessionStrict;
+    const tokenWrite = vi.spyOn(p2pSession, "saveP2PSessionStrict").mockImplementationOnce(async (key, data) => {
+      await tokenWriteGate;
+      await saveToken(key, data);
+    });
+    const recovery = store.recoverDraftMatch(gameId, signal);
+    try {
+      await vi.waitFor(() => expect(tokenWrite).toHaveBeenCalledWith(tokenKey, expect.objectContaining({
+        playerId: 1, playerToken: admitted?.playerTokens[1],
+      })));
+      expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
+      expect(await loadP2PSession(tokenKey)).toBeNull();
+    } finally {
+      releaseTokenWrite();
+    }
+    expect(await recovery).toBe(gameId);
+    expect(dial).toHaveBeenCalledExactlyOnceWith(guestLaunch.matchRoomCode, expect.any(AbortSignal));
+    expect(useMultiplayerDraftStore.getState().matchPairing?.localSeat).toBe(3);
+    expect(await store.recoverDraftMatch("draft-match-different", signal)).toBeNull();
+    expect(useMultiplayerDraftStore.getState().matchPairing?.matchId).toBe(guestLaunch.matchId);
+    expect(dial).toHaveBeenCalledTimes(1);
+    expect(await recoveredPair.host.getSentMessages()).toContainEqual(expect.objectContaining({
+      type: "game_setup", assignedPlayerId: 1, playerToken: admitted?.playerTokens[1],
+    }));
+    const token = await loadP2PSession(tokenKey);
+    expect(token?.playerToken).toBe(admitted?.playerTokens[1]);
+    expect(initHost).toHaveBeenCalledOnce();
+    expect(lostSetup.pair.host.open).toBe(false);
+    await vi.waitFor(async () => expect(
+      await (recoveredPair.guest as unknown as FakeDataConnection).getSentMessages(),
+    ).toContainEqual(expect.objectContaining({ type: "state_ack" })));
+    expect((await gamePersistence.loadP2PHostSession(gameId))?.draftRoom?.tokenAuthenticated).toBeUndefined();
+    recoveredPair.host.close();
+    store.reset();
+
+    const tokenPair = connectPair(accept);
+    dial.mockResolvedValue({
+      conn: tokenPair.guest, peer, closeConn: () => tokenPair.guest.close(), destroyPeer: () => {},
+    });
+    expect(await store.recoverDraftMatch(gameId, signal)).toBe(gameId);
+    const guest = useMultiplayerDraftStore.getState().matchAdapter as P2PGuestAdapter;
+    expect(await tokenPair.host.getSentMessages()).toContainEqual(expect.objectContaining({
+      type: "reconnect_ack", assignedPlayerId: 1,
+    }));
+    expect((await gamePersistence.loadP2PHostSession(gameId))?.draftRoom?.tokenAuthenticated).toBe(true);
+    const stale = join(credential);
+    await stale.guest.initialize();
+    await vi.waitFor(async () => expect(await stale.pair.host.getSentMessages()).toContainEqual(
+      expect.objectContaining({ type: "kick", reason: "Invalid draft room credential" }),
+    ));
 
     const waiting = (await host.getState()).waiting_for;
     if (waiting.type !== "ChooseStartingPlayer") throw new Error("expected starting-player choice");
     const action: GameAction = { type: "ChooseStartingPlayer", data: { player: 0 } };
     await (waiting.data.player === 0 ? host.submitAction(action, 0) : guest.submitAction(action, 1));
 
-    const wasm = initHost.mock.contexts[0] as WasmAdapter;
+    const wasm = (host as unknown as { wasm: WasmAdapter }).wasm;
     const hostView = await wasm.getViewerSnapshot(0);
     expect(hostView.actions.some((candidate) => candidate.type === "MulliganDecision")).toBe(true);
     const authoritative = JSON.parse(await wasm.exportPersistenceState()).state as GameState;
@@ -732,8 +889,20 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
       expect(state.waiting_for.type).toBe("MulliganDecision");
       assertHidden(state, ratIds[0]);
     });
+    useMultiplayerDraftStore.setState({ matchPairing: hostLaunch });
+    await useMultiplayerDraftStore.getState().reportActiveMatchGameResult(1);
+    expect(await draftPersistence.loadDraftSettlementOutbox(hostLaunch.binding)).toMatchObject({ winnerSeat: 3 });
+    await draftPersistence.clearDraftSettlementOutbox(hostLaunch.binding);
+    await clearP2PSession(tokenKey);
+    await host.terminateGame();
+    expect((await gamePersistence.loadP2PHostSession(gameId))?.draftRoom?.closed).toBe(true);
   } finally {
+    useMultiplayerDraftStore.getState().reset();
+    await draftPersistence.clearActiveDraftGuest();
     for (const guest of guests) guest.dispose();
     host.dispose();
+    await gamePersistence.clearP2PHostSession(gameId);
+    await gamePersistence.clearGame(gameId);
+    await clearP2PSession(gameId);
   }
 }, 45_000);

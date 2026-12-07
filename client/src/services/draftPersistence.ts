@@ -10,7 +10,7 @@
  * draft sessions can be large (8 players x 42 cards each = significant JSON).
  */
 
-import { createStore, del, get, promisifyRequest, set } from "idb-keyval";
+import { createStore, del, get, promisifyRequest, set, setMany } from "idb-keyval";
 
 import { DRAFT_KINDS } from "../adapter/draft-adapter";
 import type { DraftKind, DraftStatus, PoolInput } from "../adapter/draft-adapter";
@@ -333,12 +333,86 @@ const PERSISTED_DRAFT_STATUS: Record<DraftStatus, PersistedDraftHostSessionState
 const DRAFT_HOST_PREFIX = "phase-draft-host:";
 const DRAFT_GUEST_PREFIX = "phase-draft-guest:";
 const DRAFT_SETTLEMENT_PREFIX = "phase-draft-settlement:";
+const DRAFT_ROOM_LAUNCH_PREFIX = "phase-draft-room-launch:";
 const DRAFT_INTERGAME_PREFIX = "phase-draft-intergame:";
 const DRAFT_DECK_SUBMISSION_PREFIX = "phase-draft-deck-submission:";
 const NATIVE_DRAFT_CAPABILITY_PREFIX = "phase-native-draft-capability:";
 const HOST_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 /** Guest token TTL — 4 hours matches the game session TTL. */
 const GUEST_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
+
+export type RecoverableDraftRoomLaunch = Extract<DraftMatchLaunch, { type: "HumanHost" | "HumanGuest" }>;
+
+export function isDraftRoomLaunchForRoute(
+  launch: DraftMatchLaunch,
+  gameId: string,
+  seat: number,
+): launch is RecoverableDraftRoomLaunch {
+  if (launch.type === "Bot" || !launch.roomAdmission || launch.matchConfig.match_type !== "Bo1") return false;
+  const { binding } = launch.roomAdmission;
+  const gameSeat = launch.type === "HumanHost" ? 0 : 1;
+  return gameId === `draft-match-${launch.matchId}`
+    && binding.route === "OrdinaryLimited"
+    && binding.roomCode === launch.matchRoomCode
+    && Boolean(binding.lifetime)
+    && binding.match.matchId === launch.matchId
+    && binding.match.round === launch.round
+    && binding.match.podId === launch.binding.podId
+    && binding.match.sessionKey === launch.binding.sessionKey
+    && binding.match.lease === launch.binding.lease
+    && binding.match.nonce === launch.binding.nonce
+    && binding.match.revision === launch.binding.revision
+    && binding.match.matchAuthoritySeat === launch.binding.matchAuthoritySeat
+    && launch.localSeat === seat
+    && binding.gameToPod[gameSeat] === seat
+    && binding.gameToPod[1 - gameSeat] === launch.opponentSeat
+    && binding.podToGame[seat] === gameSeat
+    && binding.podToGame[launch.opponentSeat] === 1 - gameSeat;
+}
+
+export async function saveDraftRoomLaunch(
+  owner: PersistedDraftGuestSession,
+  gameId: string,
+  launch: RecoverableDraftRoomLaunch,
+): Promise<void> {
+  if (!owner.capabilityId || !launch.roomAdmission || !isDraftRoomLaunchForRoute(launch, gameId, owner.seatIndex)) {
+    throw new Error("Draft room launch does not match the retained seat");
+  }
+  const key = `${DRAFT_ROOM_LAUNCH_PREFIX}${owner.capabilityId}:${gameId}`;
+  const lifetime = launch.roomAdmission.binding.lifetime;
+  await setMany([
+    [key, lifetime],
+    [`${key}:${lifetime}`, { draftToken: owner.draftToken, launch, timestamp: Date.now() }],
+  ], getDraftStore());
+}
+
+export async function loadDraftRoomLaunch(
+  owner: PersistedDraftGuestSession,
+  gameId: string,
+): Promise<RecoverableDraftRoomLaunch | null> {
+  if (!owner.capabilityId) return null;
+  const key = `${DRAFT_ROOM_LAUNCH_PREFIX}${owner.capabilityId}:${gameId}`;
+  const lifetime = await get<unknown>(key, getDraftStore());
+  if (!isNonEmptyString(lifetime)) return null;
+  const record = await get<{ draftToken: string; launch: RecoverableDraftRoomLaunch; timestamp: number }>(
+    `${key}:${lifetime}`, getDraftStore(),
+  );
+  return record && record.draftToken === owner.draftToken
+    && Date.now() - record.timestamp <= GUEST_SESSION_TTL_MS
+    && record.launch?.roomAdmission?.binding.lifetime === lifetime
+    && isDraftRoomLaunchForRoute(record.launch, gameId, owner.seatIndex)
+    ? record.launch : null;
+}
+
+export async function clearDraftRoomLaunch(
+  owner: PersistedDraftGuestSession, gameId: string, lifetime: string,
+): Promise<void> {
+  if (owner.capabilityId) {
+    const key = `${DRAFT_ROOM_LAUNCH_PREFIX}${owner.capabilityId}:${gameId}`;
+    await del(`${key}:${lifetime}`, getDraftStore());
+    await removeDraftRecordIf(key, (value) => value === lifetime);
+  }
+}
 
 let _store: ReturnType<typeof createStore> | undefined;
 

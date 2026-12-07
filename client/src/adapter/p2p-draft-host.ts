@@ -86,13 +86,15 @@ import { assignAvatarForSeat } from "../services/playerAvatars";
  */
 function sanitizePublicBackup(
   snapshot: PersistedDraftHostSession,
-): PersistedDraftHostSession {
+): Omit<PersistedDraftHostSession, "seatTokens" | "kickedTokens"> {
   // Never mutate the IndexedDB authority while preparing an upload. JSON is
   // appropriate here because PersistedDraftHostSession is deliberately a JSON
   // wire shape; unlike a shallow spread it also isolates nested poolInput and
   // match launch records.
   const publicSnapshot = JSON.parse(JSON.stringify(snapshot)) as PersistedDraftHostSession;
   const rawPublicSnapshot = publicSnapshot as unknown as Record<string, unknown>;
+  delete rawPublicSnapshot.seatTokens;
+  delete rawPublicSnapshot.kickedTokens;
   delete rawPublicSnapshot.booster_pack_pool;
   // DECK COPIES. Another seat's submitted deck is private until its match
   // launches it, and the backup row is readable by any pod guest who can derive
@@ -103,6 +105,9 @@ function sanitizePublicBackup(
   delete rawPublicSnapshot.deckSubmissionReceipts;
   delete rawPublicSnapshot.perSeatWorkspaceSnapshots;
   delete publicSnapshot.acceptedDeckOwners;
+  delete publicSnapshot.matchBindings;
+  delete publicSnapshot.settlementOutbox;
+  delete publicSnapshot.settlementReceipts;
   // DIGESTS OF DECK-BEARING PAYLOADS. `draftIntergameDigest` is an unsalted,
   // deterministic 32-bit checksum: a pod member who already knows a candidate
   // deck or partition can test guesses against it offline, so a retained digest
@@ -129,6 +134,7 @@ function redactLaunchDecks(launch: Record<string, unknown>): void {
   delete launch.deckPayload;
   delete launch.localDeck;
   delete launch.roomAdmission;
+  delete launch.binding;
 }
 
 function redactMatchLaunchPools(matchLaunches: unknown): void {
@@ -163,6 +169,7 @@ function redactIntergameCommandLaunchPools(intergameCommands: unknown): void {
     // `launchDigests` note in `sanitizePublicBackup`).
     delete command.launchDigest;
     delete command.payloadDigest;
+    delete command.receiptId;
   }
 }
 

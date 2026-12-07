@@ -110,6 +110,18 @@ function promptGame(matchId: string, gameNumber: number) {
   });
 }
 
+function mockHostDeckAcceptance(draftView: DraftPlayerView) {
+  let revision = 0;
+  mocks.submitDeck.mockImplementation(async (mainDeck: string[], commanders: string[]) => {
+    mocks.eventHandler!({
+      type: "deckOwnerAccepted",
+      view: draftView,
+      acceptedDeckOwner: { seat: 0, revision: ++revision, mainDeck, commanders, companion: null, printings: [] },
+    });
+    return draftView;
+  });
+}
+
 describe("multiplayerDraftStore Bo3", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -137,7 +149,7 @@ describe("multiplayerDraftStore Bo3", () => {
 
     it("seeds_the_submitted_partition_and_uses_only_the_durable_intergame_command", async () => {
       const draftView = view();
-      mocks.submitDeck.mockResolvedValue(draftView);
+      mockHostDeckAcceptance(draftView);
       await useMultiplayerDraftStore.getState().hostDraft(hostConfig);
       mocks.eventHandler!({ type: "workspaceRestored", workspaceState: null });
       mocks.eventHandler!({ type: "viewUpdated", view: draftView });
@@ -158,6 +170,8 @@ describe("multiplayerDraftStore Bo3", () => {
       expect(useMultiplayerDraftStore.getState().submittedPartition).toEqual({
         mainDeck: ["Twin", "Island"], sideboard: ["Twin", "Forest"],
       });
+      expect(useMultiplayerDraftStore.getState().submittedWorkspaceState?.placements["twin-b"]?.zone)
+        .toBe("sideboard");
       useMultiplayerDraftStore.setState({
         seatIndex: 0,
         matchPairing: {
@@ -237,7 +251,7 @@ describe("multiplayerDraftStore Bo3", () => {
   describe("per-match between-games seed", () => {
     it("seeds_a_new_match_from_the_latest_submission_and_keeps_a_reconnected_match_configuration", async () => {
       const draftView = view();
-      mocks.submitDeck.mockResolvedValue(draftView);
+      mockHostDeckAcceptance(draftView);
       await useMultiplayerDraftStore.getState().hostDraft(hostConfig);
       mocks.eventHandler!({ type: "workspaceRestored", workspaceState: null });
       mocks.eventHandler!({ type: "viewUpdated", view: draftView });
