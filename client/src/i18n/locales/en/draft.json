@@ -685,6 +685,9 @@
     "incompatible": "This draft is incompatible with your protocol version.",
     "unreadable": "This saved draft cannot be read, so it cannot be resumed.",
     "recoverySave": "Could not save draft recovery details",
+    "selectSetFirst": "Select a set first.",
+    "displayNameRequired": "Enter a display name.",
+    "roomCodeRequired": "Enter a room code.",
     "retry": "Try Reconnecting"
   },
   "spectator": {

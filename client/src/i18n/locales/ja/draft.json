@@ -738,6 +738,9 @@
     "incompatible": "このドラフトはお使いのプロトコルバージョンと互換性がありません。",
     "unreadable": "この保存されたドラフトは読み込めないため、再開できません。",
     "recoverySave": "ドラフトの復帰情報を保存できませんでした",
+    "selectSetFirst": "先にセットを選択してください。",
+    "displayNameRequired": "表示名を入力してください。",
+    "roomCodeRequired": "ルームコードを入力してください。",
     "retry": "再接続を試す"
   },
   "spectator": {

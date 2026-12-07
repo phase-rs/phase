@@ -29,13 +29,12 @@ import { useTranslation } from "react-i18next";
 import type { SeatPublicView } from "../../adapter/draft-adapter";
 import { menuButtonClass } from "../menu/buttonStyles";
 import {
-  DRAFT_OFFLINE_ERROR,
   DRAFT_START_SEATS_UNFILLED,
   isPublishedSeatFilled,
   publishedSeatOccupancy,
   useMultiplayerDraftStore,
 } from "../../stores/multiplayerDraftStore";
-import { useDraftPodStore } from "../../stores/draftPodStore";
+import { storedDraftErrorMessage, useDraftPodStore } from "../../stores/draftPodStore";
 import { useEffectiveOffline } from "../../stores/connectivityStore";
 import { draftKindLabels } from "./draftKind";
 import { BotIndicator } from "./BotIndicator";
@@ -241,11 +240,13 @@ export function DraftPodLobby({ onLeave }: DraftPodLobbyProps) {
     && publishedSeats.length > 0
     && publishedSeats.every(isPublishedSeatFilled);
   const canStart = native ? nativeCanStart : p2pCanStart;
-  const errorMessage = error === DRAFT_OFFLINE_ERROR
-    ? t("offline.startUnavailable")
+  // The refused-start key reads as the published seat count; every other
+  // stored error goes through the one mapping of stored error keys.
+  const errorMessage = error === null
+    ? null
     : native && error === DRAFT_START_SEATS_UNFILLED
       ? t("lobby.seatsFilled", { current: publishedFilled, total: publishedSeats.length })
-      : error;
+      : storedDraftErrorMessage(t, error);
 
   // Build a full 8-seat grid (pad with empty seats if the adapter
   // hasn't sent all seats yet)

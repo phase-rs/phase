@@ -677,6 +677,9 @@
     "incompatible": "Dieser Draft ist mit deiner Protokollversion nicht kompatibel.",
     "unreadable": "Dieser gespeicherte Draft kann nicht gelesen und daher nicht fortgesetzt werden.",
     "recoverySave": "Die Wiederherstellungsdaten des Drafts konnten nicht gespeichert werden",
+    "selectSetFirst": "Wähle zuerst ein Set aus.",
+    "displayNameRequired": "Gib einen Anzeigenamen ein.",
+    "roomCodeRequired": "Gib einen Raumcode ein.",
     "retry": "Erneut verbinden"
   },
   "winston": {

@@ -15,7 +15,7 @@
  */
 
 import { create } from "zustand";
-import i18n from "i18next";
+import i18n, { type ParseKeys, type TFunction } from "i18next";
 
 import { DraftAdapter, distinctJoined, setPackSequence, type CubeDraftSettings, type DraftProcedure, type PackDistribution, type PoolInput, type PostDraftPlay, type SetLayoutKind, type SetPackSequence, type TournamentFormat, type PodPolicy } from "../adapter/draft-adapter";
 import type { CreateDraftSettings } from "../adapter/server-draft-adapter";
@@ -39,6 +39,7 @@ import {
   DRAFT_OFFLINE_ERROR,
   DRAFT_RECOVERY_CONNECTION_ERROR,
   DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
+  DRAFT_RECOVERY_SAVE_ERROR,
   DRAFT_RECOVERY_UNREADABLE_ERROR,
   useMultiplayerDraftStore,
   type DraftRole,
@@ -84,36 +85,81 @@ export interface HostedPodRecoveryFailure {
 /** A server the pod setup creates and joins on, admitted for one navigation. */
 export interface NativeDraftSetup {
   readonly endpoint: string;
-  readonly generation: number;
+  /** A random value, so no navigation but this admission's can name it. */
+  readonly token: string;
 }
 
 /** What admitting a native setup answers: the route to open, or a refusal. */
 export type NativeDraftSetupAdmission =
-  | { readonly type: "admitted"; readonly to: string; readonly state: { readonly nativeDraftSetup: number } }
+  | { readonly type: "admitted"; readonly to: string; readonly state: { readonly nativeDraftSetup: string } }
   | { readonly type: "refused" };
 
 /** A native seat recovery's failure, bound to the page entry that started it. */
 export interface NativeRecoveryFailure {
-  /** An error key `usePodErrorMessage` maps, or the server's own text. */
+  /** An error key `storedDraftErrorMessage` maps, or the server's own text. */
   readonly error: string;
   readonly routeToken: number;
 }
 
 /**
- * The native setup generation a navigation's history state names, or `null`
- * when the state names none: the `nativeDraftSetup` field of an object, when
- * it is a positive safe integer.
+ * The native setup token a navigation's history state names, or `null` when
+ * the state names none: the `nativeDraftSetup` field of an object, when it is
+ * a non-empty string.
  */
-export function nativeDraftSetupRouteGeneration(state: unknown): number | null {
+export function nativeDraftSetupRouteToken(state: unknown): string | null {
   if (typeof state !== "object" || state === null) return null;
-  const generation: unknown = (state as { readonly nativeDraftSetup?: unknown }).nativeDraftSetup;
-  return typeof generation === "number" && Number.isSafeInteger(generation) && generation > 0 ? generation : null;
+  const token: unknown = (state as { readonly nativeDraftSetup?: unknown }).nativeDraftSetup;
+  return typeof token === "string" && token !== "" ? token : null;
+}
+
+/**
+ * The pod setup's refusals that both transports reach, stored as `draft` keys
+ * and read through `storedDraftErrorMessage`: no set chosen, no display name,
+ * no room code.
+ */
+export const POD_SETUP_SELECT_SET_ERROR = "podError.selectSetFirst";
+export const POD_SETUP_DISPLAY_NAME_ERROR = "podError.displayNameRequired";
+export const POD_SETUP_ROOM_CODE_ERROR = "podError.roomCodeRequired";
+
+/**
+ * Every error key a draft store stores for `storedDraftErrorMessage` to map.
+ * Built when called, not at module load, so importing this store reads no
+ * export of the lifecycle store. The lobby's refused-start key is not listed:
+ * it reads as the lobby's published seat count, which only the lobby holds.
+ */
+export function storedDraftErrorKeys() {
+  return [
+    DRAFT_OFFLINE_ERROR,
+    DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
+    DRAFT_RECOVERY_CONNECTION_ERROR,
+    DRAFT_RECOVERY_UNREADABLE_ERROR,
+    DRAFT_RECOVERY_SAVE_ERROR,
+    POD_SETUP_SELECT_SET_ERROR,
+    POD_SETUP_DISPLAY_NAME_ERROR,
+    POD_SETUP_ROOM_CODE_ERROR,
+  ] as const satisfies readonly ParseKeys<"draft">[];
+}
+
+type StoredDraftErrorKey = ReturnType<typeof storedDraftErrorKeys>[number];
+
+function isStoredDraftErrorKey(error: string): error is StoredDraftErrorKey {
+  return (storedDraftErrorKeys() as readonly string[]).includes(error);
+}
+
+/**
+ * The one mapping of stored error keys: a stored key reads in `t`'s language,
+ * and any other error (an adapter's or a server's own text) reads as written.
+ * The pod page's error hook delegates to it, and any other surface that shows
+ * a stored error calls it.
+ */
+export function storedDraftErrorMessage(t: TFunction<"draft">, error: string): string {
+  return isStoredDraftErrorKey(error) ? t(error) : error;
 }
 
 /**
  * What a failed native start or recovery stores: the incompatible key for a
- * compatibility refusal, else its own error (an error key `usePodErrorMessage`
- * maps, or the adapter's or the server's own text), else the connection key. `usePodErrorMessage` maps the keys.
+ * compatibility refusal, else its own error (an error key `storedDraftErrorMessage`
+ * maps, or the adapter's or the server's own text), else the connection key. `storedDraftErrorMessage` maps the keys.
  */
 function nativeFailureError(outcome: { readonly error: string | null; readonly code?: unknown }): string {
   if (outcome.code !== undefined) return DRAFT_RECOVERY_INCOMPATIBLE_ERROR;
@@ -543,9 +589,6 @@ let resumeHostedPodAttempt: HostedPodResumeAttempt | null = null;
 // same kind (for example, setup entry followed by a refresh). Keep one
 // monotonically increasing identity so only the newest read may publish.
 let podOrchestrationGeneration = 0;
-
-/** The generation the newest admitted native setup carries. */
-let nativeSetupGeneration = 0;
 
 /**
  * A recovery probe has its own ownership, but retiring it must not always
@@ -1015,7 +1058,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
       const { hostDisplayName, cubeForm, listing } = get();
 
       if (!hostDisplayName.trim()) {
-        set({ configError: "Enter a display name" });
+        set({ configError: POD_SETUP_DISPLAY_NAME_ERROR });
         return;
       }
 
@@ -1076,7 +1119,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         // Only the setup this route admitted, still the store's, creates on its server.
         if (get().nativeSetup !== native) return;
         if (config.packs.length === 0) {
-          set({ configError: "Select a set first" });
+          set({ configError: POD_SETUP_SELECT_SET_ERROR });
           return;
         }
         const codes = config.packs.map((pack) => pack.code);
@@ -1106,7 +1149,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
 
       if (poolMode === "set") {
         if (config.packs.length === 0) {
-          set({ configError: "Select a set first" });
+          set({ configError: POD_SETUP_SELECT_SET_ERROR });
           return;
         }
 
@@ -1561,11 +1604,11 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
       const { joinCode, guestDisplayName } = get();
 
       if (!joinCode.trim()) {
-        set({ configError: "Enter a room code" });
+        set({ configError: POD_SETUP_ROOM_CODE_ERROR });
         return;
       }
       if (!guestDisplayName.trim()) {
-        set({ configError: "Enter a display name" });
+        set({ configError: POD_SETUP_DISPLAY_NAME_ERROR });
         return;
       }
 
@@ -1618,10 +1661,9 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
     admitNativeDraftSetup: (endpoint) => {
       const canonical = canonicalNativeDraftEndpoint(endpoint);
       if (canonical === null) return { type: "refused" };
-      nativeSetupGeneration += 1;
-      const generation = nativeSetupGeneration;
-      set({ nativeSetup: { endpoint: canonical, generation } });
-      return { type: "admitted", to: "/draft-pod?entry=native", state: { nativeDraftSetup: generation } };
+      const token = crypto.randomUUID();
+      set({ nativeSetup: { endpoint: canonical, token } });
+      return { type: "admitted", to: "/draft-pod?entry=native", state: { nativeDraftSetup: token } };
     },
 
     // Publishes no procedure, so it takes no pod orchestration: a setup

@@ -346,6 +346,9 @@
     "incompatible": "此轮抽与你的协议版本不兼容。",
     "kicked": "你已被移出轮抽桌",
     "recoverySave": "无法保存轮抽的恢复信息",
+    "selectSetFirst": "请先选择一个系列。",
+    "displayNameRequired": "请输入显示名称。",
+    "roomCodeRequired": "请输入房间代码。",
     "retry": "尝试重新连接",
     "unreadable": "无法读取此已保存的轮抽，因此无法继续。"
   },

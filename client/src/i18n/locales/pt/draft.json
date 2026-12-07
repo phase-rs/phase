@@ -677,6 +677,9 @@
     "incompatible": "Este draft não é compatível com sua versão do protocolo.",
     "unreadable": "Este draft salvo não pode ser lido, então não pode ser retomado.",
     "recoverySave": "Não foi possível salvar os dados de recuperação do draft",
+    "selectSetFirst": "Selecione uma coleção primeiro.",
+    "displayNameRequired": "Digite um nome de exibição.",
+    "roomCodeRequired": "Digite o código da sala.",
     "retry": "Tentar reconectar"
   },
   "winston": {

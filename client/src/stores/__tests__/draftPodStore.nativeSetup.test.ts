@@ -80,7 +80,7 @@ vi.mock("../../network/connection", async (importOriginal) => ({
   joinRoom: doubles.joinRoom,
 }));
 
-import { useDraftPodStore, type NativeDraftSetup } from "../draftPodStore";
+import { nativeDraftSetupRouteToken, useDraftPodStore, type NativeDraftSetup } from "../draftPodStore";
 import { DRAFT_OFFLINE_ERROR, useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { useConnectivityStore } from "../connectivityStore";
 import { canonicalNativeDraftEndpoint, getDraftStore } from "../../services/draftPersistence";
@@ -148,8 +148,8 @@ describe("admitting a native draft setup", () => {
     expect(pod().admitNativeDraftSetup(endpoint)).toEqual({ type: "refused" });
     expect(pod().nativeSetup).toBe(first);
 
-    // A refusal did not advance the generation.
-    expect(admit("ws://h:9374/ws").generation).toBe(first.generation + 1);
+    // The next admission names its setup by a token of its own.
+    expect(admit("ws://h:9374/ws").token).not.toBe(first.token);
   });
 
   it("stores the canonical endpoint and answers the route to open", () => {
@@ -162,9 +162,42 @@ describe("admitting a native draft setup", () => {
     expect(admission).toEqual({
       type: "admitted",
       to: "/draft-pod?entry=native",
-      state: { nativeDraftSetup: setup!.generation },
+      state: { nativeDraftSetup: setup!.token },
     });
     expect(canonicalNativeDraftEndpoint(setup!.endpoint)).toBe(setup!.endpoint);
+  });
+
+  it("names its setup by a token no admission of an earlier page load names", async () => {
+    // Each page load is a fresh module, so each admission is its load's first.
+    vi.resetModules();
+    const earlierLoad = await import("../draftPodStore");
+    const earlier = earlierLoad.useDraftPodStore.getState().admitNativeDraftSetup("ws://h:9374/ws");
+    vi.resetModules();
+    const reloaded = await import("../draftPodStore");
+    reloaded.useDraftPodStore.getState().admitNativeDraftSetup("ws://h:9374/ws");
+    const held = reloaded.useDraftPodStore.getState().nativeSetup;
+    // Reach: both loads admitted, and the reloaded store holds a setup.
+    expect(earlier.type).toBe("admitted");
+    expect(held).not.toBeNull();
+
+    const earlierToken = earlier.type === "admitted" ? nativeDraftSetupRouteToken(earlier.state) : null;
+    expect(earlierToken).not.toBeNull();
+    expect(earlierToken).not.toBe(held!.token);
+  });
+
+  it("draws its token from the platform's cryptographic random source", () => {
+    const drawn = "0b5c2a8e-3f41-4d8a-9c1e-7a2b6d4f8e10";
+    const draw = vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(drawn);
+    try {
+      const admission = pod().admitNativeDraftSetup("ws://h:9374/ws");
+      // Reach: admitted.
+      expect(admission.type).toBe("admitted");
+
+      expect(pod().nativeSetup?.token).toBe(drawn);
+      expect(admission).toEqual({ type: "admitted", to: "/draft-pod?entry=native", state: { nativeDraftSetup: drawn } });
+    } finally {
+      draw.mockRestore();
+    }
   });
 
   it("is cleared by a reset", () => {

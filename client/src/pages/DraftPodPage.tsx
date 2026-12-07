@@ -72,11 +72,6 @@ import {
   COMMANDER_P2P_SEAT_CEILING,
   currentDraftOwnerGeneration,
   draftPodScreen,
-  DRAFT_OFFLINE_ERROR,
-  DRAFT_RECOVERY_CONNECTION_ERROR,
-  DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
-  DRAFT_RECOVERY_SAVE_ERROR,
-  DRAFT_RECOVERY_UNREADABLE_ERROR,
   intergamePromptKey,
   isDraftPodWorkspacePhase,
   isMultiplayerDraftPodLive,
@@ -92,8 +87,9 @@ import {
   LOBBY_HOST_NAME_MAX_CHARS,
   LOBBY_LABEL_MAX_CHARS,
   LOBBY_LISTING_MAX_SEATS,
-  nativeDraftSetupRouteGeneration,
+  nativeDraftSetupRouteToken,
   podListingEligible,
+  storedDraftErrorMessage,
   useDraftPodStore,
   type HostedPodRecoveryFailure,
   type NativeDraftSetup,
@@ -131,23 +127,10 @@ const POD_PASSWORD_MAX_LENGTH = 32;
 /** On compact layouts Pause/Resume is the shell's top row's, so the compact panel repeats no top action. */
 const NO_COMPACT_HOST_TOP_ACTIONS: readonly DraftShellTopAction[] = [];
 
-/** The offline key `DRAFT_OFFLINE_ERROR` and the recovery keys
- *  `DRAFT_RECOVERY_INCOMPATIBLE_ERROR`, `DRAFT_RECOVERY_CONNECTION_ERROR`,
- *  `DRAFT_RECOVERY_UNREADABLE_ERROR` and `DRAFT_RECOVERY_SAVE_ERROR` are
- *  translation keys and are translated; any other message is shown as written. */
+/** A stored error in the reader's language, through the one mapping of stored error keys. */
 function usePodErrorMessage(error: string | null): string | null {
   const { t } = useTranslation("draft");
-  return error === DRAFT_OFFLINE_ERROR
-    ? t("offline.startUnavailable")
-    : error === DRAFT_RECOVERY_INCOMPATIBLE_ERROR
-      ? t("podError.incompatible")
-      : error === DRAFT_RECOVERY_CONNECTION_ERROR
-        ? t("podError.connection")
-        : error === DRAFT_RECOVERY_UNREADABLE_ERROR
-          ? t("podError.unreadable")
-          : error === DRAFT_RECOVERY_SAVE_ERROR
-            ? t("podError.recoverySave")
-            : error;
+  return error === null ? null : storedDraftErrorMessage(t, error);
 }
 
 /** Awaits the leave an exit has just called; true when no owner was installed, left or reset while it waited. */
@@ -1486,7 +1469,7 @@ function PodDeckBuilder({
   // resubmission keeps an unchanged companion rather than silently clearing it.
   const submittedCompanion = useMultiplayerDraftStore((s) => s.submittedCompanion);
   const autoSuggestLands = useMultiplayerDraftStore((s) => s.autoSuggestLands);
-  const submissionError = useMultiplayerDraftStore((s) => s.error);
+  const submissionError = usePodErrorMessage(useMultiplayerDraftStore((s) => s.error));
   // The native server has no land-suggestion command, so its builder offers none.
   const nativeSession = useMultiplayerDraftStore((s) => s.transport === "native");
   const [preferences, setPreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
@@ -1850,9 +1833,9 @@ function DraftPodPageContent() {
     : resumeRequested ? "host" : "auto";
   // The URL names no server: a native setup has authority only when this
   // navigation's history state names the setup the pod store admitted.
-  const routeSetupGeneration = entryMode === "native" ? nativeDraftSetupRouteGeneration(location.state) : null;
+  const routeSetupToken = entryMode === "native" ? nativeDraftSetupRouteToken(location.state) : null;
   const nativeSetup = useDraftPodStore((s) =>
-    routeSetupGeneration !== null && s.nativeSetup?.generation === routeSetupGeneration ? s.nativeSetup : null,
+    routeSetupToken !== null && s.nativeSetup?.token === routeSetupToken ? s.nativeSetup : null,
   );
   const nativeRecoveryFailure = useDraftPodStore((s) => s.nativeRecoveryFailure);
   const [responsiveViewport, setResponsiveViewport] = useState(() => ({
