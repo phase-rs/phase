@@ -28,7 +28,7 @@ use crate::types::game_state::{
     PersistedRestoreError, ResolveAllConsentParticipant, ResolveAllConsentRun,
     ResolveAllPrioritySnapshot, RetargetScope, RetargetSlotAddress, StackEntry, StackEntryKind,
     StackResolutionAutoPassOverlay, StackResolutionBudget, StackResolutionEntryFence,
-    StackResolutionPolicy, StackResolutionSession, UntapStepProgress, WaitingFor,
+    StackResolutionPolicy, StackResolutionSession, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
@@ -11389,7 +11389,9 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
         ) => decided(stopped_request_authorization(state, owner)),
         Some(StackResolutionSessionPriorityDecision::NotActive) => {
             match auto_pass_decision_detail(state, owner) {
-                (AutoPassDecision::Pass, _) => decided(Some(true)),
+                // The runner stops here, so nothing else may pass this window
+                // automatically either: the client submits what is recommended.
+                (AutoPassDecision::Pass, _) => decided(Some(!pass_turn_hands_back(state, owner))),
                 (AutoPassDecision::Break, Some(top)) => PassAuthorization {
                     pass: Some(false),
                     response_to: Some(top),
@@ -11401,6 +11403,24 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
             }
         }
     }
+}
+
+/// CR 732.2a + CR 732.2b: a shortcut is suggested by the player with priority
+/// and each other player may accept it, so two turn-boundary requests are not a
+/// mutual yield to a recurring trigger. A reaction-aware Pass turn that would
+/// pass an opposing, unyielded trigger whose controller also runs a
+/// turn-boundary request (or an AutoPass preference) takes a fresh decision from
+/// `seat`'s player instead. The opposing seat's own automation is read per seat:
+/// its turn-boundary request, or its own AutoPass mode.
+fn pass_turn_hands_back(state: &GameState, seat: PlayerId) -> bool {
+    priority::pass_turn_shortcut(state, seat).is_some()
+        && state.stack.back().is_some_and(|top| {
+            matches!(&top.kind, StackEntryKind::TriggeredAbility { .. })
+                && super::topology::is_opponent(state, seat, top.controller)
+                && !state.is_priority_yielded(seat, top)
+                && (end_of_turn_active(state, top.controller)
+                    || priority::holds_auto_pass(state, top.controller))
+        })
 }
 
 /// CR 117.1 + CR 117.3d: what a bounded request that is not passing this window
@@ -11906,26 +11926,9 @@ fn run_auto_pass_loop_with_event_limit(
                     AutoPassDrive::Drive { seat, limit } => (seat, limit),
                 };
 
-                // CR 732.2a + CR 732.2b: a shortcut is suggested by the player with
-                // priority and each other player may accept it, so two
-                // turn-boundary requests are not a mutual yield to a recurring
-                // trigger. A reaction-aware Pass
-                // turn that has just decided to pass an opposing, unyielded
-                // trigger whose controller also runs a turn-boundary request
-                // (or an AutoPass preference) hands the window back to the
-                // action boundary; this ends the batch, not the request. The
-                // opposing seat's own automation is read per seat: its
-                // turn-boundary request, or its own AutoPass mode.
-                if stack_resolution_limit.is_none()
-                    && priority::pass_turn_shortcut(state, seat).is_some()
-                    && state.stack.back().is_some_and(|top| {
-                        matches!(&top.kind, StackEntryKind::TriggeredAbility { .. })
-                            && super::topology::is_opponent(state, seat, top.controller)
-                            && !state.is_priority_yielded(seat, top)
-                            && (end_of_turn_active(state, top.controller)
-                                || priority::holds_auto_pass(state, top.controller))
-                    })
-                {
+                // The window goes back to the player (see `pass_turn_hands_back`);
+                // this ends the batch, not the request.
+                if stack_resolution_limit.is_none() && pass_turn_hands_back(state, seat) {
                     break;
                 }
 
@@ -12712,6 +12715,48 @@ fn materialize_live_resolve_all_session(
     })
 }
 
+/// CR 732.2c: a direct auto-pass install by the seat holding the window is that
+/// seat's pass, so a shortened shortcut that obliges it to act differently
+/// refuses it. A teammate's install passes nothing and is never refused here.
+fn direct_auto_pass_legality(
+    state: &GameState,
+    holder: PlayerId,
+    auto_pass_owner: PlayerId,
+) -> Result<(), EngineError> {
+    if holder == auto_pass_owner
+        && super::precast_copy_shortcut::blocks_pass(state, auto_pass_owner)
+    {
+        return Err(EngineError::ActionNotAllowed(
+            "A shortened shortcut requires a different meaningful action before passing"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the live Priority window refuses an end-of-turn `SetAutoPass` that
+/// `actor` is otherwise authorized to submit (`false` for any other actor).
+/// Published to the viewer for the controls that send it; it asks the same owner
+/// resolution (CR 805.5a, CR 805.8) and the same guard the reducer applies.
+pub(crate) fn end_turn_auto_pass_refused(state: &GameState, actor: PlayerId) -> bool {
+    let WaitingFor::Priority { player: holder } = state.waiting_for else {
+        return false;
+    };
+    let action = GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
+        },
+    };
+    check_actor_authorization(state, actor, &action).is_ok()
+        && direct_auto_pass_legality(
+            state,
+            holder,
+            resolve_team_priority_owner(state, holder, actor, &action),
+        )
+        .is_err()
+}
+
 /// Installs one player's requested auto-pass mode and, when that player holds
 /// the current Priority window, consumes it through the ordinary pipeline.
 ///
@@ -12732,12 +12777,7 @@ fn install_auto_pass_and_pass_priority(
     // teammate and the boundary runner drives that seat from its own
     // preference instead.
     let pass_immediately = player == auto_pass_owner;
-    if pass_immediately && super::precast_copy_shortcut::blocks_pass(state, auto_pass_owner) {
-        return Err(EngineError::ActionNotAllowed(
-            "A shortened shortcut requires a different meaningful action before passing"
-                .to_string(),
-        ));
-    }
+    direct_auto_pass_legality(state, player, auto_pass_owner)?;
     store_direct_auto_pass_request(state, auto_pass_owner, mode);
     // A reaction-aware Pass turn (a live record for the request just stored):
     // the stop the request is installed at counts as held for the rest of the

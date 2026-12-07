@@ -15,13 +15,18 @@ import {
   recommendedPassView,
 } from "../../../test/factories/gameStateFactory.ts";
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
-import { envelopeAutoPass, passTurnEnvelopes, type PassTurnEnvelope } from "../../../test/factories/passTurnEnvelopes";
+import { envelopeAutoPass, passTurnEnvelopes, passWindowEnvelopes, type PassTurnEnvelope } from "../../../test/factories/passTurnEnvelopes";
 import { ActionButton } from "../ActionButton";
 
-vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: vi.fn(),
-  dispatchResolveAll: vi.fn(),
-}));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const dispatchAction = vi.fn();
+  const dispatchActionWithOutcome = vi.fn(async (action: unknown) => {
+    await dispatchAction(action);
+    return { status: "applied" } as const;
+  });
+  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchResolveAll: vi.fn() };
+});
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
 const initialMode = usePreferencesStore.getState().priorityPassingMode;
@@ -63,6 +68,9 @@ afterEach(() => {
   useGameStore.setState({ viewerInteraction: null });
 });
 
+/** The actions sent, in order. */
+const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action);
+
 const MODE_FIRST = { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } };
 
 describe("ActionButton secondary Pass sends the shared Pass-turn request", () => {
@@ -82,9 +90,9 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
 
     // Fewer stops sends the seat's mode first: the engine reads its own copy,
     // which a press can outrun.
-    await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
-      ...(mode === "SkipLowUseWindows" ? [[MODE_FIRST]] : []),
-      [{ type: "SetAutoPass", data: { mode: expected } }],
+    await vi.waitFor(() => expect(sent()).toEqual([
+      ...(mode === "SkipLowUseWindows" ? [MODE_FIRST] : []),
+      { type: "SetAutoPass", data: { mode: expected } },
     ]));
   });
 
@@ -95,9 +103,9 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
 
     fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
 
-    await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
-      [MODE_FIRST],
-      [{ type: "SetAutoPass", data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } } }],
+    await vi.waitFor(() => expect(sent()).toEqual([
+      MODE_FIRST,
+      { type: "SetAutoPass", data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } } },
     ]));
   });
 });
@@ -385,5 +393,34 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
       expect(vi.mocked(dispatchAction).mock.calls).toEqual([[{ type: "PassPriority" }]]);
       controller.dispose();
     });
+  });
+});
+
+describe("ActionButton at a shortened shortcut (the engine's real envelopes)", () => {
+  const { shortenedWindow, shortenedDiverged } = passWindowEnvelopes;
+
+  function mount(env: typeof shortenedWindow) {
+    const state = priorityState(env.viewer, {
+      players: buildPlayers([0, 1]),
+      seat_order: [0, 1],
+      stack: [buildStackEntry({ id: 1, controller: 0 })],
+      derived: { pass_destination: env.passDestination, auto_pass_refused: env.autoPassRefused },
+    });
+    seatLocalPlayer(env.viewer, state);
+    useGameStore.setState({ viewerInteraction: env.viewerInteraction });
+    render(<ActionButton />);
+  }
+
+  it("withholds Pass turn from the seat that must act differently", () => {
+    mount(shortenedWindow);
+    const button = screen.getByRole("button", { name: "Pass turn" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(sent()).toEqual([]);
+  });
+
+  it("offers it again after the different action", () => {
+    mount(shortenedDiverged);
+    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
   });
 });

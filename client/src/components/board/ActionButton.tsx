@@ -106,6 +106,8 @@ export function ActionButton() {
   // it. Absent or `Unknown` reads as a plain pass, and an explicit null (the
   // engine withholding the pass) disables the control.
   const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
+  // CR 732.2c: the engine says when it would reject this viewer's Pass turn.
+  const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refused === true);
   const passLabel =
     destination?.type === "Step"
       ? t("advance.toPhase", { phase: t(`phaseName.${destination.data}`) })
@@ -320,14 +322,16 @@ export function ActionButton() {
   const primaryButtonClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
   const secondaryButtonClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
 
-  // Three controls share the spell window's row, so each gives up its own width.
-  const rowButtonClass = "!min-w-0 flex-1 basis-0 !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto max-sm:portrait:flex-1 max-sm:portrait:basis-0";
+  // Three controls share the spell window's row, so each gives up its minimum
+  // width and takes room by what it says: equal shares wrapped "Pass turn" in a
+  // wider system font and made this row taller than the empty-stack one.
+  const rowButtonClass = "!min-w-0 flex-auto !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto max-sm:portrait:flex-1 max-sm:portrait:basis-0";
   const passTurnButton = (rowClass = "") => (
     <button
-      disabled={blocked}
+      disabled={blocked || autoPassRefused}
       onClick={() => void dispatchPassTurn()}
       aria-describedby={passToEndTooltipId}
-      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked, className: `${secondaryButtonClass}${rowClass}` })}`}
+      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked || autoPassRefused, className: `${secondaryButtonClass}${rowClass}` })}`}
     >
       <span className="flex items-center gap-1">
         {t("actionButton.pass")}
@@ -476,7 +480,7 @@ export function ActionButton() {
                 disabled={actionBlocked || destination === null}
                 onClick={() => dispatchAction({ type: "PassPriority" })}
                 aria-describedby={resolveTooltipId}
-                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} ${rowButtonClass} !flex-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
+                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} ${rowButtonClass} !grow-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
               >
                 {t("actionButton.resolve")}
                 <GameplayTooltip id={resolveTooltipId}>

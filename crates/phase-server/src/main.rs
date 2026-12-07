@@ -917,6 +917,7 @@ fn build_state_update_message(
     if source.decision.is_none() {
         derived.pass_destination = None;
         derived.pass_submission = None;
+        derived.auto_pass_refused = true;
         viewer_interaction.auto_pass_recommended = false;
     }
     let legal_actions = source
@@ -16558,6 +16559,7 @@ mod state_transport_derived_tests {
         };
         assert!(derived.pass_destination.is_none());
         assert!(derived.pass_submission.is_none());
+        assert!(derived.auto_pass_refused);
         assert!(!auto_pass_recommended && !viewer_interaction.auto_pass_recommended);
         assert!(legal_actions.is_empty());
         let disconnected_at = Instant::now();

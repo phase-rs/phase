@@ -1,0 +1,109 @@
+{
+  "autoPass": {
+    "1": {
+      "type": "UntilTurnBoundary",
+      "until": "EndOfCurrentTurn"
+    }
+  },
+  "autoPassRefused": false,
+  "passDestination": {
+    "type": "Resolve"
+  },
+  "scenario": "window handed back by the loop guard",
+  "viewer": 1,
+  "viewerInteraction": {
+    "attachmentFans": {},
+    "attachmentViews": {
+      "1": {
+        "cards": [
+          {
+            "objectId": 2,
+            "submission": null
+          }
+        ],
+        "hostId": 1
+      }
+    },
+    "authorizedSubmitters": [
+      1
+    ],
+    "autoPassRecommended": false,
+    "availability": {
+      "data": {
+        "witness": {
+          "interactionId": "pass-turn-envelopes.0.1",
+          "response": {
+            "data": {
+              "choiceId": "pass-turn-envelopes.0.1.pass.3"
+            },
+            "type": "choose"
+          }
+        }
+      },
+      "type": "progressAvailable"
+    },
+    "canSubmit": true,
+    "opportunities": [
+      {
+        "interactionId": "pass-turn-envelopes.0.1",
+        "progress": {
+          "aggregate": null,
+          "confirmable": false,
+          "maximum": null,
+          "minimum": 0,
+          "selected": 0
+        },
+        "response": {
+          "data": {
+            "choices": [
+              {
+                "id": "pass-turn-envelopes.0.1.pass.3",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "aa9063230e9a1e8880abc47051b715da0ce68724929194424f44c81e1695ecca0",
+                      "code": "passPriority"
+                    },
+                    "type": "action"
+                  }
+                ]
+              }
+            ]
+          },
+          "type": "exactChoices"
+        },
+        "surfaces": [
+          {
+            "data": {
+              "code": "decision"
+            },
+            "type": "summary"
+          }
+        ]
+      }
+    ],
+    "passTurnCancelSeats": [
+      1
+    ],
+    "waitingForKind": {
+      "code": "choose",
+      "simultaneous": null,
+      "terminal": false
+    }
+  },
+  "waitingFor": {
+    "data": {
+      "player": 1
+    },
+    "type": "Priority"
+  }
+}

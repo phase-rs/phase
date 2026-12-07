@@ -8,7 +8,13 @@ import { buildPassTurnRequest, dispatchPassTurn } from "../passTurnRequest";
 // The request every mode sent before the reaction-aware Pass turn existed.
 const BASE_REQUEST = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
 
-vi.mock("../dispatch", () => ({ dispatchAction: vi.fn() }));
+vi.mock("../dispatch", () => ({
+  dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
+  captureDispatchBoundary: () => () => true,
+  reachedEngine: () => true,
+  reportActionError: vi.fn(),
+}));
 
 const initialMode = usePreferencesStore.getState().priorityPassingMode;
 
@@ -49,26 +55,9 @@ describe("buildPassTurnRequest", () => {
       vi.mocked(dispatchAction).mockClear();
       usePreferencesStore.setState({ priorityPassingMode: mode });
       await dispatchPassTurn();
-      expect(vi.mocked(dispatchAction).mock.lastCall).toEqual([
+      expect(vi.mocked(dispatchAction).mock.lastCall?.[0]).toEqual(
         { type: "SetAutoPass", data: { mode: buildPassTurnRequest(mode) } },
-      ]);
+      );
     }
-  });
-
-  it("does not send the request until the engine has taken the mode", async () => {
-    vi.mocked(dispatchAction).mockClear();
-    let applied: () => void = () => {};
-    vi.mocked(dispatchAction).mockImplementationOnce(() => new Promise<void>((resolve) => { applied = resolve; }));
-    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
-
-    const sent = dispatchPassTurn();
-    await Promise.resolve();
-    expect(vi.mocked(dispatchAction).mock.calls).toEqual([
-      [{ type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } }],
-    ]);
-
-    applied();
-    await sent;
-    expect(vi.mocked(dispatchAction)).toHaveBeenCalledTimes(2);
   });
 });

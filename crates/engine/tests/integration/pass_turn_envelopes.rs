@@ -12,6 +12,9 @@
 //! `PHASE_UPDATE_PASS_TURN_FIXTURES=1` (the files are rewritten and the test
 //! passes), then review the diff.
 //!
+//! The windows the automatic controller and the Pass turn controls read also
+//! carry the filtered state's `waiting_for` and the derived pass offer.
+//!
 //! Printed cards from the integration fixture: Counterspell ("Counter target
 //! spell."), Lightning Bolt ("Lightning Bolt deals 3 damage to any target."),
 //! Mindslaver ("{4}, {T}, Sacrifice Mindslaver: You control target player
@@ -19,18 +22,24 @@
 
 use super::pass_turn_siblings::{held_with_extra_card, p0_arms, two_seat_board, UU};
 use super::pass_turn_teams::mindslaver_run;
+use super::precast_copy_shortcut::{cast_to_offer, setup_shortcut};
 use super::support::shared_card_db;
 use engine::game::derived_views::ClientGameStateRef;
 use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
-use engine::game::scenario::{GameRunner, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
-use engine::types::actions::GameAction;
+use engine::types::ability::TargetRef;
+use engine::types::actions::{GameAction, PrecastCopyShortcutResponse};
 use engine::types::game_state::{
-    AutoPassRequest, FirstPass, PriorityPassingMode, TurnBoundary, WaitingFor,
+    AutoPassRequest, CastPaymentMode, FirstPass, PriorityPassingMode, TurnBoundary, WaitingFor,
 };
+use engine::types::identifiers::ObjectId;
 use engine::types::interaction::InteractionSessionId;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -216,4 +225,125 @@ fn envelope_of_an_armed_install_that_has_not_held() {
     assert_eq!(response_to(&value), None);
     assert_eq!(cancel_seats(&value), vec![0]);
     check_fixture("armed-not-held", &value);
+}
+
+/// `fragment` plus what a control that sends a pass reads: the window itself and
+/// the engine's pass offer and Pass turn refusal for this viewer.
+fn window_fragment(runner: &mut GameRunner, viewer: PlayerId, scenario: &str) -> Value {
+    let mut value = fragment(runner, viewer, scenario);
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(viewer)))
+        .expect("serializes");
+    value["waitingFor"] = wire["state"]["waiting_for"].clone();
+    value["passDestination"] = wire["derived"]["pass_destination"].clone();
+    value["autoPassRefused"] = json!(wire["derived"]["auto_pass_refused"] == json!(true));
+    value
+}
+
+/// CR 732.2b: P0 returns Worldgorger Dragon with Animate Dead and runs a plain
+/// Pass turn; P1 ("Fewer stops", nothing to respond with) runs an armed one. The
+/// engine hands P1 the window over P0's recurring trigger and does not recommend
+/// an automatic pass there, this time round the loop or the next.
+#[test]
+fn envelope_of_a_window_the_loop_guard_hands_back() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P1, PriorityPassingMode::SkipLowUseWindows);
+    drop(runner.cast(animate).target_object(dragon).commit());
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes Animate Dead");
+    runner
+        .act(GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::UnlessResponse,
+            },
+        })
+        .expect("P1 arms");
+    runner.act(plain()).expect("P0 arms");
+
+    let hands_back = |runner: &mut GameRunner| {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+            "reach guard: P1 holds the window, got {:?}",
+            runner.state().waiting_for
+        );
+        let value = window_fragment(runner, P1, "window handed back by the loop guard");
+        assert_eq!(
+            value["viewerInteraction"]["autoPassRecommended"],
+            json!(false)
+        );
+        assert_eq!(response_to(&value), None);
+        value
+    };
+    let value = hands_back(&mut runner);
+    check_fixture("loop-handed-back", &value);
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 chooses to pass");
+    hands_back(&mut runner);
+}
+
+/// CR 732.2c: after a shortened Chain of Smog shortcut P1 must act differently,
+/// so Pass turn is refused to P1 until Lightning Bolt is cast.
+#[test]
+fn envelopes_of_a_shortened_shortcut_before_and_after_divergence() {
+    let (mut runner, chain, _) = setup_shortcut(2);
+    let bolt = runner.state().players[1].hand[0];
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    let breakpoint = match runner.state().waiting_for.clone() {
+        WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } => breakpoint_ids[0],
+        other => panic!("expected responder window, got {other:?}"),
+    };
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint,
+            },
+        })
+        .expect("shorten at the issued boundary");
+    let shortened = window_fragment(&mut runner, P1, "shortened shortcut, obliged seat");
+    assert_eq!(shortened["autoPassRefused"], json!(true));
+    check_fixture("shortened-window", &shortened);
+    assert!(runner.act(plain()).is_err(), "the reducer refuses it too");
+
+    let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a different instant is a meaningful divergence");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("complete the Bolt cast");
+    let diverged = window_fragment(&mut runner, P1, "shortened shortcut, after divergence");
+    assert_eq!(diverged["autoPassRefused"], json!(false));
+    check_fixture("shortened-diverged", &diverged);
+    runner.act(plain()).expect("Pass turn is accepted again");
 }

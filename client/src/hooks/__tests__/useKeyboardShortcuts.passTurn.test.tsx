@@ -17,13 +17,23 @@ import {
 import { envelopeAutoPass, passTurnEnvelopes } from "../../test/factories/passTurnEnvelopes";
 import type { GameState, PriorityPassingMode, ViewerInteraction } from "../../adapter/types";
 
+import { passWindowEnvelopes } from "../../test/factories/passTurnEnvelopes";
+
 vi.mock("../../game/dispatch", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  return { ...actual, dispatchAction: vi.fn() };
+  const dispatchAction = vi.fn();
+  const dispatchActionWithOutcome = vi.fn(async (action: unknown) => {
+    await dispatchAction(action);
+    return { status: "applied" } as const;
+  });
+  return { ...actual, dispatchAction, dispatchActionWithOutcome };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
 const initialMode = usePreferencesStore.getState().priorityPassingMode;
+
+/** The actions sent, in order. */
+const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action);
 
 const MODE_FIRST = { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } };
 
@@ -99,9 +109,9 @@ describe("Enter sends the shared Pass-turn request", () => {
 
     // Fewer stops sends the seat's mode first: the engine reads its own copy,
     // which a press can outrun.
-    await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
-      ...(mode === "SkipLowUseWindows" ? [[MODE_FIRST]] : []),
-      [{ type: "SetAutoPass", data: { mode: expected } }],
+    await vi.waitFor(() => expect(sent()).toEqual([
+      ...(mode === "SkipLowUseWindows" ? [MODE_FIRST] : []),
+      { type: "SetAutoPass", data: { mode: expected } },
     ]));
   });
 
@@ -113,9 +123,9 @@ describe("Enter sends the shared Pass-turn request", () => {
 
     pressEnterOnBoard();
 
-    await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
-      [MODE_FIRST],
-      [{ type: "SetAutoPass", data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } } }],
+    await vi.waitFor(() => expect(sent()).toEqual([
+      MODE_FIRST,
+      { type: "SetAutoPass", data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } } },
     ]));
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalledWith({ type: "CancelAutoPass" });
   });
@@ -234,5 +244,33 @@ describe("an armed Resolve All is still cancelled by Enter and Escape", () => {
     press();
 
     expect(vi.mocked(dispatchAction).mock.calls).toEqual([[{ type: "CancelAutoPass" }]]);
+  });
+});
+
+describe("Enter at a shortened shortcut (the engine's real envelopes)", () => {
+  const { shortenedWindow, shortenedDiverged } = passWindowEnvelopes;
+
+  function pressAt(env: typeof shortenedWindow) {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    mountSeat(
+      env.viewer,
+      seatState(env.viewer, {
+        derived: { pass_destination: env.passDestination, auto_pass_refused: env.autoPassRefused },
+      }),
+      env.viewerInteraction,
+    );
+    pressEnterOnBoard();
+  }
+
+  it("sends nothing while the seat must act differently", () => {
+    pressAt(shortenedWindow);
+    expect(sent()).toEqual([]);
+  });
+
+  it("sends Pass turn after the different action", async () => {
+    pressAt(shortenedDiverged);
+    await vi.waitFor(() => expect(sent()).toEqual([
+      { type: "SetAutoPass", data: { mode: BASE_MODE } },
+    ]));
   });
 });

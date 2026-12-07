@@ -1623,6 +1623,20 @@ for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} co
   expect(await cardTakesTapAtCentre(target)).toBe(true);
 });
 
+// A system font wider than the one this runs with (DejaVu Sans) wrapped "Pass
+// turn" and made the spell window's corner taller than the empty-stack one, so
+// the corner moved when the stack emptied. The extra letter spacing stands in
+// for that font.
+test("a wider font keeps the spell window's three pass controls on one line", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "stack-creature", layout: "split" });
+  const controls = page.locator("[data-action-button-panel] button");
+  await expect(controls).toHaveCount(3);
+  await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
+  const heights = await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
+  expect(heights).toEqual([36, 36, 36]);
+});
+
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
   const viewport = { width: 1600, height: 1200 };
   // The hint's footprint at this size, from a board where it shows (the same
