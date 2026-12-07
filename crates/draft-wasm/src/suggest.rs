@@ -365,10 +365,18 @@ fn find_best_colors<'a>(
     }
 
     let mut sorted: Vec<(&&str, &f64)> = color_scores.iter().collect();
+    // Epsilon for comparing f64 color scores. Floating-point summation order can
+    // produce tiny differences (e.g., 5.800000000000001 vs 5.8) for the same
+    // mathematical sum. When scores are within epsilon, fall back to the
+    // alphabetical color-key tie-break so equal pools produce equal results.
+    const COLOR_SCORE_EPSILON: f64 = 1e-9;
     sorted.sort_by(|a, b| {
-        b.1.partial_cmp(a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(b.0))
+        let diff = b.1 - a.1;
+        if diff.abs() < COLOR_SCORE_EPSILON {
+            a.0.cmp(b.0)
+        } else {
+            diff.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
+        }
     });
 
     sorted.iter().take(2).map(|(color, _)| **color).collect()
@@ -912,6 +920,140 @@ mod tests {
             deck.lands,
             HashMap::from([("Plains".to_string(), 1), ("Island".to_string(), 1)]),
         );
+    }
+
+    #[test]
+    fn mixed_rarity_color_tie_uses_alphabetical_key_not_summation_order() {
+        // Regression test for F1: floating-point summation order must not bypass
+        // the alphabetical color-key tie-break when scores are mathematically equal.
+        //
+        // Each color gets 3 commons (1.0 each) + 2 uncommons (1.4 each) = 5.8.
+        // Summing in different orders can produce 5.800000000000001 vs 5.8.
+        // The tie-break must pick by color key (B < U), not by fp roundoff.
+        let mut pool = Vec::new();
+        // Black: 3 commons + 2 uncommons
+        for i in 0..3 {
+            pool.push(instance(
+                &format!("Black Common {i}"),
+                &["B"],
+                3,
+                "Creature — Zombie",
+            ));
+        }
+        for i in 0..2 {
+            let mut card = instance(
+                &format!("Black Uncommon {i}"),
+                &["B"],
+                3,
+                "Creature — Horror",
+            );
+            card.rarity = "uncommon".to_string();
+            pool.push(card);
+        }
+        // Blue: 3 commons + 2 uncommons, but interleaved to change fp summation order
+        pool.push(instance("Blue Common 0", &["U"], 3, "Creature — Drake"));
+        pool.push(instance("Blue Common 1", &["U"], 3, "Creature — Drake"));
+        let mut uc0 = instance("Blue Uncommon 0", &["U"], 3, "Creature — Sphinx");
+        uc0.rarity = "uncommon".to_string();
+        pool.push(uc0);
+        pool.push(instance("Blue Common 2", &["U"], 3, "Creature — Drake"));
+        let mut uc1 = instance("Blue Uncommon 1", &["U"], 3, "Creature — Sphinx");
+        uc1.rarity = "uncommon".to_string();
+        pool.push(uc1);
+
+        // Both orders must pick Black and Blue (alphabetically B < U), not depend on
+        // which fp sum comes out microscopically larger.
+        for reversed in [false, true] {
+            let mut test_pool = pool.clone();
+            if reversed {
+                test_pool.reverse();
+            }
+            let colors = find_best_colors(&test_pool, None);
+            assert_eq!(
+                colors,
+                vec!["B", "U"],
+                "reversed={reversed}: got {colors:?}"
+            );
+
+            // Also verify through the full suggest_deck path that the deck colors match
+            let deck = suggest_deck(
+                &test_pool,
+                AiDifficulty::Medium,
+                None,
+                10, // 5 spells + 5 lands fits this pool
+                0,
+                &DeckAddableCards::standard_basics(),
+            );
+            let land_colors: HashSet<&str> = deck
+                .lands
+                .keys()
+                .filter_map(|k| match k.as_str() {
+                    "Plains" => Some("W"),
+                    "Island" => Some("U"),
+                    "Swamp" => Some("B"),
+                    "Mountain" => Some("R"),
+                    "Forest" => Some("G"),
+                    _ => None,
+                })
+                .collect();
+            let lands_debug = format!("{:?}", deck.lands);
+            assert!(
+                land_colors.contains("B") && land_colors.contains("U"),
+                "reversed={reversed}: deck lands {lands_debug} should be Swamp/Island"
+            );
+        }
+    }
+
+    #[test]
+    fn genuinely_different_color_scores_rank_by_score_not_key() {
+        // Unequal scores must still rank by score, not by alphabetical key.
+        // White: 4 commons (4.0) + 1 uncommon (1.4) = 5.4
+        // Blue: 2 commons (2.0) + 3 uncommons (4.2) = 6.2
+        // Blue should win despite W < U alphabetically.
+        let mut pool = Vec::new();
+        for i in 0..4 {
+            pool.push(instance(
+                &format!("White Common {i}"),
+                &["W"],
+                3,
+                "Creature — Soldier",
+            ));
+        }
+        let mut w_uc = instance("White Uncommon", &["W"], 3, "Creature — Knight");
+        w_uc.rarity = "uncommon".to_string();
+        pool.push(w_uc);
+
+        for i in 0..2 {
+            pool.push(instance(
+                &format!("Blue Common {i}"),
+                &["U"],
+                3,
+                "Creature — Drake",
+            ));
+        }
+        for i in 0..3 {
+            let mut uc = instance(
+                &format!("Blue Uncommon {i}"),
+                &["U"],
+                3,
+                "Creature — Wizard",
+            );
+            uc.rarity = "uncommon".to_string();
+            pool.push(uc);
+        }
+
+        let colors = find_best_colors(&pool, None);
+        assert_eq!(
+            colors,
+            vec!["U", "W"],
+            "Blue (6.2) should beat White (5.4), got {colors:?}"
+        );
+
+        // Reversed order should give the same result
+        let mut reversed_pool = pool.clone();
+        reversed_pool.reverse();
+        let colors_rev = find_best_colors(&reversed_pool, None);
+        assert_eq!(colors_rev, vec!["U", "W"], "reversed: got {colors_rev:?}");
     }
 
     /// Card DB with four W/U creatures plus an on-color (Plains/Island) and an
