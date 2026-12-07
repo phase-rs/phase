@@ -1587,7 +1587,7 @@ fn pay_ability_cost_inner(
     }
     match cost {
         // Un-card (no CR entry): saying the phrase is the whole payment.
-        AbilityCost::SayPhrase { phrase, .. } => {
+        AbilityCost::SayPhrase { phrase } => {
             if !super::un_actions::player_can_say_phrases(state, player) {
                 return Ok(payment_failed(
                     "Player has not opted in to Un-card spoken actions".to_string(),

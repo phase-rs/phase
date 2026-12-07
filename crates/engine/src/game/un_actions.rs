@@ -41,7 +41,7 @@ pub fn player_can_say_phrases(state: &GameState, player: PlayerId) -> bool {
 pub fn say_phrase_prompt(effect: &Effect) -> Option<String> {
     match effect {
         Effect::PayCost {
-            cost: AbilityCost::SayPhrase { phrase, .. },
+            cost: AbilityCost::SayPhrase { phrase },
             ..
         } => Some(format!("Say \"{phrase}\"")),
         _ => None,
