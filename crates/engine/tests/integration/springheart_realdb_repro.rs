@@ -891,6 +891,26 @@ fn mirror_mockery_copies_transformed_delver_after_condemn() {
 }
 
 #[test]
+fn mirror_mockery_v0140_shaped_front_delver_condemn_requires_observation() {
+    mirror_mockery_checked_front_departure("Delver of Secrets", "Condemn", Zone::Library, false);
+}
+
+#[test]
+fn mirror_mockery_v0140_shaped_parked_delver_condemn_requires_observation() {
+    mirror_mockery_checked_front_departure("Delver of Secrets", "Condemn", Zone::Library, true);
+}
+
+#[test]
+fn mirror_mockery_v0140_shaped_bears_condemn_resumes_copy() {
+    mirror_mockery_checked_front_departure("Grizzly Bears", "Condemn", Zone::Library, false);
+}
+
+#[test]
+fn mirror_mockery_v0140_shaped_front_delver_unsummon_requires_observation() {
+    mirror_mockery_checked_front_departure("Delver of Secrets", "Unsummon", Zone::Hand, false);
+}
+
+#[test]
 fn mirror_mockery_legacy_save_resumes_with_both_front_up_faces() {
     mirror_mockery_copies_delver(false, MirrorResponse::Murder, MirrorAnswer::RestoreLegacy);
 }
@@ -1234,9 +1254,9 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
         }
         if let MirrorAnswer::RefuseMissingObservation { .. } = answer {
             let raw = legacy.then(|| save["state"].clone());
-            assert_missing_donor_refused(save, mirror, parked);
+            assert_missing_donor_refused(save, mirror, parked, transform);
             if let Some(raw) = raw {
-                assert_missing_donor_refused(raw, mirror, parked);
+                assert_missing_donor_refused(raw, mirror, parked, transform);
             }
             return;
         }
@@ -1284,10 +1304,18 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
         )));
         return;
     }
-    let token_id = if host == delver {
-        assert_delver_token(&runner, transform)
+    assert_mirror_copy_exiled(&mut runner, mirror, (host == delver).then_some(transform));
+}
+
+fn assert_mirror_copy_exiled(
+    runner: &mut GameRunner,
+    mirror: ObjectIncarnationRef,
+    delver_back_up: Option<bool>,
+) {
+    let token_id = if let Some(back_up) = delver_back_up {
+        assert_delver_token(runner, back_up)
     } else {
-        let token = only_battlefield_token(&runner);
+        let token = only_battlefield_token(runner);
         assert_eq!(
             (token.owner, token.controller, token.name.as_str()),
             (P0, P0, "Grizzly Bears")
@@ -1303,7 +1331,178 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
         .attackers
         .iter()
         .any(|attacker| attacker.object_id == token_id));
-    assert_exile_at_end_combat(&mut runner, mirror, token_id);
+    assert_exile_at_end_combat(runner, mirror, token_id);
+}
+
+fn mirror_mockery_checked_front_departure(
+    donor_name: &str,
+    spell_name: &str,
+    destination: Zone,
+    parked: bool,
+) {
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let donor_id = scenario.add_real_card(P0, donor_name, Zone::Battlefield, db);
+    let mirror_id = add_mirror_mockery(&mut scenario, db);
+    let spell = scenario.add_real_card(P1, spell_name, Zone::Hand, db);
+    let filler = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let mirror = cast_mirror_mockery(&mut runner, mirror_id, donor_id);
+    let donor = current_ref(&runner, donor_id);
+    let (power, toughness, other_face) = match donor_name {
+        "Delver of Secrets" => (1, 1, Some("Insectile Aberration")),
+        "Grizzly Bears" => (2, 2, None),
+        _ => unreachable!("unexpected fixture donor"),
+    };
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(donor_id, AttackTarget::Player(P1))])
+        .expect("the enchanted permanent attacks");
+    let entry = assert_pending_trigger(&runner, mirror);
+    let attack = runner.state().stack[0].kind.clone();
+    assert!(matches!(
+        &attack,
+        StackEntryKind::TriggeredAbility {
+            trigger_event: Some(GameEvent::AttackersDeclared { attacks, .. }), ..
+        } if attacks.as_slice() == [(donor_id, AttackTarget::Player(P1))]
+    ));
+
+    let (mana, life_gain) = match destination {
+        Zone::Library => (ManaType::White, toughness),
+        Zone::Hand => (ManaType::Blue, 0),
+        _ => unreachable!("unexpected fixture destination"),
+    };
+    let life_before = runner.life(P0);
+    let events = resolve_response(&mut runner, mirror, spell, donor_id, &[mana]);
+    assert_eq!(runner.life(P0), life_before + life_gain);
+    assert_eq!(assert_pending_trigger(&runner, mirror), entry);
+    assert_eq!(runner.state().stack[0].kind, attack);
+    assert_eq!(runner.state().objects[&mirror_id].zone, Zone::Graveyard);
+    assert_eq!(battlefield_tokens(&runner).count(), 0);
+
+    let state = runner.state();
+    let previous = departure(&events, donor, destination);
+    assert_eq!(previous.identity.expected_zone, Zone::Battlefield);
+    assert_eq!(
+        (
+            previous.lki.name.as_str(),
+            previous.lki.power,
+            previous.lki.toughness
+        ),
+        (donor_name, Some(power), Some(toughness))
+    );
+    assert!(!previous.transformed && !previous.transformed_permanent && !previous.face_down);
+    assert_eq!(previous.attachments.len(), 1);
+    assert_eq!(previous.attachments[0].identity, Some(mirror));
+    let lki = &state.lki_copiable_values_by_incarnation[&donor_id][&donor.incarnation];
+    assert_eq!(
+        (lki.name.as_str(), lki.power, lki.toughness),
+        (donor_name, Some(power), Some(toughness))
+    );
+    let (record_index, record) = state
+        .zone_changes_this_turn
+        .iter()
+        .enumerate()
+        .find(|(_, record)| record.trigger_source_context() == Some(previous))
+        .expect("the exact turn record holds the departure");
+    assert_eq!(record.turn_zone_change_index, record_index);
+    assert_eq!(
+        (record.from_zone, record.to_zone),
+        (Some(Zone::Battlefield), destination)
+    );
+    let arrival = &state.objects[&donor_id];
+    assert_eq!(arrival.incarnation, donor.incarnation + 1);
+    assert_eq!(
+        (arrival.zone, arrival.owner, arrival.card_id),
+        (destination, P0, previous.card_id)
+    );
+    assert!(arrival.printed_ref.is_some());
+    assert_eq!(arrival.printed_ref, previous.printed_ref);
+    assert_eq!(arrival.name, donor_name);
+    assert_eq!(
+        arrival.back_face.as_ref().map(|face| face.name.as_str()),
+        other_face
+    );
+    let journal_move = state
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .find_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::ZoneChange(command)) if command.object == donor => {
+                Some(command)
+            }
+            _ => None,
+        });
+    if destination == Zone::Library {
+        assert_eq!(
+            state.library_of(P0).iter().copied().collect::<Vec<_>>(),
+            [filler, donor_id]
+        );
+        assert!(
+            journal_move.is_none(),
+            "indexed Condemn uses the turn record alone"
+        );
+    } else {
+        let command = journal_move.expect("Unsummon records the exact outward move");
+        assert_eq!(command.turn_zone_change_index, record_index);
+        assert_eq!(command.resulting_incarnation, arrival.incarnation);
+        assert_eq!(
+            command.zone_change_record.trigger_source_context(),
+            Some(previous)
+        );
+        assert_eq!(
+            command.zone_change_record.departure_copy,
+            record.departure_copy
+        );
+    }
+
+    if parked {
+        pass_into_trigger(&mut runner, mirror);
+        assert!(matches!(
+            expect_optional_offer(&runner, mirror).effect,
+            Effect::CopyTokenOf { .. }
+        ));
+    }
+    let save = capture_save(&mut runner);
+    let wire = &save["state"];
+    let observation = &wire["zone_changes_this_turn"][record_index]["departure_copy"]["source"];
+    assert_eq!(observation["values"]["name"], donor_name);
+    assert_eq!(observation["values"]["power"], power);
+    assert_eq!(observation["values"]["toughness"], toughness);
+    if let Some(other_face) = other_face {
+        assert_eq!(observation["double_faces"]["up"], "Front");
+        assert_eq!(observation["double_faces"]["hidden"]["name"], other_face);
+    } else {
+        assert!(observation["double_faces"].is_null());
+    }
+    let saved_donor = &wire["objects"][donor_id.0.to_string()];
+    assert_eq!(saved_donor["name"], donor_name);
+    assert!(saved_donor["printed_ref"].is_object());
+    assert_eq!(saved_donor["back_face"]["name"].as_str(), other_face);
+
+    let mut current = checked_restore(save.clone()).expect("restore the current observation");
+    if !parked {
+        assert_eq!(assert_pending_trigger(&current, mirror), entry);
+        pass_into_trigger(&mut current, mirror);
+    }
+    decide_mirror_copy(&mut current, mirror, true);
+    assert_mirror_copy_exiled(&mut current, mirror, other_face.map(|_| false));
+
+    let mut legacy = save;
+    project_v0140(&mut legacy["state"], donor, donor_name, false, true, parked);
+    if other_face.is_some() {
+        assert_missing_donor_refused(legacy, mirror, parked, false);
+    } else {
+        let mut legacy = checked_restore(legacy).expect("restore the v0.140.0-shaped Bears save");
+        assert_eq!(assert_pending_trigger(&legacy, mirror), entry);
+        answer_mirror_copy(&mut legacy, mirror, true);
+        assert_mirror_copy_exiled(&mut legacy, mirror, None);
+    }
 }
 
 fn assert_delver_token(runner: &GameRunner, back_up: bool) -> ObjectId {
@@ -1410,7 +1609,7 @@ fn assert_exile_at_end_combat(
             GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Exile, .. }
                 if *object_id == token
         )),
-        "Mirror Mockery exiles the copied Delver at end of combat"
+        "Mirror Mockery exiles the copied token at end of combat"
     );
 }
 
@@ -1525,7 +1724,12 @@ fn checked_restore(save: Value) -> Result<GameRunner, PersistedRestoreError> {
     Ok(GameRunner::from_state(state))
 }
 
-fn assert_missing_donor_refused(save: Value, mirror: ObjectIncarnationRef, parked: bool) {
+fn assert_missing_donor_refused(
+    save: Value,
+    mirror: ObjectIncarnationRef,
+    parked: bool,
+    back_up: bool,
+) {
     match checked_restore(save) {
         Err(PersistedRestoreError::UnsupportedStackObject(reason)) => assert!(
             reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY:"),
@@ -1537,7 +1741,7 @@ fn assert_missing_donor_refused(save: Value, mirror: ObjectIncarnationRef, parke
                 pass_into_trigger(&mut runner, mirror);
             }
             decide_mirror_copy(&mut runner, mirror, true);
-            assert_delver_token(&runner, true);
+            assert_delver_token(&runner, back_up);
             panic!("restore admitted an unobserved historical copy");
         }
     }
@@ -1619,6 +1823,7 @@ fn set_departure_observation(
         .iter_mut()
         .find(|row| row["trigger_source_context"]["identity"]["reference"] == reference)
         .expect("the exact battlefield departure");
+    let indexed_library_move = record["to_zone"] == "Library";
     let observation = record
         .as_object_mut()
         .unwrap()
@@ -1632,8 +1837,15 @@ fn set_departure_observation(
         .unwrap();
     let command = commands
         .iter_mut()
-        .find(|entry| entry["command"]["ZoneChange"]["object"] == reference)
-        .expect("Murder's exact outward move command");
+        .find(|entry| entry["command"]["ZoneChange"]["object"] == reference);
+    if indexed_library_move {
+        assert!(
+            command.is_none(),
+            "indexed Condemn has no exact ZoneChange command"
+        );
+        return;
+    }
+    let command = command.expect("the exact generic outward move command");
     let record = &mut command["command"]["ZoneChange"]["zone_change_record"];
     assert_eq!(
         record.as_object_mut().unwrap().remove("departure_copy"),
@@ -1707,7 +1919,8 @@ fn project_v0140(
     }
     set_departure_observation(wire, donor, None);
     // There may be another departure in the same move (the unattached Aura).
-    // Only the two typed v21 carrier paths can contain these observations here.
+    // v21 also serializes consumed ZoneChanged events in TriggerCollection.
+    // The indexed library move has that event carrier, even without a ZoneChange command.
     for row in wire["zone_changes_this_turn"].as_array_mut().unwrap() {
         row.as_object_mut().unwrap().remove("departure_copy");
     }
@@ -1717,6 +1930,20 @@ fn project_v0140(
     {
         if let Some(row) = entry.pointer_mut("/command/ZoneChange/zone_change_record") {
             row.as_object_mut().unwrap().remove("departure_copy");
+        }
+        if let Some(occurrences) = entry
+            .pointer_mut("/command/TriggerCollection/collection/ConsumeBeforePriority/occurrences")
+            .and_then(Value::as_array_mut)
+        {
+            for occurrence in occurrences {
+                let event = &mut occurrence["event"];
+                if event["type"] == "ZoneChanged" {
+                    event["data"]["record"]
+                        .as_object_mut()
+                        .expect("record in the consumed ZoneChanged event")
+                        .remove("departure_copy");
+                }
+            }
         }
     }
     assert!(!wire.to_string().contains("\"departure_copy\""));

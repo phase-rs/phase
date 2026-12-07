@@ -499,8 +499,72 @@ fn departed_attachment_host_record(
     Some((record, context))
 }
 
+/// CR 400.7: relate the exact departure to the physical card's immediate arrival.
+/// Its new incarnation cannot supply the departing permanent's copiable values.
+fn immediate_printed_arrival<'a>(
+    state: &'a GameState,
+    record: &ZoneChangeRecord,
+    context: &TriggerSourceContext,
+    index: usize,
+) -> Option<&'a GameObject> {
+    let departed = context.identity.reference;
+    let printing = context
+        .printed_ref
+        .as_ref()
+        .filter(|printing| !printing.oracle_id.is_empty() && !printing.face_name.is_empty())?;
+    if record.recorded_turn_number != state.turn_number
+        || !record.departure.is_moved()
+        || context.is_token
+        || state
+            .zone_changes_this_turn
+            .iter()
+            .skip(index + 1)
+            .any(|row| row.object_id == departed.object_id)
+    {
+        return None;
+    }
+
+    state.objects.get(&departed.object_id).filter(|card| {
+        card.id == departed.object_id
+            && card.zone == record.to_zone
+            && departed.incarnation.checked_add(1) == Some(card.incarnation)
+            && card.owner == record.arrival.owner
+            && card.card_id == context.card_id
+            && card.printed_ref.as_ref() == Some(printing)
+            && !card.is_token
+    })
+}
+
+fn last_known_copiable_values(
+    state: &GameState,
+    incarnation: ObjectIncarnationRef,
+) -> Option<&CopiableValues> {
+    state
+        .lki_copiable_values_by_incarnation
+        .get(&incarnation.object_id)?
+        .get(&incarnation.incarnation)
+}
+
+/// Older saves can recover the other face in the bounded public graveyard case.
+/// Matching the retained front values alone cannot establish the old copy layer.
+fn can_supplement_graveyard_front(
+    state: &GameState,
+    context: &TriggerSourceContext,
+    card: &GameObject,
+    values: &CopiableValues,
+) -> bool {
+    !context.face_down
+        && !context.transformed
+        && !context.transformed_permanent
+        && state.graveyard_of(card.owner).contains(&card.id)
+        && card.name == context.lki.name
+        && card.layer1_copy_effect.is_none()
+        && crate::game::transform::face_up(card) == CopiedFaceUp::Front
+        && &crate::game::printed_cards::intrinsic_copiable_values(card) == values
+}
+
 /// CR 608.2h + CR 707.8a: a pending copy needs both faces of its exact donor.
-/// A departure observed back face up in an older save can lack the other face.
+/// An older save can lack that observation in either orientation.
 pub(crate) fn lacks_departed_attachment_copy_observation(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -508,14 +572,42 @@ pub(crate) fn lacks_departed_attachment_copy_observation(
     if !copies_attachment_host(&ability.effect) {
         return false;
     }
-    let HostProvenance::Departed { host, record } =
-        targeting::source_attachment_host_provenance(state, ability)
+    let HostProvenance::Departed {
+        host,
+        record: index,
+    } = targeting::source_attachment_host_provenance(state, ability)
     else {
         return false;
     };
-    departed_attachment_host_record(state, host, record).is_some_and(|(record, context)| {
-        record.departure_copy.is_none() && !context.face_down && context.transformed_permanent
-    })
+    let Some((record, context)) = departed_attachment_host_record(state, host, index) else {
+        return false;
+    };
+    if record.departure_copy.is_some() || context.face_down {
+        return false;
+    }
+    if context.transformed_permanent {
+        return true;
+    }
+
+    // Outside the public graveyard the arrival proves shape only. A stash
+    // or an overridden body cannot distinguish a single face from missing data.
+    let Some(card) = immediate_printed_arrival(state, record, context, index).filter(|card| {
+        crate::game::transform::face_up(card) == CopiedFaceUp::Front
+            && !card.is_face_down_component()
+            && !card.flipped
+            && card.specialized_color.is_none()
+            && card.merge_kind.is_none()
+            && card.merged_components.is_empty()
+            && card.layer1_copy_effect.is_none()
+    }) else {
+        return true;
+    };
+    if stored_copyable_other_face(card).is_none() {
+        return false;
+    }
+    record.to_zone != Zone::Graveyard
+        || !last_known_copiable_values(state, context.identity.reference)
+            .is_some_and(|values| can_supplement_graveyard_front(state, context, card, values))
 }
 
 /// CR 707.2: one copy source as a copy effect reads it: the incarnation it
@@ -547,11 +639,7 @@ impl CopySource {
     /// display routing is derived as the departed-source reader in
     /// `replacement::create_entry_copy_spec_for_replacement` derives it.
     fn last_known(state: &GameState, incarnation: ObjectIncarnationRef) -> Option<Self> {
-        let values = state
-            .lki_copiable_values_by_incarnation
-            .get(&incarnation.object_id)?
-            .get(&incarnation.incarnation)?
-            .clone();
+        let values = last_known_copiable_values(state, incarnation)?.clone();
         let token_image_ref = state
             .lki_by_incarnation
             .get(&incarnation.object_id)
@@ -589,35 +677,11 @@ impl CopySource {
 
         let mut donor = Self::last_known(state, incarnation)?;
         // Old saves only captured copiable values of the face that was up.
-        // For a printed front still in its immediate public graveyard arrival,
-        // verify the pairing against that retained front before supplementing it.
-        if record.to_zone == Zone::Graveyard
-            && record.recorded_turn_number == state.turn_number
-            && record.departure.is_moved()
-            && !context.is_token
-            && !context.face_down
-            && !context.transformed
-            && !context.transformed_permanent
-            && context.printed_ref.is_some()
-            && !state
-                .zone_changes_this_turn
-                .iter()
-                .skip(index + 1)
-                .any(|row| row.object_id == host)
-        {
-            if let Some(card) = state.objects.get(&host).filter(|card| {
-                card.zone == Zone::Graveyard
-                    && incarnation.incarnation.checked_add(1) == Some(card.incarnation)
-                    && card.owner == record.arrival.owner
-                    && state.graveyard_of(card.owner).contains(&host)
-                    && card.card_id == context.card_id
-                    && card.printed_ref == context.printed_ref
-                    && card.name == context.lki.name
-                    && !card.is_token
-                    && card.layer1_copy_effect.is_none()
-                    && crate::game::transform::face_up(card) == CopiedFaceUp::Front
-                    && crate::game::printed_cards::intrinsic_copiable_values(card) == donor.values
-            }) {
+        // A verified, immediate public graveyard arrival can supplement the front.
+        if record.to_zone == Zone::Graveyard {
+            if let Some(card) = immediate_printed_arrival(state, record, context, index)
+                .filter(|card| can_supplement_graveyard_front(state, context, card, &donor.values))
+            {
                 donor.departure_faces = double_faces_of(card, &donor.values);
                 donor.display = card.display_identity();
             }
@@ -693,7 +757,7 @@ pub(crate) fn copied_double_faces(
     double_faces_of(obj, &source.values)
 }
 
-fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDoubleFaces> {
+fn stored_copyable_other_face(obj: &GameObject) -> Option<&BackFaceData> {
     // CR 712.1 + CR 111.10i: only a double-faced card or double-faced token has an
     // other face. `stored_double_face` refuses a face-down stash (CR 708.2), a
     // merged permanent (CR 730.2i), a Room and every single-faced alternative.
@@ -705,9 +769,11 @@ fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDo
         Some(MergeKind::Meld) => return None,
         Some(MergeKind::Mutate | MergeKind::Augment) | None => {}
     }
-    if stored.layout_kind == Some(LayoutKind::Meld) {
-        return None;
-    }
+    (stored.layout_kind != Some(LayoutKind::Meld)).then_some(stored)
+}
+
+fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDoubleFaces> {
+    let stored = stored_copyable_other_face(obj)?;
     // CR 712.8d/e/f: the token is up on the face its source showed.
     let up = crate::game::transform::face_up(obj);
     let hidden = if obj.layer1_copy_effect.is_some() {

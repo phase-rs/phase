@@ -38474,7 +38474,7 @@ fn refuse_incomplete_departed_attachment_copies(
 ) -> Result<(), PersistedRestoreError> {
     use crate::game::effects::token_copy::lacks_departed_attachment_copy_observation;
 
-    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY: This saved game was paused before copying a creature that left the battlefield with its back face up. The saved game lacks the information required to copy both faces.";
+    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
 
     let incomplete = |ability| lacks_departed_attachment_copy_observation(state, ability);
     let queued_triggers = state
