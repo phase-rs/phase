@@ -411,12 +411,14 @@ fn full_control_owner_run_parked_at_another_seat_publishes_no_pause() {
     assert_eq!(holder.pass_destination, Some(PassDestination::Resolve));
 }
 
-/// CR 723.5 + CR 117.1: the controlled-seat fence is "the viewer answers their
-/// own seat", not "no control effect is live". Worst Fears is still in force
+/// CR 723.5 + CR 117.1: the controller's own run is paused at every window it
+/// answers, its own and the controlled seat's. Worst Fears is still in force
 /// (P1 makes P0's decisions), P1 has P0 cast its two Shocks and passes for P0;
 /// the stack then waits on P1's own window. P1 begins its own Resolve All
-/// there, so the run is P1's and the window is P1's own: P1 is published the
-/// pause with the Resolve offered. P0's snapshot carries no run and no pause.
+/// there. After each resolution priority returns to the active seat P0
+/// (CR 117.3b), a window P1 answers for P0. At every window until the stack is
+/// empty P1 sees its run, is published the pause and is offered the pass; P0's
+/// snapshot carries no run and no pause.
 #[test]
 fn controller_own_seat_run_during_a_controlled_turn_publishes_the_pause() {
     let (mut runner, shocks) = controlled_turn_board();
@@ -452,12 +454,36 @@ fn controller_own_seat_run_during_a_controlled_turn_publishes_the_pause() {
         "Full Control kept both Shocks"
     );
 
-    let (own_state, own) = viewer_snapshot(&runner, P1);
-    assert!(sees_own_run(&own_state, P1), "reach guard: P1's run is up");
-    assert_eq!(own.stack_run_pause, Some(StackRunPause::FullControl));
-    assert_eq!(own.pass_destination, Some(PassDestination::Resolve));
+    let mut windows = Vec::new();
+    while !runner.state().stack.is_empty() {
+        assert!(windows.len() < 6, "the run terminates");
+        let holder = priority_holder(runner.state());
+        let (own_state, own) = viewer_snapshot(&runner, P1);
+        assert!(
+            sees_own_run(&own_state, P1),
+            "P1's run is up at {holder:?}'s window"
+        );
+        assert_eq!(
+            own.stack_run_pause,
+            Some(StackRunPause::FullControl),
+            "P1 answers {holder:?}'s window inside its own run"
+        );
+        assert_eq!(own.pass_destination, Some(PassDestination::Resolve));
 
-    let (controlled_state, controlled) = viewer_snapshot(&runner, P0);
-    assert!(!sees_own_run(&controlled_state, P0), "P0 has no run");
-    assert_eq!(controlled.stack_run_pause, None);
+        let (controlled_state, controlled) = viewer_snapshot(&runner, P0);
+        assert!(!sees_own_run(&controlled_state, P0), "P0 has no run");
+        assert_eq!(controlled.stack_run_pause, None, "P0 answers nothing");
+
+        windows.push(holder);
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 passes the window it answers");
+    }
+    assert!(
+        windows.contains(&P0),
+        "reach guard: the run reached a window of the controlled seat P0"
+    );
+    let (own_state, own) = viewer_snapshot(&runner, P1);
+    assert!(!sees_own_run(&own_state, P1), "the run ends with the stack");
+    assert_eq!(own.stack_run_pause, None);
 }
