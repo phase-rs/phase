@@ -1322,20 +1322,87 @@ fn leng_magmakin_board(
     (runner, magmakin, hand)
 }
 
-/// From the resolving spell, select the first two cards if P1 is asked to
-/// choose, decline both Library of Leng offers, and require the two discards
-/// to reach Magmakin Artillerist as one firing that deals two damage.
-fn finish_leng_magmakin(mut runner: GameRunner, magmakin: ObjectId, hand: &[ObjectId]) {
-    if let WaitingFor::DiscardChoice {
-        player,
-        count,
-        cards,
-        ..
-    } = runner.state().waiting_for.clone()
-    {
-        assert_eq!((player, count), (P1, 2));
-        let chosen: Vec<_> = cards.into_iter().take(count).collect();
-        act(&mut runner, GameAction::SelectCards { cards: chosen });
+/// How a two-card discard instruction picks its cards (CR 701.9b). Each Leng
+/// regression names the path its card must take, so a test cannot pass by
+/// reaching a different selection path than the one its card prints.
+#[derive(Clone, Copy, Debug)]
+enum TwoCardDiscardPath {
+    /// "Discards two cards" from a hand of exactly two: no choice is offered
+    /// and both cards are discarded in hand order.
+    Forced,
+    /// "Discards two cards" from a larger hand: the discarding player chooses.
+    Selected,
+    /// "Discards two cards at random": no player chooses.
+    Random,
+}
+
+/// From the resolving spell, require the selection path `path`, decline both
+/// Library of Leng offers, and require the two discards to reach Magmakin
+/// Artillerist as one firing that deals two damage.
+fn finish_leng_magmakin(
+    mut runner: GameRunner,
+    magmakin: ObjectId,
+    hand: &[ObjectId],
+    path: TwoCardDiscardPath,
+) {
+    // CR 701.9b: only the default discard lets the affected player choose;
+    // a random discard, or a hand no larger than the count, offers no choice.
+    match (path, runner.state().waiting_for.clone()) {
+        (
+            TwoCardDiscardPath::Selected,
+            WaitingFor::DiscardChoice {
+                player: P1,
+                count: 2,
+                cards,
+                ..
+            },
+        ) => {
+            let chosen: Vec<_> = cards.into_iter().take(2).collect();
+            act(&mut runner, GameAction::SelectCards { cards: chosen });
+        }
+        (
+            TwoCardDiscardPath::Forced | TwoCardDiscardPath::Random,
+            WaitingFor::ReplacementChoice { player: P1, .. },
+        ) => {}
+        (path, other) => panic!("{path:?} discard opened with {other:?}"),
+    }
+    // The first card's offer is open; the instruction is parked on the
+    // cursor of the path it took.
+    let opening = runner
+        .state()
+        .pending_discard_batch
+        .as_ref()
+        .expect("the first card's offer parks the instruction");
+    match (path, &opening.cursor, &opening.completion) {
+        (
+            TwoCardDiscardPath::Forced,
+            DiscardBatchCursor::All { remaining },
+            PendingDiscardBatchCompletion::Standard,
+        ) => assert_eq!(
+            remaining[..],
+            hand[1..],
+            "the second hand card is still due"
+        ),
+        (
+            TwoCardDiscardPath::Selected,
+            DiscardBatchCursor::Ordered { remaining },
+            PendingDiscardBatchCompletion::DiscardChoice { chosen },
+        ) => {
+            assert_eq!(chosen.len(), 2, "both selected cards are held");
+            assert_eq!(
+                remaining[..],
+                chosen[1..],
+                "the second selection is still due"
+            );
+        }
+        (
+            TwoCardDiscardPath::Random,
+            DiscardBatchCursor::Random { pool, remaining: 1 },
+            PendingDiscardBatchCompletion::Standard,
+        ) => assert_eq!(pool.len(), hand.len() - 1, "one more pick from the rest"),
+        (path, cursor, completion) => {
+            panic!("{path:?} discard parked as {cursor:?} / {completion:?}")
+        }
     }
     let first = decline_library_of_leng(&mut runner);
     let [first_report] = discards(&first)[..] else {
@@ -1392,11 +1459,12 @@ fn finish_leng_magmakin(mut runner: GameRunner, magmakin: ObjectId, hand: &[Obje
 /// even when Library of Leng asks about each card in turn. The first card's
 /// report is held while the second card's offer is open, then both reach
 /// Magmakin Artillerist as one firing: "deals that much damage" is two.
+/// P1 holds exactly two cards, so the discard is forced: no choice is offered.
 #[test]
 fn mind_rot_library_of_leng_prompts_keep_both_discards_one_magmakin_occurrence() {
     let (runner, magmakin, hand) =
         leng_magmakin_board("Mind Rot", &MIND_ROT_MANA, &["Island", "Forest"]);
-    finish_leng_magmakin(runner, magmakin, &hand);
+    finish_leng_magmakin(runner, magmakin, &hand, TwoCardDiscardPath::Forced);
 }
 
 /// CR 701.9b + CR 608.2f: when P1 holds more cards than Mind Rot takes, P1
@@ -1418,7 +1486,7 @@ fn mind_rot_selected_cards_library_of_leng_prompts_keep_one_magmakin_occurrence(
         "P1 chooses two of three cards, got {:?}",
         runner.state().waiting_for
     );
-    finish_leng_magmakin(runner, magmakin, &hand);
+    finish_leng_magmakin(runner, magmakin, &hand, TwoCardDiscardPath::Selected);
 }
 
 /// CR 701.9a + CR 608.2f: Hymn to Tourach's two random cards are one
@@ -1430,7 +1498,7 @@ fn hymn_to_tourach_library_of_leng_prompts_keep_one_magmakin_occurrence() {
         &HYMN_MANA,
         &["Island", "Forest", "Swamp"],
     );
-    finish_leng_magmakin(runner, magmakin, &hand);
+    finish_leng_magmakin(runner, magmakin, &hand, TwoCardDiscardPath::Random);
 }
 
 /// Remove `occurrence_owner` from every serialized paused discard batch, as a
@@ -1577,7 +1645,7 @@ fn mind_rot_discard_choice_save_restores_only_with_its_occurrence_owner() {
     );
 
     let restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
-    finish_leng_magmakin(restored, magmakin, &hand);
+    finish_leng_magmakin(restored, magmakin, &hand, TwoCardDiscardPath::Selected);
 }
 
 /// CR 101.4: "Each player discards a card" (Liliana of the Veil) asks each
