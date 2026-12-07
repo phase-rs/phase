@@ -7,10 +7,13 @@
 //! Conversion while its enters trigger is on the stack; the live name is then
 //! empty (CR 708.2), but the stack still belongs to Solemn Simulacrum.
 
+use engine::game::engine::apply;
+use engine::game::mulligan::start_mulligan;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, MulliganChoice};
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -231,5 +234,93 @@ fn a_trigger_keeps_the_name_captured_before_its_source_turns_face_down() {
             .as_deref()
             .is_some_and(|text| text.contains("search")),
         "the prompt describes the enters trigger, found {description:?}"
+    );
+}
+
+#[test]
+fn begin_game_prompt_source_display_name_is_hidden_from_opponents() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    let leyline = scenario.add_real_card(P0, "Leyline of the Void", Zone::Hand, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let mut events = Vec::new();
+    let waiting = start_mulligan(runner.state_mut(), &mut events);
+    runner.state_mut().waiting_for = waiting;
+    for seat in [P0, P1] {
+        apply(
+            runner.state_mut(),
+            seat,
+            GameAction::MulliganDecision {
+                choice: MulliganChoice::Keep,
+            },
+        )
+        .expect("both seats keep their opening hand");
+    }
+
+    let WaitingFor::OptionalEffectChoice {
+        player,
+        source_id,
+        source_display_name,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the begin-game offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*source_id, leyline);
+    assert_eq!(
+        source_display_name.get().as_deref(),
+        Some("Leyline of the Void"),
+        "reach: the authoritative prompt names the hand card for its owner"
+    );
+
+    let owner_view = filter_state_for_viewer(runner.state(), P0);
+    let WaitingFor::OptionalEffectChoice {
+        source_display_name,
+        ..
+    } = &owner_view.waiting_for
+    else {
+        panic!(
+            "the owner must still see the begin-game offer, got {:?}",
+            owner_view.waiting_for
+        );
+    };
+    assert_eq!(
+        source_display_name.get().as_deref(),
+        Some("Leyline of the Void")
+    );
+    assert_eq!(owner_view.objects[&leyline].name, "Leyline of the Void");
+
+    let opponent_view = filter_state_for_viewer(runner.state(), P1);
+    let WaitingFor::OptionalEffectChoice {
+        source_id,
+        source_display_name,
+        ..
+    } = &opponent_view.waiting_for
+    else {
+        panic!(
+            "the opponent must still see the prompt, got {:?}",
+            opponent_view.waiting_for
+        );
+    };
+    assert_eq!(
+        *source_id, leyline,
+        "provenance stays; only the hidden display name is removed"
+    );
+    assert!(
+        source_display_name.is_none(),
+        "CR 400.2: the opponent must not learn the hand card's name through the prompt"
+    );
+    assert_eq!(
+        opponent_view.objects[&leyline].name, HIDDEN_CARD_NAME,
+        "CR 400.2: the projected object is hidden too"
     );
 }

@@ -2771,6 +2771,46 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    // CR 400.2 + CR 103.6: the prompt's display name for its ability source is
+    // the same hidden-identity question, so an opponent must not learn a hand or
+    // library card's name through it. Begin-game, hand-sourced offers (Leyline of
+    // the Void) are the witness: `source_id` stays for provenance, but the name
+    // is exactly what the projected object already hides. An absent object (a
+    // token that ceased to exist) has no hidden identity to protect, so its
+    // captured LKI name stays public.
+    let optional_hidden_source = match &filtered.waiting_for {
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        }
+        | WaitingFor::OpponentMayChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => (!source_display_name.is_none())
+            .then_some(*source_id)
+            .filter(|id| {
+                *id != ObjectId(0)
+                    && filtered.objects.contains_key(id)
+                    && !interaction_object_identity_is_visible(&filtered, *id)
+            }),
+        _ => None,
+    };
+    if optional_hidden_source.is_some() {
+        match &mut filtered.waiting_for {
+            WaitingFor::OptionalEffectChoice {
+                source_display_name,
+                ..
+            }
+            | WaitingFor::OpponentMayChoice {
+                source_display_name,
+                ..
+            } => *source_display_name = Default::default(),
+            _ => {}
+        }
+    }
+
     // A target object is hidden from this viewer iff it sits in a private zone whose
     // owner the viewer can't privately view AND it isn't otherwise revealed/peeked.
     // Hoisted above the CR 732.2a/b blocks below because every pin carrier
@@ -5416,6 +5456,13 @@ fn redact_mana_ability_resume_payment(
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
         } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids),
+        ManaAbilityResume::OptionalEffectPayment {
+            source_id,
+            source_display_name,
+            ..
+        } if hidden_ids.contains(source_id) => {
+            *source_display_name = Default::default();
+        }
         // CR 400.2 + CR 702.143a: a foretell card in hand is in a hidden zone,
         // and its effective foretell cast cost is not public information. Zero
         // it for viewers who cannot see the card; the {2} payment cost is public.
@@ -5436,9 +5483,10 @@ fn redact_mana_ability_resume_payment(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
-        // CR 608.2d: the parked optional-effect prompt carries only its
-        // display fields — the resolution authority stays in the parked
-        // `OptionalEffectFrame` on the resolution stack.
+        // CR 608.2d + CR 400.2: the parked optional-effect prompt carries
+        // display fields, including the captured source name; the resolution
+        // authority stays in the parked `OptionalEffectFrame` on the
+        // resolution stack.
         | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
@@ -15129,6 +15177,88 @@ mod tests {
                 && state.pending_trigger_construction_priority_recipient == Some(PlayerId(1)),
             "filtering must not alter the authoritative carriers"
         );
+    }
+
+    #[test]
+    fn optional_source_display_name_is_only_redacted_for_a_present_hidden_source() {
+        for opponent_may in [false, true] {
+            for (zone, exists, hidden) in [
+                (Zone::Hand, true, true),
+                (Zone::Graveyard, true, false),
+                (Zone::Graveyard, false, false),
+            ] {
+                let mut state = GameState::new_two_player(42);
+                let source = if exists {
+                    create_object(
+                        &mut state,
+                        CardId(80_010),
+                        PlayerId(1),
+                        "Hidden Source".to_string(),
+                        zone,
+                    )
+                } else {
+                    ObjectId(80_010)
+                };
+                let captured = Some("Captured Name".to_string());
+                state.waiting_for = if opponent_may {
+                    WaitingFor::OpponentMayChoice {
+                        player: PlayerId(0),
+                        decision_subject_id: None,
+                        source_id: source,
+                        source_display_name: crate::types::display_only::DisplayOnly::new(
+                            captured.clone(),
+                        ),
+                        description: None,
+                        remaining: vec![PlayerId(1)],
+                    }
+                } else {
+                    WaitingFor::OptionalEffectChoice {
+                        player: PlayerId(0),
+                        decision_subject_id: None,
+                        source_id: source,
+                        source_display_name: crate::types::display_only::DisplayOnly::new(
+                            captured.clone(),
+                        ),
+                        description: None,
+                        may_trigger_key: None,
+                        same_card_may_trigger_choice_available: false,
+                    }
+                };
+
+                let projected = filter_state_for_viewer(&state, PlayerId(0));
+                let projected_name = match &projected.waiting_for {
+                    WaitingFor::OptionalEffectChoice {
+                        source_display_name,
+                        ..
+                    }
+                    | WaitingFor::OpponentMayChoice {
+                        source_display_name,
+                        ..
+                    } => source_display_name.get().clone(),
+                    other => panic!("projection changed the prompt variant: {other:?}"),
+                };
+                assert_eq!(
+                    projected_name,
+                    (!hidden).then(|| "Captured Name".to_string()),
+                    "a hidden present source is redacted; a public or absent one keeps its captured LKI name"
+                );
+                assert_eq!(
+                    match &state.waiting_for {
+                        WaitingFor::OptionalEffectChoice {
+                            source_display_name,
+                            ..
+                        }
+                        | WaitingFor::OpponentMayChoice {
+                            source_display_name,
+                            ..
+                        } => source_display_name.get().clone(),
+                        _ => unreachable!(),
+                    },
+                    captured,
+                    "projection must not mutate the authoritative prompt"
+                );
+            }
+        }
     }
 
     #[test]
