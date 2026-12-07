@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, useEffect } from "react";
+import { Fragment, useRef, useState, useEffect, useLayoutEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
@@ -8,8 +8,8 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
-import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestOverhangCss, tapRestOverhangFixedPx } from "./tapGeometry.ts";
-import { useTiltHold } from "./useTiltHold.ts";
+import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
+import { useHeldTapIds } from "./useTiltHold.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   getGroupRenderMode,
@@ -143,7 +143,20 @@ export function BattlefieldRow({
 
   // Tapped permanents in this row, each weighted by its card scale (a melded card tilts its whole oversized face), held for the
   // untap spring (see useTiltHold).
-  const heldTapped = useTiltHold(groups.reduce((total, group) => total + group.ids.filter((id) => gameObjects?.[id]?.tapped).length * groupCardScale(group), 0));
+  const heldIds = useHeldTapIds(groups.flatMap((group) => group.ids.filter((id) => gameObjects?.[id]?.tapped)));
+  const heldTapped = groups.reduce((total, group) => total + group.ids.filter((id) => heldIds.includes(id)).length * groupCardScale(group), 0);
+
+  // Width the row's permanents take for fanned-out attachments (selected, or a choice among them), as each reports it.
+  const [fanPx, setFanPx] = useState(0);
+  useLayoutEffect(() => {
+    const row = containerRef.current;
+    if (!row) return;
+    const read = () => setFanPx(Array.from(row.querySelectorAll<HTMLElement>("[data-fan-reserve]"), (card) => Number(card.dataset.fanReserve)).reduce((sum, px) => sum + px, 0));
+    read();
+    const observer = new MutationObserver(read);
+    observer.observe(row, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-fan-reserve"] });
+    return () => observer.disconnect();
+  }, [hasGroups]);
 
   if (!hasGroups) return null;
 
@@ -221,7 +234,7 @@ export function BattlefieldRow({
       // Only the rendered height is clamped up to MIN_CARD_H, keeping the
       // decision independent of the clamp.
       // Overhang reserve: (n - 1) gaps and both row edges each add `overhang.inline` per unit card height; top and bottom add `overhang.block`.
-      const availableForCards = cw - Math.max(0, n - 1) * gap - totalVisibleStagger - 2 * tappedSlots * overhangFixedPx;
+      const availableForCards = cw - Math.max(0, n - 1) * gap - totalVisibleStagger - 2 * tappedSlots * overhangFixedPx - fanPx;
       const heightFromWidth = n > 0 ? availableForCards / (totalVisibleSlotWidth * activeAr + 2 * tappedSlots * overhang.inline) : cw;
       // A melded card (tallestCardScale > 1) tilts its whole oversized face, so its block overhang scales with it.
       const blockSolve = anyTapped ? overhang.block * tallestCardScale : 0;
@@ -256,7 +269,7 @@ export function BattlefieldRow({
           const staggerPerRow = totalVisibleStagger / rows; // approximate
           // Conservatively assume every oversized card's extra width lands in one row.
           const slotWidthPerRow = groupsPerRow + (totalVisibleSlotWidth - n);
-          const cardHFromWidth = (cw - (groupsPerRow - 1) * gap - staggerPerRow - 2 * Math.min(tappedSlots, groupsPerRow) * overhangFixedPx) / (slotWidthPerRow * activeAr + 2 * Math.min(tappedSlots, groupsPerRow) * overhang.inline);
+          const cardHFromWidth = (cw - (groupsPerRow - 1) * gap - staggerPerRow - fanPx - 2 * Math.min(tappedSlots, groupsPerRow) * overhangFixedPx) / (slotWidthPerRow * activeAr + 2 * Math.min(tappedSlots, groupsPerRow) * overhang.inline);
           const cardH = Math.max(wrapFloor, Math.min(cardHFromHeight, cardHFromWidth, MAX_CARD_H));
           if (cardH > bestH) {
             bestH = cardH;
@@ -321,7 +334,16 @@ export function BattlefieldRow({
             ...(className?.includes("w-full") ? { width: `calc(100% + 2 * ${edge})` } : {}),
             paddingBlock: block, rowGap: `calc(${rowType === "creatures" ? "0.75rem" : "0.5rem"} + 2 * ${block})` };
         })() : {}),
+        // A small tilt reserves no height, so two facing rows can reach each other across the middle line: the viewer's tapped
+        // creatures move away from it by part of the tilt's reach (`--tilt-away` is set on that side only). Nothing shrinks.
+        ...(rowType === "creatures" && anyTapped && tapAngleNow <= 45
+          ? { top: `calc(var(--tilt-away, 0) * 0.6 * ${tapSpillCss(isArtCrop ? "--art-crop" : "--card", tapAngleNow, tallestCardScale)})` }
+          : {}),
         ...(creatureScrolls ? { maxHeight: `${creatureScrolls.maxHeight}px`, overflowY: "auto" as const, overscrollBehavior: "contain" as const } : {}),
+        // A scrollport clips what is outside it, so inside one the tilt's corners need their own room.
+        ...(creatureScrolls && anyTapped && tapAngleNow <= 45
+          ? { paddingBlock: tapSpillCss(isArtCrop ? "--art-crop" : "--card", tapAngleNow, tallestCardScale), boxSizing: "border-box" as const }
+          : {}),
       }}
     >
       {rowType === "creatures" && expandedGroupIds.size > 0 && (

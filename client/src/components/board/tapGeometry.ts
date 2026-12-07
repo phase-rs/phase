@@ -4,10 +4,14 @@ import type { BattlefieldCardDisplay, TapRotation } from "../../stores/preferenc
 // Keep the renderer and its scrollport's swept bounds on the same spring.
 export const PERMANENT_SPRING = { type: "spring", stiffness: 300, damping: 20, mass: 1 } as const;
 
-/** Compact boards use a smaller angle to avoid crowding adjacent cards. */
+/** The "mtga" tilt is the 8 degrees MTG Arena draws. Classic is a quarter turn, which compact boards soften to avoid crowding. */
 export function permanentTapAngle(compactHeight: boolean, rotation: TapRotation): number {
-  return compactHeight ? 12 : rotation === "mtga" ? 17 : 90;
+  return rotation === "mtga" ? 8 : compactHeight ? 12 : 90;
 }
+
+/** Whether a row reserves room above and below for this tilt. A small tilt does not (its corners use the space between rows, as in
+ * MTG Arena, so cards keep their size); a quarter turn does. */
+const reservesBlock = (angle: number) => angle > 45;
 
 // Renderer offsets also used by the scrollport's paint envelope.
 export const EXILE_GHOST_OFFSET_PX = 20;
@@ -174,16 +178,16 @@ const sweptAngle = (angle: number) => Math.min(Math.PI / 2, angle * Math.PI / 18
  * wider reserve wraps narrow lands rows); a quarter turn paints widest halfway, so it takes the whole sweep. */
 const inlineAngle = (angle: number) => (angle > 45 ? sweptAngle(angle) : angle * Math.PI / 180);
 
-/** Overhang of a tilting card beyond its layout box, per unit of card height, on each side, over the WHOLE tap or untap spring (it
- * overshoots the destination, and a classic 90-degree tap paints widest halfway). A card of aspect w/h = `aspect` rotated by x paints
- * (h*sin x + w*cos x) wide and (w*sin x + h*cos x) tall around the same centre; each peaks at its own angle.
+/** The room a row reserves per side for a tilting card, per unit of card height. A card of aspect w/h = `aspect` rotated by x paints
+ * (h*sin x + w*cos x) wide and (w*sin x + h*cos x) tall around the same centre; each peaks at its own angle. A classic 90-degree tap
+ * reserves both over the WHOLE spring (it overshoots and paints widest halfway); a small tilt reserves only its resting width.
  */
 export function tapRestOverhang(aspect: number, angle: number): { inline: number; block: number } {
   const block = Math.min(sweptAngle(angle), Math.atan2(aspect, 1));
   const inline = Math.min(inlineAngle(angle), Math.atan2(1, aspect));
   return {
     inline: Math.max(0, (Math.sin(inline) + aspect * (Math.cos(inline) - 1)) / 2),
-    block: Math.max(0, (aspect * Math.sin(block) + Math.cos(block) - 1) / 2),
+    block: reservesBlock(angle) ? Math.max(0, (aspect * Math.sin(block) + Math.cos(block) - 1) / 2) : 0,
   };
 }
 
@@ -200,9 +204,15 @@ export function tapRestOverhangCss(face: "--card" | "--art-crop", angle: number,
   const blockPeak = `min(${sweptAngle(angle)}rad, atan2(${w}, ${h}))`;
   const inlinePeak = `min(${inlineAngle(angle)}rad, atan2(${hInline}, ${w}))`;
   return {
-    inline: `max(0px, calc((${hInline} * sin(${inlinePeak}) + ${w} * cos(${inlinePeak}) - ${w}) / 2))`,
-    block: `max(0px, calc((${w} * sin(${blockPeak}) + ${h} * cos(${blockPeak}) - ${h}) / 2))`,
+    inline: `max(0px, calc((${hInline} * sin(${inlinePeak}) + ${w} * cos(${inlinePeak}) - ${w}) / 2 + 0.5px))`,
+    block: reservesBlock(angle) ? `max(0px, calc((${w} * sin(${blockPeak}) + ${h} * cos(${blockPeak}) - ${h}) / 2))` : "0px",
   };
+}
+
+/** How far a card at rest at a small tilt paints above and below its own box, on each side: room a row does not reserve. */
+export function tapSpillCss(face: "--card" | "--art-crop", angle: number, scale: number): string {
+  const rad = angle * Math.PI / 180;
+  return `calc((var(${face}-w) * ${scale * Math.sin(rad)} + var(${face}-h) * ${scale * (Math.cos(rad) - 1)}) / 2)`;
 }
 
 /** How much further than the resting reserve a small tilt's spring overshoot paints sideways. Between cards it falls in the row gap;

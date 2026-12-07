@@ -708,7 +708,7 @@ export function PlayerArea({
           </>
         ) : (
           <>
-            <div className="min-h-0 flex-1 px-2" data-debug-label="Creatures">
+            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures">
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"

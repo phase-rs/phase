@@ -18,3 +18,21 @@ export function useTiltHold(tapped: number): number {
   }, [tapped, held]);
   return Math.max(tapped, held);
 }
+
+/**
+ * The same hold for a row, by object: every id tapped now plus every id that stopped being tapped moments ago. A count would not
+ * do: when one card untaps and another taps inside the hold, both still occupy room.
+ */
+export function useHeldTapIds(tapped: readonly number[]): readonly number[] {
+  const [held, setHeld] = useState(tapped);
+  const arrived = tapped.filter((id) => !held.includes(id));
+  if (arrived.length > 0) setHeld([...held, ...arrived]);
+  const key = tapped.join(",");
+  useEffect(() => {
+    const current = key ? key.split(",").map(Number) : [];
+    if (held.every((id) => current.includes(id))) return;
+    const timeout = setTimeout(() => setHeld(current), TILT_SETTLE_MS);
+    return () => clearTimeout(timeout);
+  }, [key, held]);
+  return arrived.length > 0 ? [...held, ...arrived] : held;
+}

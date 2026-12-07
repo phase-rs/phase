@@ -82,6 +82,12 @@ interface PermanentCardProps {
 // subtype badge lives, so a rightward peek surfaces the type indicator
 // without eating any of the host's frame.
 //
+/** The furthest a permanent's mounted attachment tree peeks past its right edge. */
+function attachmentReachPx(card: Element): number {
+  return Math.max(0, ...Array.from(card.querySelectorAll<HTMLElement>(":scope > [data-attach-peek]"), (wrapper) =>
+    Number(wrapper.dataset.attachPeek) + (wrapper.firstElementChild ? attachmentReachPx(wrapper.firstElementChild) : 0)));
+}
+
 // `attachmentPeekPx` is shared with the scrollport's swept paint bounds. Each
 // subsequent attachment reveals another step, so multiple visible portions
 // remain distinguishable.
@@ -467,6 +473,16 @@ export const PermanentCard = memo(function PermanentCard({
   const setAttachmentFanHost = useUiStore((s) => s.setAttachmentFanHost);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  // How far a fanned-out attachment tree reaches past this permanent's right edge. Read from what is mounted after every render, so
+  // a fan nested under an attachment counts too; only the outermost permanent takes the room.
+  const [fanReserve, setFanReserve] = useState(0);
+  const isAttachment = attachmentRenderPath.length > 0;
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!card || isAttachment) return;
+    const next = card.matches("[data-fan]") || card.querySelector("[data-fan]") ? attachmentReachPx(card) : 0;
+    setFanReserve((previous) => (previous === next ? previous : next));
+  });
 
   const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
   // Keeps the tilt's room until the untap spring has settled.
@@ -1008,6 +1024,8 @@ export const PermanentCard = memo(function PermanentCard({
       ref={cardRef}
       data-object-id={objectId}
       data-permanent-card={objectId}
+      data-fan={obj.attachments.length > 1 && attachmentsExpanded ? "true" : undefined}
+      data-fan-reserve={fanReserve || undefined}
       data-object-incarnation={obj.incarnation ?? 0}
       data-tap-angle={isRotatedFull ? tapAngle : undefined}
       {...(touchableRef ? { [UN_TOUCH_ATTRIBUTE]: objectId, [UN_TOUCH_INCARNATION_ATTRIBUTE]: touchableRef.incarnation } : {})}
@@ -1031,19 +1049,19 @@ export const PermanentCard = memo(function PermanentCard({
           : {}),
         // A host whose attachments were fanned out on demand (selected, or a choice among them) also takes the room the fan
         // peeks into past its right edge, so it cannot cover the next permanent.
-        ...(obj.attachments.length > 1 && attachmentsExpanded && attachmentRenderPath.length === 0
+        ...(fanReserve > 0
           ? {
             marginRight: reservesTilt
-              ? `calc(${attachmentPeekPx(renderableAttachmentIds.length - 1)}px + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
-              : `${attachmentPeekPx(renderableAttachmentIds.length - 1)}px`,
+              ? `calc(${fanReserve}px + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
+              : `${fanReserve}px`,
           }
           : {}),
-        // Reserve space below for exile ghost cards, and for the peek a tapped host's fanned attachments swing down by.
+        // Reserve space below for exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by.
         marginBottom:
           visibleExileLinks.length > 0
             ? `${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px`
-            : reservesTilt && obj.attachments.length > 1 && attachmentsExpanded && attachmentRenderPath.length === 0
-              ? `${Math.ceil(attachmentPeekPx(renderableAttachmentIds.length - 1) * Math.sin(tapAngle * Math.PI / 180))}px`
+            : reservesTilt && fanReserve > 0 && tapAngle > 45
+              ? `${Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180))}px`
               : undefined,
       }}
       animate={{
@@ -1083,6 +1101,7 @@ export const PermanentCard = memo(function PermanentCard({
         return (
           <div
             key={attachId}
+            data-attach-peek={peekPx}
             className="absolute top-0"
             style={{
               left: "100%",

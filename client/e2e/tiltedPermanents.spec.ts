@@ -238,7 +238,7 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
     };
     const box = (card: Element): Box => {
       const rect = card.getBoundingClientRect();
-      const rotated = (card.hasAttribute("data-tap-angle") ? card : card.querySelector("[data-tap-angle]") ?? card) as HTMLElement;
+      const rotated = card as HTMLElement;
       const angle = composedAngle(rotated);
       const cos = Math.cos(angle), sin = Math.sin(angle);
       const scale = scaleOf(rotated);
@@ -253,6 +253,12 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
         min = Math.min(min, radius(p) + radius(q) - Math.abs((q.cx - p.cx) * axis[0] + (q.cy - p.cy) * axis[1]));
       }
       return min;
+    };
+    /** `frame` grown above and below by what a card tilted this far (45 degrees at most) paints past its own height. */
+    const withSpill = (frame: { left: number; right: number; top: number; bottom: number }, b: Box) => {
+      const sin = Math.abs(b.ax[1]), cos = Math.abs(b.ax[0]);
+      const spill = sin < cos ? Math.max(0, b.hw * sin + b.hh * cos - b.hh) : 0;
+      return { left: frame.left, right: frame.right, top: frame.top - spill, bottom: frame.bottom + spill };
     };
     const snapshot = () => {
     const seatResults = Array.from(document.querySelectorAll('[data-testid^="player-area-"]')).map((area) => {
@@ -282,7 +288,8 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
       // translation or scale of its own is in transit. The tilt itself is a pure rotation, so mid-spring tilt is still judged.
       const inTransit = cards.map((card) => {
         if (!transit) return false;
-        for (let node: Element | null = card.querySelector("[data-tap-angle]") ?? card; node && node !== area; node = node.parentElement) {
+        for (let node: Element | null = card; node && node !== area; node = node.parentElement) {
+          if (node.hasAttribute("data-attach-peek")) continue;
           const value = getComputedStyle(node).transform;
           if (!value || value === "none") continue;
           const m = new DOMMatrix(value);
@@ -341,18 +348,20 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
         } else {
           const sr = scroller.getBoundingClientRect();
           if (!within(sr, windowRect)) outsideCards.push(`${label} (scroller)`);
-          const content = { left: sr.left - scroller.scrollLeft, top: sr.top - scroller.scrollTop, right: sr.left - scroller.scrollLeft + scroller.scrollWidth, bottom: sr.top - scroller.scrollTop + scroller.scrollHeight };
+          const z = scaleOf(scroller);
+          const content = { left: sr.left - scroller.scrollLeft * z, top: sr.top - scroller.scrollTop * z, right: sr.left + (scroller.scrollWidth - scroller.scrollLeft) * z, bottom: sr.top + (scroller.scrollHeight - scroller.scrollTop) * z };
           if (!within(painted, content)) unreachable.push(`${label} ${pokes(painted, content)}`);
         }
         // The card's paint must stay inside the row that mounts it (the row reserves the tilt; an opponent's fitted row carries the block clearance) and inside its seat.
         const row = card.closest("[data-opponent-paint-row]") ?? card.closest("[data-battlefield-row]");
         if (row) {
           const rr = row.getBoundingClientRect();
-          const rowFrame = scrollers[index] === row ? { left: rr.left - row.scrollLeft, top: rr.top - row.scrollTop, right: rr.left - row.scrollLeft + row.scrollWidth, bottom: rr.top - row.scrollTop + row.scrollHeight } : rr;
-          if (!within(painted, rowFrame)) outsideRow.push(`${label} ${pokes(painted, rowFrame)}`);
+          const rz = scaleOf(row);
+          const rowFrame = scrollers[index] === row ? { left: rr.left - row.scrollLeft * rz, top: rr.top - row.scrollTop * rz, right: rr.left + (row.scrollWidth - row.scrollLeft) * rz, bottom: rr.top + (row.scrollHeight - row.scrollTop) * rz } : rr;
+          if (!within(painted, withSpill(rowFrame, boxes[index]))) outsideRow.push(`${label} ${pokes(painted, withSpill(rowFrame, boxes[index]))}`);
         }
         // A scrolled card is reached by scrolling (checked above): its scroller is what has to stay inside the seat.
-        const seatPokes = pokes(scroller ? scroller.getBoundingClientRect() : painted, areaRect);
+        const seatPokes = scroller ? pokes(scroller.getBoundingClientRect(), areaRect) : pokes(painted, withSpill(areaRect, boxes[index]));
         if (seatPokes) outsideSeat.push(`${label} ${seatPokes}`);
       });
       // A card whose painted rectangle is cut by any clipping ancestor (a band, a scrollport) shows less than all of itself. Reachable by
@@ -387,6 +396,27 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
         creatures: cards.filter((card) => !isLandCard(card) && !["Sol Ring", "Bonesplitter", "Short Sword"].some((name) => ownText(card).startsWith(name))).length,
       };
     });
+    const everyCard = Array.from(document.querySelectorAll('[data-testid^="player-area-"] [data-permanent-card]'))
+      .filter((card) => card.getBoundingClientRect().width > 0 && !card.parentElement?.closest("[data-permanent-card]"));
+    const everyBox = everyCard.map(box);
+    for (let i = 0; i < everyCard.length; i++) for (let j = i + 1; j < everyCard.length; j++) {
+      const a = everyCard[i].closest('[data-testid^="player-area-"]'), b = everyCard[j].closest('[data-testid^="player-area-"]');
+      if (a === b) continue;
+      const depth = penetration(everyBox[i], everyBox[j]);
+      const shown = (card: Element) => {
+        let r = card.getBoundingClientRect() as { left: number; right: number; top: number; bottom: number };
+        for (let node = card.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+          const css = getComputedStyle(node);
+          if (css.overflowX === "visible" && css.overflowY === "visible") continue;
+          const c = node.getBoundingClientRect();
+          r = { left: Math.max(r.left, c.left), right: Math.min(r.right, c.right), top: Math.max(r.top, c.top), bottom: Math.min(r.bottom, c.bottom) };
+        }
+        return r;
+      };
+      const p = shown(everyCard[i]), q = shown(everyCard[j]);
+      if (Math.min(p.right, q.right) - Math.max(p.left, q.left) <= 0.5 || Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) <= 0.5) continue;
+      if (depth > 0.25) seatResults.find((seat) => seat.seat === a?.getAttribute("data-testid"))?.overlaps.push(`across seats by ${Math.round(depth * 10) / 10}px`);
+    }
     return seatResults;
     };
     // sampleMs > 0: sample every animation frame for that long and keep the worst frame of every seat (spring overshoot while tilting).
@@ -581,6 +611,7 @@ function expectSeatClean(seat: Awaited<ReturnType<typeof measureSeats>>[number],
 }
 function expectFrameClean(seat: Awaited<ReturnType<typeof measureSeats>>[number], when: string) {
   expect(seat.overlaps, `${seat.seat} painted overlaps ${when}`).toEqual([]);
+  expect(seat.unreachable, `${seat.seat} cards a scroller cannot reach ${when}`).toEqual([]);
   expect(seat.outsideCards, `${seat.seat} outside the window ${when}`).toEqual([]);
   expect(seat.outsideRow, `${seat.seat} outside its row ${when}`).toEqual([]);
   expect(seat.outsideSeat, `${seat.seat} outside its seat ${when}`).toEqual([]);
@@ -619,7 +650,7 @@ for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]
 }
 
 // A live tap or untap springs through every angle between rest and tilt. Frame by frame (real transforms, real springs) no frame may
-// overlap a neighbour or leave its row, window or seat, at either end of the sweep, with MTGA 17-degree and classic 90-degree taps.
+// overlap a neighbour or leave its row, window or seat, at either end of the sweep, with MTGA 8-degree and classic 90-degree taps.
 for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const) for (const tapRotation of ["mtga", "classic"] as const) for (const creatures of [6, 13]) {
   test(`${name}: live tap and untap of neighbours, ${tapRotation} taps, ${creatures} creatures: no frame overlaps or leaves its row`, async ({ page }) => {
     await page.setViewportSize(viewport);
@@ -629,13 +660,60 @@ for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]
     await page.waitForTimeout(3000);
     const tappedState = JSON.stringify(boardState({ ...setup, tappedCreatures: [2, 3] }));
     const restState = JSON.stringify(boardState(setup));
-    for (const [state, when] of [[tappedState, "while tapping two neighbours"], [restState, "while untapping them"]] as const) {
+    const target = tapRotation === "mtga" ? 8 : 90;
+    for (const [state, when, from, to] of [[tappedState, "while tapping two neighbours", 0, target], [restState, "while untapping them", target, 0]] as const) {
+      await page.evaluate(() => {
+        const card = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card]')).find((el) => el.textContent?.startsWith("Thopter"));
+        const probe = { card, angles: [] as number[] };
+        (window as unknown as { __probe: typeof probe }).__probe = probe;
+        const until = performance.now() + 2400;
+        const record = () => {
+          if (card) { const css = getComputedStyle(card).transform; const m = css === "none" ? null : new DOMMatrix(css); probe.angles.push(m ? Math.atan2(m.b, m.a) * 180 / Math.PI : 0); }
+          if (performance.now() < until) requestAnimationFrame(record);
+        };
+        record();
+      });
       const worst = await measureSeats(page, 2500, state);
+      const probe = await page.evaluate(() => {
+        const { card, angles } = (window as unknown as { __probe: { card?: HTMLElement; angles: number[] } }).__probe;
+        return { mounted: card?.isConnected ?? false, angles };
+      });
+      expect(probe.mounted, `the same card stayed mounted ${when}`).toBe(true);
+      expect(probe.angles[0], `started ${when}`).toBeCloseTo(from, 0);
+      expect(probe.angles.some((angle) => angle > 1 && angle < target - 1), `passed through intermediate angles ${when}`).toBe(true);
+      expect(probe.angles[probe.angles.length - 1], `reached the destination ${when}`).toBeCloseTo(to, 0);
       expect(worst.length).toBeGreaterThan(0);
-      for (const seat of worst) expectFrameClean(seat, when);
+      for (const seat of worst) {
+        expect(seat.count, `${seat.seat} mounted permanents ${when}`).toBe(4 + creatures);
+        expectFrameClean(seat, when);
+      }
     }
   });
 }
+
+// A selected host's fan is part of the row's width budget: on a full row the last card must not be pushed out (Sol F1).
+test("1920x1080: selecting an equipped creature on a full tapped row keeps every card inside it", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 12, tapped: "all", equipment: 2 });
+  await page.getByTestId("player-area-0").locator("[data-permanent-card]").filter({ hasText: "Serra Angel" }).first().click({ force: true });
+  await page.waitForTimeout(900);
+  const mine = (await measureSeats(page)).find((seat) => seat.seat === "player-area-0");
+  expect(mine).toBeDefined();
+  if (mine) expectSeatClean(mine, 12, 2);
+});
+
+// One creature untaps and another taps inside the settle hold: both still take room (Sol F2).
+test("1440x900: handing a tap from the first to the last of 12 creatures never pushes a card out", async ({ page }) => {
+  await page.setViewportSize(sizes.desktop);
+  const setup: Setup = { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 12, tappedCreatures: [0], motion: true };
+  await loadBoard(page, setup);
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  await page.waitForTimeout(3000);
+  await page.evaluate((json) => (window as unknown as { __restoreGameState: (state: string) => void }).__restoreGameState(json), JSON.stringify(boardState({ ...setup, tappedCreatures: [] })));
+  await page.waitForTimeout(150);
+  const worst = await measureSeats(page, 700, JSON.stringify(boardState({ ...setup, tappedCreatures: [11] })));
+  for (const seat of worst) expectFrameClean(seat, "while the tap moves from the first card to the last");
+});
 
 // Every card of a board that small is on screen whole, not merely reachable by scrolling (an opponent's lands must not push the
 // creature row's last card past the band's edge).
