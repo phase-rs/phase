@@ -916,6 +916,8 @@
     "dockLeft": "Dock stack on the left",
     "dockRight": "Dock stack on the right",
     "casting": "Casting…",
+    "hideAbilityText": "Hide ability text",
+    "showAbilityText": "Show ability text",
     "next": "Next",
     "activated": "Activated",
     "triggered": "Triggered",

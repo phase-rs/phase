@@ -916,6 +916,8 @@
     "dockLeft": "スタックを左に固定",
     "dockRight": "スタックを右に固定",
     "casting": "唱えています…",
+    "hideAbilityText": "能力の文章を隠す",
+    "showAbilityText": "能力の文章を表示",
     "next": "次へ",
     "activated": "起動",
     "triggered": "誘発",

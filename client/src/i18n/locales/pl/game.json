@@ -880,6 +880,8 @@
     "dockLeft": "Zadokuj stos po lewej",
     "dockRight": "Zadokuj stos po prawej",
     "casting": "Rzucanie…",
+    "hideAbilityText": "Ukryj tekst zdolności",
+    "showAbilityText": "Pokaż tekst zdolności",
     "selectedModes": "Wybrane tryby",
     "next": "Dalej",
     "activated": "Aktywowana",
