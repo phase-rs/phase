@@ -666,8 +666,8 @@ fn pass_turn_standard_seat_request_is_still_ended_by_a_mana_ability() {
     assert!(!runner.state().auto_pass.contains_key(&P0));
 }
 
-/// CR 732.2a: a trigger seen for the first time is no loop, so two
-/// turn-boundary requests pass it like any other object. P1 (active) casts Elvish Visionary; P0 (Fewer stops, nothing to
+/// A trigger seen for the first time is no loop, so two turn-boundary requests
+/// pass it like any other object. P1 (active) casts Elvish Visionary; P0 (Fewer stops, nothing to
 /// respond with) passes the creature spell; its "When this creature enters,
 /// draw a card." trigger goes on the stack; P1 then installs a request of its
 /// own. P0, with nothing to respond with, passes the trigger and it resolves.
@@ -781,6 +781,68 @@ fn pass_turn_passes_identical_triggers_that_went_on_the_stack_together() {
         runner.state().players[1].life,
         life_before + 2,
         "both triggers resolved: nothing handed P0 the window"
+    );
+}
+
+/// A creature spell cast after an earlier Soul Warden trigger starts something
+/// new: the next trigger is not that one come round. Soul Warden: "Whenever
+/// another creature enters, you gain 1 life."
+#[test]
+fn pass_turn_passes_the_same_trigger_from_a_later_creature_spell() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(
+        P1,
+        "Soul Warden",
+        1,
+        1,
+        "Whenever another creature enters, you gain 1 life.",
+    );
+    // Non-card names: only their entering matters, and they cost nothing.
+    let first = scenario
+        .add_creature_to_hand(P1, "First Recruit", 1, 1)
+        .id();
+    let second = scenario
+        .add_creature_to_hand(P1, "Second Recruit", 1, 1)
+        .id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    fewer_stops_p0(&mut runner);
+    let life_before = runner.state().players[1].life;
+    drop(runner.cast(first).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 installs the request");
+    assert_eq!(runner.state().stack.len(), 1, "reach guard: the trigger");
+    // P1 passes its trigger; P0's request passes it too and it resolves.
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(runner.state().players[1].life, life_before + 1);
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "reach guard: the request is still running"
+    );
+
+    drop(runner.cast(second).commit());
+    // P1 passes the spell (P0's request passes it), then installs its own
+    // request over the second trigger.
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: the second trigger"
+    );
+    runner.act(plain()).expect("P1 installs a request");
+
+    assert_eq!(
+        runner.state().players[1].life,
+        life_before + 2,
+        "the second trigger resolved: nothing handed P0 the window"
     );
 }
 
