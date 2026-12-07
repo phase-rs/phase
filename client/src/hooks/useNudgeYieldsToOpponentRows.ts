@@ -157,63 +157,36 @@ function drawsNothingItself(element: Element): boolean {
 }
 
 /**
- * Whether an element runs an animation, or is about to: a fade-in Motion plays
- * as a native (WAAPI) animation writes no style until it ends, so its computed
- * `opacity` is the only sign of it.
- */
-function isAnimating(element: Element): boolean {
-  return typeof element.getAnimations === "function"
-    && element.getAnimations().some((animation) => animation.pending || animation.playState === "running");
-}
-
-/** Frames to read again after a change while an element sits at `opacity: 0` with no animation yet. */
-const FADE_START_FRAMES = 3;
-
-/**
  * Every box an opponent row shows: each element under a surface root, as much
  * of it as its scrollports show. Boxes are kept apart (never one union), and
- * empty ones are skipped, so a hidden element never stretches a box. Three
+ * empty ones are skipped, so a hidden element never stretches a box. Two
  * kinds of element do not count, though their boxes remain:
  * - one whose computed `visibility` is `hidden` or `collapse`: a card veiled
  *   while its flight or animation stands in for it, and its exile ghosts. A
  *   child that sets `visibility: visible` inside it still counts;
- * - one at `opacity: 0` with no animation running or pending, or inside one up
- *   to and including the row: an attack arrow as it mounts. Its fade-in counts
- *   from its first frame. Motion may play it natively, writing no style until
- *   it ends, and may start it a frame after the mount; so while anything is
- *   skipped this way (`transparentSeen.found`), the hook reads again on the
- *   next few frames;
  * - a wrapper around only those: an element that nobody presses or focuses,
  *   with no text of its own, that draws nothing itself (no background, border,
  *   outline, shadow or generated content), whose children in the flow (the
- *   ones its box is laid out from) are each veiled, transparent or such a
- *   wrapper themselves. A collapsed group's surface and ring wrappers around
- *   its veiled card are these; its ×N button, positioned over the wrapper,
- *   counts for itself. A wrapper that draws anything counts by its box.
+ *   ones its box is laid out from) are each veiled or such a wrapper
+ *   themselves. A collapsed group's surface and ring wrappers around its
+ *   veiled card are these; its ×N button, positioned over the wrapper, counts
+ *   for itself. A wrapper that draws anything counts by its box.
  * An element with no children in the flow, and anything a player can press,
  * drag or focus, counts by its box alone: what it paints there (a font glyph
  * drawn by a pseudo-element, a transparent touch target) is never guessed at.
+ * Opacity is not read: an element at `opacity: 0` counts. One fading in (an
+ * attack arrow as it mounts, faded in natively by Motion) must count from its
+ * first frame, and nothing tells this hook when such a fade starts.
  */
-function paintedBoxes(holder: Element, transparentSeen: { found: boolean }): DOMRect[] {
+function paintedBoxes(holder: Element): DOMRect[] {
   const elements = new Set<Element>();
   for (const root of Array.from(holder.querySelectorAll(SURFACE_ROOT_SELECTOR))) {
     if (elements.has(root)) continue;
     elements.add(root);
     for (const inner of Array.from(root.querySelectorAll("*"))) elements.add(inner);
   }
-  // Each answer is kept for this walk: wrappers and ancestors are asked often.
-  const transparent = new Map<Element, boolean>();
-  const isTransparent = (element: Element): boolean => {
-    const known = transparent.get(element);
-    if (known !== undefined) return known;
-    const parent = element.parentElement;
-    const clear = getComputedStyle(element).opacity === "0" && !isAnimating(element);
-    if (clear) transparentSeen.found = true;
-    const answer = clear || (element !== holder && parent !== null && isTransparent(parent));
-    transparent.set(element, answer);
-    return answer;
-  };
-  const isHidden = (element: Element) => VEILED.has(getComputedStyle(element).visibility) || isTransparent(element);
+  const isHidden = (element: Element) => VEILED.has(getComputedStyle(element).visibility);
+  // Each answer is kept for this walk: a wrapper is asked about by each of its ancestors.
   const hollow = new Map<Element, boolean>();
   const isHollowWrapper = (element: Element): boolean => {
     const known = hollow.get(element);
@@ -285,8 +258,8 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * rectangle as much as its scrollports show: a tapped or attached card, its
  * decorations, a collapsed summary, the command dock, a group's badges. Those
  * rows' empty space does not count, so the hint still shows beside them, and
- * neither does what is veiled (`visibility`), fully transparent
- * (`opacity: 0`), or a wrapper around only such things (`paintedBoxes`).
+ * neither does what is veiled (`visibility`) or a wrapper around only such
+ * things (`paintedBoxes`).
  *
  * The hints stay in their first-run order: a yielded hint is "not now", and
  * the next one still waits for it to be dismissed (deliberate).
@@ -339,21 +312,16 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
     // still gets its mutation subscription when it lies on another path.
     const sized = new Set<Element>();
     const mutated = new Set<Element>();
-    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => change());
+    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
     // A drag, a Flex Layout scale or a band resize moves the rail or a row by
     // writing an ancestor's style, without resizing the rail or the row.
-    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => change());
+    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
     // A card turns by writing its own transform, and a decoration (an attack
     // arrow, an exile ghost, a badge) mounts or changes class without resizing
     // anything, so each card row's subtree is watched for all three. One
     // observer per effect: a second observe() call on the same target with the
     // path observer would replace that observer's options there.
-    const cardObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => change());
-    // Set by each read: whether it skipped an element at opacity 0 with no
-    // animation yet, which a native fade may start on a coming frame.
-    const transparentSeen = { found: false };
-    let fadeFrame = 0;
-    let fadeChecksLeft = 0;
+    const cardObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
     const cardRows = new Set<Element>();
     const observeSize = (element: Element) => {
       if (sized.has(element)) return;
@@ -424,10 +392,9 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
           cardObserver?.observe(holder, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class"] });
         }
       }
-      transparentSeen.found = false;
       const boxes = [
         ...rows.map((row) => row.getBoundingClientRect()),
-        ...cardHolders.flatMap((holder) => paintedBoxes(holder, transparentSeen)),
+        ...cardHolders.flatMap(paintedBoxes),
       ];
       return nudgeWouldCoverOpponentRows(
         railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewport), scale, boxes);
@@ -443,7 +410,7 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       // A hint that just yielded has left the document: let it go now.
       forgetDetached();
     };
-    const measureOnce = () => {
+    const measure = () => {
       const covers = read();
       if (covers === null) return;
       if (!applyNow) {
@@ -459,36 +426,17 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       // most two answers instead of going back and forth.
       if (!covers && read() === true) apply(true);
     };
-    // While a read skipped something at opacity 0 with no animation, read
-    // again on each of the next few frames after the change that led to it,
-    // before each is painted: a native fade starting there counts from its
-    // first frame. With nothing so skipped, or the frames spent, it stops.
-    const measure = () => {
-      measureOnce();
-      if (!transparentSeen.found || fadeFrame !== 0 || fadeChecksLeft <= 0) return;
-      if (typeof requestAnimationFrame === "undefined") return;
-      fadeChecksLeft -= 1;
-      fadeFrame = requestAnimationFrame(() => {
-        fadeFrame = 0;
-        measure();
-      });
-    };
-    const change = () => {
-      fadeChecksLeft = FADE_START_FRAMES;
-      measure();
-    };
-    change();
-    const stopViewport = observeViewportSize(change);
+    measure();
+    const stopViewport = observeViewportSize(measure);
     // The measures above ran in this layout effect, already before paint.
     applyNow = true;
-    document.addEventListener("scroll", change, { capture: true, passive: true });
+    document.addEventListener("scroll", measure, { capture: true, passive: true });
     return () => {
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       cardObserver?.disconnect();
       stopViewport();
-      document.removeEventListener("scroll", change, { capture: true });
-      if (fadeFrame !== 0) cancelAnimationFrame(fadeFrame);
+      document.removeEventListener("scroll", measure, { capture: true });
     };
   }, [wantedNudge, boardLayout]);
 

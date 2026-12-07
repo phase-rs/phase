@@ -544,19 +544,6 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(false);
   });
 
-  it("counts nothing in a row at opacity 0, and its cards once the row shows", async () => {
-    rows.removeAttribute("data-opponent-rows");
-    rows.setAttribute("data-opponent-cards", "");
-    const card = element({ "data-permanent-card": "7" }, rows);
-    rects.set(card, { left: 1400, right: 1460, top: 126, bottom: 210 });
-    rows.style.opacity = "0";
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
-    expect(result.current).toBe(false);
-    rows.style.opacity = "";
-    await flushMutations();
-    expect(result.current).toBe(true);
-  });
-
   it("counts a resize grip's whole touch target, transparent around the grip, and not only the grip", () => {
     // Customize Layout's real resize handle (ResizeHandle.tsx:66-75): a 36 px
     // slider that paints nothing itself, around a 20 px grip. Only the slider's
@@ -617,98 +604,21 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(false);
   });
 
-  it("does not count what sits at opacity 0, itself or inside a parent, and counts it once it shows", async () => {
-    // A card clear of the band, and an element at opacity 0 below it, reaching
-    // into the band, with no animation. Its opacity is written as a style here;
-    // the shipped arrow's native fade is the next test.
-    rows.removeAttribute("data-opponent-rows");
-    rows.setAttribute("data-opponent-cards", "");
-    const card = element({ "data-permanent-card": "7" }, rows);
-    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
-    const arrow = element({}, card);
-    const chevrons = element({}, arrow);
-    rects.set(arrow, { left: 1402, right: 1458, top: 184, bottom: 214 });
-    rects.set(chevrons, { left: 1402, right: 1458, top: 184, bottom: 214 });
-    arrow.style.opacity = "0";
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
-    expect(result.current).toBe(false);
-    // A fade that writes its style: the first visible step counts.
-    arrow.style.opacity = "0.2";
-    await flushMutations();
-    expect(result.current).toBe(true);
-    // An element at opacity 0 itself does not count either, and its wrapper,
-    // around only it, no longer does.
-    arrow.style.opacity = "";
-    chevrons.style.opacity = "0";
-    await flushMutations();
-    expect(result.current).toBe(false);
-  });
-
-  it("counts an element at opacity 0 once a native fade starts on it, on the next frame, with no style written", async () => {
-    // AttackArrow (PermanentCard.tsx:1518-1521) mounts at opacity 0 and fades
-    // in over 0.2 s. Motion may play that as a native animation, started a
-    // frame after the mount, that writes no style until it ends.
+  it("counts an attack arrow as it mounts at opacity 0: its fade-in may start on any frame", () => {
+    // A card clear of the band, and an attack arrow below it, its chevrons
+    // reaching into the band. Motion fades it in natively from opacity 0,
+    // writing no style until the fade ends, so it counts from the start.
     rows.removeAttribute("data-opponent-rows");
     rows.setAttribute("data-opponent-cards", "");
     const card = element({ "data-permanent-card": "7" }, rows);
     rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
     const arrow = element({ "data-attack-arrow": "down" }, card);
+    const chevrons = element({}, arrow);
     rects.set(arrow, { left: 1402, right: 1458, top: 184, bottom: 214 });
+    rects.set(chevrons, { left: 1402, right: 1458, top: 184, bottom: 214 });
     arrow.style.opacity = "0";
-    let animations: Pick<Animation, "pending" | "playState">[] = [];
-    Object.assign(arrow, { getAnimations: () => animations });
-    const frames: FrameRequestCallback[] = [];
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
-    vi.stubGlobal("cancelAnimationFrame", () => {});
-    const runFrame = () => act(() => {
-      for (const callback of frames.splice(0)) callback(0);
-    });
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
-    expect(result.current).toBe(false);
-    expect(frames).toHaveLength(1);
-    // The first frame: Motion has not started the fade yet.
-    runFrame();
-    expect(result.current).toBe(false);
-    // It starts; the next frame's read counts the arrow, before that frame is
-    // painted, with no mutation to report it.
-    animations = [{ pending: true, playState: "running" }];
-    runFrame();
     expect(result.current).toBe(true);
-  });
-
-  it("reads again on three frames after a change while something sits at opacity 0 with no animation, then stops", async () => {
-    rows.removeAttribute("data-opponent-rows");
-    rows.setAttribute("data-opponent-cards", "");
-    const card = element({ "data-permanent-card": "7" }, rows);
-    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
-    const faded = element({}, card);
-    rects.set(faded, { left: 1402, right: 1458, top: 184, bottom: 214 });
-    faded.style.opacity = "0";
-    const frames: FrameRequestCallback[] = [];
-    let requested = 0;
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      requested += 1;
-      return frames.push(callback);
-    });
-    vi.stubGlobal("cancelAnimationFrame", () => {});
-    const runFrames = (count: number) => {
-      for (let frame = 0; frame < count; frame += 1) {
-        act(() => {
-          for (const callback of frames.splice(0)) callback(0);
-        });
-      }
-    };
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
-    runFrames(10);
-    expect(frames, "the re-reads after mounting have stopped").toHaveLength(0);
-    // One change: three frames read again, then nothing more is asked for.
-    const before = requested;
-    faded.setAttribute("class", "still-faded");
-    await flushMutations();
-    runFrames(10);
-    expect(requested - before).toBe(3);
-    expect(frames).toHaveLength(0);
-    expect(result.current).toBe(false);
   });
 
   it("observes a card row again after it leaves the document and returns, so a card's turn still measures", async () => {
