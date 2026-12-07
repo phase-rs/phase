@@ -379,6 +379,13 @@ export function StackDisplay({
     hoverEnterTimer.current = null;
     hoverEnterEntry.current = null;
   }, []);
+  // The pointer reached the covered card's own bolt tab before its rest ended: the card does not
+  // take the hover, so its closed bubble waits for the tab's click.
+  const cancelHoverRestFor = useCallback((entryId: ObjectId) => {
+    if (hoverEnterEntry.current !== entryId) return false;
+    cancelHoverEnter();
+    return true;
+  }, [cancelHoverEnter]);
   const hoverTarget = useRef<ObjectId | null>(null);
   const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean, calloutOpen: boolean, drawnOnTop: boolean) => {
     // A card that has left the stack takes no hover (its exit may still play under the pointer).
@@ -919,6 +926,7 @@ export function StackDisplay({
                         isPending={stackEntryDetails[String(entry.id)]?.is_pending}
                         cardSize={cardSize}
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen, entry.id === drawnOnTopId)}
+                        onHoverRestCancel={() => cancelHoverRestFor(entry.id)}
                         onFocusChange={(focused) => handleStackEntryFocus(entry.id, memberIds, focused)}
                         onTap={() => {
                           if (!isLiveEntry(entry.id)) return;

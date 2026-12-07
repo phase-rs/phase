@@ -163,9 +163,9 @@ it.each(["click", "Enter", "Space"] as const)("keeps the portaled targets dialog
         "10": {
           source_name: "Stack spell", kind_label: "Spell", controller: 0,
           targets: [
-            { target: { Player: 0 }, label: "You" },
             { target: { Player: 1 }, label: "Opponent" },
             { target: { Object: 90 }, label: "Target creature" },
+            { target: { Object: 91 }, label: "Target creature" },
           ],
         },
       },
@@ -405,6 +405,8 @@ it("closes the auto-pass menu when the stack empties and lets its bubble fade wi
 // Sol, 2026-12-06 (seventh round): an ability's dialogs live in its bubble, which fades with the
 // panel when the stack empties. An open one keeps the bubble, so it stays readable and closable
 // through the panel's exit like the spell's dialog above (#11537), not just the bubble's fade.
+// Inferno Titan's trigger "deals 3 damage divided as you choose among one, two, or three targets",
+// so an opponent and two creatures make three targets, one past the bubble's inline list.
 it.each(["click", "Enter", "Space"] as const)("keeps an ability bubble's targets dialog open and closable via %s through the stack's exit", async (activation) => {
   const preferences = usePreferencesStore.getState();
   const ui = useUiStore.getState();
@@ -415,15 +417,15 @@ it.each(["click", "Enter", "Space"] as const)("keeps an ability bubble's targets
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   try {
     const ability = buildStackEntry({ id: 10, source_id: 10, controller: 0,
-      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Genemorph Imago" } } });
+      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Inferno Titan" } } });
     setGameStoreForTest({ gameState: gameStateFactory.withStack(ability).params({ derived: {
       stack_entry_details: {
         "10": {
-          source_name: "Genemorph Imago", kind_label: "Triggered", controller: 0,
+          source_name: "Inferno Titan", kind_label: "Triggered", controller: 0,
           targets: [
-            { target: { Player: 0 }, label: "You" },
             { target: { Player: 1 }, label: "Opponent" },
             { target: { Object: 90 }, label: "Target creature" },
+            { target: { Object: 91 }, label: "Target creature" },
           ],
         },
       },
@@ -481,15 +483,15 @@ it("keeps an ability bubble's open targets dialog until the stack's exit ends", 
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   try {
     const ability = buildStackEntry({ id: 10, source_id: 10, controller: 0,
-      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Genemorph Imago" } } });
+      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Inferno Titan" } } });
     setGameStoreForTest({ gameState: gameStateFactory.withStack(ability).params({ derived: {
       stack_entry_details: {
         "10": {
-          source_name: "Genemorph Imago", kind_label: "Triggered", controller: 0,
+          source_name: "Inferno Titan", kind_label: "Triggered", controller: 0,
           targets: [
-            { target: { Player: 0 }, label: "You" },
             { target: { Player: 1 }, label: "Opponent" },
             { target: { Object: 90 }, label: "Target creature" },
+            { target: { Object: 91 }, label: "Target creature" },
           ],
         },
       },
@@ -608,7 +610,7 @@ it("fades the open ability bubble out with the panel when the stack empties", as
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   try {
     const ability = buildStackEntry({ id: 10, source_id: 10, controller: 0,
-      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Genemorph Imago" } } });
+      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Inferno Titan" } } });
     setGameStoreForTest({ gameState: gameStateFactory.withStack(ability).build() });
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });

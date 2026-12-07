@@ -166,6 +166,54 @@ describe("StackDisplay revealed cards", () => {
     expect(shown()).toEqual(["Revealed: Two Drop"]);
   });
 
+  // Review, 2026-12-07 (F3): the pointer entering a covered card's strip and moving onto its own
+  // closed bolt tab before the rest ends (the bolt is inside the card, so the card is never
+  // left) stops the rest: the bubble stays closed and the tab's first click opens it. Back on the
+  // strip, resting there opens it again.
+  it("leaves a covered card's bubble closed when the pointer moves from its strip onto its bolt tab before the rest ends", () => {
+    const ability = (id: number, name: string) =>
+      buildStackEntry({
+        id,
+        source_id: id,
+        controller: 0,
+        kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: name } },
+      });
+    const gameState = buildGameState({
+      objects: {},
+      stack: [ability(6, "Sazh's Chocobo"), ability(7, "Genemorph Imago")],
+      derived: { stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] } },
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const shown = () => within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+    const tab = within(covered).getByTestId("stack-callout-toggle");
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+
+    // On the strip, then onto the tab 60ms later (before the rest), and resting there.
+    fireEvent.mouseOver(covered);
+    act(() => vi.advanceTimersByTime(60));
+    fireEvent.mouseOver(tab);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(tab).toHaveAttribute("aria-expanded", "false");
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    // Its first click opens that card's bubble.
+    fireEvent.pointerDown(tab, { pointerType: "mouse" });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    expect(tab).toHaveAttribute("aria-expanded", "true");
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+
+    // Shut again; back on the strip, the rest opens it.
+    fireEvent.click(tab);
+    expect(tab).toHaveAttribute("aria-expanded", "false");
+    fireEvent.mouseOver(covered);
+    act(() => vi.advanceTimersByTime(200));
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+  });
+
   // Sol, 2026-12-06: the pointer crossing from a covered card to its open bubble keeps the hover
   // there, as on the card; leaving through the bolt tab and off to the board ends it.
   it("keeps a covered card's bubble open while the pointer rests on it, reached across the gap", () => {
@@ -835,6 +883,59 @@ describe("StackDisplay revealed cards", () => {
       fireEvent.pointerDown(tab, { pointerType });
       fireEvent.click(tab);
       expect(shown()).toEqual(["Revealed: Three Drop"]);
+    });
+  }
+
+  // Review, 2026-12-07 (F4): with focus inside one entry's bubble (its Auto-pass button, menu
+  // shut), opening another entry's bubble from its bolt tab takes focus to that tab: the first
+  // bubble goes, and focus must not be left in it. The new bubble stays open.
+  for (const pointerType of ["mouse", "touch", "pen"] as const) {
+    it(`moves focus out of a bubble that another entry's bolt tab replaces, by ${pointerType}`, () => {
+      const reflexive = (id: number) =>
+        buildStackEntry({
+          id,
+          source_id: 0,
+          controller: 0,
+          kind: {
+            type: "TriggeredAbility",
+            data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+          },
+        });
+      const gameState = buildGameState({
+        objects: {},
+        stack: [reflexive(6), reflexive(7)],
+        derived: {
+          stack_display_groups: [
+            { representative: 6, count: 1, member_ids: [6] },
+            { representative: 7, count: 1, member_ids: [7] },
+          ],
+          stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+        },
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      const shown = () => screen.queryAllByTestId("stack-callout")
+        .filter((callout) => callout.closest("[inert]") === null)
+        .flatMap((callout) => within(callout).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent));
+      const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+      const autoPass = within(screen.getByTestId("stack-callout")).getByRole("button", { name: /auto-pass/i });
+      act(() => autoPass.focus());
+      // Reach guard: focus is inside the front entry's bubble.
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+      expect(autoPass).toHaveFocus();
+
+      const tab = within(covered).getByTestId("stack-callout-toggle");
+      fireEvent.pointerDown(tab, { pointerType });
+      fireEvent.mouseDown(tab);
+      fireEvent.click(tab);
+      expect(tab).toHaveFocus();
+      act(() => vi.advanceTimersByTime(600));
+      expect(shown()).toEqual(["Revealed: Two Drop"]);
+      expect(tab).toHaveAttribute("aria-expanded", "true");
+      expect(tab).toHaveFocus();
+      expect(tab.closest("[inert]")).toBeNull();
     });
   }
 

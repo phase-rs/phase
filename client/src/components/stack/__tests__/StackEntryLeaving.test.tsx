@@ -406,6 +406,26 @@ describe("a stack card's preview from the pointer resting on it", () => {
     }
   });
 
+  // Review, 2026-12-07 (F1): a newer preview asked for while the pointer waits out the rest
+  // supersedes it even when that preview is put away again before the rest ends (another card
+  // focused and Escaped, or a sticky preview dismissed): the store is empty again, yet the rest
+  // must not bring this card's preview up.
+  it.each(["hover", "sticky"] as const)("stands down after a newer %s preview is opened and put away while it waited", (kind) => {
+    render(view());
+    fireEvent.mouseOver(card());
+    act(() => vi.advanceTimersByTime(100));
+    act(() => {
+      if (kind === "hover") useUiStore.getState().inspectObject(99);
+      else useUiStore.getState().inspectObjectSticky(99);
+    });
+    // Reach guard: the newer preview showed.
+    expect(useUiStore.getState().inspectedObjectId).toBe(99);
+    act(() => useUiStore.getState().dismissPreview());
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
   // Sol, 2026-12-06: Escape puts the card's preview away, and the pointer's rest that began
   // before it does not bring the preview back: the pointer enters the card, focus arrives at it
   // (opening its preview) and moves into its bubble, and Escape there comes before the rest ends.

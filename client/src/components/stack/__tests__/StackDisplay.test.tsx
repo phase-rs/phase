@@ -368,6 +368,44 @@ describe("StackDisplay real grouped surfaces", () => {
       }
     });
 
+  // Review, 2026-12-07 (F5): asking for a folded group's card asks for every member, so it opens
+  // even when the shut member is not the one drawn, and stays open once printings unfold.
+  it("reopens a shut folded group when asked for, and keeps it open through unfolding", () => {
+    seed({ sourceKind: "emblem" });
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+    const expanded = () => renderedIds().filter((id) =>
+      row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+    const elsewhere = () => act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    const showOwnerPrintings = (on: boolean) => act(() => usePreferencesStore.getState().setShowOwnerPrintings(on));
+
+    // Shut the default bubble while printings are shown: a member other than the group's card.
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    const [shut] = expanded();
+    expect(shut).toBeDefined();
+    expect(shut).not.toBe(10);
+    act(() => row(shut).focus());
+    fireEvent.keyDown(row(shut), { key: "Escape" });
+    elsewhere();
+
+    showOwnerPrintings(false);
+    expect(renderedIds()).toEqual([10]);
+    expect(expanded()).toEqual([]);
+    // Asked for while still folded, the group's card opens.
+    act(() => row(10).focus());
+    expect(expanded()).toEqual([10]);
+    elsewhere();
+    expect(expanded()).toEqual([10]);
+
+    showOwnerPrintings(true);
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    expect(expanded()).toEqual([shut]);
+  });
+
   it.each([
     ["equal captured pairs", [printingA, { ...printingA }], [10]],
     ["absent captured pairs", [null, undefined], [10]],

@@ -116,6 +116,9 @@ interface PendingPreviewShow {
   apply: () => void;
 }
 let pendingShow: PendingPreviewShow | null = null;
+// Counts the requests to show a preview (hover, immediate or sticky), so a caller waiting to
+// show one can tell a newer request came, even one already dismissed again.
+let previewRequestCount = 0;
 
 function cancelPendingShow(): void {
   if (pendingShow?.timer != null) clearTimeout(pendingShow.timer);
@@ -395,6 +398,8 @@ interface UiStoreActions {
   ) => void;
   /** Whether a card preview is shown, or asked for and waiting out the hover delay. */
   isPreviewShownOrPending: () => boolean;
+  /** How many previews have been asked for so far; a later, larger value means a newer request. */
+  previewRequestMark: () => number;
   /** Open a preview from an explicit interaction and keep it visible until a
    * later outside interaction dismisses it. */
   inspectObjectSticky: (
@@ -559,8 +564,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setAltHeld: (held) => set({ altHeld: held }),
   setShiftHeld: (held) => set({ shiftHeld: held }),
   isPreviewShownOrPending: () => get().inspectedObjectId != null || pendingShow != null,
+  previewRequestMark: () => previewRequestCount,
   inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source) => {
     if (id != null) {
+      previewRequestCount += 1;
       // Setting a new inspection target: cancel any pending clear, and drop a
       // pending delayed-show for a previous target before scheduling this one.
       if (pendingClearTimer != null) {
@@ -667,6 +674,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   },
 
   inspectObjectSticky: (id, faceIndex = 0, placement = "cursor", fallbackCardName, source) => {
+    previewRequestCount += 1;
     if (pendingClearTimer != null) {
       clearTimeout(pendingClearTimer);
       pendingClearTimer = null;

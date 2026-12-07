@@ -63,6 +63,12 @@ interface StackEntryProps {
   cardSize: { width: number; height: number };
   style?: CSSProperties;
   onHoverChange?: (hovered: boolean) => void;
+  /**
+   * The pointer moved from the card onto a control of its own (its bolt tab) before a covered
+   * card's hover rest ended: the rest stops. Returns whether one was waiting, so the hover is
+   * reported again when the pointer comes back to the card.
+   */
+  onHoverRestCancel?: () => boolean;
   /** Keyboard focus is independent of pointer hover, including portal return. */
   onFocusChange?: (focused: boolean) => void;
   /**
@@ -125,7 +131,7 @@ function releaseStackPreview(owner: object) {
  *  cross the card to its bolt tab without opening it. */
 const STACK_HOVER_PREVIEW_DELAY_MS = 250;
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
@@ -255,11 +261,14 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       if (useUiStore.getState().inspectedObjectId !== null) {
         openPreview();
       } else {
+        const mark = useUiStore.getState().previewRequestMark();
         pending = setTimeout(() => {
           pending = null;
           // A preview opened or asked for while it waited (a tap, focus, or another card)
-          // stays: the rest does not replace it.
-          if (useUiStore.getState().isPreviewShownOrPending()) return;
+          // stays: the rest does not replace it. Nor does the rest come back once that newer
+          // preview is put away again.
+          const ui = useUiStore.getState();
+          if (ui.isPreviewShownOrPending() || ui.previewRequestMark() !== mark) return;
           openPreview();
         }, STACK_HOVER_PREVIEW_DELAY_MS);
       }
@@ -853,13 +862,18 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       // pointer on the bubble never opens it.
       // The pointer on the card itself selects it (after a rest, for a covered card); on its
       // bolt tab alone it does not, so a closed bubble stays closed and the tab's first click
-      // opens it. Moving from the card onto the tab keeps the card's hover.
+      // opens it. Moving from the card onto the tab keeps a hover the card has taken; a covered
+      // card's rest still waiting stops there, so its closed bubble stays closed.
       onMouseOver={isMobile ? undefined : (event) => {
         // The card's surface or its own bubble (portaled, but this card's in React's tree), so
         // reaching the bubble keeps the hover through its leave grace; the bolt alone does not.
         const target = event.target instanceof Element ? event.target : null;
         const onCardOrBubble = elementInCardHover(target) || Boolean(target && calloutRef.current?.contains(target));
-        if (hoverReported.current || !onCardOrBubble) return;
+        if (!onCardOrBubble) {
+          if (hoverReported.current && onHoverRestCancel?.()) hoverReported.current = false;
+          return;
+        }
+        if (hoverReported.current) return;
         hoverReported.current = true;
         onHoverChange?.(true);
       }}
@@ -992,6 +1006,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               setShrinkExit(true);
               onDismissCallout?.();
             } else {
+              // Focus inside another card's bubble would be left in that bubble as it goes
+              // (inert, then gone); bring it to this tab. Focus anywhere else stays.
+              const active = document.activeElement;
+              if (active instanceof Element && active.closest("[data-stack-callout]") && !calloutRef.current?.contains(active)) {
+                event.currentTarget.focus();
+              }
               onClaimCallout?.();
             }
           }}
