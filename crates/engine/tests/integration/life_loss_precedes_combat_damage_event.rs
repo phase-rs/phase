@@ -284,7 +284,7 @@ fn a_self_aimed_lightning_helix_reports_loss_damage_then_gain() {
 }
 
 /// CR 120.3g + CR 702.164c: a toxic hit loses life and also gives poison. Vorinclex, Monstrous
-/// Raider doubles that counter for its controller (CR 614.1a), and the replacement and the
+/// Raider doubles the counters its controller puts (CR 614.1a), and the replacement and the
 /// counters are reported between that hit's life loss and its damage.
 #[test]
 fn a_toxic_hit_with_a_doubled_poison_result_reports_it_before_its_damage() {
