@@ -10,7 +10,7 @@ import {
 } from "../../hooks/useDisplayedLife.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { partitionByType } from "../../viewmodel/battlefieldProps.ts";
-import { lifeBarModel, startingLifeForSeat } from "../../viewmodel/lifeBar.ts";
+import { lifeBarModel } from "../../viewmodel/lifeBar.ts";
 import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { LifeBarTrack } from "../controls/LifeBar.tsx";
@@ -85,10 +85,9 @@ export function CompactStrip({ playerId, onClick, isActive }: CompactStripProps)
   const isEliminated = player.is_eliminated ?? false;
   const isPhasedOut = player.status?.type === "PhasedOut";
   const handCount = player.hand.length;
-  const startingLife = startingLifeForSeat(gameState, playerId);
-  const barModel = lifeBarModel(displayedLife, startingLife);
+  const barModel = lifeBarModel(displayedLife);
   const numberColor = barModel?.numberColorHex ?? null;
-  const lifeColor = lifeTierClass(displayedLife, startingLife);
+  const lifeColor = lifeTierClass(displayedLife);
   const lifeTitle = lifeReadoutTitle(t, displayedLife);
   const lifeAriaLabel =
     barModel && barModel.surplus > 0

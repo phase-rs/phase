@@ -13,6 +13,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { LifeBar } from "../../controls/LifeBar.tsx";
 import { LifeTotal } from "../../controls/LifeTotal.tsx";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
 
@@ -20,14 +21,15 @@ vi.mock("../ParticleCanvas.tsx", () => ({ ParticleCanvas: () => null }));
 
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
-/** One attacker connecting with a player: the engine's event pair for that hit. */
+/** One attacker connecting with a player: the engine's event pair for that hit,
+ *  the loss first (`life_loss_precedes_combat_damage_event.rs`). */
 function combatHit(sourceId: number, playerId: number, amount: number, newTotal: number): GameEvent[] {
   return [
+    { type: "LifeChanged", data: { player_id: playerId, amount: -amount, new_total: { total: newTotal } } },
     {
       type: "DamageDealt",
       data: { source_id: sourceId, target: { Player: playerId }, amount, is_combat: true },
     },
-    { type: "LifeChanged", data: { player_id: playerId, amount: -amount, new_total: newTotal } },
   ];
 }
 
@@ -153,6 +155,53 @@ describe("life totals during a damage animation", () => {
     expect(screen.queryByText("18")).not.toBeInTheDocument();
   });
 
+  it("draws a landed total from the event's own projection, not the snapshot's", () => {
+    // The snapshot still publishes a full high bar; the landed hit reports a low one.
+    useGameStore.setState({
+      gameState: buildGameState({
+        derived: {
+          life_projections: {
+            "1": { tier: "High", bar: { starting: 20, filled: 20, layer: 0, layer_filled: 0, surplus: 0 } },
+          },
+        },
+      }),
+    });
+    const { container } = render(
+      <>
+        <AnimationOverlay containerRef={containerRef} />
+        <LifeBar playerId={1} />
+        <LifeTotal playerId={1} hideLabel />
+      </>,
+    );
+    const now = () => container.querySelector(".life-bar-now");
+    expect(now()).toHaveStyle({ width: "100%" });
+    expect(screen.getByText("20")).toHaveClass("text-green-400");
+
+    playSteps(normalizeEvents([{
+      type: "LifeChanged",
+      data: {
+        player_id: 1,
+        amount: -16,
+        new_total: {
+          total: 4,
+          projection: { tier: "Low", bar: { starting: 20, filled: 4, layer: 0, layer_filled: 0, surplus: 0 } },
+        },
+      },
+    }]));
+    act(() => { vi.advanceTimersByTime(1000); });
+
+    expect(now()).toHaveStyle({ width: "20%" });
+    expect(now()).toHaveClass("bg-red-400");
+    expect(screen.getByText("4")).toHaveClass("text-red-400");
+
+    // A reading with no projection shows its number with no bar and no tier.
+    playSteps(normalizeEvents([{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 3 } } }]));
+    act(() => { vi.advanceTimersByTime(1000); });
+
+    expect(now()).toBeNull();
+    expect(screen.getByText("3").className).not.toMatch(/text-(green|yellow|red)-400/);
+  });
+
   it("keeps the snapshot value for an event carrying no engine total", () => {
     const steps = normalizeEvents([
       {
@@ -196,7 +245,7 @@ describe("life totals during a damage animation", () => {
     const readings = () => [0, 1, 2, 3].map((id) => screen.getByTestId(`plate-${id}`).textContent);
     expect(readings()).toEqual(["30", "30", "30", "30"]);
     const steps = normalizeEvents(amount < 0 ? combatHit(11, 0, 3, total) : [
-      { type: "LifeChanged", data: { player_id: 0, amount, new_total: total } },
+      { type: "LifeChanged", data: { player_id: 0, amount, new_total: { total } } },
     ]);
     playSteps(steps);
     expect(readings()).toEqual(["30", "30", "30", "30"]);
@@ -234,7 +283,7 @@ describe("life totals during a damage animation", () => {
       { members: [2, 3], current: afterCombat ? 17 : 30, starting: 30 },
     ] } });
     const events: GameEvent[] = targets.flatMap((head, index): GameEvent[] => [
-      { type: "LifeChanged", data: { player_id: head, amount: -1, new_total: 29 - index } },
+      { type: "LifeChanged", data: { player_id: head, amount: -1, new_total: { total: 29 - index } } },
       { type: "DamageDealt", data: { source_id: warriors[index].id, target: { Player: head }, amount: 1, is_combat: true } },
     ]);
     for (const head of [2, 3]) {
@@ -260,7 +309,7 @@ describe("life totals during a damage animation", () => {
     const impacts: number[] = [];
     const unsubscribe = useAnimationStore.subscribe((state, previous) => {
       if (state.displayedLife && state.displayedLife !== previous.displayedLife) {
-        impacts.push(state.displayedLife.totals.get(2)!);
+        impacts.push(state.displayedLife.totals.get(2)!.total);
       }
     });
     try {
@@ -321,7 +370,7 @@ describe("life totals during a damage animation", () => {
     render(<><AnimationOverlay containerRef={containerRef} />
       {[0, 1, 2, 3].map((id) => <div key={id} data-testid={`plate-${id}`}><LifeTotal playerId={id} hideLabel /></div>)}
     </>);
-    playSteps(normalizeEvents([{ type: "LifeChanged", data: { player_id: 0, amount: 3, new_total: 33 } }]));
+    playSteps(normalizeEvents([{ type: "LifeChanged", data: { player_id: 0, amount: 3, new_total: { total: 33 } } }]));
     act(() => { vi.advanceTimersByTime(1000); });
     expect(screen.getByTestId("plate-0").textContent).toBe("∞");
     expect(screen.getByTestId("plate-1").textContent).toBe("∞");

@@ -49,7 +49,7 @@ function combatHit(sourceId: number, target: TargetRef, isCombat = true): GameEv
 }
 
 function lifeChanged(amount = -2, newTotal = 18): GameEvent {
-  return { type: "LifeChanged", data: { player_id: PLAYER, amount, new_total: newTotal } };
+  return { type: "LifeChanged", data: { player_id: PLAYER, amount, new_total: { total: newTotal } } };
 }
 
 function durationFor(band: CombatStrikeBand): number {

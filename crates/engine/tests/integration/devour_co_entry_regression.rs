@@ -1101,7 +1101,7 @@ fn gishath_v20_entry_prefix_survives_a_second_devour_pause() {
         assert!(pool.contains(&EGG) && ENTRANTS.iter().all(|id| !pool.contains(id)));
         let archive =
             serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
-        assert_eq!(archive["state"]["resolution_state_version"], 23);
+        assert_eq!(archive["state"]["resolution_state_version"], 24);
         let reloaded = restore(serde_json::from_value(archive).unwrap());
         for mut runner in [runner, reloaded] {
             let state = runner.state();

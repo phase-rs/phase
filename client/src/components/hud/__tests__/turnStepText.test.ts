@@ -121,12 +121,13 @@ describe("useTurnStepText", () => {
     expect(text.turn).not.toContain("Opponent's turn");
   });
 
-  it("keeps the two-player wording when the wire carries no turn owner", () => {
+  it("names nobody when the engine published no turn view, whatever active_player says", () => {
     setup({ seat: 0, players: 2, activePlayer: 1 });
 
     const text = read();
-    expect(text.turn).toContain("Opponent's turn");
-    expect(text.tone).toBe("text-rose-300");
+    expect(text.turn).not.toContain("Opponent's turn");
+    expect(text.phase).toBeUndefined();
+    expect(text.tone).toBe("text-slate-300");
   });
 
   it("reads a no-owner turn (CR 800.4j) neutrally instead of naming the departed seat", () => {

@@ -48,7 +48,7 @@ export function useTurnStepText(): TurnStepText | null {
     : display.turn === "none"
       ? t("stateDisplay.turn.noOwner")
       : display.turn === "mine"
-        ? display.turnIsTeammate
+        ? teamTurn
           ? t("stateDisplay.turn.yourTeam")
           : t("stateDisplay.turn.yours")
         : display.spectating || seatCount >= 3

@@ -13,7 +13,9 @@ describe("CompactStrip", () => {
   it("renders the engine's unbounded life as a green ∞ and keeps a finite seat numeric", () => {
     // Only `life_magnitude` is seeded, so no `UnboundedBadge` can supply the title.
     useGameStore.setState({
-      gameState: buildGameState({ derived: { life_magnitude: { 1: "Unbounded" } } }),
+      gameState: buildGameState({
+        derived: { life_magnitude: { 1: "Unbounded" }, life_projections: { "1": { tier: "High" } } },
+      }),
     });
 
     const { getByTestId } = render(
@@ -35,7 +37,11 @@ describe("CompactStrip", () => {
     useGameStore.setState({
       gameState: buildGameState({
         players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 30 }]),
-        derived: { starting_life: { "0": 20, "1": 20 } },
+        derived: {
+          life_projections: {
+            "1": { tier: "High", bar: { starting: 20, filled: 20, layer: 1, layer_filled: 10, surplus: 10 } },
+          },
+        },
       }),
     });
 

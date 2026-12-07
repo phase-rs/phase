@@ -158,6 +158,7 @@ describe("OpponentSeatHeader", () => {
     const waitingFor = targetSelectionWaitingFor([]);
     const state = createGameState(waitingFor);
     state.active_player = 1;
+    state.derived = { ...state.derived, turn: { owner: { type: "Individual", data: 1 } } };
     useGameStore.setState({ gameState: state, waitingFor });
 
     const { container, rerender } = render(<OpponentSeatHeader playerId={1} />);
@@ -169,7 +170,10 @@ describe("OpponentSeatHeader", () => {
     expect(marked).toHaveLength(2);
     expect(marked[1].style.color).not.toBe("");
 
-    useGameStore.setState({ gameState: { ...state, active_player: 0 }, waitingFor });
+    useGameStore.setState({
+      gameState: { ...state, active_player: 0, derived: { ...state.derived, turn: { owner: { type: "Individual", data: 0 } } } },
+      waitingFor,
+    });
     rerender(<OpponentSeatHeader playerId={1} />);
     expect(screen.getByTestId("opponent-seat-header-1")).not.toHaveAttribute("data-turn-active");
     expect(container.querySelectorAll("[data-turn-active]")).toHaveLength(0);
@@ -407,7 +411,11 @@ describe("OpponentSeatHeader", () => {
     it("prefers the turn accent over teammate chrome on the teammate's turn", () => {
       const waitingFor = targetSelectionWaitingFor([]);
       useGameStore.setState({
-        gameState: { ...teamGameState(waitingFor), active_player: 1 },
+        gameState: {
+          ...teamGameState(waitingFor),
+          active_player: 1,
+          derived: { ...teamGameState(waitingFor).derived, turn: { owner: { type: "Individual", data: 1 } } },
+        },
         waitingFor,
       });
 

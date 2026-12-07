@@ -27,7 +27,7 @@ interface LifeTotalProps {
 
 export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: popsAmount = false }: LifeTotalProps) {
   const { t } = useTranslation("game");
-  const { readout, model, startingLife } = useLifeBarModel(playerId);
+  const { readout, model } = useLifeBarModel(playerId);
   const life = formatLifeReadout(readout);
   // Engine-derived: this seat has no life total (the Horde). Never inferred from
   // format/archenemy on the client — the engine publishes the fact.
@@ -99,7 +99,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
     };
   }, [activeStep, playerId, pace, reducedMotion, popsAmount]);
 
-  const colorClass = model?.numberColorHex ? "" : lifeTierClass(readout, startingLife);
+  const colorClass = model?.numberColorHex ? "" : lifeTierClass(readout);
   const numberColor = model?.numberColorHex ?? null;
   const title = lifeReadoutTitle(t, readout);
   // Above the starting total the accessible name states the surplus; the bar is

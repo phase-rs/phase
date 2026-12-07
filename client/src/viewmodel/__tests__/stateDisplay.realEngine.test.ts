@@ -4,7 +4,8 @@ import {
   buildGameState,
   buildPlayers,
 } from "../../test/factories/gameStateFactory.ts";
-import { lifeBarModel, startingLifeForSeat } from "../lifeBar.ts";
+import { lifeReadout } from "../../hooks/useDisplayedLife.ts";
+import { lifeBarModel } from "../lifeBar.ts";
 import { seatTurnTone, stateDisplayFor } from "../stateDisplay.ts";
 
 /**
@@ -18,8 +19,18 @@ import { seatTurnTone, stateDisplayFor } from "../stateDisplay.ts";
  * `life_views` / `turn_view`), including the omissions: a pooled side publishes
  * `shared_life` and no per-seat `starting_life`. `twoHeadedGiantSideGone` is NOT a
  * capture: it is the projection derived from `life_views`/`shared_life_members`
- * (living seats only) for a table whose second side was eliminated.
+ * (living seats only) for a table whose second side was eliminated. The
+ * `life_projections` values are not a capture either: Rust pins them for these
+ * four tables (crates/engine/tests/integration/life_bar_projection.rs
+ * `client_display_tables_publish_these_projections`).
  */
+const full = (starting: number) => ({
+  tier: "High",
+  bar: { starting, filled: starting, layer: 0, layer_filled: 0, surplus: 0 },
+});
+const AHEAD = { tier: "High", bar: { starting: 30, filled: 22, layer: 0, layer_filled: 0, surplus: 0 } };
+const BEHIND = { tier: "Mid", bar: { starting: 30, filled: 8, layer: 0, layer_filled: 0, surplus: 0 } };
+
 const REAL = {
   standard2: {
     seats: 2,
@@ -29,6 +40,7 @@ const REAL = {
       turn: { owner: { type: "Individual", data: 1 } },
       shared_life: null,
       starting_life: { "0": 20, "1": 20 },
+      life_projections: { "0": full(20), "1": full(20) },
     },
   },
   ffa4: {
@@ -39,6 +51,7 @@ const REAL = {
       turn: { owner: { type: "Individual", data: 2 } },
       shared_life: null,
       starting_life: { "0": 40, "1": 40, "2": 40, "3": 40 },
+      life_projections: { "0": full(40), "1": full(40), "2": full(40), "3": full(40) },
     },
   },
   twoHeadedGiant: {
@@ -52,12 +65,13 @@ const REAL = {
         { current: 8, starting: 30, members: [2, 3] },
       ],
       starting_life: null,
+      life_projections: { "0": AHEAD, "1": AHEAD, "2": BEHIND, "3": BEHIND },
     },
   },
   // Side [2,3] has been eliminated (CR 810.8). `life_views` skips dead seats
   // (derived_views.rs `is_alive`) and `shared_life_members` lists living seats only
-  // (topology.rs), so the engine publishes ONLY the surviving side: no entry for the
-  // departed seats anywhere, and no per-seat starting_life for pooled seats.
+  // (topology.rs), so only the surviving side has a `shared_life` entry. A departed
+  // seat's projection is a tier with no bar, and pooled seats have no starting_life.
   twoHeadedGiantSideGone: {
     seats: 4,
     active: 0,
@@ -66,6 +80,7 @@ const REAL = {
       turn: { owner: { type: "Team", data: [0, 1] } },
       shared_life: [{ current: 22, starting: 30, members: [0, 1] }],
       starting_life: null,
+      life_projections: { "0": AHEAD, "1": AHEAD, "2": { tier: "Low" }, "3": { tier: "Low" } },
     },
   },
 } as const;
@@ -128,12 +143,13 @@ describe("entry 13 against derived views captured from the engine", () => {
     ]);
   });
 
-  it("starting totals come from the published views: per seat, or the pooled side's", () => {
-    expect(startingLifeForSeat(viewFor(REAL.standard2, 0).gameState, 1)).toBe(20);
-    expect(startingLifeForSeat(viewFor(REAL.ffa4, 0).gameState, 3)).toBe(40);
+  it("bars are drawn against the published starting total: per seat, or the pooled side's", () => {
+    const starting = (table: (typeof REAL)[keyof typeof REAL], seat: number) =>
+      lifeReadout(viewFor(table, 0).gameState, seat).projection?.bar?.starting;
+    expect(starting(REAL.standard2, 1)).toBe(20);
+    expect(starting(REAL.ffa4, 3)).toBe(40);
     // 2HG publishes no per-seat starting_life, so every seat reads its side's 30.
-    const hg = viewFor(REAL.twoHeadedGiant, 0).gameState;
-    expect([0, 1, 2, 3].map((s) => startingLifeForSeat(hg, s))).toEqual([30, 30, 30, 30]);
+    expect([0, 1, 2, 3].map((s) => starting(REAL.twoHeadedGiant, s))).toEqual([30, 30, 30, 30]);
   });
 
   it("a pooled side draws one bar width for both members: 22 of 30 fills 73.33%", () => {
@@ -141,39 +157,21 @@ describe("entry 13 against derived views captured from the engine", () => {
     // Each member is read through the published side, so both seats get the side's
     // 22, and the width is a number, not an equality of two copies of one input.
     for (const seat of [0, 1]) {
-      const model = lifeBarModel({ magnitude: "Finite", life: 22 }, startingLifeForSeat(hg, seat));
+      const model = lifeBarModel(lifeReadout(hg, seat));
       expect(model?.fillPercent).toBeCloseTo(73.333, 2);
       expect(model?.surplus).toBe(0);
     }
-    const opposing = lifeBarModel({ magnitude: "Finite", life: 8 }, startingLifeForSeat(hg, 2));
+    const opposing = lifeBarModel(lifeReadout(hg, 2));
     expect(opposing?.fillPercent).toBeCloseTo(26.667, 2);
-    expect(opposing?.baseClass).toBe(lifeBarModel({ magnitude: "Finite", life: 8 }, 30)?.baseClass);
-  });
-
-  it("odd starting totals and impacts draw exact widths", () => {
-    // 31 start / 30 now: 96.77%, no surplus.
-    const odd = lifeBarModel({ magnitude: "Finite", life: 30 }, 31);
-    expect(odd?.fillPercent).toBeCloseTo(96.774, 2);
-    expect(odd?.surplus).toBe(0);
-    // Gaining past the start: 46 of 31 is the 2x layer at 48.39% over a full base.
-    const over = lifeBarModel({ magnitude: "Finite", life: 46 }, 31);
-    expect(over?.fillPercent).toBe(100);
-    expect(over?.layer).toBe(1);
-    expect(over?.overPercent).toBeCloseTo(48.387, 2);
-    expect(over?.surplus).toBe(15);
-    // Damage: 31 to 12 is 38.71%, and a lethal hit never draws a negative width.
-    expect(lifeBarModel({ magnitude: "Finite", life: 12 }, 31)?.fillPercent).toBeCloseTo(38.71, 2);
-    expect(lifeBarModel({ magnitude: "Finite", life: -4 }, 31)?.fillPercent).toBe(0);
+    expect(opposing?.baseClass).toBe("bg-yellow-400");
   });
 
   it("a departed pooled side publishes no total: its seats draw no bar, the survivors keep theirs", () => {
     const hg = viewFor(REAL.twoHeadedGiantSideGone, 0).gameState;
-    // Survivors read the side's published total; departed seats appear nowhere.
-    expect(startingLifeForSeat(hg, 0)).toBe(30);
-    expect(startingLifeForSeat(hg, 1)).toBe(30);
-    expect(startingLifeForSeat(hg, 2)).toBeNull();
-    expect(startingLifeForSeat(hg, 3)).toBeNull();
-    expect(lifeBarModel({ magnitude: "Finite", life: 0 }, startingLifeForSeat(hg, 3))).toBeNull();
-    expect(lifeBarModel({ magnitude: "Finite", life: 22 }, startingLifeForSeat(hg, 0))?.fillPercent).toBeCloseTo(73.333, 2);
+    // Survivors read the side's published projection; departed seats a tier only.
+    expect(lifeReadout(hg, 2).projection).toEqual({ tier: "Low" });
+    expect(lifeReadout(hg, 3).projection).toEqual({ tier: "Low" });
+    expect(lifeBarModel(lifeReadout(hg, 3))).toBeNull();
+    expect(lifeBarModel(lifeReadout(hg, 0))?.fillPercent).toBeCloseTo(73.333, 2);
   });
 });
