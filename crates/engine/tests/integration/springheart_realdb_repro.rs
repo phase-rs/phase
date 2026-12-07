@@ -453,6 +453,7 @@ struct PendingLandfall {
     nantuko: ObjectIncarnationRef,
     bears: ObjectIncarnationRef,
     naturalize: ObjectId,
+    slip_out_the_back: ObjectId,
     flicker: ObjectId,
 }
 
@@ -465,6 +466,7 @@ impl PendingLandfall {
         let nantuko = scenario.add_real_card(P0, "Springheart Nantuko", Zone::Hand, db);
         let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
         let naturalize = scenario.add_real_card(P1, "Naturalize", Zone::Hand, db);
+        let slip_out_the_back = scenario.add_real_card(P1, "Slip Out the Back", Zone::Hand, db);
         let flicker = scenario.add_real_card(P1, "Flicker of Fate", Zone::Hand, db);
         let mut runner = scenario.build();
         engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
@@ -510,6 +512,7 @@ impl PendingLandfall {
             nantuko,
             bears,
             naturalize,
+            slip_out_the_back,
             flicker,
         }
     }
@@ -621,6 +624,27 @@ fn springheart_realdb_naturalize_declines_payment() {
     landfall.naturalize(Some(landfall.bears.object_id));
     landfall.assert_same_host(P0);
     landfall.resolve(Some(false));
+}
+
+#[test]
+fn springheart_realdb_naturalize_then_phase_out_host_skips_payment() {
+    let mut landfall = PendingLandfall::new(P0);
+    let bears = landfall.bears.object_id;
+    landfall.naturalize(Some(bears));
+    landfall.assert_same_host(P0);
+    assert!(landfall.runner.state().objects[&bears].is_phased_in());
+    resolve_response(
+        &mut landfall.runner,
+        landfall.nantuko,
+        landfall.slip_out_the_back,
+        bears,
+        &[ManaType::Blue],
+    );
+    // CR 702.26b + CR 702.26d: the same permanent is still stored on the
+    // battlefield, but cannot count as a creature the ability's controller controls.
+    landfall.assert_same_host(P0);
+    assert!(landfall.runner.state().objects[&bears].is_phased_out());
+    landfall.resolve(None);
 }
 
 #[test]

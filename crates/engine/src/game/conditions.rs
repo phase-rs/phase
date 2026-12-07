@@ -286,7 +286,9 @@ pub(crate) fn eval_shares_color_with_most_common_color(
 /// CR 113.7a + CR 608.2h: read the attachment of the exact source, using
 /// last known information if it has left the battlefield. CR 109.2 + CR 113.8:
 /// the host must still be a battlefield creature controlled by the ability's
-/// controller, as in Springheart Nantuko's Landfall payment gate.
+/// controller, as in Springheart Nantuko's Landfall payment gate. CR 702.26b +
+/// CR 702.26d: a phased-out host does not count as a creature the ability's
+/// controller controls.
 pub(crate) fn eval_source_attached_to_controlled_creature(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -294,7 +296,8 @@ pub(crate) fn eval_source_attached_to_controlled_creature(
     source_attachment_host(state, ability)
         .and_then(|host| state.objects.get(&host.object_id))
         .is_some_and(|host| {
-            host.controller == ability.controller
+            host.is_phased_in()
+                && host.controller == ability.controller
                 && host.card_types.core_types.contains(&CoreType::Creature)
         })
 }
