@@ -2921,6 +2921,7 @@
     "close": "KI-Entscheidungsfenster schließen"
   },
   "status": {
+    "chooseAttackers": "Angreifer wählen",
     "passingUntilNextTurn": "Abgeben bis zum nächsten Zug",
     "yourPriority": "Du hast Priorität",
     "yourPriorityReason": "Du hast Priorität — {{reason}}",

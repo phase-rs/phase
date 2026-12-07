@@ -61,6 +61,13 @@ describe("TurnStatusLine", () => {
     usePreferencesStore.setState({ priorityAlertVisual: initialVisualPreference });
   });
 
+  it("asks the attacking seat to choose attackers instead of naming priority", () => {
+    setup({ seat: 0, waitingFor: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [] } } });
+    render(<TurnStatusLine />);
+
+    expect(screen.getByRole("status")).toHaveTextContent("Choose attackers");
+  });
+
   // A running Pass turn is narrated as itself, for the seat that armed it only.
   it("says a Pass turn is running while the viewer's own request is armed", () => {
     setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 1 } } });

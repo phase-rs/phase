@@ -410,40 +410,48 @@ export function ActionButton() {
     <>
       <div className={panelClassName} data-action-button-panel>
         {mode === "combat-attackers" && (
-          <>
-            <button
-              disabled={actionBlocked}
-              onClick={() => {
-                if (selectedAttackers.length > 0) {
-                  handleClearAttackers();
-                } else {
-                  selectAllAttackers(validAttackerIds);
-                }
-              }}
-              className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: secondaryButtonClass })}
-            >
-              {selectedAttackers.length > 0 ? t("actionButton.clearAttackers") : t("actionButton.attackWithAll")}
-            </button>
+          // The same stack as the pass controls: the lesser choice above, the
+          // large button below.
+          <div className={CORNER_STACK}>
+            <div className={CORNER_ROW}>
+              {selectedAttackers.length > 0 ? (
+                <button
+                  disabled={actionBlocked}
+                  onClick={handleClearAttackers}
+                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                >
+                  {t("actionButton.clearAttackers")}
+                </button>
+              ) : (
+                <button
+                  disabled={actionBlocked}
+                  onClick={() => handleSkipConfirm("attackers")}
+                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                >
+                  {skipArmed === "attackers"
+                    ? t("actionButton.attackWithNoneConfirm")
+                    : t("actionButton.attackWithNone")}
+                </button>
+              )}
+            </div>
             {selectedAttackers.length > 0 ? (
               <button
                 disabled={actionBlocked}
                 onClick={handleConfirmAttackers}
-                className={gameButtonClass({ tone: "emerald", size: "md", disabled: actionBlocked, className: primaryButtonClass })}
+                className={cornerButtonClass("resolve", "primary", actionBlocked)}
               >
                 {t("actionButton.confirmAttackers", { count: selectedAttackers.length })}
               </button>
             ) : (
               <button
                 disabled={actionBlocked}
-                onClick={() => handleSkipConfirm("attackers")}
-                className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: primaryButtonClass })}
+                onClick={() => selectAllAttackers(validAttackerIds)}
+                className={cornerButtonClass("resolve", "primary", actionBlocked)}
               >
-                {skipArmed === "attackers"
-                  ? t("actionButton.attackWithNoneConfirm")
-                  : t("actionButton.attackWithNone")}
+                {t("actionButton.attackWithAll")}
               </button>
             )}
-          </>
+          </div>
         )}
 
         {mode === "combat-blockers" && (

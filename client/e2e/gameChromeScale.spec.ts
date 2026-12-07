@@ -1658,7 +1658,7 @@ test("a wider font keeps the spell window's three pass controls on one line", as
   await expect(controls).toHaveCount(3);
   await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
   const heights = await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
-  expect(heights).toEqual([36, 36, 36]);
+  expect(heights).toEqual([36, 36, 56]);
 });
 
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {

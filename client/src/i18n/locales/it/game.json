@@ -2921,6 +2921,7 @@
     "close": "Chiudi la finestra della decisione IA"
   },
   "status": {
+    "chooseAttackers": "Scegli attaccanti",
     "passingUntilNextTurn": "Passaggio fino al prossimo turno",
     "yourPriority": "La tua priorità",
     "yourPriorityReason": "La tua priorità — {{reason}}",

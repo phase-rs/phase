@@ -2921,6 +2921,7 @@
     "close": "Fechar sobreposição da decisão da IA"
   },
   "status": {
+    "chooseAttackers": "Escolha atacantes",
     "passingUntilNextTurn": "Passando até o próximo turno",
     "yourPriority": "Sua prioridade",
     "yourPriorityReason": "Sua prioridade — {{reason}}",

@@ -2901,6 +2901,7 @@
     "close": "AI判断オーバーレイを閉じる"
   },
   "status": {
+    "chooseAttackers": "攻撃クリーチャーを選択",
     "passingUntilNextTurn": "次のターンまでパス中",
     "yourPriority": "あなたの優先権",
     "yourPriorityReason": "あなたの優先権 — {{reason}}",

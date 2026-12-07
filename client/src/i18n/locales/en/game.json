@@ -2921,6 +2921,7 @@
     "close": "Close AI decision overlay"
   },
   "status": {
+    "chooseAttackers": "Choose attackers",
     "passingUntilNextTurn": "Passing until next turn",
     "yourPriority": "Your priority",
     "yourPriorityReason": "Your priority — {{reason}}",
