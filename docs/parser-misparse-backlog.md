@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4374
-- **Total card appearances across root causes:** 4404 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4371
+- **Total card appearances across root causes:** 4401 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -74,7 +74,7 @@ per-player target announcement.
 | 1 | Relative-clause / filter restriction on target dropped | 697 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
 | 2 | Dropped intervening-if / gating condition (condition: null) | 561 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
 | 3 | Anaphor bound to wrong referent | 386 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
-| 4 | Conjoined / chained second effect clause dropped | 374 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
+| 4 | Conjoined / chained second effect clause dropped | 369 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
 | 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 313 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 221 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
 | 7 | Wrong / dropped zone parameters on zone-change effect | 202 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
@@ -1779,7 +1779,7 @@ per-player target announcement.
 
 </details>
 
-### 4. Conjoined / chained second effect clause dropped  (373 cards)
+### 4. Conjoined / chained second effect clause dropped  (369 cards)
 
 **Signature.** A multi-clause effect ('X and Y' / 'then Z') emits only the first conjunct; sub_ability is null and the trailing imperative/effect chain is omitted.
 
@@ -1898,7 +1898,6 @@ per-player target announcement.
 - Goblin Ringleader
 - Goblin Swine-Rider
 - Goldmane Griffin
-- Grand Abolisher
 - Grave Defiler
 - Great Fang Chroniclers
 - Grim Captain's Call
@@ -1909,7 +1908,6 @@ per-player target announcement.
 - Guildpact Greenwalker
 - Hail Storm
 - Haldir, Lórien Lieutenant
-- Hand to Hand
 - Harmonious Emergence
 - Heart of Bogardan
 - Heart-Shaped Herb
@@ -1976,7 +1974,6 @@ per-player target announcement.
 - My Followers Ascend
 - My Tendrils Run Deep
 - My Wealth Will Bury You
-- Myrel, Shield of Argive
 - Need for Speed (Not the Odyssey One)
 - Neurok Transmuter
 - Next of Kin

@@ -36027,11 +36027,19 @@ fn cant_activate_during_bool_and_sources_drivers_agree() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
 
+    let activating_source_cid = CardId(state.next_object_id);
+    let activating_source = create_object(
+        &mut state,
+        activating_source_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     // (a) Affected opponent, not their turn: bool true ⟺ sources non-empty, and
     // the single carrier surfaces. active=P0, activator=P1.
     state.active_player = p0;
-    let bool_blocked = is_blocked_by_cant_activate_during(&state, p1, &ability);
-    let src_blocked = cant_activate_during_sources(&state, p1, &ability);
+    let bool_blocked = is_blocked_by_cant_activate_during(&state, p1, activating_source, &ability);
+    let src_blocked = cant_activate_during_sources(&state, p1, activating_source, &ability);
     assert!(bool_blocked);
     assert_eq!(bool_blocked, !src_blocked.is_empty());
     assert_eq!(src_blocked, vec![source]);
@@ -36039,15 +36047,16 @@ fn cant_activate_during_bool_and_sources_drivers_agree() {
     // (b) CR 102.1 timing gate exempts: affected player on their own turn.
     // active=P1, activator=P1 → bool false ⟺ sources empty.
     state.active_player = p1;
-    let bool_own_turn = is_blocked_by_cant_activate_during(&state, p1, &ability);
-    let src_own_turn = cant_activate_during_sources(&state, p1, &ability);
+    let bool_own_turn = is_blocked_by_cant_activate_during(&state, p1, activating_source, &ability);
+    let src_own_turn = cant_activate_during_sources(&state, p1, activating_source, &ability);
     assert!(!bool_own_turn);
     assert_eq!(bool_own_turn, !src_own_turn.is_empty());
 
     // (c) Scope gate exempts an unaffected player: the source controller (P0) is
     // not among "opponents". active=P1, activator=P0 → bool false ⟺ sources empty.
-    let bool_unaffected = is_blocked_by_cant_activate_during(&state, p0, &ability);
-    let src_unaffected = cant_activate_during_sources(&state, p0, &ability);
+    let bool_unaffected =
+        is_blocked_by_cant_activate_during(&state, p0, activating_source, &ability);
+    let src_unaffected = cant_activate_during_sources(&state, p0, activating_source, &ability);
     assert!(!bool_unaffected);
     assert_eq!(bool_unaffected, !src_unaffected.is_empty());
 }
@@ -47519,16 +47528,32 @@ fn cant_activate_during_city_of_solitude_per_affected_player_matrix() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
 
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     // (A) active=P0, activator=P0 → NOT blocked.
     state.active_player = p0;
-    assert!(!is_blocked_by_cant_activate_during(&state, p0, &ability));
+    assert!(!is_blocked_by_cant_activate_during(
+        &state, p0, src, &ability
+    ));
     // (B) active=P0, activator=P1 → blocked.
-    assert!(is_blocked_by_cant_activate_during(&state, p1, &ability));
+    assert!(is_blocked_by_cant_activate_during(
+        &state, p1, src, &ability
+    ));
     // (C) active=P1, activator=P0 → blocked.
     state.active_player = p1;
-    assert!(is_blocked_by_cant_activate_during(&state, p0, &ability));
+    assert!(is_blocked_by_cant_activate_during(
+        &state, p0, src, &ability
+    ));
     // (D) active=P1, activator=P1 → NOT blocked.
-    assert!(!is_blocked_by_cant_activate_during(&state, p1, &ability));
+    assert!(!is_blocked_by_cant_activate_during(
+        &state, p1, src, &ability
+    ));
 }
 
 /// CR 605.1a + City of Solitude 2009-10-01 ruling: City of Solitude emits
@@ -47546,6 +47571,14 @@ fn city_of_solitude_blocks_mana_abilities_per_2009_ruling() {
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
         ActivationExemption::None,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Forest".to_string(),
+        Zone::Battlefield,
+    );
     let mana_ability = make_tap_for_green_mana_ability();
     // Verify this IS classified as a mana ability (sanity).
     assert!(
@@ -47555,7 +47588,7 @@ fn city_of_solitude_blocks_mana_abilities_per_2009_ruling() {
     // On P0's turn, P1's mana ability is blocked because P0's turn ≠ P1's turn.
     state.active_player = p0;
     assert!(
-        is_blocked_by_cant_activate_during(&state, p1, &mana_ability),
+        is_blocked_by_cant_activate_during(&state, p1, src, &mana_ability),
         "City of Solitude must block P1's mana ability on P0's turn (exemption=None)"
     );
 }
@@ -47576,12 +47609,20 @@ fn cant_activate_during_with_mana_exemption_permits_mana_abilities() {
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
         ActivationExemption::ManaAbilities,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Mana Source".to_string(),
+        Zone::Battlefield,
+    );
     let mana_ability = make_tap_for_green_mana_ability();
     // On P0's turn, P1's mana ability must NOT be blocked because the exemption
     // permits mana abilities — even though the timing predicate is satisfied.
     state.active_player = p0;
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &mana_ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &mana_ability),
         "ManaAbilities exemption must permit P1's mana ability"
     );
     // Non-mana ability is still blocked.
@@ -47594,7 +47635,7 @@ fn cant_activate_during_with_mana_exemption_permits_mana_abilities() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
     assert!(
-        is_blocked_by_cant_activate_during(&state, p1, &non_mana_ability),
+        is_blocked_by_cant_activate_during(&state, p1, src, &non_mana_ability),
         "Non-mana ability still blocked under timing predicate"
     );
 }
@@ -47612,6 +47653,14 @@ fn fires_of_invention_does_not_block_ability_activations() {
         ProhibitionScope::Controller,
         CastingProhibitionCondition::NotDuringYourTurn,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     let ability = AbilityDefinition::new(
         crate::types::ability::AbilityKind::Activated,
         crate::types::ability::Effect::Draw {
@@ -47622,7 +47671,7 @@ fn fires_of_invention_does_not_block_ability_activations() {
     .cost(crate::types::ability::AbilityCost::Tap);
     // No `CantActivateDuring` on the battlefield, so the activate gate is a no-op.
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &ability),
         "Fires of Invention is CantCastDuring only; activations must be unaffected"
     );
 }
@@ -47642,6 +47691,14 @@ fn dosan_does_not_block_ability_activations_per_2004_ruling() {
         ProhibitionScope::AllPlayers,
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     let ability = AbilityDefinition::new(
         crate::types::ability::AbilityKind::Activated,
         crate::types::ability::Effect::Draw {
@@ -47653,7 +47710,7 @@ fn dosan_does_not_block_ability_activations_per_2004_ruling() {
     // Active player is P0; P1 tries to activate. Without a CantActivateDuring static,
     // the activation must NOT be blocked.
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &ability),
         "Dosan's cast-only prohibition must not affect activations (2004-12-01 ruling)"
     );
 }
@@ -53779,7 +53836,7 @@ fn plot_special_action_bypasses_activated_ability_prohibitions() {
         );
         let plot_def = state.objects[&plot_card].abilities[0].clone();
         assert!(
-            is_blocked_by_cant_activate_during(&state, PlayerId(0), &plot_def),
+            is_blocked_by_cant_activate_during(&state, PlayerId(0), plot_card, &plot_def),
             "A3 sanity: a CantActivateDuring static active on P0's own turn blocks plot \
                  absent the guard — proves the gate is live during plot's window"
         );
@@ -64485,4 +64542,490 @@ fn rider_zone_authority_index_reads_only_budgeted_normal_cost_grants() {
         None,
         "a spent budget no longer authorizes a cast"
     );
+}
+
+/// CR 101.2 + CR 601.3: `is_blocked_by_cant_cast_during_for` honors `def.affected`
+/// (Hand to Hand: "During combat, players can't cast instant spells").
+#[test]
+fn cant_cast_during_for_honors_affected_spell_filter() {
+    let mut state = setup_game_at_main_phase();
+    let p0 = PlayerId(0);
+    let hth_cid = CardId(state.next_object_id);
+    let hth = create_object(
+        &mut state,
+        hth_cid,
+        p0,
+        "Hand to Hand".to_string(),
+        Zone::Battlefield,
+    );
+    state
+        .objects
+        .get_mut(&hth)
+        .unwrap()
+        .static_definitions
+        .push(
+            StaticDefinition::new(StaticMode::CantCastDuring {
+                who: ProhibitionScope::AllPlayers,
+                when: CastingProhibitionCondition::DuringCombat,
+            })
+            .affected(TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant))),
+        );
+
+    let bolt_cid = CardId(state.next_object_id);
+    let bolt = create_object(
+        &mut state,
+        bolt_cid,
+        p0,
+        "Lightning Bolt".to_string(),
+        Zone::Hand,
+    );
+    state
+        .objects
+        .get_mut(&bolt)
+        .unwrap()
+        .card_types
+        .core_types
+        .push(CoreType::Instant);
+
+    let briarhorn_cid = CardId(state.next_object_id);
+    let briarhorn = create_object(
+        &mut state,
+        briarhorn_cid,
+        p0,
+        "Briarhorn".to_string(),
+        Zone::Hand,
+    );
+    state
+        .objects
+        .get_mut(&briarhorn)
+        .unwrap()
+        .card_types
+        .core_types
+        .push(CoreType::Creature);
+
+    state.phase = Phase::DeclareAttackers;
+    super::super::layers::evaluate_layers(&mut state);
+
+    assert!(
+        is_blocked_by_cant_cast_during_for(&state, p0, Some(&state.objects[&bolt]), false),
+        "Hand to Hand must block Instant spells during combat"
+    );
+    assert!(
+        !is_blocked_by_cant_cast_during_for(&state, p0, Some(&state.objects[&briarhorn]), false),
+        "Hand to Hand must NOT block non-Instant creature spells during combat"
+    );
+
+    // Paired positive reach-guard: outside combat, Instant is NOT blocked.
+    state.phase = Phase::PreCombatMain;
+    assert!(
+        !is_blocked_by_cant_cast_during_for(&state, p0, Some(&state.objects[&bolt]), false),
+        "Hand to Hand must not block Instant spells during main phase"
+    );
+}
+
+/// CR 109.2 + CR 602.5 + CR 702.84a: `is_blocked_by_cant_activate_during` honors
+/// `def.affected` including `InZone(Battlefield)` — Grand Abolisher allows
+/// graveyard Unearth (`Dregscape Zombie`) while blocking battlefield creatures,
+/// whereas Yuriko (`affected: None`) blocks graveyard Unearth during combat.
+#[test]
+fn cant_activate_during_honors_battlefield_zone_filter_for_unearth() {
+    let mut state = setup_game_at_main_phase();
+    let p0 = PlayerId(0);
+    let p1 = PlayerId(1);
+    state.active_player = p0;
+
+    let abolisher_cid = CardId(state.next_object_id);
+    let abolisher = create_object(
+        &mut state,
+        abolisher_cid,
+        p0,
+        "Grand Abolisher".to_string(),
+        Zone::Battlefield,
+    );
+    let bf_filter = TargetFilter::Or {
+        filters: vec![
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact).properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                },
+            ])),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature).properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                },
+            ])),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Enchantment).properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                },
+            ])),
+        ],
+    };
+    state
+        .objects
+        .get_mut(&abolisher)
+        .unwrap()
+        .static_definitions
+        .push(
+            StaticDefinition::new(StaticMode::CantActivateDuring {
+                who: ProhibitionScope::Opponents,
+                when: CastingProhibitionCondition::DuringYourTurn,
+                exemption: ActivationExemption::None,
+            })
+            .affected(bf_filter),
+        );
+
+    let dregscape_cid = CardId(state.next_object_id);
+    let dregscape = create_object(
+        &mut state,
+        dregscape_cid,
+        p1,
+        "Dregscape Zombie".to_string(),
+        Zone::Graveyard,
+    );
+    state
+        .objects
+        .get_mut(&dregscape)
+        .unwrap()
+        .card_types
+        .core_types
+        .push(CoreType::Creature);
+
+    let bf_creature_cid = CardId(state.next_object_id);
+    let bf_creature = create_object(
+        &mut state,
+        bf_creature_cid,
+        p1,
+        "Prodigal Sorcerer".to_string(),
+        Zone::Battlefield,
+    );
+    state
+        .objects
+        .get_mut(&bf_creature)
+        .unwrap()
+        .card_types
+        .core_types
+        .push(CoreType::Creature);
+
+    let unearth_ability = AbilityDefinition::new(
+        crate::types::ability::AbilityKind::Activated,
+        crate::types::ability::Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        },
+    )
+    .cost(crate::types::ability::AbilityCost::Mana {
+        cost: crate::types::mana::ManaCost::Cost {
+            shards: vec![crate::types::mana::ManaCostShard::Black],
+            generic: 0,
+        },
+    });
+
+    super::super::layers::evaluate_layers(&mut state);
+
+    assert!(
+        !is_blocked_by_cant_activate_during(&state, p1, dregscape, &unearth_ability),
+        "CR 109.2: Grand Abolisher must NOT block graveyard Unearth activation"
+    );
+    assert!(
+        is_blocked_by_cant_activate_during(&state, p1, bf_creature, &unearth_ability),
+        "Grand Abolisher MUST block battlefield creature activation (positive reach-guard)"
+    );
+
+    // Add Yuriko (`affected: None`, `DuringCombat`) and enter combat -> graveyard Unearth IS blocked.
+    add_cant_activate_during_permanent(
+        &mut state,
+        p0,
+        ProhibitionScope::AllPlayers,
+        CastingProhibitionCondition::DuringCombat,
+        ActivationExemption::ManaAbilities,
+    );
+    state.phase = Phase::DeclareAttackers;
+    super::super::layers::evaluate_layers(&mut state);
+
+    assert!(
+        is_blocked_by_cant_activate_during(&state, p1, dregscape, &unearth_ability),
+        "Yuriko (affected: None) MUST block graveyard Unearth during combat"
+    );
+}
+
+/// CR 602.5 + CR 702.122a + CR 702.49a + CR 702.171a + CR 702.184a (Row V8):
+/// Priority preflight enumerators (`priority_tap_payment_announcements`,
+/// `priority_ninjutsu_announcements`) and `preflight_priority_window` must stay
+/// 100% symmetric with runtime Crew, Ninjutsu, Station, and Saddle handlers under
+/// `CantActivateDuring` (returning empty announcements and `Actionless`, never
+/// `Indeterminate { block: ReducerRejected, .. }`).
+#[test]
+fn priority_preflight_honors_cant_activate_during_for_crew_ninjutsu_station_saddle() {
+    use crate::game::combat::{AttackerInfo, CombatState};
+    use crate::game::crew_payment::priority_tap_payment_announcements;
+    use crate::game::engine::{
+        apply_as_current, preflight_priority_window, priority_principal_for_preflight,
+        PriorityPreflight,
+    };
+    use crate::game::keywords::priority_ninjutsu_announcements;
+    use crate::types::actions::GameAction;
+    use crate::types::keywords::Keyword;
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    // --- Part A: Crew + Ninjutsu under Yuriko during DeclareBlockers ---
+    {
+        let mut state = setup_game_at_main_phase();
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        state.active_player = p0;
+        state.priority_player = p0;
+        state.phase = Phase::DeclareBlockers;
+        state.waiting_for = WaitingFor::Priority { player: p0 };
+
+        // Unblocked attacker (also serves as untapped crew pilot).
+        let attacker_cid = CardId(state.next_object_id);
+        let attacker = create_object(
+            &mut state,
+            attacker_cid,
+            p0,
+            "Elite Vanguard".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&attacker).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_power = Some(2);
+            obj.base_toughness = Some(1);
+            obj.power = Some(2);
+            obj.toughness = Some(1);
+        }
+        let mut combat = CombatState::default();
+        combat
+            .attackers
+            .push(AttackerInfo::attacking_player(attacker, p1));
+        state.combat = Some(combat);
+
+        // Smuggler's Copter (Crew 1 Vehicle).
+        let copter_cid = CardId(state.next_object_id);
+        let copter = create_object(
+            &mut state,
+            copter_cid,
+            p0,
+            "Smuggler's Copter".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&copter).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.card_types.subtypes.push("Vehicle".to_string());
+            obj.base_keywords.push(Keyword::Crew {
+                power: 1,
+                once_per_turn: None,
+            });
+            obj.keywords.push(Keyword::Crew {
+                power: 1,
+                once_per_turn: None,
+            });
+        }
+
+        // Mistblade Shinobi (Ninjutsu {U}) in hand + {U} in pool.
+        let shinobi_cid = CardId(state.next_object_id);
+        let shinobi = create_object(
+            &mut state,
+            shinobi_cid,
+            p0,
+            "Mistblade Shinobi".to_string(),
+            Zone::Hand,
+        );
+        {
+            let obj = state.objects.get_mut(&shinobi).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_keywords.push(Keyword::Ninjutsu(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 0,
+            }));
+            obj.keywords.push(Keyword::Ninjutsu(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 0,
+            }));
+        }
+        state.players[0].mana_pool.add(ManaUnit {
+            color: ManaType::Blue,
+            source_id: ObjectId(0),
+            pip_id: crate::types::mana::ManaPipId(0),
+            supertype: None,
+            source_could_produce_two_or_more_colors: false,
+            restrictions: Vec::new(),
+            grants: vec![],
+            expiry: None,
+        });
+
+        super::super::layers::evaluate_layers(&mut state);
+        let principal = priority_principal_for_preflight(&state).expect("priority principal");
+
+        // Positive reach-guard BEFORE adding Yuriko: both preflight lists are non-empty and
+        // `preflight_priority_window` is `Actionable`.
+        let (crew_before, _, _) =
+            priority_tap_payment_announcements(&state, &principal).into_partitioned();
+        assert!(
+            !crew_before.is_empty(),
+            "positive reach-guard: Crew announcement must be present without Yuriko"
+        );
+        assert!(
+            !priority_ninjutsu_announcements(&state, &principal).is_empty(),
+            "positive reach-guard: Ninjutsu announcement must be present without Yuriko"
+        );
+        assert!(
+            matches!(
+                preflight_priority_window(&state),
+                PriorityPreflight::Actionable { .. }
+            ),
+            "positive reach-guard: preflight must be Actionable without Yuriko"
+        );
+
+        // Now add Yuriko's `CantActivateDuring(AllPlayers, DuringCombat, ManaAbilities)`.
+        add_cant_activate_during_permanent(
+            &mut state,
+            p0,
+            ProhibitionScope::AllPlayers,
+            CastingProhibitionCondition::DuringCombat,
+            ActivationExemption::ManaAbilities,
+        );
+        super::super::layers::evaluate_layers(&mut state);
+
+        let (crew_after, _, _) =
+            priority_tap_payment_announcements(&state, &principal).into_partitioned();
+        assert!(
+            crew_after.is_empty(),
+            "Crew preflight announcement must be empty when blocked by Yuriko"
+        );
+        assert!(
+            priority_ninjutsu_announcements(&state, &principal).is_empty(),
+            "Ninjutsu preflight announcement must be empty when blocked by Yuriko"
+        );
+        assert_eq!(
+            preflight_priority_window(&state),
+            PriorityPreflight::Actionless,
+            "preflight_priority_window must return Actionless (never ReducerRejected) when Crew and Ninjutsu are blocked"
+        );
+    }
+
+    // --- Part B: Station & Saddle symmetry under main-phase `CantActivateDuring` ---
+    {
+        let mut state = setup_game_at_main_phase();
+        let p0 = PlayerId(0);
+        state.active_player = p0;
+        state.priority_player = p0;
+        state.phase = Phase::PreCombatMain;
+        state.waiting_for = WaitingFor::Priority { player: p0 };
+
+        let pilot_cid = CardId(state.next_object_id);
+        let pilot = create_object(
+            &mut state,
+            pilot_cid,
+            p0,
+            "Elite Vanguard".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&pilot).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_power = Some(2);
+            obj.base_toughness = Some(1);
+            obj.power = Some(2);
+            obj.toughness = Some(1);
+        }
+
+        let spacecraft_cid = CardId(state.next_object_id);
+        let spacecraft = create_object(
+            &mut state,
+            spacecraft_cid,
+            p0,
+            "Test Spacecraft".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&spacecraft).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.base_keywords.push(Keyword::Station);
+            obj.keywords.push(Keyword::Station);
+        }
+
+        let mount_cid = CardId(state.next_object_id);
+        let mount = create_object(
+            &mut state,
+            mount_cid,
+            p0,
+            "Test Mount".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&mount).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_power = Some(2);
+            obj.base_toughness = Some(2);
+            obj.power = Some(2);
+            obj.toughness = Some(2);
+            obj.base_keywords.push(Keyword::Saddle(1));
+            obj.keywords.push(Keyword::Saddle(1));
+        }
+
+        super::super::layers::evaluate_layers(&mut state);
+        let principal = priority_principal_for_preflight(&state).expect("priority principal");
+
+        // Positive reach-guard BEFORE lock: Station & Saddle both present in preflight.
+        let (_, station_before, saddle_before) =
+            priority_tap_payment_announcements(&state, &principal).into_partitioned();
+        assert_eq!(station_before.len(), 1);
+        assert_eq!(saddle_before.len(), 1);
+        assert!(matches!(
+            preflight_priority_window(&state),
+            PriorityPreflight::Actionable { .. }
+        ));
+
+        // Add main-phase `CantActivateDuring(AllPlayers, DuringYourTurn, None)`.
+        add_cant_activate_during_permanent(
+            &mut state,
+            p0,
+            ProhibitionScope::AllPlayers,
+            CastingProhibitionCondition::DuringYourTurn,
+            ActivationExemption::None,
+        );
+        super::super::layers::evaluate_layers(&mut state);
+
+        let (_, station_after, saddle_after) =
+            priority_tap_payment_announcements(&state, &principal).into_partitioned();
+        assert!(
+            station_after.is_empty(),
+            "Station preflight must be empty when blocked by CantActivateDuring"
+        );
+        assert!(
+            saddle_after.is_empty(),
+            "Saddle preflight must be empty when blocked by CantActivateDuring"
+        );
+        assert_eq!(
+            preflight_priority_window(&state),
+            PriorityPreflight::Actionless,
+            "preflight must be Actionless (never ReducerRejected) when Station & Saddle are blocked"
+        );
+        // Runtime handlers reject both symmetrically.
+        assert!(
+            apply_as_current(
+                &mut state,
+                GameAction::ActivateStation {
+                    spacecraft_id: spacecraft,
+                    creature_id: None,
+                },
+            )
+            .is_err(),
+            "handle_station_activation must reject under CantActivateDuring"
+        );
+        assert!(
+            apply_as_current(
+                &mut state,
+                GameAction::SaddleMount {
+                    mount_id: mount,
+                    creature_ids: vec![],
+                },
+            )
+            .is_err(),
+            "handle_saddle_activation must reject under CantActivateDuring"
+        );
+    }
 }

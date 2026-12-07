@@ -22286,6 +22286,17 @@ fn handle_crew_activation(
         })
         .ok_or_else(|| EngineError::InvalidAction("Vehicle has no Crew keyword".to_string()))?;
 
+    // CR 702.122a + CR 602.5: Crew is a non-mana activated ability; reject when a
+    // `CantActivateDuring` static prohibits activating abilities of this Vehicle.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state, player, vehicle_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
+                .to_string(),
+        ));
+    }
+
     // CR 602.5b: "Activate only once each turn" — reject a second crew activation
     // of this Vehicle in the same turn.
     if crew_once_per_turn && crew_activated_this_turn_contains(state, vehicle_id) {
@@ -22395,6 +22406,15 @@ fn handle_crew_announcement(
     if vehicle.zone != Zone::Battlefield || vehicle.controller != player {
         return Err(EngineError::InvalidAction(
             "Vehicle is no longer valid for crewing".to_string(),
+        ));
+    }
+    // CR 702.122a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state, player, vehicle_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
+                .to_string(),
         ));
     }
 
@@ -22507,6 +22527,19 @@ fn handle_station_activation(
         ));
     }
 
+    // CR 702.184a + CR 602.5: Station is a non-mana activated ability; reject when a
+    // `CantActivateDuring` static prohibits activating abilities of this Spacecraft.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state,
+        player,
+        spacecraft_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
+                .to_string(),
+        ));
+    }
+
     // CR 702.184a: "Activate only as a sorcery."
     if !super::restrictions::is_sorcery_speed_window(state, player) {
         return Err(EngineError::ActionNotAllowed(
@@ -22566,6 +22599,17 @@ fn handle_station_announcement(
     if spacecraft.zone != Zone::Battlefield || spacecraft.controller != player {
         return Err(EngineError::InvalidAction(
             "Spacecraft is no longer valid for stationing".to_string(),
+        ));
+    }
+    // CR 702.184a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state,
+        player,
+        spacecraft_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
+                .to_string(),
         ));
     }
 
@@ -22658,6 +22702,17 @@ fn handle_saddle_activation(
         })
         .ok_or_else(|| EngineError::InvalidAction("Object has no Saddle keyword".to_string()))?;
 
+    // CR 702.171a + CR 602.5: Saddle is a non-mana activated ability; reject when a
+    // `CantActivateDuring` static prohibits activating abilities of this Mount.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state, player, mount_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
+                .to_string(),
+        ));
+    }
+
     // CR 702.171a: "Activate only as a sorcery."
     if !super::restrictions::is_sorcery_speed_window(state, player) {
         return Err(EngineError::ActionNotAllowed(
@@ -22728,6 +22783,15 @@ fn handle_saddle_announcement(
     if mount.zone != Zone::Battlefield || mount.controller != player {
         return Err(EngineError::InvalidAction(
             "Mount is no longer valid for saddling".to_string(),
+        ));
+    }
+    // CR 702.171a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state, player, mount_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
+                .to_string(),
         ));
     }
 

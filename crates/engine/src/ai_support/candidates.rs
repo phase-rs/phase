@@ -5286,6 +5286,13 @@ pub(crate) fn priority_actions_with_probe(
                 if obj.controller == player {
                     for kw in &obj.keywords {
                         if let crate::types::keywords::Keyword::Crew { once_per_turn, .. } = kw {
+                            // CR 602.5 + CR 702.122a: Do not offer Crew when a
+                            // `CantActivateDuring` static blocks this Vehicle's abilities.
+                            if casting::is_non_mana_activation_blocked_by_cant_activate_during(
+                                state, player, obj_id,
+                            ) {
+                                break;
+                            }
                             // CR 602.5b: "Activate only once each turn" — don't offer a
                             // second crew candidate for a Vehicle already crewed this turn.
                             if matches!(
@@ -5334,6 +5341,13 @@ pub(crate) fn priority_actions_with_probe(
                     {
                         continue;
                     }
+                    // CR 602.5 + CR 702.171a: Do not offer Saddle when blocked by
+                    // a `CantActivateDuring` static.
+                    if casting::is_non_mana_activation_blocked_by_cant_activate_during(
+                        state, player, obj_id,
+                    ) {
+                        continue;
+                    }
                     // CR 702.171a: Saddle taps "any number of OTHER untapped
                     // creatures", so the Mount can't saddle itself — preserve the
                     // `cid != obj_id` self-skip.
@@ -5367,6 +5381,13 @@ pub(crate) fn priority_actions_with_probe(
                         .iter()
                         .any(|k| matches!(k, crate::types::keywords::Keyword::Station))
                     {
+                        continue;
+                    }
+                    // CR 602.5 + CR 702.184a: Do not offer Station when blocked by
+                    // a `CantActivateDuring` static.
+                    if casting::is_non_mana_activation_blocked_by_cant_activate_during(
+                        state, player, obj_id,
+                    ) {
                         continue;
                     }
                     // CR 702.184a: Station taps "ANOTHER untapped creature you
@@ -5433,6 +5454,15 @@ pub(crate) fn priority_actions_with_probe(
     if !split_second_active && is_active {
         let family_cards = keywords::ninjutsu_family_activatable_sources(state, player);
         for (ninjutsu_object_id, _card_id, variant, cost) in &family_cards {
+            // CR 602.5 + CR 702.49a: Do not offer Ninjutsu when blocked by a
+            // `CantActivateDuring` static.
+            if casting::is_non_mana_activation_blocked_by_cant_activate_during(
+                state,
+                player,
+                *ninjutsu_object_id,
+            ) {
+                continue;
+            }
             let returnable = keywords::returnable_creatures_for_variant(state, player, variant);
             let timing_ok = keywords::ninjutsu_timing_ok(&state.phase, variant);
             if timing_ok {

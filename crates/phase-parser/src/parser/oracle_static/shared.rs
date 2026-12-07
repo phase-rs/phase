@@ -1637,8 +1637,9 @@ pub(crate) fn attached_subject_filter<'a>(tp: &TextPair<'a>) -> Option<(TargetFi
     None
 }
 
-/// CR 605.1a: Match the mana-ability exemption suffix " unless they're mana
-/// abilities" with either the ASCII (`'`) or typographic (U+2019) apostrophe.
+/// CR 605.1a: Match the mana-ability exemption suffix `" unless they're mana
+/// abilities"` / `" that aren't mana abilities"` with either the ASCII (`'`) or
+/// typographic (U+2019) apostrophe.
 ///
 /// MTGJSON oracle text carries the U+2019 form, and there is no global apostrophe
 /// normalization in the parser pipeline — which is exactly why the `can't be
@@ -1647,12 +1648,18 @@ pub(crate) fn attached_subject_filter<'a>(tp: &TextPair<'a>) -> Option<(TargetFi
 /// The exemption suffix must accept both glyphs too, or a U+2019 printing silently
 /// loses the carve-out and the runtime wrongly blocks mana abilities that CR 605.1a
 /// requires to stay activatable. Single authority shared by every "can't be
-/// activated" / "cost {N} more to activate" exemption site.
+/// activated" / "can't ... activate abilities" / "cost {N} more to activate"
+/// exemption site.
 pub(crate) fn parse_mana_ability_exemption_suffix(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         (
-            alt((tag(" unless they're "), tag(" unless they\u{2019}re "))),
+            alt((
+                tag(" unless they're "),
+                tag(" unless they\u{2019}re "),
+                tag(" that aren't "),
+                tag(" that aren\u{2019}t "),
+            )),
             tag("mana abilities"),
         ),
     )
@@ -3464,6 +3471,14 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // branch (which matches "can cast spells only during") does not consume
     // the line before the activate-half is emitted.
     if let Some(defs) = parse_cast_and_activate_only_during(&tp, &stripped) {
+        return defs;
+    }
+
+    // CR 101.2 + CR 601.3 + CR 602.5: Temporal-prefix cast+activate prohibitions
+    // (Yuriko, Blade of the Mighty; Hand to Hand; Grand Abolisher; Myrel, Shield
+    // of Argive) — "During [your turn | combat], [subject] can't cast [type]
+    // spells [or activate abilities [of <types>] [that aren't mana abilities]]."
+    if let Some(defs) = parse_temporal_prefix_cant_cast_or_activate(&tp, &stripped) {
         return defs;
     }
 

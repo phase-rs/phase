@@ -1387,3 +1387,206 @@ fn neutral_plural_pronoun_they_becomes_creature_static() {
         "expected AddKeyword(Vigilance) in {mods:?}"
     );
 }
+
+/// CR 101.2 + CR 109.2 + CR 601.3 + CR 602.5 + CR 605.1a: Verbatim full-card
+/// parse verification for all 4 cards in the temporal-prefix cast+activate
+/// prohibition class: Yuriko, Blade of the Mighty; Hand to Hand; Grand Abolisher;
+/// and Myrel, Shield of Argive. Verifies exact paired `CantCastDuring` +
+/// `CantActivateDuring` AST shapes, `affected` filters (including CR 109.2
+/// `InZone(Battlefield)`), `ActivationExemption`, zero `Unimplemented` effects,
+/// and zero `parse_warnings` (`swallow_check`).
+#[test]
+fn parses_temporal_prefix_cast_activate_class_verbatim() {
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::Effect;
+
+    // 1. Yuriko, Blade of the Mighty
+    let yuriko_oracle = "During combat, players can't cast spells or activate abilities that aren't mana abilities.\nWhenever a creature you control attacks a player alone, it gains double strike until end of turn.";
+    let yuriko = parse_oracle_text(
+        yuriko_oracle,
+        "Yuriko, Blade of the Mighty",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Samurai".to_string()],
+    );
+    assert!(
+        yuriko.parse_warnings.is_empty(),
+        "Yuriko must emit zero parse_warnings, got {:?}",
+        yuriko.parse_warnings
+    );
+    assert_eq!(
+        yuriko.statics.len(),
+        2,
+        "Yuriko must emit 2 statics (CantCastDuring + CantActivateDuring), got {:?}",
+        yuriko.statics
+    );
+    assert_eq!(
+        yuriko.statics[0].mode,
+        StaticMode::CantCastDuring {
+            who: ProhibitionScope::AllPlayers,
+            when: CastingProhibitionCondition::DuringCombat,
+        }
+    );
+    assert_eq!(yuriko.statics[0].affected, None);
+    assert_eq!(
+        yuriko.statics[1].mode,
+        StaticMode::CantActivateDuring {
+            who: ProhibitionScope::AllPlayers,
+            when: CastingProhibitionCondition::DuringCombat,
+            exemption: ActivationExemption::ManaAbilities,
+        }
+    );
+    assert_eq!(yuriko.statics[1].affected, None);
+    assert_eq!(
+        yuriko.triggers.len(),
+        1,
+        "Yuriko must also parse her attack-alone trigger"
+    );
+    assert!(
+        !yuriko.triggers.iter().any(|t| matches!(
+            t.execute.as_deref().map(|a| &*a.effect),
+            Some(Effect::Unimplemented { .. })
+        )),
+        "Yuriko's attack trigger must not contain Unimplemented"
+    );
+
+    // 2. Hand to Hand
+    let hth_oracle = "During combat, players can't cast instant spells or activate abilities that aren't mana abilities.";
+    let hth = parse_oracle_text(
+        hth_oracle,
+        "Hand to Hand",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    assert!(
+        hth.parse_warnings.is_empty(),
+        "Hand to Hand must emit zero parse_warnings, got {:?}",
+        hth.parse_warnings
+    );
+    assert_eq!(hth.statics.len(), 2, "Hand to Hand must emit 2 statics");
+    assert_eq!(
+        hth.statics[0].mode,
+        StaticMode::CantCastDuring {
+            who: ProhibitionScope::AllPlayers,
+            when: CastingProhibitionCondition::DuringCombat,
+        }
+    );
+    assert_eq!(
+        hth.statics[0].affected,
+        Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)))
+    );
+    assert_eq!(
+        hth.statics[1].mode,
+        StaticMode::CantActivateDuring {
+            who: ProhibitionScope::AllPlayers,
+            when: CastingProhibitionCondition::DuringCombat,
+            exemption: ActivationExemption::ManaAbilities,
+        }
+    );
+    assert_eq!(hth.statics[1].affected, None);
+
+    // 3. Grand Abolisher & 4. Myrel, Shield of Argive
+    let expected_bf_types = TargetFilter::Or {
+        filters: vec![
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact).properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                },
+            ])),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature).properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                },
+            ])),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Enchantment).properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                },
+            ])),
+        ],
+    };
+
+    let abolisher_oracle = "During your turn, your opponents can't cast spells or activate abilities of artifacts, creatures, or enchantments.";
+    let abolisher = parse_oracle_text(
+        abolisher_oracle,
+        "Grand Abolisher",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Cleric".to_string()],
+    );
+    assert!(
+        abolisher.parse_warnings.is_empty(),
+        "Grand Abolisher must emit zero parse_warnings, got {:?}",
+        abolisher.parse_warnings
+    );
+    assert_eq!(
+        abolisher.statics.len(),
+        2,
+        "Grand Abolisher must emit 2 statics"
+    );
+    assert_eq!(
+        abolisher.statics[0].mode,
+        StaticMode::CantCastDuring {
+            who: ProhibitionScope::Opponents,
+            when: CastingProhibitionCondition::DuringYourTurn,
+        }
+    );
+    assert_eq!(abolisher.statics[0].affected, None);
+    assert_eq!(
+        abolisher.statics[1].mode,
+        StaticMode::CantActivateDuring {
+            who: ProhibitionScope::Opponents,
+            when: CastingProhibitionCondition::DuringYourTurn,
+            exemption: ActivationExemption::None,
+        }
+    );
+    assert_eq!(
+        abolisher.statics[1].affected,
+        Some(expected_bf_types.clone())
+    );
+
+    let myrel_oracle = "During your turn, your opponents can't cast spells or activate abilities of artifacts, creatures, or enchantments.\nWhenever Myrel attacks, create X 1/1 colorless Soldier artifact creature tokens, where X is the number of Soldiers you control.";
+    let myrel = parse_oracle_text(
+        myrel_oracle,
+        "Myrel, Shield of Argive",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Soldier".to_string()],
+    );
+    assert!(
+        myrel.parse_warnings.is_empty(),
+        "Myrel must emit zero parse_warnings, got {:?}",
+        myrel.parse_warnings
+    );
+    assert_eq!(myrel.statics.len(), 2, "Myrel must emit 2 statics");
+    assert_eq!(
+        myrel.statics[0].mode,
+        StaticMode::CantCastDuring {
+            who: ProhibitionScope::Opponents,
+            when: CastingProhibitionCondition::DuringYourTurn,
+        }
+    );
+    assert_eq!(
+        myrel.statics[1].mode,
+        StaticMode::CantActivateDuring {
+            who: ProhibitionScope::Opponents,
+            when: CastingProhibitionCondition::DuringYourTurn,
+            exemption: ActivationExemption::None,
+        }
+    );
+    assert_eq!(myrel.statics[1].affected, Some(expected_bf_types));
+    assert_eq!(
+        myrel.triggers.len(),
+        1,
+        "Myrel must parse her Soldier-token attack trigger"
+    );
+    assert!(
+        !myrel.triggers.iter().any(|t| matches!(
+            t.execute.as_deref().map(|a| &*a.effect),
+            Some(Effect::Unimplemented { .. })
+        )),
+        "Myrel's attack trigger must not contain Unimplemented: {:?}",
+        myrel.triggers
+    );
+}
