@@ -3351,6 +3351,118 @@ fn a_phase_stop_ending_the_holders_request_does_not_stop_an_auto_pass_teammate()
     );
 }
 
+/// CR 507.2 + CR 508.1a + CR 805.5b: both teammates stand on Auto-pass and the
+/// holder's phase stop ends its Pass turn request at beginning of combat. The
+/// teammate's pass is recorded in the same action, and after the holder passes the
+/// active player is still asked to declare attackers.
+#[test]
+fn a_holders_phase_stop_does_not_strand_an_auto_pass_teammate() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut sc = team_turn_board();
+    let goblin = sc.add_real_card(P0, "Raging Goblin", Zone::Battlefield, db);
+    let mut runner = sc.build();
+    park_p0(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::BeginCombat,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        },
+    )
+    .expect("P0 sets a stop at beginning of combat");
+    select_auto_pass_mode(&mut runner, P1);
+    select_auto_pass_mode(&mut runner, P0);
+    arm_auto_pass(
+        &mut runner,
+        P0,
+        AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    assert_window(&runner, P2);
+
+    runner.pass_holding_team().expect("opposing team passes");
+
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    assert_eq!(passes_set(&runner), BTreeSet::from([P1]));
+    assert_window(&runner, P0);
+    assert!(
+        !runner.state().auto_pass.contains_key(&P0),
+        "the finished request is dropped"
+    );
+
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    runner.pass_holding_team().expect("opposing team passes");
+
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::DeclareAttackers {
+                player,
+                valid_attacker_ids,
+                ..
+            } if *player == P0 && valid_attacker_ids.contains(&goblin)
+        ),
+        "P0 is asked to declare attackers, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 805.5b + CR 117.3d: behind a Full control holder, a teammate's Pass turn
+/// request that stops at an opposing spell leaves the teammate the ordinary
+/// recommendation, the same as before it was armed.
+#[test]
+fn a_stopped_request_behind_a_full_control_holder_is_recommended_like_an_unarmed_seat() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut sc = team_turn_board();
+    let bolt = sc.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
+    sc.with_mana_pool(
+        P2,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = sc.build();
+    park_p0(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 selects Full control");
+    runner
+        .pass_holding_team()
+        .expect("active team passes to P2");
+    assert_window(&runner, P2);
+    let _committed = runner.cast(bolt).target_player(P0).commit();
+    runner
+        .pass_holding_team()
+        .expect("opposing team passes back");
+    assert_window(&runner, P0);
+    let recommended = |runner: &GameRunner| {
+        let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+        ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions)
+    };
+    assert!(recommended(&runner), "reach: P1 unarmed is recommended");
+
+    arm_auto_pass(
+        &mut runner,
+        P1,
+        AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+
+    assert_window(&runner, P0);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert!(runner.state().auto_pass.contains_key(&P1));
+    assert!(!passes_set(&runner).contains(&P1));
+    assert!(recommended(&runner));
+}
+
 /// CR 805.5b + CR 117.3d: on a shared side of three (Archenemy's heroes) the
 /// holder's Pass turn request stops at an opposing spell. The member on standing
 /// Auto-pass passes; the bounded request between them waits.

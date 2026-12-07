@@ -629,6 +629,126 @@ fn push_spell(state: &mut GameState, id: ObjectId, controller: PlayerId, ability
     });
 }
 
+const LIGHTNING_BOLT_TEXT: &str = "Lightning Bolt deals 3 damage to any target.";
+const PRODIGAL_PYROMANCER_TEXT: &str = "{T}: This creature deals 1 damage to any target.";
+
+/// A printed Lightning Bolt spell aimed at `target`. The object is in the stack
+/// zone; the caller puts the returned entry on the stack.
+fn lightning_bolt_entry(
+    state: &mut GameState,
+    controller: PlayerId,
+    target: PlayerId,
+) -> StackEntry {
+    let card_id = CardId(state.next_object_id);
+    let object_id = create_object(
+        state,
+        card_id,
+        controller,
+        "Lightning Bolt".to_string(),
+        Zone::Stack,
+    );
+    let parsed = crate::parser::parse_oracle_text(
+        LIGHTNING_BOLT_TEXT,
+        "Lightning Bolt",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert!(
+        matches!(*parsed.abilities[0].effect, Effect::DealDamage { .. }),
+        "reach guard: the printed text parses to damage"
+    );
+    let ability = crate::game::ability_utils::build_resolved_from_def_with_targets(
+        &parsed.abilities[0],
+        object_id,
+        controller,
+        vec![crate::types::ability::TargetRef::Player(target)],
+    );
+    let object = state.objects.get_mut(&object_id).unwrap();
+    object.card_types.core_types.push(CoreType::Instant);
+    object.base_card_types = object.card_types.clone();
+    object.abilities = Arc::new(parsed.abilities);
+    object.base_abilities = Arc::clone(&object.abilities);
+    StackEntry {
+        id: object_id,
+        source_id: object_id,
+        controller,
+        kind: StackEntryKind::Spell {
+            card_id,
+            ability: Some(Box::new(ability)),
+            casting_variant: CastingVariant::Normal,
+            actual_mana_spent: 0,
+        },
+    }
+}
+
+fn push_lightning_bolt(state: &mut GameState, controller: PlayerId, target: PlayerId) {
+    let entry = lightning_bolt_entry(state, controller, target);
+    state.stack.push_back(entry);
+}
+
+/// A printed Prodigal Pyromancer on the battlefield, untapped and able to
+/// activate.
+fn add_prodigal_pyromancer(state: &mut GameState, controller: PlayerId) -> ObjectId {
+    let card_id = CardId(state.next_object_id);
+    let object_id = create_object(
+        state,
+        card_id,
+        controller,
+        "Prodigal Pyromancer".to_string(),
+        Zone::Battlefield,
+    );
+    let parsed = crate::parser::parse_oracle_text(
+        PRODIGAL_PYROMANCER_TEXT,
+        "Prodigal Pyromancer",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let object = state.objects.get_mut(&object_id).unwrap();
+    object.card_types.core_types.push(CoreType::Creature);
+    object.card_types.subtypes.push("Human".to_string());
+    object.card_types.subtypes.push("Wizard".to_string());
+    object.base_card_types = object.card_types.clone();
+    object.base_power = Some(1);
+    object.power = object.base_power;
+    object.base_toughness = Some(1);
+    object.toughness = object.base_toughness;
+    object.summoning_sick = false;
+    object.abilities = Arc::new(parsed.abilities);
+    object.base_abilities = Arc::clone(&object.abilities);
+    object_id
+}
+
+/// A Prodigal Pyromancer activation aimed at `target`, its tap cost paid. The
+/// caller puts the returned entry on the stack.
+fn prodigal_pyromancer_activation(
+    state: &mut GameState,
+    controller: PlayerId,
+    target: PlayerId,
+) -> StackEntry {
+    let source_id = add_prodigal_pyromancer(state, controller);
+    let pyromancer = state.objects.get_mut(&source_id).unwrap();
+    pyromancer.tapped = true;
+    let ability = crate::game::ability_utils::build_resolved_from_def_with_targets(
+        &pyromancer.abilities[0],
+        source_id,
+        controller,
+        vec![crate::types::ability::TargetRef::Player(target)],
+    );
+    let id = ObjectId(state.next_object_id);
+    state.next_object_id += 1;
+    StackEntry {
+        id,
+        source_id,
+        controller,
+        kind: StackEntryKind::ActivatedAbility {
+            source_id,
+            ability: Box::new(ability),
+        },
+    }
+}
+
 fn insect_token_effect() -> Effect {
     Effect::Token {
         enters_blocking: None,
@@ -3844,13 +3964,15 @@ fn a_new_opposing_stack_put_never_latches_an_auto_pass_actor() {
     let mut events = Vec::new();
 
     let mut state = auto_pass_state();
-    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(0)), &mut events);
+    let own = prodigal_pyromancer_activation(&mut state, PlayerId(0), PlayerId(1));
+    crate::game::stack::push_to_stack(&mut state, own, &mut events);
     assert!(
         state.priority_passing_interrupted.is_empty(),
         "an own object never interrupts"
     );
 
-    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
+    let opposing = prodigal_pyromancer_activation(&mut state, PlayerId(1), PlayerId(0));
+    crate::game::stack::push_to_stack(&mut state, opposing, &mut events);
     assert!(
         state.priority_passing_interrupted.is_empty(),
         "an opponent's new object no longer interrupts the standing pass"
@@ -3864,7 +3986,8 @@ fn a_new_opposing_stack_put_never_latches_an_auto_pass_actor() {
     // An opposing object already on the stack before the mode was selected is
     // passed as well, and selecting the mode latches nothing.
     let mut existing = priority_state();
-    push_simple_stack_entry(&mut existing, 40_001, PlayerId(1));
+    let already_there = prodigal_pyromancer_activation(&mut existing, PlayerId(1), PlayerId(0));
+    existing.stack.push_back(already_there);
     apply(
         &mut existing,
         PlayerId(0),
@@ -3888,7 +4011,8 @@ fn a_new_opposing_stack_put_never_latches_an_auto_pass_actor() {
     standard
         .priority_passing_modes
         .insert(PlayerId(0), PriorityPassingMode::SkipLowUseWindows);
-    crate::game::stack::push_to_stack(&mut standard, stack_entry(PlayerId(1)), &mut events);
+    let ignored = prodigal_pyromancer_activation(&mut standard, PlayerId(1), PlayerId(0));
+    crate::game::stack::push_to_stack(&mut standard, ignored, &mut events);
     assert!(standard.priority_passing_interrupted.is_empty());
 }
 
@@ -3897,7 +4021,8 @@ fn a_new_opposing_stack_put_never_latches_an_auto_pass_actor() {
 fn an_opposing_copy_never_latches_an_auto_pass_actor() {
     let mut state = auto_pass_state();
     let mut events = Vec::new();
-    crate::game::stack::push_copy_to_stack(&mut state, stack_entry(PlayerId(1)), None, &mut events);
+    let copy = prodigal_pyromancer_activation(&mut state, PlayerId(1), PlayerId(0));
+    crate::game::stack::push_copy_to_stack(&mut state, copy, None, &mut events);
     assert!(state.priority_passing_interrupted.is_empty());
     assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(0))));
 }
@@ -4179,7 +4304,7 @@ fn interrupted_auto_pass_is_not_passed_by_another_players_session() {
         AutoPassDrive::Stop
     ));
 
-    // A new opposing object interrupts even a previously consenting seat.
+    // A legacy latch holds even a previously consenting seat.
     let mut self_consented = session_over_opponent_entry(&[PlayerId(0), PlayerId(1)]);
     self_consented
         .priority_passing_interrupted
@@ -4205,7 +4330,8 @@ fn an_opposing_push_no_longer_pauses_an_auto_pass_members_session() {
     // non-representative and Pass turn cases are in
     // `auto_pass_outranks_every_session_that_would_hold_its_window`.
     let mut state = auto_pass_state();
-    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
+    let opposing = prodigal_pyromancer_activation(&mut state, PlayerId(1), PlayerId(0));
+    crate::game::stack::push_to_stack(&mut state, opposing, &mut events);
     assert!(state.priority_passing_interrupted.is_empty());
     install_stack_resolution_session(
         &mut state,
@@ -4252,33 +4378,14 @@ fn session_over_an_opposing_spell(
     // the session exists. The spell under test is a second opposing spell, put on
     // the stack through the real writer (`push_to_stack`), before the consent
     // exists (inside the fence) or after it (outside the fence).
-    push_spell(
-        &mut state,
-        ObjectId(40_099),
-        PlayerId(1),
-        draw_ability(ObjectId(40_099), PlayerId(1)),
-    );
+    push_lightning_bolt(&mut state, PlayerId(1), PlayerId(0));
     let push = |state: &mut GameState| {
-        let id = ObjectId(40_100);
         let mut events = Vec::new();
-        crate::game::stack::push_to_stack(
-            state,
-            StackEntry {
-                id,
-                source_id: id,
-                controller: PlayerId(1),
-                kind: StackEntryKind::Spell {
-                    card_id: CardId(id.0),
-                    ability: Some(Box::new(draw_ability(id, PlayerId(1)))),
-                    casting_variant: CastingVariant::Normal,
-                    actual_mana_spent: 0,
-                },
-            },
-            &mut events,
-        );
+        let entry = lightning_bolt_entry(state, PlayerId(1), PlayerId(0));
+        crate::game::stack::push_to_stack(state, entry, &mut events);
     };
     if matches!(kind, SessionKind::CommittedNonRepresentative) {
-        add_non_mana_activated_artifact(&mut state, PlayerId(0));
+        add_prodigal_pyromancer(&mut state, PlayerId(0));
     }
     if push_first {
         push(&mut state);
@@ -4309,6 +4416,12 @@ fn session_over_an_opposing_spell(
     }
     if !push_first {
         push(&mut state);
+    }
+    if matches!(kind, SessionKind::CommittedNonRepresentative) {
+        assert!(
+            priority_player_has_meaningful_action(&state),
+            "reach guard: P0 can activate the Pyromancer"
+        );
     }
     state
 }
@@ -4388,12 +4501,7 @@ fn a_paused_representative_does_not_block_its_auto_pass_teammate() {
     state
         .priority_passing_modes
         .insert(PlayerId(1), PriorityPassingMode::AutoPass);
-    push_spell(
-        &mut state,
-        ObjectId(40_200),
-        PlayerId(2),
-        draw_ability(ObjectId(40_200), PlayerId(2)),
-    );
+    push_lightning_bolt(&mut state, PlayerId(2), PlayerId(0));
     let representative = crate::game::topology::priority_pass_representative(&state, PlayerId(0));
     install_stack_resolution_session(
         &mut state,
@@ -4458,12 +4566,7 @@ fn a_full_control_member_does_not_block_its_auto_pass_teammate() {
     state
         .priority_passing_modes
         .insert(PlayerId(1), PriorityPassingMode::AutoPass);
-    push_spell(
-        &mut state,
-        ObjectId(40_400),
-        PlayerId(2),
-        draw_ability(ObjectId(40_400), PlayerId(2)),
-    );
+    push_lightning_bolt(&mut state, PlayerId(2), PlayerId(0));
     assert!(state.stack_resolution_session.is_none(), "no session");
 
     assert_eq!(
@@ -4502,12 +4605,7 @@ fn a_full_control_member_with_a_stale_bounded_request_does_not_block_its_teammat
     state
         .priority_passing_modes
         .insert(PlayerId(1), PriorityPassingMode::AutoPass);
-    push_spell(
-        &mut state,
-        ObjectId(40_500),
-        PlayerId(2),
-        draw_ability(ObjectId(40_500), PlayerId(2)),
-    );
+    push_lightning_bolt(&mut state, PlayerId(2), PlayerId(0));
     state.auto_pass.insert(
         PlayerId(0),
         AutoPassMode::UntilTurnBoundary {
@@ -4568,7 +4666,8 @@ fn a_teammates_bounded_request_still_waits_for_a_full_control_holder() {
 /// CR 117.1 + CR 805.5b: the Full Control carve-out is per candidate on a shared
 /// side of three (Archenemy's heroes). P1 holds the window on Full Control, P2 has
 /// only a bounded request, P3 stands on Auto-pass. Only P3 is driven, never P2 and
-/// never P1; the recommendation agrees; the loop records only P3's pass. Without
+/// never P1; the loop records only P3's pass. P2's request would stop here, so the
+/// runner does not drive it and its recommendation is left to the ladder. Without
 /// the standing member the side's window stays the holder's.
 #[test]
 fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
@@ -4591,12 +4690,7 @@ fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
                 until: TurnBoundary::EndOfCurrentTurn,
             },
         );
-        push_spell(
-            &mut state,
-            ObjectId(40_600),
-            PlayerId(0),
-            draw_ability(ObjectId(40_600), PlayerId(0)),
-        );
+        push_lightning_bolt(&mut state, PlayerId(0), PlayerId(1));
         state
     };
 
@@ -4618,10 +4712,10 @@ fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
     );
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(2)),
-        Some(false),
-        "a bounded request that would stop here is not recommended past the holder"
+        None,
+        "a stopped request is left to the ordinary recommendation"
     );
-    assert!(!crate::ai_support::auto_pass_recommended_for_viewer(
+    assert!(crate::ai_support::auto_pass_recommended_for_viewer(
         &state,
         PlayerId(2),
         &[GameAction::PassPriority]
@@ -4652,15 +4746,16 @@ fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
     ));
     assert_eq!(
         automatic_pass_authorization(&none, PlayerId(2)),
-        Some(false)
+        None,
+        "a stopped request is left to the ordinary recommendation"
     );
 }
 
 /// CR 117.1 + CR 805.5b: the `Finish` half of the per-candidate carve-out. Same
 /// shared side of three and empty stack, but P2's request is an `UntilStackEmpty`
 /// that is already complete (it finishes at this window). It is scrubbed and
-/// skipped, the standing-Auto-pass P3 is still driven, and the recommendation for P2
-/// is exactly `Some(false)`, as the runner's.
+/// skipped and the standing-Auto-pass P3 is still driven. The runner does not drive
+/// P2's request, and P2's recommendation is left to the ladder.
 #[test]
 fn a_request_that_finishes_here_does_not_stop_a_standing_member_behind_it() {
     let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
@@ -4691,10 +4786,7 @@ fn a_request_that_finishes_here_does_not_stop_a_standing_member_behind_it() {
         ),
         "reach guard: P2's own request finishes at this window"
     );
-    assert_eq!(
-        automatic_pass_authorization(&state, PlayerId(2)),
-        Some(false)
-    );
+    assert_eq!(automatic_pass_authorization(&state, PlayerId(2)), None);
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(3)),
         Some(true)
@@ -4715,7 +4807,8 @@ fn a_request_that_finishes_here_does_not_stop_a_standing_member_behind_it() {
 /// CR 117.1 + CR 805.5b: the phase-stop variant of the `Finish` arm. P2's bounded
 /// `UntilTurnBoundary` request reaches a phase stop at this window (it finishes
 /// there) while P1 holds Full Control and P3 stands on Auto-pass: P2's request is
-/// scrubbed and skipped, P3 is driven, and the recommendation for P2 is `Some(false)`.
+/// scrubbed and skipped and P3 is driven. The runner does not drive P2's request,
+/// and P2's recommendation is left to the ladder.
 #[test]
 fn a_phase_stop_that_finishes_a_request_does_not_stop_a_standing_member_behind_it() {
     let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
@@ -4749,10 +4842,7 @@ fn a_phase_stop_that_finishes_a_request_does_not_stop_a_standing_member_behind_i
         ),
         "reach guard: P2's request finishes at its phase stop"
     );
-    assert_eq!(
-        automatic_pass_authorization(&state, PlayerId(2)),
-        Some(false)
-    );
+    assert_eq!(automatic_pass_authorization(&state, PlayerId(2)), None);
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(3)),
         Some(true)
@@ -4839,17 +4929,25 @@ fn a_full_control_member_behind_the_holder_leaves_its_request_alone() {
 
 /// CR 117.1 + CR 805.5b: a Full Control representative paused by a live session
 /// still holds back the requests behind it, and the Auto-pass member is still
-/// driven, whether the bounded member would stop here or pass.
+/// driven, whether the bounded member would stop here or pass. The runner drives
+/// neither request; one that would pass is not recommended a pass, and one that
+/// would stop here is left to the ladder.
 #[test]
 fn a_paused_full_control_representative_still_holds_back_requests_behind_it() {
-    for request in [
-        AutoPassMode::UntilTurnBoundary {
-            until: TurnBoundary::EndOfCurrentTurn,
-        },
-        AutoPassMode::UntilStackEmpty {
-            initial_stack_len: 1,
-            policy: StackResolutionPolicy::Committed,
-        },
+    for (request, expected) in [
+        (
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+            None,
+        ),
+        (
+            AutoPassMode::UntilStackEmpty {
+                initial_stack_len: 1,
+                policy: StackResolutionPolicy::Committed,
+            },
+            Some(false),
+        ),
     ] {
         let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
         state.turn_number = 1;
@@ -4866,12 +4964,7 @@ fn a_paused_full_control_representative_still_holds_back_requests_behind_it() {
             .priority_passing_modes
             .insert(PlayerId(3), PriorityPassingMode::AutoPass);
         state.auto_pass.insert(PlayerId(2), request);
-        push_spell(
-            &mut state,
-            ObjectId(40_700),
-            PlayerId(0),
-            draw_ability(ObjectId(40_700), PlayerId(0)),
-        );
+        push_lightning_bolt(&mut state, PlayerId(0), PlayerId(1));
         assert_eq!(
             crate::game::topology::priority_pass_representative(&state, PlayerId(1)),
             PlayerId(1),
@@ -4885,10 +4978,7 @@ fn a_paused_full_control_representative_still_holds_back_requests_behind_it() {
             BTreeMap::new(),
         );
         assert!(state.stack_resolution_session.is_some(), "reach guard");
-        assert_eq!(
-            automatic_pass_authorization(&state, PlayerId(2)),
-            Some(false)
-        );
+        assert_eq!(automatic_pass_authorization(&state, PlayerId(2)), expected);
         assert!(matches!(
             select_auto_pass_drive(&mut state, PlayerId(1)),
             AutoPassDrive::Drive {
@@ -4897,6 +4987,111 @@ fn a_paused_full_control_representative_still_holds_back_requests_behind_it() {
             }
         ));
     }
+}
+
+/// CR 805.5b + CR 117.3d: on a shared side of three (Archenemy's heroes) a
+/// standing member's phase stop does not strand the other standing member. P1 and
+/// P3 stand on Auto-pass with a Pass turn request on P1; P2 has a request of its
+/// own that would pass. In the second leg P3's request stops here too.
+#[test]
+fn a_standing_members_phase_stop_does_not_strand_the_others_on_a_side_of_three() {
+    for p3_stopped in [false, true] {
+        let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+        state.turn_number = 1;
+        state.phase = Phase::PreCombatMain;
+        state.active_player = PlayerId(1);
+        state.priority_player = PlayerId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        let request = AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        };
+        for seat in [PlayerId(1), PlayerId(3)] {
+            state
+                .priority_passing_modes
+                .insert(seat, PriorityPassingMode::AutoPass);
+        }
+        let stopped: &[PlayerId] = if p3_stopped {
+            &[PlayerId(1), PlayerId(3)]
+        } else {
+            &[PlayerId(1)]
+        };
+        for seat in stopped {
+            state.auto_pass.insert(*seat, request);
+            state.phase_stops.insert(
+                *seat,
+                vec![stop(Phase::PreCombatMain, PhaseStopScope::AllTurns)],
+            );
+        }
+        state.auto_pass.insert(PlayerId(2), request);
+        assert!(is_finish(&priority_auto_pass_decision(&state, PlayerId(1))));
+        assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(2))));
+
+        let waiting_for = state.waiting_for.clone();
+        let mut result = ActionResult::applied(Vec::new(), waiting_for);
+        run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+
+        let passed: Vec<PlayerId> = state.priority_passes.iter().copied().collect();
+        let expected: Vec<PlayerId> = if p3_stopped {
+            Vec::new()
+        } else {
+            vec![PlayerId(3)]
+        };
+        assert_eq!(passed, expected, "p3_stopped={p3_stopped}");
+        for seat in stopped {
+            assert!(
+                !state.auto_pass.contains_key(seat),
+                "p3_stopped={p3_stopped}: {seat:?}'s stopped request is gone"
+            );
+        }
+        assert!(
+            state.auto_pass.contains_key(&PlayerId(2)),
+            "p3_stopped={p3_stopped}: the request behind a stopped member waits"
+        );
+    }
+}
+
+/// CR 805.5b + CR 508.1a: P1's resolve-the-stack request is already complete when
+/// its standing pass is taken. P0's stopped Pass turn request still ends in the
+/// same run.
+#[test]
+fn a_stopped_standing_request_does_not_outlive_a_pass_that_completes_a_teammates_request() {
+    let mut state = two_headed_giant_priority_state();
+    for seat in [PlayerId(0), PlayerId(1)] {
+        state
+            .priority_passing_modes
+            .insert(seat, PriorityPassingMode::AutoPass);
+    }
+    state.auto_pass.insert(
+        PlayerId(0),
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    state.phase_stops.insert(
+        PlayerId(0),
+        vec![stop(Phase::PreCombatMain, PhaseStopScope::AllTurns)],
+    );
+    state.auto_pass.insert(
+        PlayerId(1),
+        AutoPassMode::UntilStackEmpty {
+            initial_stack_len: 0,
+            policy: StackResolutionPolicy::Committed,
+        },
+    );
+    assert!(state.stack.is_empty(), "P1's request is already complete");
+    assert!(is_finish(&priority_auto_pass_decision(&state, PlayerId(0))));
+    assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(1))));
+
+    let waiting_for = state.waiting_for.clone();
+    let mut result = ActionResult::applied(Vec::new(), waiting_for);
+    run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+
+    let passed: Vec<PlayerId> = state.priority_passes.iter().copied().collect();
+    assert_eq!(passed, vec![PlayerId(1)]);
+    assert!(!state.auto_pass.contains_key(&PlayerId(0)));
+    assert!(!state.auto_pass.contains_key(&PlayerId(1)));
 }
 
 /// CR 508.1a: a phase stop still ends an Auto-pass player's Pass turn request, so
@@ -4957,8 +5152,8 @@ fn a_phase_stop_ends_an_auto_pass_seats_pass_turn_request_before_attacks() {
 
 /// CR 508.1a + CR 117.3d: a phase stop that ends an Auto-pass player's Pass turn
 /// request ends the copy a live session saved for teardown too. P1's retained
-/// session fences one ability; P0 holds priority at Beginning of Combat with a
-/// stop there. After the ability resolves, P0 is asked to declare attackers.
+/// session fences one spell; P0 holds priority at Beginning of Combat with a
+/// stop there. After the spell resolves, P0 is asked to declare attackers.
 #[test]
 fn a_finished_pass_turn_request_does_not_return_when_a_session_ends() {
     for policy in [
@@ -4969,13 +5164,6 @@ fn a_finished_pass_turn_request_does_not_return_when_a_session_ends() {
         let mut state = priority_state();
         state.phase = Phase::BeginCombat;
         add_untapped_creature(&mut state, PlayerId(0), 941);
-        create_object(
-            &mut state,
-            CardId(942),
-            PlayerId(1),
-            "Library card".to_string(),
-            Zone::Library,
-        );
         state
             .priority_passing_modes
             .insert(PlayerId(0), PriorityPassingMode::AutoPass);
@@ -4987,12 +5175,7 @@ fn a_finished_pass_turn_request_does_not_return_when_a_session_ends() {
             until: TurnBoundary::EndOfCurrentTurn,
         };
         state.auto_pass.insert(PlayerId(0), request);
-        push_spell(
-            &mut state,
-            ObjectId(40_800),
-            PlayerId(1),
-            draw_ability(ObjectId(40_800), PlayerId(1)),
-        );
+        push_lightning_bolt(&mut state, PlayerId(1), PlayerId(0));
         install_stack_resolution_session(
             &mut state,
             [PlayerId(1)].into_iter().collect(),
@@ -5026,6 +5209,10 @@ fn a_finished_pass_turn_request_does_not_return_when_a_session_ends() {
             }
             apply(&mut state, player, GameAction::PassPriority).expect("the holder passes");
         }
+        assert_eq!(
+            state.players[0].life, 17,
+            "{label}: the fenced spell resolved"
+        );
         assert!(
             matches!(
                 state.waiting_for,
@@ -5061,12 +5248,7 @@ fn a_session_teardown_keeps_a_stopped_request_only_off_auto_pass() {
         let request = AutoPassMode::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
         };
-        push_spell(
-            &mut state,
-            ObjectId(40_900),
-            PlayerId(1),
-            draw_ability(ObjectId(40_900), PlayerId(1)),
-        );
+        push_lightning_bolt(&mut state, PlayerId(1), PlayerId(0));
         install_stack_resolution_session(
             &mut state,
             [PlayerId(0)].into_iter().collect(),
@@ -5201,12 +5383,7 @@ fn auto_pass_does_not_pass_a_shortcut_that_must_diverge() {
     state
         .priority_passing_modes
         .insert(PlayerId(0), PriorityPassingMode::AutoPass);
-    push_spell(
-        &mut state,
-        ObjectId(40_300),
-        PlayerId(1),
-        draw_ability(ObjectId(40_300), PlayerId(1)),
-    );
+    push_lightning_bolt(&mut state, PlayerId(1), PlayerId(0));
     // Reach guard: an unobstructed Auto-pass seat passes this window.
     assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(0))));
     state.precast_shortcut_runtime.must_diverge = Some(PlayerId(0));
@@ -7109,12 +7286,14 @@ fn no_push_latches_at_four_seats_and_under_control_and_the_mode_owner_decides() 
     // FFA, four seats: P0, P1 and P2 stand on AutoPass; P3 does not.
     let mut state = idle_turn::table(4);
     idle_turn::opt_in(&mut state, [0, 1, 2]);
-    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
+    let entry = prodigal_pyromancer_activation(&mut state, PlayerId(1), PlayerId(0));
+    crate::game::stack::push_to_stack(&mut state, entry, &mut events);
     assert!(state.priority_passing_interrupted.is_empty());
     assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(0))));
     let mut state = idle_turn::table(4);
     idle_turn::opt_in(&mut state, [0, 1, 2]);
-    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(3)), &mut events);
+    let entry = prodigal_pyromancer_activation(&mut state, PlayerId(3), PlayerId(0));
+    crate::game::stack::push_to_stack(&mut state, entry, &mut events);
     assert!(state.priority_passing_interrupted.is_empty());
     assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(0))));
     assert!(matches!(
@@ -7126,14 +7305,16 @@ fn no_push_latches_at_four_seats_and_under_control_and_the_mode_owner_decides() 
     // controlled seat reads the controller's mode, over any object.
     let mut state = idle_turn::controlled_turn_table(3);
     idle_turn::opt_in(&mut state, [0]);
-    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(2)), &mut events);
+    let entry = prodigal_pyromancer_activation(&mut state, PlayerId(2), PlayerId(0));
+    crate::game::stack::push_to_stack(&mut state, entry, &mut events);
     assert!(state.priority_passing_interrupted.is_empty());
     assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(1))));
 
     // The controlled seat's own mode is never read for its own window.
     let mut state = idle_turn::controlled_turn_table(3);
     idle_turn::opt_in(&mut state, [1]);
-    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(2)), &mut events);
+    let entry = prodigal_pyromancer_activation(&mut state, PlayerId(2), PlayerId(0));
+    crate::game::stack::push_to_stack(&mut state, entry, &mut events);
     assert!(matches!(
         priority_auto_pass_decision(&state, PlayerId(1)),
         AutoPassDecision::Exit
