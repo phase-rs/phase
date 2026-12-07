@@ -245,20 +245,24 @@ fn springheart_realdb_same_landfall_order_changes_champion_counters() {
         let mut payments = placement.into_iter().rev();
         // At most five resolutions: two Landfall abilities and up to three Champion triggers.
         for _ in 0..12 {
-            let action = match &runner.state().waiting_for {
-                WaitingFor::Priority { player: P0 | P1 } if !runner.state().stack.is_empty() => {
-                    GameAction::PassPriority
-                }
-                WaitingFor::Priority { player: P0 } => break,
-                WaitingFor::OptionalEffectChoice {
+            let waiting = &runner.state().waiting_for;
+            let action = if matches!(waiting, WaitingFor::Priority { player: P0 | P1 })
+                && !runner.state().stack.is_empty()
+            {
+                GameAction::PassPriority
+            } else if matches!(waiting, WaitingFor::Priority { player: P0 }) {
+                break;
+            } else {
+                let WaitingFor::OptionalEffectChoice {
                     player: P0,
                     source_id,
                     ..
-                } => {
-                    assert_eq!(Some(*source_id), payments.next(), "pay in the chosen order");
-                    GameAction::DecideOptionalEffect { accept: true }
-                }
-                unexpected => panic!("unexpected prompt during ordered Landfall: {unexpected:?}"),
+                } = waiting
+                else {
+                    panic!("unexpected prompt during ordered Landfall: {waiting:?}");
+                };
+                assert_eq!(Some(*source_id), payments.next(), "pay in the chosen order");
+                GameAction::DecideOptionalEffect { accept: true }
             };
             runner
                 .act(action)
