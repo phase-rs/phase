@@ -190,10 +190,11 @@ for (const layout of LAYOUTS) {
   });
 }
 
-// Every iPad portrait size, the 1024-wide iPad Pro included, shows each mode as
-// its glyph; landscape and desktop keep their text. Either way each tile keeps
-// its name and tooltip, and a tap target at least 44px each way. The tablet
-// sizes run on a touch screen (`pointer: coarse`), the desktop sizes on a mouse.
+// Every portrait window, the 1024-wide iPad Pro included, shows each mode as its
+// glyph whatever the pointer; landscape windows keep their text. Either way each
+// tile keeps its name and tooltip, and a tap target at least 44px each way. The
+// tablet sizes run on a touch screen (`pointer: coarse`), the desktop sizes on a
+// mouse.
 const FORMS = [
   { name: "iPad mini portrait", viewport: { width: 744, height: 1133 }, glyphs: true, touch: true },
   { name: "iPad Air portrait", viewport: { width: 820, height: 1180 }, glyphs: true, touch: true },
