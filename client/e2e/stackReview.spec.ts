@@ -47,7 +47,7 @@ const optExport = cardExport("opt");
 const mountainExport = cardExport("mountain");
 const islandExport = cardExport("island");
 const shockExport = cardExport("shock");
-// Festival Crasher (KLD), verified Oracle text: "Whenever you cast an instant or sorcery spell,
+// Festival Crasher (MID #140), verified Oracle text: "Whenever you cast an instant or sorcery spell,
 // this creature gets +2/+0 until end of turn." Cast a spell while controlling it, and its trigger
 // goes on the stack right above that spell (CR 603.3), a legal spell-then-trigger pair.
 const crasherExport = cardExport("festival crasher");
@@ -2266,9 +2266,9 @@ for (const dock of ["left", "right"] as const) {
 
 // Matt's fourth review F3: an X chip comes only from a cast's paid snapshot, so it is on a spell's
 // row, never an ability's. Fireball X=4 cast while controlling Festival Crasher: Fireball's row,
-// with its X chip and name, sits under the trigger's row and its 44x44 bolt box. Measured on the
-// real buttons, the chip, the name and the bolt's box stay apart and each takes its own taps,
-// with Fireball covered and raised.
+// with its X chip and name, sits under the trigger's row and its 44x44 bolt box. With Fireball
+// covered and raised, the X label stays clear of the controller button and bolt, and hit tests
+// reach both controls.
 for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }]) {
   for (const dock of ["left", "right"] as const) {
     test(`bolt tab: a cast spell's X chip and name stay clear of the next row's bolt box, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
