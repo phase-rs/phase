@@ -316,11 +316,11 @@ export function ActionButton() {
   const blocked = idle || actionBlocked;
   const panelClassName =
     "flex max-w-[min(32rem,calc(100vw-1.25rem))] flex-row flex-wrap items-center justify-end gap-1.5 rounded-[10px] border border-white/10 bg-slate-950/92 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.45)] max-lg:portrait:w-full max-lg:portrait:max-w-none max-lg:portrait:flex-col max-lg:portrait:flex-nowrap max-lg:portrait:gap-1 max-lg:portrait:p-1.5 lg:max-w-none [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:p-1 [@media(max-height:500px)]:rounded-[8px]";
-  const primaryButtonClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)]:!min-h-11";
-  const secondaryButtonClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)]:!min-h-11";
+  const primaryButtonClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
+  const secondaryButtonClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
 
   // Three controls share the spell window's row, so each gives up its own width.
-  const rowButtonClass = "!min-w-0 flex-1 basis-0 !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto";
+  const rowButtonClass = "!min-w-0 flex-1 basis-0 !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto max-sm:portrait:flex-1 max-sm:portrait:basis-0";
   const passTurnButton = (rowClass = "") => (
     <button
       disabled={blocked}
@@ -467,7 +467,7 @@ export function ActionButton() {
             {/* One row as wide and as tall as the two controls it replaces: a
                 second row grows the corner over the phase tiles, and a wrapping
                 panel would size itself to every control laid side by side. */}
-            <div className="flex w-[20.375rem] max-w-full items-stretch gap-1.5 max-lg:portrait:w-full max-lg:portrait:flex-col max-lg:portrait:gap-1">
+            <div className="flex w-[20.375rem] max-w-full items-stretch gap-1.5 max-lg:portrait:w-full max-lg:portrait:flex-col max-lg:portrait:gap-1 max-sm:portrait:flex-row max-sm:portrait:flex-wrap">
               {/* CR 117.4: Resolve is the stack-window pass, so it follows the same
                   engine offer as the empty-stack button: a withheld offer
                   (`pass_destination: null`) leaves nothing to send. */}
@@ -475,7 +475,7 @@ export function ActionButton() {
                 disabled={actionBlocked || destination === null}
                 onClick={() => dispatchAction({ type: "PassPriority" })}
                 aria-describedby={resolveTooltipId}
-                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} ${rowButtonClass} !flex-[1.3] group relative ${attentionClass}` })}
+                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} ${rowButtonClass} !flex-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
               >
                 {t("actionButton.resolve")}
                 <GameplayTooltip id={resolveTooltipId}>
