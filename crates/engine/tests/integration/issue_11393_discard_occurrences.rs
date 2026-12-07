@@ -9,7 +9,7 @@ use engine::types::ability::{Effect, ObjectSelectionCardinality, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastOfferKind, DiscardBatchCursor, DiscardCause, GameRng, GameState,
+    CastOfferKind, DiscardBatchCursor, DiscardCause, DiscardOccurrenceOwner, GameRng, GameState,
     PendingDiscardBatchCompletion, PersistedGameState, PersistedRestoreFinalization, RandomDraw,
     ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
@@ -1291,26 +1291,52 @@ fn decline_library_of_leng(runner: &mut GameRunner) -> Vec<GameEvent> {
     act(runner, GameAction::ChooseReplacement { index })
 }
 
-/// CR 608.2f + CR 603.2c: Mind Rot's two cards are one simultaneous discard,
-/// even when Library of Leng asks about each card in turn. The first card's
-/// report is held while the second card's offer is open, then both reach
-/// Magmakin Artillerist as one firing: "deals that much damage" is two.
-#[test]
-fn mind_rot_library_of_leng_prompts_keep_both_discards_one_magmakin_occurrence() {
-    let db = shared_card_db().expect("integration card database for Mind Rot");
-    let mut scenario = main_phase(&[ManaType::Black, ManaType::Colorless, ManaType::Colorless]);
-    let spell = scenario.add_real_card(P0, "Mind Rot", Zone::Hand, db);
+const MIND_ROT_MANA: [ManaType; 3] = [ManaType::Black, ManaType::Colorless, ManaType::Colorless];
+const HYMN_MANA: [ManaType; 2] = [ManaType::Black, ManaType::Black];
+
+/// P0 casts `spell` ("Target player discards two cards", optionally "at
+/// random") at P1, who controls Magmakin Artillerist and Library of Leng and
+/// holds `hand`. Returns the runner once the spell has started resolving,
+/// Magmakin, and P1's hand.
+fn leng_magmakin_board(
+    spell: &str,
+    mana: &[ManaType],
+    hand: &[&str],
+) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card database for the discard spells");
+    let mut scenario = main_phase(mana);
+    let spell = scenario.add_real_card(P0, spell, Zone::Hand, db);
     let magmakin = scenario.add_real_card(P1, "Magmakin Artillerist", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Library of Leng", Zone::Battlefield, db);
-    let hand = ["Island", "Forest"].map(|name| scenario.add_real_card(P1, name, Zone::Hand, db));
+    let hand: Vec<_> = hand
+        .iter()
+        .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
+        .collect();
     let mut runner = scenario.build();
     runner.cast(spell).target_player(P1).commit();
-
     let resolution = pass_to_resolve(&mut runner);
     assert!(
         discards(&resolution).is_empty(),
-        "the first card is offered"
+        "nothing is discarded before the first card is offered or chosen"
     );
+    (runner, magmakin, hand)
+}
+
+/// From the resolving spell, select the first two cards if P1 is asked to
+/// choose, decline both Library of Leng offers, and require the two discards
+/// to reach Magmakin Artillerist as one firing that deals two damage.
+fn finish_leng_magmakin(mut runner: GameRunner, magmakin: ObjectId, hand: &[ObjectId]) {
+    if let WaitingFor::DiscardChoice {
+        player,
+        count,
+        cards,
+        ..
+    } = runner.state().waiting_for.clone()
+    {
+        assert_eq!((player, count), (P1, 2));
+        let chosen: Vec<_> = cards.into_iter().take(count).collect();
+        act(&mut runner, GameAction::SelectCards { cards: chosen });
+    }
     let first = decline_library_of_leng(&mut runner);
     let [first_report] = discards(&first)[..] else {
         panic!("the first answer discards one card: {first:?}");
@@ -1333,14 +1359,12 @@ fn mind_rot_library_of_leng_prompts_keep_both_discards_one_magmakin_occurrence()
     let [second_report] = discards(&second)[..] else {
         panic!("the second answer discards one card: {second:?}");
     };
-    let mut reported = [first_report.1, second_report.1];
-    reported.sort_unstable();
-    let mut expected_hand = hand;
-    expected_hand.sort_unstable();
-    assert_eq!(reported, expected_hand);
-    for id in hand {
-        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    assert_ne!(first_report.1, second_report.1);
+    for report in [first_report, second_report] {
+        assert!(hand.contains(&report.1), "{report:?} came from P1's hand");
+        assert_eq!(runner.state().objects[&report.1].zone, Zone::Graveyard);
     }
+    assert_eq!(runner.state().players[1].hand.len(), hand.len() - 2);
     assert!(runner.state().pending_discard_batch.is_none());
     assert_eq!(
         stack_discards(runner.state()),
@@ -1362,6 +1386,51 @@ fn mind_rot_library_of_leng_prompts_keep_both_discards_one_magmakin_occurrence()
         .collect();
     assert_eq!(magmakin_damage, [(TargetRef::Player(P0), 2)]);
     assert_eq!(runner.state().players[0].life, 18);
+}
+
+/// CR 608.2f + CR 603.2c: Mind Rot's two cards are one simultaneous discard,
+/// even when Library of Leng asks about each card in turn. The first card's
+/// report is held while the second card's offer is open, then both reach
+/// Magmakin Artillerist as one firing: "deals that much damage" is two.
+#[test]
+fn mind_rot_library_of_leng_prompts_keep_both_discards_one_magmakin_occurrence() {
+    let (runner, magmakin, hand) =
+        leng_magmakin_board("Mind Rot", &MIND_ROT_MANA, &["Island", "Forest"]);
+    finish_leng_magmakin(runner, magmakin, &hand);
+}
+
+/// CR 701.9b + CR 608.2f: when P1 holds more cards than Mind Rot takes, P1
+/// selects the two, and the selected cards are still one simultaneous
+/// discard across both Library of Leng offers.
+#[test]
+fn mind_rot_selected_cards_library_of_leng_prompts_keep_one_magmakin_occurrence() {
+    let (runner, magmakin, hand) =
+        leng_magmakin_board("Mind Rot", &MIND_ROT_MANA, &["Island", "Forest", "Swamp"]);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DiscardChoice {
+                player: P1,
+                count: 2,
+                ..
+            }
+        ),
+        "P1 chooses two of three cards, got {:?}",
+        runner.state().waiting_for
+    );
+    finish_leng_magmakin(runner, magmakin, &hand);
+}
+
+/// CR 701.9a + CR 608.2f: Hymn to Tourach's two random cards are one
+/// simultaneous discard across both Library of Leng offers.
+#[test]
+fn hymn_to_tourach_library_of_leng_prompts_keep_one_magmakin_occurrence() {
+    let (runner, magmakin, hand) = leng_magmakin_board(
+        "Hymn to Tourach",
+        &HYMN_MANA,
+        &["Island", "Forest", "Swamp"],
+    );
+    finish_leng_magmakin(runner, magmakin, &hand);
 }
 
 /// Remove `occurrence_owner` from every serialized paused discard batch, as a
@@ -1452,4 +1521,147 @@ fn tourachs_canticle_paused_save_restores_only_with_its_occurrence_owner() {
     );
     let effects = resolve_observers(&mut runner, None);
     assert_eq!(drawn_by(&effects, P1).len(), 1);
+}
+
+/// Remove `occurrence_owner` from every serialized `DiscardChoice` prompt, as
+/// a writer from before the prompt recorded it would have left it.
+fn strip_discard_choice_occurrence_owner(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(object) => {
+            let own = if object.get("type").and_then(serde_json::Value::as_str)
+                == Some("DiscardChoice")
+            {
+                object
+                    .get_mut("data")
+                    .and_then(serde_json::Value::as_object_mut)
+                    .and_then(|data| data.remove("occurrence_owner"))
+                    .map_or(0, |_| 1)
+            } else {
+                0
+            };
+            own + object
+                .values_mut()
+                .map(strip_discard_choice_occurrence_owner)
+                .sum::<usize>()
+        }
+        serde_json::Value::Array(values) => values
+            .iter_mut()
+            .map(strip_discard_choice_occurrence_owner)
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// CR 608.2f + CR 603.2c: a save taken while P1 chooses Mind Rot's two cards
+/// resumes with the selected cards as one occurrence across Library of Leng's
+/// offers. The same prompt without its occurrence owner — the shape a released
+/// writer produced — cannot tell a standalone instruction's choice from an
+/// enclosing action's, so restore refuses it explicitly.
+#[test]
+fn mind_rot_discard_choice_save_restores_only_with_its_occurrence_owner() {
+    let (runner, magmakin, hand) =
+        leng_magmakin_board("Mind Rot", &MIND_ROT_MANA, &["Island", "Forest", "Swamp"]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DiscardChoice { player: P1, .. }
+    ));
+    let save = serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
+        .expect("the discard prompt serializes");
+
+    let mut legacy = save.clone();
+    assert_eq!(strip_discard_choice_occurrence_owner(&mut legacy), 1);
+    let refused = restore(&legacy).expect_err("an unowned resolving discard prompt is refused");
+    assert!(
+        refused.contains("RESTORE_INCOMPATIBLE_DISCARD_CHOICE_OCCURRENCE"),
+        "unexpected refusal: {refused}"
+    );
+
+    let restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
+    finish_leng_magmakin(restored, magmakin, &hand);
+}
+
+/// CR 101.4: "Each player discards a card" (Liliana of the Veil) asks each
+/// seat through the scoped-clause carrier, which delivers every seat's pick
+/// itself. A released save at that prompt carries no occurrence owner, but
+/// the carrier shows the prompt belongs to the clause, so restore rebuilds it
+/// and the clause finishes.
+#[test]
+fn liliana_scoped_discard_choice_legacy_save_rebuilds_its_occurrence_owner() {
+    let db = shared_card_db().expect("integration card database for Liliana of the Veil");
+    let mut scenario = main_phase(&[]);
+    let liliana = scenario.add_real_card(P0, "Liliana of the Veil", Zone::Battlefield, db);
+    let hands: Vec<Vec<ObjectId>> = [P0, P1]
+        .into_iter()
+        .map(|seat| {
+            ["Island", "Forest"]
+                .iter()
+                .map(|name| scenario.add_real_card(seat, name, Zone::Hand, db))
+                .collect()
+        })
+        .collect();
+    let mut runner = scenario.build();
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: liliana,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    );
+    pass_to_resolve(&mut runner);
+    let WaitingFor::DiscardChoice {
+        player,
+        effect_kind,
+        discard_frame,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the first seat's discard choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "the active player chooses first");
+    assert_ne!(effect_kind, engine::types::ability::EffectKind::PayCost);
+    assert_eq!(discard_frame, None, "only the carrier marks this prompt");
+
+    let mut legacy =
+        serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
+            .expect("the discard prompt serializes");
+    assert_eq!(strip_discard_choice_occurrence_owner(&mut legacy), 1);
+    let mut runner = GameRunner::from_state(
+        restore(&legacy).expect("a scoped seat's legacy prompt is rebuilt, not refused"),
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DiscardChoice {
+            occurrence_owner: Some(DiscardOccurrenceOwner::EnclosingAction),
+            ..
+        }
+    ));
+
+    let mut reports = Vec::new();
+    for (seat, cards) in [P0, P1].into_iter().zip(&hands) {
+        let WaitingFor::DiscardChoice { player, .. } = runner.state().waiting_for else {
+            panic!(
+                "expected {seat:?}'s discard choice, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(player, seat);
+        reports.extend(discards(&act(
+            &mut runner,
+            GameAction::SelectCards {
+                cards: vec![cards[0]],
+            },
+        )));
+    }
+    assert_eq!(
+        reports.iter().map(|report| report.1).collect::<Vec<_>>(),
+        [hands[0][0], hands[1][0]]
+    );
+    for cards in &hands {
+        assert_eq!(runner.state().objects[&cards[0]].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&cards[1]].zone, Zone::Hand);
+    }
 }

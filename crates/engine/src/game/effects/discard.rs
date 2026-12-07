@@ -762,6 +762,11 @@ pub fn resolve(
                 up_to,
                 unless_filter,
                 discard_frame,
+                // CR 608.2f + CR 603.2c: the answer discards the selected
+                // cards simultaneously; a replacement pause among them parks
+                // this instruction's owner so its pauses hold the cards
+                // already discarded (Mind Rot choosing two from three).
+                occurrence_owner: Some(occurrence_owner),
             };
             // EffectResolved is emitted by the engine handler after the player chooses.
             return Ok(());
@@ -3069,6 +3074,9 @@ mod tests {
             up_to: true,
             unless_filter: None,
             discard_frame: None,
+            occurrence_owner: Some(
+                crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+            ),
         };
 
         // Select zero cards — should succeed with up_to=true

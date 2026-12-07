@@ -8096,7 +8096,9 @@ pub struct PendingDiscardBatch {
     /// CR 608.2c + CR 603.2c: who queues the ordinary trigger occurrence of
     /// this batch's discards. Latched at the pause from the same ownership
     /// test the un-paused resolver applies, because the resume no longer has
-    /// the instruction's node to test. Every live pause writes `Some`.
+    /// the instruction's node to test — directly when the resolver pauses, or
+    /// through the `WaitingFor::DiscardChoice` prompt that latched it when the
+    /// selected cards pause. Every live pause writes `Some`.
     ///
     /// `None` is only the reading of a save written before this field
     /// existed. That writer gave no ownership and had already queued the
@@ -8114,12 +8116,13 @@ pub struct PendingDiscardBatch {
 /// once each time its trigger event occurs." CR 608.2f: "In most cases, each
 /// such action is processed simultaneously." A standalone discard instruction
 /// is one occurrence however many replacement prompts interrupt it (Mind
-/// Rot's two cards), finished before the next written instruction runs
-/// (Tourach's Canticle's "then discards a card at random"). A discard that is
-/// only part of an enclosing action — a cost payment inside a simultaneous
-/// unless delivery (CR 118.12, Rottenmouth Viper), a seat leg, a list slot, a
-/// counted repeat, a framed discard or a discard choice's answer — belongs to
-/// that action, whose own settlement collects it.
+/// Rot's two cards, whether the hand holds exactly two, the player selects
+/// two from more, or they are chosen at random), finished before the next
+/// written instruction runs (Tourach's Canticle's "then discards a card at
+/// random"). A discard that is only part of an enclosing action — a cost
+/// payment (CR 118.12), including one inside a simultaneous unless delivery
+/// (Rottenmouth Viper), a seat leg, a list slot, a counted repeat or a framed
+/// discard — belongs to that action, whose own settlement collects it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiscardOccurrenceOwner {
     /// The enclosing action collects the discards when it settles.
@@ -25015,6 +25018,12 @@ pub enum PersistedRestoreError {
     /// instruction or count its pre-pause discards twice.
     #[error("RESTORE_INCOMPATIBLE_DISCARD_OCCURRENCE: This saved game was paused while a discard waited for a replacement choice, and it was made by an earlier version of the game that did not record which discards belong together. Their triggers cannot be rebuilt as the rules require, so it cannot be continued. Load a save from before the discard or start a new game.")]
     LegacyDiscardOccurrenceNotRestorable,
+    /// CR 608.2c + CR 608.2f + CR 603.2c: a resolving discard's card-selection
+    /// prompt written before the prompt recorded who owns its trigger
+    /// occurrence. If a replacement choice paused the selected cards, they
+    /// could not be kept together as the one simultaneous discard they are.
+    #[error("RESTORE_INCOMPATIBLE_DISCARD_CHOICE_OCCURRENCE: This saved game was paused while a player chose cards to discard, and it was made by an earlier version of the game that did not record which discards belong together. Their triggers cannot be rebuilt as the rules require, so it cannot be continued. Load a save from before the discard or start a new game.")]
+    LegacyDiscardChoiceOccurrenceNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
@@ -25450,7 +25459,7 @@ impl PersistedGameState {
         if crate::game::replacement::has_ambiguous_legacy_escape_entry(&state) {
             return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
         }
-        state.refuse_unowned_paused_discard()?;
+        state.restore_discard_occurrence_owners()?;
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -25468,7 +25477,7 @@ impl PersistedGameState {
             if crate::game::replacement::has_ambiguous_legacy_escape_entry(&checkpoint.state) {
                 return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
             }
-            checkpoint.state.refuse_unowned_paused_discard()?;
+            checkpoint.state.restore_discard_occurrence_owners()?;
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -26925,6 +26934,17 @@ pub enum WaitingFor {
         /// resolving discard (not discard costs or Ward).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+        /// CR 608.2c + CR 608.2f + CR 603.2c: who queues the trigger
+        /// occurrence of the selected cards' discards, latched when the
+        /// prompt is raised. The answer's batch carries it if a replacement
+        /// choice pauses the selected cards, so a standalone instruction
+        /// (Mind Rot choosing two cards from three) stays one occurrence
+        /// across its pauses (see [`PendingDiscardBatch::occurrence_owner`]).
+        /// Every live writer records `Some`; `None` is only a save written
+        /// before this field existed, which restore rebuilds or refuses
+        /// (`GameState::restore_discard_occurrence_owners`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurrence_owner: Option<DiscardOccurrenceOwner>,
     },
     /// Turtle Team-Up: one hero's card-selection step inside a hero-choice
     /// Event ("each hero …" sequences and "as a team" captain choices). The
@@ -45486,15 +45506,54 @@ impl GameState {
         }
     }
 
-    /// CR 608.2c + CR 603.2c: refuse a discard batch paused by a writer that
-    /// did not record its occurrence owner (see
-    /// [`PendingDiscardBatch::occurrence_owner`]).
-    fn refuse_unowned_paused_discard(&self) -> Result<(), PersistedRestoreError> {
-        match self.pending_discard_batch.as_deref() {
-            Some(batch) if batch.occurrence_owner.is_none() => {
-                Err(PersistedRestoreError::LegacyDiscardOccurrenceNotRestorable)
+    /// CR 608.2c + CR 603.2c: restore the occurrence owner a writer from
+    /// before the field existed left out.
+    ///
+    /// A paused discard batch without one is refused (see
+    /// [`PendingDiscardBatch::occurrence_owner`]). A `DiscardChoice` prompt
+    /// without one is rebuilt when the save still shows that no standalone
+    /// instruction raised it — a cost payment's prompt (CR 118.12), a framed
+    /// discard, or a seat's pick that the scoped-clause carrier answers
+    /// (CR 101.4) all belong to their enclosing action. Any other prompt may
+    /// be a standalone instruction's, whose selected cards are one occurrence
+    /// across replacement pauses (CR 608.2f), and the save no longer holds
+    /// the instruction node that would tell; it is refused.
+    fn restore_discard_occurrence_owners(&mut self) -> Result<(), PersistedRestoreError> {
+        if self
+            .pending_discard_batch
+            .as_deref()
+            .is_some_and(|batch| batch.occurrence_owner.is_none())
+        {
+            return Err(PersistedRestoreError::LegacyDiscardOccurrenceNotRestorable);
+        }
+        let enclosing_without_owner = match &self.waiting_for {
+            WaitingFor::DiscardChoice {
+                occurrence_owner: None,
+                effect_kind,
+                discard_frame,
+                source_id,
+                ..
+            } => Some(
+                *effect_kind == crate::types::ability::EffectKind::PayCost
+                    || discard_frame.is_some()
+                    || crate::game::effects::scoped_discard::carrier_collects_discard(
+                        self, *source_id,
+                    ),
+            ),
+            _ => None,
+        };
+        match enclosing_without_owner {
+            None => Ok(()),
+            Some(false) => Err(PersistedRestoreError::LegacyDiscardChoiceOccurrenceNotRestorable),
+            Some(true) => {
+                if let WaitingFor::DiscardChoice {
+                    occurrence_owner, ..
+                } = &mut self.waiting_for
+                {
+                    *occurrence_owner = Some(DiscardOccurrenceOwner::EnclosingAction);
+                }
+                Ok(())
             }
-            _ => Ok(()),
         }
     }
 
@@ -73958,6 +74017,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             up_to: false,
             unless_filter: None,
             discard_frame: None,
+            occurrence_owner: Some(
+                crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+            ),
         }));
         variants.push(Box::new(WaitingFor::EffectZoneChoice {
             performed_by: None,
