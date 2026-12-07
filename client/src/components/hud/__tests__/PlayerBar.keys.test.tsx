@@ -3,7 +3,7 @@
  * shortcuts would otherwise pass priority or toggle auto-pass, and cancel the
  * key before the button could open its menu.
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dispatchAction } from "../../../game/dispatch.ts";
@@ -58,5 +58,29 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it.each([
+    ["phase stop", /Open phase stop settings/],
+    ["more details", "Show more bar details"],
+  ])("keeps an armed auto-pass when Escape closes the %s menu", (_, name) => {
+    const gameState = buildGameState({ auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    render(<Table />);
+    // With no menu open, Escape is the table's: it cancels the session.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "CancelAutoPass" });
+    vi.mocked(dispatchAction).mockClear();
+
+    for (const from of ["trigger", "control"] as const) {
+      // Read afresh: closing the details menu re-measures the bar, which
+      // mounts a new trigger.
+      const trigger = screen.getByRole("button", { name });
+      fireEvent.click(trigger);
+      const control = within(screen.getByRole("menu")).getAllByRole("button")[0];
+      fireEvent.keyDown(from === "trigger" ? trigger : control, { key: "Escape" });
+      expect(screen.queryByRole("menu"), from).toBeNull();
+      expect(dispatchAction, from).not.toHaveBeenCalled();
+    }
   });
 });

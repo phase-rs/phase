@@ -43,7 +43,8 @@ interface PopoverMenuProps {
   /** The default menu preserves existing action-menu semantics. */
   variant?: "menu" | "dialog";
   /** Keep activation of the default trigger and of focused board-menu options
-   *  out of global game shortcuts. A `renderTrigger` element handles its own. */
+   *  out of global game shortcuts, and keep an open menu's Escape to closing
+   *  it. A `renderTrigger` element handles its own activation keys. */
   ownsActivationKeys?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
@@ -172,21 +173,24 @@ export function PopoverMenu({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // Captured for a game menu, so Escape closes it before the table can
+        // read it as cancelling an auto-pass or a cast.
+        if (ownsActivationKeys) event.stopPropagation();
         close();
         if (variant === "menu") focusTrigger();
       }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, ownsActivationKeys);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, ownsActivationKeys);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, focusTrigger, position, variant]);
+  }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
 
   // Observed sizes are delivered after layout settles, so an arrangement that
   // hides the trigger only in passing does not close the panel.
