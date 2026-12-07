@@ -738,6 +738,13 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // The name tag's row ends clear of the bolt's touch target when that is on the right.
   const nameRowClearRight = stackToggleClearRightPx(cardSize, isTop, calloutSide, toggleRoom, !isSpell);
   const nameRowMaxWidth = `calc(100% - ${nameTagLeft + nameRowClearRight}px)`;
+  // Where the row makes room for the bolt's touch target it is narrower, and beside an X chip the
+  // name is what gives way: its button may narrow to the pill's height (the person glyph), and
+  // the X chip may take the rest of the row, so neither runs into the bolt's box.
+  // The corner badge sits above its card, over the bottom of the row beneath; where the bolts
+  // have their full touch target it lets taps through to the bolt's box there.
+  const badgePassThrough = toggleRoom ? " pointer-events-none" : "";
+  const nameRowGivesWay = nameTagLeft !== STACK_NAME_TAG_LEFT_PX || nameRowClearRight !== STACK_NAME_TAG_LEFT_PX;
   // While raised over cards drawn after it: stand-ins for their bolts' touch targets where this
   // card covers them, each pressing that card's bolt. They are not controls of their own: the
   // bolt itself stays the one button, for the keyboard and screen readers alike. `originX` and
@@ -831,7 +838,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             : `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%, ${nameRowMaxWidth})`,
         }),
         height: stackNameTagHitHeightPx(cardSize.height),
-        minWidth: stackNameTagHitHeightPx(cardSize.height),
+        minWidth: inRow && nameRowGivesWay ? stackNameTagPillHeightPx(cardSize.height) : stackNameTagHitHeightPx(cardSize.height),
         paddingTop: stackNameTagPillOffsetPx(cardSize.height),
       }}
     >
@@ -1011,11 +1018,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {/* Badge: "Casting..." for pending spells, "Next" for top of stack. It sits 8px above the
           card; on a small card its line height tightens so it never reaches the printed cost. */}
       {isPending ? (
-        <span className="absolute -right-1 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={cornerBadgeStyle}>
+        <span className={`absolute -right-1 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md${badgePassThrough}`} style={cornerBadgeStyle}>
           {t("stack.casting")}
         </span>
       ) : isTop && (
-        <span data-testid="stack-next-badge" className="absolute -right-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={cornerBadgeStyle}>
+        <span data-testid="stack-next-badge" className={`absolute -right-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md${badgePassThrough}`} style={cornerBadgeStyle}>
           {t("stack.next")}
         </span>
       )}
@@ -1146,14 +1153,16 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             left: nameTagLeft,
             top: stackNameTagHitTopPx(cardSize.height),
             height: stackNameTagHitHeightPx(cardSize.height),
-            // The X chip never shrinks; the name truncates only past the card's width less both margins.
+            // The X chip never shrinks (but see nameRowGivesWay); the name truncates past the card's
+            // width less both margins.
             maxWidth: nameRowMaxWidth,
           }}
         >
           <span
             data-testid="stack-x-badge"
-            className="shrink-0 rounded-full bg-purple-600 text-center font-bold text-white shadow"
+            className={`shrink-0 rounded-full bg-purple-600 text-center font-bold text-white shadow${nameRowGivesWay ? " truncate" : ""}`}
             style={{
+              ...(nameRowGivesWay ? { maxWidth: `calc(100% - ${stackNameTagPillHeightPx(cardSize.height) + 4}px)` } : {}),
               marginTop: stackNameTagPillOffsetPx(cardSize.height),
               height: stackNameTagPillHeightPx(cardSize.height),
               minWidth: stackNameTagPillHeightPx(cardSize.height),

@@ -2067,9 +2067,11 @@ const boltReach = (bolt: Locator, id: number) => bolt.evaluate((element, id) => 
     [box.left + inset, box.top + inset], [box.right - inset, box.top + inset],
     [box.left + inset, box.bottom - inset], [box.right - inset, box.bottom - inset],
   ];
-  const misses = points.filter(([x, y]) => {
+  const misses = points.flatMap(([x, y]) => {
     const hit = document.elementFromPoint(x, y);
-    return !(hit && (element.contains(hit) || hit.closest(`[data-covered-entry="${id}"]`)));
+    // A miss names what took the point instead.
+    return hit && (element.contains(hit) || hit.closest(`[data-covered-entry="${id}"]`))
+      ? [] : [{ x, y, hit: hit?.outerHTML.slice(0, 120) ?? "none" }];
   });
   return { width: box.width, height: box.height, misses };
 }, id);
@@ -2213,6 +2215,109 @@ for (const dock of ["left", "right"] as const) {
       expect([tab.width, tab.height]).toEqual([18, 26]);
       expect(overlaps(await rectangle(entry.getByTestId("stack-callout-toggle")), name)).toBe(false);
     }
+  });
+}
+
+// Helix Pinnacle ("{X}: Put X tower counters on this enchantment."), activated by the opponent
+// whose commander gives the long name, with X paid. It sits under the trigger, so its row is a
+// covered one. On touch screens the X chip and the name share the row with the bolt's box beside
+// it: the name gives way, so neither reaches the box.
+const helixExport = cardExport("helix pinnacle");
+function helixUnderTriggerState(x: number) {
+  const base = boardState(true, targetIds.length, true);
+  const sourceId = 40;
+  const abilityId = 41;
+  const source = {
+    ...base.objects[targetIds[0]], id: sourceId, card_id: 13, owner: 1, controller: 1, name: helixExport.name,
+    card_types: helixExport.card_type, mana_cost: helixExport.mana_cost, abilities: helixExport.abilities,
+    keywords: ["Shroud"], base_keywords: ["Shroud"], color: ["Green"], base_color: ["Green"], timestamp: sourceId,
+  };
+  const description = "{X}: Put X tower counters on Helix Pinnacle.";
+  const ability = {
+    id: abilityId, source_id: sourceId, controller: 1,
+    kind: { type: "ActivatedAbility", data: { source_id: sourceId, ability: {
+      source_id: sourceId, controller: 1, effect: (helixExport.abilities[0] as { effect: unknown }).effect, description, targets: [],
+    } } },
+  };
+  const [shock, spell, trigger] = base.stack;
+  return {
+    ...base,
+    objects: { ...base.objects, [sourceId]: source },
+    battlefield: [...base.battlefield, sourceId],
+    stack: [shock, spell, ability, trigger],
+    stack_paid_facts: { [abilityId]: { x_value: x, actual_mana_spent: x } },
+  };
+}
+for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }]) {
+  for (const dock of ["left", "right"] as const) {
+    for (const x of [100, 1000]) {
+      test(`bolt tab: an X chip and a long name never reach the bolt's box, X=${x}, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+        await page.setViewportSize(size);
+        await loadBoard(page, { dock, scale: 1, logPanelLastChoice: "closed", custom: { state: helixUnderTriggerState(x), count: 4 } });
+        await waitForStill(page.getByTestId("stack-panel"));
+        const entry = page.locator('[data-stack-entry="41"]');
+        const chip = entry.getByTestId("stack-x-badge");
+        const name = entry.getByRole("button", { name: longControllerName, exact: true });
+        const bolt = entry.getByTestId("stack-callout-toggle");
+        await expect(chip).toContainText(`X=${x}`);
+        const [card, chipBox, nameBox, boltBox] = [await rectangle(entry), await rectangle(chip), await rectangle(name), await rectangle(bolt)];
+        // All three on the card, apart, the bolt's box 44x44.
+        expect([boltBox.width, boltBox.height]).toEqual([44, 44]);
+        expect(overlaps(chipBox, boltBox)).toBe(false);
+        expect(overlaps(nameBox, boltBox)).toBe(false);
+        expect(overlaps(chipBox, nameBox)).toBe(false);
+        expect(chipBox.x).toBeGreaterThanOrEqual(card.x);
+        expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(card.x + card.width);
+        // Each takes its own taps: the bolt's whole box, and the name where it is.
+        expect((await boltReach(bolt, 41)).misses).toEqual([]);
+        await hitTest(name);
+        // A tap on the name shows the name and never presses the bolt. (Focus in the card may
+        // show its bubble, so count the bolt's presses rather than read its state.)
+        await bolt.evaluate((element) => {
+          (window as unknown as { boltPresses: number }).boltPresses = 0;
+          element.addEventListener("click", () => { (window as unknown as { boltPresses: number }).boltPresses += 1; });
+        });
+        await page.touchscreen.tap(nameBox.x + nameBox.width / 2, nameBox.y + nameBox.height / 2);
+        await expect(entry.getByRole("tooltip")).toHaveText(longControllerName);
+        expect(await page.evaluate(() => (window as unknown as { boltPresses: number }).boltPresses)).toBe(0);
+      });
+    }
+  }
+}
+
+// The room rule is for touch screens up to an iPad's width only. A mouse, at a width the touch
+// screens share, keeps main's layout; a touch screen 1px past 1366 does too.
+test.describe("with a mouse", () => {
+  test.use({ hasTouch: false });
+  for (const size of [{ width: 1024, height: 768 }, { width: 1366, height: 1024 }]) {
+    for (const dock of ["left", "right"] as const) {
+      test(`bolt tab: a mouse keeps main's layout, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+        await page.setViewportSize(size);
+        await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+        expect(await page.evaluate(() => matchMedia("(pointer: fine)").matches)).toBe(true);
+        await waitForStill(page.getByTestId("stack-panel"));
+        for (const id of [200, 201, 202]) {
+          const entry = page.locator(`[data-stack-entry="${id}"]`);
+          const [card, name, bolt] = [await rectangle(entry), await rectangle(entry.getByTestId("stack-controller-name")),
+            await rectangle(entry.getByTestId("stack-callout-toggle"))];
+          expect(name.x - card.x).toBeCloseTo(7, 0);
+          expect([bolt.width, bolt.height]).toEqual([18, 26]);
+        }
+      });
+    }
+  }
+});
+for (const width of [1366, 1367]) {
+  test(`bolt tab: a touch screen ${width}px wide ${width <= 1366 ? "makes room for" : "keeps main's layout around"} the bolt`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1024 });
+    await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    await waitForStill(page.getByTestId("stack-panel"));
+    const entry = page.locator('[data-stack-entry="200"]');
+    const [card, name, bolt] = [await rectangle(entry), await rectangle(entry.getByTestId("stack-controller-name")),
+      await rectangle(entry.getByTestId("stack-callout-toggle"))];
+    expect(name.x - card.x).toBeCloseTo(width <= 1366 ? 30 : 7, 0);
+    expect([bolt.width, bolt.height]).toEqual(width <= 1366 ? [44, 44] : [18, 26]);
   });
 }
 
