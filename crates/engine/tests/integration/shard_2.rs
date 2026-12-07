@@ -171,6 +171,7 @@ mod best_of_three_ceiling;
 mod bidirectional_declared_target_prevent_fails_closed;
 mod bilbo_fellow_conspirator_token_replacement;
 mod birgi;
+mod bitter_work_attack_trigger;
 mod black_bolt_lethal_voice_destroys_triggering_opponents_permanent;
 mod black_cat_exile_two_face_down;
 mod blessed_orator_other_anthem;

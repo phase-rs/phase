@@ -35696,8 +35696,9 @@ fn unmodelled_attacked_player_predicate_fails_closed() {
 /// ATTACK, not the attacked player, so it must not become a `PlayerMatching`
 /// predicate. The Vast Scrier additionally proves a bare `attacks a player`
 /// clause with an "attacking that player" BODY keeps its plain event scope.
-/// (Akiri, Fearless Voyager's "you attack a player with ..." now fails closed as
-/// `Unknown`; see `you_attack_unrecognized_tail_fails_closed`.)
+/// (Akiri, Fearless Voyager's "you attack a player with ..." is the quantified
+/// attacker-filter tail, covered by
+/// `you_attack_trigger_binds_its_attacked_player_object`.)
 #[test]
 fn attack_trigger_tails_that_are_not_player_predicates_are_untouched() {
     // Real cards carry their VERBATIM MTGJSON Oracle text; the one synthetic row
@@ -35945,21 +35946,90 @@ fn you_attack_trigger_binds_its_attacked_player_object() {
          its firings per attacked player"
     );
 
-    // CR 603.2: a trailing qualifier is a different, unmodelled grammar. It
-    // fails closed: the trigger is `Unknown`, never a bare `YouAttack` that
-    // would fire on every attack, and never the CR 508.3e object alone.
-    let qualified = parse(
-        "Whenever you attack a player with one or more equipped creatures, draw a card.",
-        "Akiri, Fearless Voyager",
-        &[],
-        &["Creature"],
-        &[],
-    );
-    assert_eq!(qualified.triggers.len(), 1, "reach guard: {qualified:#?}");
-    assert!(
-        matches!(qualified.triggers[0].mode, TriggerMode::Unknown(_)),
-        "a qualified attacked-player phrase fails closed: {qualified:#?}"
-    );
+    // CR 508.3e + CR 603.2c: a quantified attacker rider ("a player with one
+    // or more <filtered creatures>") keeps the attacked-player object and adds
+    // the per-attacker gate on `valid_card`. Both cards in the class are
+    // checked: the filter differs, the trigger shape does not.
+    {
+        use crate::types::ability::{AttachmentKind, Comparator, FilterProp, PtStat, QuantityExpr};
+
+        // Full PRINTED Oracle text for both cards, not the trigger sentence
+        // alone: a row that stops at the trigger leaves the rest of the printed
+        // card unexercised (Bitter Work also prints an Exhaust ability, Akiri an
+        // unattach ability).
+        for (name, text, core_types) in [
+            (
+                "Akiri, Fearless Voyager",
+                "Whenever you attack a player with one or more equipped creatures, draw a card.\n{W}: You may unattach an Equipment from a creature you control. If you do, tap that creature and it gains indestructible until end of turn.",
+                &["Creature"][..],
+            ),
+            (
+                "Bitter Work",
+                "Whenever you attack a player with one or more creatures with power 4 or greater, draw a card.\nExhaust — {4}: Earthbend 4. Activate only during your turn. (Target land you control becomes a 0/0 creature with haste that's still a land. Put four +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped. Activate each exhaust ability only once.)",
+                &["Enchantment"][..],
+            ),
+        ] {
+            let parsed = parse(text, name, &[], core_types, &[]);
+            let trigger = parsed
+                .triggers
+                .iter()
+                .find(|t| t.mode == TriggerMode::YouAttack)
+                .unwrap_or_else(|| panic!("{name} must keep a YouAttack trigger: {parsed:#?}"));
+            assert_eq!(
+                trigger.attack_target_filter,
+                Some(AttackTargetFilter::Player),
+                "{name}: CR 508.3e attacked-player object must bind"
+            );
+            // CR 508.3e + CR 603.2c: the "one or more" ceiling comes from the
+            // CR 508.3e fan-out (one occurrence per attacked player), NOT from
+            // `batched`. `batched` would route the trigger through the
+            // whole-declaration batch and collapse two attacked players into a
+            // single firing, so it must stay false here.
+            assert!(
+                !trigger.batched,
+                "{name}: an attacked-player rider must not take the whole-declaration batch"
+            );
+            let filter = trigger
+                .valid_card
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: expected a per-attacker filter"));
+            match name {
+                // CR 301.5a: source-independent attachment presence, not
+                // `EquippedBy` (which the engine reads against this ability's
+                // own source and would deny for an unattached Equipment copy).
+                "Akiri, Fearless Voyager" => assert!(
+                    matches!(
+                        filter,
+                        TargetFilter::Typed(typed)
+                            if typed.properties.iter().any(|prop| matches!(
+                                prop,
+                                FilterProp::HasAttachment {
+                                    kind: AttachmentKind::Equipment,
+                                    ..
+                                }
+                            ))
+                    ),
+                    "{name}: expected the source-independent equipped-creature filter, got {filter:?}"
+                ),
+                _ => assert!(
+                    matches!(
+                        filter,
+                        TargetFilter::Typed(typed)
+                            if typed.properties.iter().any(|prop| matches!(
+                                prop,
+                                FilterProp::PtComparison {
+                                    stat: PtStat::Power,
+                                    comparator: Comparator::GE,
+                                    value: QuantityExpr::Fixed { value: 4 },
+                                    ..
+                                }
+                            ))
+                    ),
+                    "{name}: expected power >= 4, got {filter:?}"
+                ),
+            }
+        }
+    }
 }
 
 /// CR 201.5a: `render_modification_descriptions`'s `GrantReplacement` arm must
