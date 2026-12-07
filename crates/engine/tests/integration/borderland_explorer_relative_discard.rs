@@ -5,7 +5,9 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{CastPaymentMode, ShardChoice, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, PendingScopedLibrarySearch, ScopedLibrarySearchPhase, ShardChoice, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -656,7 +658,7 @@ fn relative_discard_this_way_borderland_teammates_choose_replacement_order() {
         };
         assert_eq!(selections.len(), 1);
         assert_eq!(selections[0].0, second);
-        assert_eq!(selections[0].1[0].object_id, ObjectId(0));
+        assert!(selections[0].1.is_empty());
         assert!(
             matches!(&runner.state().waiting_for, WaitingFor::SearchChoice { player, cards, .. }
             if *player == first && cards.contains(&second_find))
@@ -682,5 +684,127 @@ fn relative_discard_this_way_borderland_teammates_choose_replacement_order() {
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
+    }
+}
+
+#[test]
+fn relative_discard_this_way_borderland_team_search_hides_match_count() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    for first in [P0, P1] {
+        let mut with_basic = None;
+        for library_card in ["Forest", "Grizzly Bears"] {
+            let mut scenario = GameScenario::new_with_format(
+                engine::types::format::FormatConfig::two_headed_giant(),
+                4,
+                56,
+            );
+            scenario.at_phase(Phase::PreCombatMain);
+            let explorer = add_explorer(&mut scenario);
+            let swamp = scenario.add_real_card(P0, "Swamp", Zone::Hand, db);
+            let mountain = scenario.add_real_card(P1, "Mountain", Zone::Hand, db);
+            let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+            let hidden = scenario.add_real_card(P1, library_card, Zone::Library, db);
+            let mut runner = scenario.build();
+
+            runner.cast(explorer).commit().stop_at_optional().resolve();
+            choose_active_team_order(&mut runner, P0);
+            for (player, card) in [(P0, swamp), (P1, mountain)] {
+                assert_discard_prompt(&runner, player, card);
+                runner
+                    .act(GameAction::SelectCards { cards: vec![card] })
+                    .unwrap();
+            }
+            assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&mountain].zone, Zone::Graveyard);
+
+            choose_active_team_order(&mut runner, P0);
+            for player in [P0, P1] {
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::OptionalEffectChoice { player: chooser, source_id, .. }
+                        if chooser == player && source_id == explorer
+                ));
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .unwrap();
+            }
+            assert_eq!(runner.state().library_of(P0).len(), 1);
+            assert_eq!(runner.state().library_of(P1).len(), 1);
+            let opponent_snapshot = |runner: &GameRunner| {
+                let view = filter_state_for_viewer(runner.state(), P2);
+                let pending = view.pending_scoped_library_search.unwrap();
+                let wire = serde_json::to_value(&pending).unwrap();
+                assert_eq!(
+                    serde_json::from_value::<PendingScopedLibrarySearch>(wire)
+                        .unwrap()
+                        .phase,
+                    pending.phase
+                );
+                (view.waiting_for, pending)
+            };
+
+            // CR 401.2 + CR 805.6: Order choices reveal no library matches.
+            let order = opponent_snapshot(&runner);
+            assert!(matches!(&order.0, WaitingFor::NamedChoice { options, .. }
+                if options.len() == 2 && options.iter().any(|option| option == "0")
+                    && options.iter().any(|option| option == "1")));
+            choose_active_team_order(&mut runner, first);
+
+            let mut before_reveal = vec![order];
+            let second = if first == P0 { P1 } else { P0 };
+            for player in [first, second] {
+                before_reveal.push(opponent_snapshot(&runner));
+                let view = filter_state_for_viewer(runner.state(), player);
+                let expected = match (player, library_card) {
+                    (P0, _) => vec![forest],
+                    (P1, "Forest") => vec![hidden],
+                    _ => Vec::new(),
+                };
+                // CR 701.23b: The searcher sees their real options and may
+                // submit an empty selection even when a basic is available.
+                assert!(matches!(
+                    &view.waiting_for,
+                    WaitingFor::SearchChoice {
+                        player: chooser, cards, count, allows_partial_find: true, ..
+                    } if *chooser == player && *cards == expected && *count == expected.len()
+                ));
+                let ScopedLibrarySearchPhase::CollectSelections {
+                    prepared_choices, ..
+                } = view.pending_scoped_library_search.unwrap().phase
+                else {
+                    panic!("expected pending selection for {player:?}");
+                };
+                let choice = prepared_choices
+                    .iter()
+                    .find(|choice| choice.player == player)
+                    .unwrap();
+                assert_eq!(choice.offered_count, Some(expected.len()));
+                assert!(choice
+                    .candidates
+                    .iter()
+                    .map(|entry| entry.object_id)
+                    .eq(expected));
+
+                let cards = if player == P0 {
+                    vec![forest]
+                } else {
+                    Vec::new()
+                };
+                runner.act(GameAction::SelectCards { cards }).unwrap();
+            }
+
+            if library_card == "Forest" {
+                with_basic = Some(before_reveal);
+            } else {
+                assert_eq!(before_reveal, *with_basic.as_ref().unwrap());
+            }
+            assert_eq!(runner.state().objects[&hidden].zone, Zone::Library);
+            assert_eq!(runner.state().objects[&forest].zone, Zone::Hand);
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        }
     }
 }

@@ -642,7 +642,10 @@ fn prepare_scoped_group(
         state
             .active_search_decision_controls
             .insert(prepared.decision);
-        let auto_completed = prepared.candidates.is_empty();
+        // CR 401.2 + CR 701.23b: A hidden stated-quality match count cannot
+        // determine team order eligibility. Even with no matches, the
+        // searcher submits an empty selection from their private prompt.
+        let auto_completed = prepared.candidates.is_empty() && !prepared.allows_partial_find;
         prepared_choices.push(
             crate::types::game_state::PreparedScopedLibrarySearchChoice {
                 player,
