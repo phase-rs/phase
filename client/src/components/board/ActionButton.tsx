@@ -61,7 +61,7 @@ const CORNER_SIZE = {
   primary:
     "flex-col [@media(min-height:501px)_and_(min-width:640px)]:!min-h-14 [@media(min-height:501px)_and_(min-width:640px)]:!text-sm [@media(max-height:500px)]:!min-w-[5.5rem]",
   secondary:
-    "flex-1 max-lg:portrait:flex-none max-sm:portrait:flex-1 [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11 [@media(max-height:500px)]:!min-w-[4.5rem]",
+    "flex-1 max-lg:portrait:flex-none max-sm:portrait:flex-1 touch-tablet:!min-h-11 [@media(max-height:500px)]:!min-w-[4.5rem]",
 } as const;
 
 function cornerButtonClass(
@@ -358,8 +358,8 @@ export function ActionButton() {
   const blocked = idle || actionBlocked;
   const panelClassName =
     "flex max-w-[min(32rem,calc(100vw-1.25rem))] flex-row flex-wrap items-center justify-end gap-1.5 rounded-[10px] border border-white/10 bg-slate-950/92 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.45)] max-lg:portrait:w-full max-lg:portrait:max-w-none max-lg:portrait:flex-col max-lg:portrait:flex-nowrap max-lg:portrait:gap-1 max-lg:portrait:p-1.5 lg:max-w-none [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:p-1 [@media(max-height:500px)]:rounded-[8px] lg:w-full tight-rail:w-full tight-rail:gap-2 tight-rail:p-1.5";
-  const primaryButtonClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11 touch-tablet:!min-h-11 tight-rail:!min-h-11 tight-rail:!min-w-[6rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight";
-  const secondaryButtonClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11 touch-tablet:!min-h-11 tight-rail:!min-h-11 tight-rail:!min-w-[4.5rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight";
+  const primaryButtonClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] touch-tablet:!min-h-11 tight-rail:!min-h-11 tight-rail:!min-w-[6rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight";
+  const secondaryButtonClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] touch-tablet:!min-h-11 tight-rail:!min-h-11 tight-rail:!min-w-[4.5rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight";
 
   const passTurnButton = (
     <button

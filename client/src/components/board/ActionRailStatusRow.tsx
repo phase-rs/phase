@@ -46,14 +46,14 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       data-testid="action-rail-status-row"
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
       // hold a chip wraps it upward rather than squeezing it.
-      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex lg:w-full lg:flex-wrap lg:justify-end tight-rail:flex-wrap tight-rail:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
+      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex lg:w-full lg:justify-end tight-rail:flex-wrap tight-rail:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
       style={maxWidth === undefined ? undefined : { maxWidth }}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
           PlayerHud, which are hidden on mobile. */}
       <MobilePhaseChip className="lg:hidden" compact={compact} />
-      {/* On desktop the status line takes its own full-width line under the
-          chips. It stays a direct child: the row measures its children. */}
+      {/* On a wrapping desktop rail the status line fills its own line under
+          the chips. It stays a direct child: the row measures its children. */}
       <TurnStatusLine compact={compact} className="lg:order-last lg:w-full lg:!max-w-none" />
       <HandBadge compact={compact} />
       <DayNightBadge />
