@@ -73,6 +73,7 @@ use crate::types::ability::{
     TapStateChange, TargetChoiceTiming, TargetFilter, TargetSelectionMode, ThisWayCause,
     TokenAttackDestination, TypeFilter, TypedFilter, ZoneChoiceCandidateSource, ZoneOwner, ZoneRef,
 };
+use crate::types::ability::{ChoiceRepetition, DistributedZoneChoice};
 use crate::types::card_type::CoreType;
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::player::PlayerCounterKind;
@@ -7958,16 +7959,32 @@ fn shared_battlefield_choice_filter(
     body: &str,
     ctx: &ParseContext,
 ) -> Result<TargetFilter, LocalChoiceError> {
-    if all_consuming(terminated(
-        verify(nom_primitives::parse_core_type, |ty| {
-            *ty == CoreType::Creature
-        }),
+    if let Ok((_, (_, controller_restriction))) = all_consuming(terminated(
+        (
+            verify(nom_primitives::parse_core_type, |ty| {
+                *ty == CoreType::Creature
+            }),
+            opt(preceded(tag(" "), tag("you don't control"))),
+        ),
         opt(tag(".")),
     ))
     .parse(body)
-    .is_ok()
     {
-        return Ok(TargetFilter::Typed(TypedFilter::creature()));
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        return Ok(if controller_restriction.is_some() {
+            TargetFilter::And {
+                filters: vec![
+                    creature,
+                    TargetFilter::Not {
+                        filter: Box::new(TargetFilter::Typed(
+                            TypedFilter::permanent().controller(ControllerRef::You),
+                        )),
+                    },
+                ],
+            }
+        } else {
+            creature
+        });
     }
     let (suffix, _) = tag::<_, _, OracleError<'_>>("permanent ")
         .parse(body)
@@ -7998,11 +8015,15 @@ pub(super) fn parse_local_choice(
     input: &str,
     ctx: &ParseContext,
 ) -> Result<Effect, LocalChoiceError> {
-    let (body, (scope, up_to, targeted)) = (
+    let (body, (scope, (up_to, repetition), targeted)) = (
         local_choice_subject,
         alt((
-            value(true, tag("up to one ")),
-            value(false, alt((tag("a "), tag("an ")))),
+            value((true, ChoiceRepetition::Allowed), tag("up to one ")),
+            value((false, ChoiceRepetition::Distinct), tag("a different ")),
+            value(
+                (false, ChoiceRepetition::Allowed),
+                alt((tag("a "), tag("an "))),
+            ),
         )),
         opt(tag("target ")),
     )
@@ -8017,27 +8038,59 @@ pub(super) fn parse_local_choice(
     } else {
         None
     };
-    let (zone_owner, zone, filter) = if !up_to
-        && all_consuming(terminated(
+    let graveyard = all_consuming(terminated(
+        preceded(
             (
                 verify(nom_primitives::parse_core_type, |ty| {
                     *ty == CoreType::Creature
                 }),
-                tag(" card in their graveyard"),
+                tag(" card in "),
             ),
-            opt(tag(".")),
-        ))
-        .parse(body)
-        .is_ok()
-    {
+            (
+                terminated(
+                    alt((
+                        value(ZoneOwner::Controller, tag("your")),
+                        value(ZoneOwner::Each(scope), tag("their")),
+                    )),
+                    tag(" graveyard"),
+                ),
+                opt(preceded(
+                    tag(" that "),
+                    alt((tag("hasn't been chosen"), tag("hasn’t been chosen"))),
+                )),
+            ),
+        ),
+        opt(tag(".")),
+    ))
+    .parse(body);
+    let mut repetition = repetition;
+    let (zone_owner, zone, filter) = if let Ok((_, (owner, not_chosen))) = graveyard {
+        if not_chosen.is_some() {
+            repetition = ChoiceRepetition::Distinct;
+        }
+        if up_to
+            || !matches!(
+                (owner, scope, repetition),
+                (
+                    ZoneOwner::Controller,
+                    PerPlayerScope::Opponents,
+                    ChoiceRepetition::Distinct
+                ) | (ZoneOwner::Each(_), _, ChoiceRepetition::Allowed)
+            )
+        {
+            return Err(LocalChoiceError::Unsupported);
+        }
         (
-            ZoneOwner::Each(scope),
+            owner,
             Zone::Graveyard,
             TargetFilter::Typed(TypedFilter::creature()),
         )
     } else if let Some(filter) = shared_filter {
+        if repetition != ChoiceRepetition::Allowed {
+            return Err(LocalChoiceError::Unsupported);
+        }
         (ZoneOwner::AllOwners, Zone::Battlefield, filter)
-    } else if !up_to {
+    } else if !up_to && repetition == ChoiceRepetition::Allowed {
         let (nominal, (), end) = nom_primitives::scan_preceded(body, |i| {
             controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]).parse(i)
         })
@@ -8063,7 +8116,9 @@ pub(super) fn parse_local_choice(
         additional_zones: Vec::new(),
         zone_owner,
         filter: Some(filter),
-        chooser: crate::types::ability::ZoneChoiceChooser::Each(scope),
+        chooser: crate::types::ability::ZoneChoiceChooser::Each(DistributedZoneChoice::new(
+            scope, repetition,
+        )),
         candidate_source: ZoneChoiceCandidateSource::Direct,
         reciprocal_role: None,
         gather_role: None,

@@ -23,8 +23,9 @@ use crate::parser::oracle_ir::context::ParseContext;
 use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClausePlacement, EffectChainIr};
 use crate::parser::oracle_nom::error::OracleError;
 use crate::types::ability::{
-    ContinuousModification, CopyChooseScope, Effect, PerPlayerScope, PlayerFilter, TargetFilter,
-    TypeFilter, ZoneOwner,
+    ContinuousModification, ControllerRef, CopyChooseScope, Effect, PerPlayerScope, PlayerFilter,
+    RelativeTurnOrderAnchor, TargetFilter, TurnOrderAnchor, TypeFilter, ZoneChoiceChooser,
+    ZoneOwner,
 };
 use crate::types::identifiers::TrackedSetId;
 use crate::types::zones::Zone;
@@ -264,10 +265,12 @@ fn local_reader(
             (LocalAction::Destroy, r)
         }),
         map(
-            delimited(
-                tag("put "),
-                chosen_set_reference,
-                tag(" onto the battlefield"),
+            terminated(
+                alt((
+                    delimited(tag("put "), chosen_set_reference, tag(" onto")),
+                    delimited(tag("return "), chosen_set_reference, tag(" to")),
+                )),
+                tag(" the battlefield"),
             ),
             |r| (LocalAction::Return, r),
         ),
@@ -378,7 +381,7 @@ pub(super) fn push_local_pair(
     builder: &mut super::ClauseIrBuilder,
     [head, tail]: [&super::ClauseChunk; 2],
     normalized_head: &str,
-    starting_with: Option<&crate::types::ability::ControllerRef>,
+    starting_with: Option<&TurnOrderAnchor>,
     is_terminal: bool,
     ctx: &ParseContext,
 ) -> bool {
@@ -432,23 +435,39 @@ pub(super) fn push_local_pair(
     true
 }
 
-fn admits_choice_anchor(
-    effect: &Effect,
-    anchor: Option<&crate::types::ability::ControllerRef>,
-) -> bool {
-    anchor.is_none()
-        || (matches!(anchor, Some(crate::types::ability::ControllerRef::You))
-            && matches!(
-                effect,
-                Effect::ChooseFromZone {
-                    chooser: crate::types::ability::ZoneChoiceChooser::Each(
-                        PerPlayerScope::AllPlayers
-                    ),
-                    zone_owner: ZoneOwner::AllOwners,
-                    zone: Zone::Battlefield,
-                    ..
-                }
-            ))
+fn admits_choice_anchor(effect: &Effect, anchor: Option<&TurnOrderAnchor>) -> bool {
+    let Effect::ChooseFromZone {
+        chooser: ZoneChoiceChooser::Each(choice),
+        zone_owner,
+        zone,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    match anchor {
+        None => *zone_owner != ZoneOwner::Controller,
+        Some(TurnOrderAnchor::Player(ControllerRef::You)) => {
+            choice.scope() == PerPlayerScope::AllPlayers
+                && *zone_owner == ZoneOwner::AllOwners
+                && *zone == Zone::Battlefield
+        }
+        Some(TurnOrderAnchor::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController)) => {
+            matches!(
+                (choice.scope(), zone_owner, zone),
+                (
+                    PerPlayerScope::AllPlayers,
+                    ZoneOwner::AllOwners,
+                    Zone::Battlefield
+                ) | (
+                    PerPlayerScope::Opponents,
+                    ZoneOwner::Controller,
+                    Zone::Graveyard
+                )
+            )
+        }
+        Some(TurnOrderAnchor::Player(_)) => false,
+    }
 }
 
 pub(super) const LOCAL_PAIR_GAP: &str = "unbound_local_choice";
@@ -843,7 +862,8 @@ mod tests {
 
     #[test]
     fn printed_choices_from_other_players_permanents_keep_their_full_original_abilities() {
-        // Whole-face spell chains from the pre-distributed-choice production export.
+        // Whole-face spell chains from the production export, with Sadistic Shell
+        // Game updated to its distributed-choice parse.
         let faces: serde_json::Value = serde_json::from_str(include_str!(
             "snapshots/foreign_per_player_choice_faces.json"
         ))

@@ -5,10 +5,10 @@ use crate::game::filter::{matches_target_filter, scan_linked_pile, FilterContext
 use crate::game::players;
 use crate::game::topology;
 use crate::types::ability::{
-    CardSelectionMode, ChooseFromZoneConstraint, Effect, EffectError, EffectKind,
+    CardSelectionMode, ChoiceRepetition, ChooseFromZoneConstraint, Effect, EffectError, EffectKind,
     ForEachCategoryAction, ParentTargetMissingReason, PerPlayerScope, ReciprocalZoneChoiceRole,
-    ResolvedAbility, TargetFilter, TargetRef, ZoneChoiceCandidateSource, ZoneChoiceChooser,
-    ZoneChoiceGatherRole, ZoneOwner,
+    ResolvedAbility, TargetFilter, TargetRef, TurnOrderAnchor, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -27,7 +27,9 @@ use crate::types::zones::Zone;
 pub(super) fn validate_distributed_choice(effect: &Effect) -> Result<(), EffectError> {
     match effect {
         Effect::ChooseFromZone {
-            chooser: ZoneChoiceChooser::Each(actor_scope),
+            chooser: ZoneChoiceChooser::Each(choice),
+            filter,
+            up_to,
             zone_owner,
             zone: zone @ (Zone::Battlefield | Zone::Graveyard),
             additional_zones,
@@ -41,19 +43,26 @@ pub(super) fn validate_distributed_choice(effect: &Effect) -> Result<(), EffectE
         } if additional_zones.is_empty()
             && match zone_owner {
                 ZoneOwner::Each(pool_scope) => {
-                    actor_scope == pool_scope
+                    choice.scope() == *pool_scope
+                        && choice.repetition() == ChoiceRepetition::Allowed
                         && matches!(
-                            actor_scope,
+                            choice.scope(),
                             PerPlayerScope::AllPlayers | PerPlayerScope::Opponents
                         )
                 }
                 ZoneOwner::AllOwners => {
-                    *actor_scope == PerPlayerScope::AllPlayers && *zone == Zone::Battlefield
+                    choice.scope() == PerPlayerScope::AllPlayers
+                        && choice.repetition() == ChoiceRepetition::Allowed
+                        && *zone == Zone::Battlefield
                 }
-                ZoneOwner::Controller
-                | ZoneOwner::TargetedPlayer
-                | ZoneOwner::Opponent
-                | ZoneOwner::ScopedPlayer => false,
+                ZoneOwner::Controller => {
+                    choice.scope() == PerPlayerScope::Opponents
+                        && choice.repetition() == ChoiceRepetition::Distinct
+                        && *zone == Zone::Graveyard
+                        && !up_to
+                        && filter.as_ref() == Some(&TargetFilter::Typed(TypedFilter::creature()))
+                }
+                ZoneOwner::TargetedPlayer | ZoneOwner::Opponent | ZoneOwner::ScopedPlayer => false,
             } =>
         {
             Ok(())
@@ -140,7 +149,8 @@ pub fn resolve(
     // CR 102.3: `Each(OtherPlayers)` is the same iteration with the controller
     // excluded ("for each OTHER player" — Kaya, Spirits' Justice).
     let iteration_scope = match (chooser, zone_owner) {
-        (ZoneChoiceChooser::Each(scope), _) | (_, ZoneOwner::Each(scope)) => Some(scope),
+        (ZoneChoiceChooser::Each(choice), _) => Some(choice.scope()),
+        (_, ZoneOwner::Each(scope)) => Some(scope),
         _ => None,
     };
     if let Some(scope) = iteration_scope {
@@ -154,9 +164,11 @@ pub fn resolve(
             .then_some(state.chain_tracked_set_id)
             .flatten();
         let explicit_first = match chooser {
-            ZoneChoiceChooser::Each(_) => {
-                players::explicit_apnap_anchor(ability.starting_with.clone(), ability.controller)
-            }
+            ZoneChoiceChooser::Each(_) => players::explicit_apnap_anchor(
+                state,
+                ability.starting_with.clone(),
+                ability.controller,
+            ),
             ZoneChoiceChooser::Controller
             | ZoneChoiceChooser::Opponent
             | ZoneChoiceChooser::OwningPlayer
@@ -169,7 +181,16 @@ pub fn resolve(
         let mut current = None;
         if let Some(first) = explicit_first.filter(|first| remaining.contains(first)) {
             let spec = PerPlayerSpec::of(ability)?;
-            if !spec.pool(state, ability, first, tracked_pool).is_empty() {
+            if !spec
+                .reduced_pool(
+                    state,
+                    ability,
+                    first,
+                    tracked_pool,
+                    &PublicZoneChoices::default(),
+                )
+                .is_empty()
+            {
                 remaining.retain(|&player| player != first);
                 current = Some(first);
             }
@@ -1025,6 +1046,33 @@ impl PerPlayerSpec {
         }
     }
 
+    fn shares_pool(&self) -> bool {
+        matches!(self.chooser, ZoneChoiceChooser::Each(_))
+            && matches!(
+                self.zone_owner,
+                ZoneOwner::Controller | ZoneOwner::AllOwners
+            )
+    }
+
+    /// CR 608.2d: an instruction requiring distinct picks excludes all objects
+    /// already named by preceding choosers.
+    fn reduced_pool(
+        &self,
+        state: &GameState,
+        ability: &ResolvedAbility,
+        owner: PlayerId,
+        tracked_pool: Option<TrackedSetId>,
+        prior_choices: &PublicZoneChoices,
+    ) -> Vec<ObjectId> {
+        let mut cards = self.pool(state, ability, owner, tracked_pool);
+        if matches!(self.chooser, ZoneChoiceChooser::Each(choice)
+            if choice.repetition() == ChoiceRepetition::Distinct)
+        {
+            cards.retain(|id| !prior_choices.contains_object(*id));
+        }
+        cards
+    }
+
     /// `tracked_pool` is the iteration's pinned `Tracked` set
     /// ([`PendingPerPlayerZoneChoice::tracked_pool`]); `None` reads the pool's
     /// provenance live.
@@ -1046,10 +1094,16 @@ impl PerPlayerSpec {
                 self.filter.as_ref(),
             );
         }
+        let pool_owner = if self.shares_pool() && self.zone_owner == ZoneOwner::Controller {
+            resolve_zone_owner(state, ability, ZoneOwner::Controller)
+                .expect("the resolving ability always supplies its controller")
+        } else {
+            owner
+        };
         let cards = collect_player_zone_cards(
             state,
             ability,
-            owner,
+            pool_owner,
             self.zone,
             &self.additional_zones,
             self.filter.as_ref(),
@@ -1125,13 +1179,16 @@ fn next_pool(
     spec: &PerPlayerSpec,
     remaining: &[PlayerId],
     tracked_pool: Option<TrackedSetId>,
+    prior_choices: &PublicZoneChoices,
 ) -> NextPool {
     let mut eligible: Vec<_> = remaining
         .iter()
         .copied()
         .filter(|&player| {
             players::is_alive(state, player)
-                && !spec.pool(state, ability, player, tracked_pool).is_empty()
+                && !spec
+                    .reduced_pool(state, ability, player, tracked_pool, prior_choices)
+                    .is_empty()
         })
         .collect();
     let Some(&first) = eligible.first() else {
@@ -1287,8 +1344,12 @@ fn advance_per_player_iteration(
     // CR 800.4a: a player who has left the game is no longer iterated.
     remaining.retain(|&player| players::is_alive(state, player));
     if let Some(owner) = current {
-        if !players::is_alive(state, owner)
-            || spec.pool(state, ability, owner, tracked_pool).is_empty()
+        if (!players::is_alive(state, owner)
+            && !(spec.shares_pool()
+                && ability.starting_with == Some(TurnOrderAnchor::NEXT_OPPONENT)))
+            || spec
+                .reduced_pool(state, ability, owner, tracked_pool, &prior_choices)
+                .is_empty()
         {
             current = None;
         }
@@ -1298,7 +1359,14 @@ fn advance_per_player_iteration(
         Some(owner) => owner,
         None => {
             nominee = None;
-            match next_pool(state, ability, &spec, &remaining, tracked_pool) {
+            match next_pool(
+                state,
+                ability,
+                &spec,
+                &remaining,
+                tracked_pool,
+                &prior_choices,
+            ) {
                 NextPool::Complete => {
                     finish_per_player_iteration(state, ability, accumulated, events);
                     return Ok(());
@@ -1343,14 +1411,17 @@ fn advance_per_player_iteration(
         _ => resolve_chooser(state, ability, spec.chooser)?,
     };
     let maker = match spec.chooser {
+        ZoneChoiceChooser::Each(_) if !players::is_alive(state, base_maker) => {
+            nominee.filter(|&player| players::is_alive(state, player))
+        }
         // CR 800.4g: substitution for a departed maker is modelled only for the
-        // controller chooser, whose iteration the controller's own object
-        // requires. A live base maker always makes the pick.
+        // controller chooser by older shapes. A live base maker always
+        // makes the pick.
         ZoneChoiceChooser::Controller if !players::is_alive(state, base_maker) => {
             nominee.filter(|&player| players::is_alive(state, player))
         }
         ZoneChoiceChooser::Controller => Some(base_maker),
-        // Each owner picks from their own zone; a departed owner has no pool.
+        // The earlier pool check skips a departed player's personal zone.
         ZoneChoiceChooser::OwningPlayer | ZoneChoiceChooser::Each(_) => Some(base_maker),
         // An elected opponent's lifetime and replacement (the controller elects
         // a substitute, CR 800.4g) are not modelled: the resolved opponent keeps
@@ -1371,7 +1442,8 @@ fn advance_per_player_iteration(
     capture_per_player_trigger_context(state);
     match maker {
         Some(maker) => {
-            let cards = spec.pool(state, ability, owner, tracked_pool);
+            let cards =
+                spec.reduced_pool(state, ability, owner, tracked_pool, &cursor.prior_choices);
             state.waiting_for = WaitingFor::ChooseFromZoneChoice {
                 prior_choices: cursor.prior_choices.clone(),
                 player: maker,
@@ -1390,12 +1462,20 @@ fn advance_per_player_iteration(
             // next player in turn order after them — elects another player to
             // make it. The pending pool (`current`) is carried through the
             // election unchanged.
-            let object = state.resolving_stack_entry.as_ref().expect(
-                "admit_per_player_park admitted this iteration only with a resolution carrier installed (CR 608.2)",
-            );
-            let election = players::substitute_chooser_election(state, object);
+            let election = per_player_substitute_election(state, ability, &spec, owner)?;
+            if election.candidates.is_empty() {
+                return advance_per_player_iteration(
+                    state,
+                    ability,
+                    PerPlayerCursor {
+                        current: None,
+                        ..cursor
+                    },
+                    events,
+                );
+            }
             state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
-                prior_choices: Default::default(),
+                prior_choices: cursor.prior_choices.clone(),
                 player: election.elector,
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
@@ -1503,6 +1583,7 @@ pub(crate) fn answer_per_player_order(
             &spec,
             &frame.remaining_players,
             frame.tracked_pool,
+            &frame.prior_choices,
         );
         if !matches!((&state.waiting_for, next),
             (WaitingFor::ChooseFromZoneOpponentChooser { player, .. }, NextPool::Elect { maker, candidates })
@@ -1524,6 +1605,27 @@ pub(crate) fn answer_per_player_order(
     advance_per_player_iteration(state, &ability, cursor, events)
 }
 
+/// CR 800.4g: the pending seat identifies the original chooser, even if an
+/// earlier substitute has since left. Both raising and answering the election
+/// use the resolving object’s current controller authority.
+fn per_player_substitute_election(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    spec: &PerPlayerSpec,
+    original: PlayerId,
+) -> Result<players::SubstituteChooserElection, EffectError> {
+    let object = state.resolving_stack_entry.as_ref().ok_or_else(|| {
+        EffectError::InvalidParam("no resolution carrier owns this election".into())
+    })?;
+    let original_opponent = matches!(spec.chooser, ZoneChoiceChooser::Each(_))
+        && players::is_opponent(state, ability.controller, original);
+    Ok(players::substitute_chooser_election_with_preference(
+        state,
+        object,
+        original_opponent,
+    ))
+}
+
 /// CR 800.4g: The election's answer — the player elected to make the pending
 /// pool choice. The nominee is bound to that one choice; the iteration then
 /// resumes the same pending pool.
@@ -1533,9 +1635,20 @@ pub(crate) fn answer_substitute_chooser(
     elected: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    if !players::is_alive(state, elected) {
+    let frame = state.active_per_player_zone_choice().ok_or_else(|| {
+        EffectError::InvalidParam("no per-player iteration owns this prompt".into())
+    })?;
+    let spec = PerPlayerSpec::of(&frame.ability)?;
+    let original = frame
+        .current
+        .ok_or_else(|| EffectError::InvalidParam("no pending chooser to substitute".into()))?;
+    let election = per_player_substitute_election(state, &frame.ability, &spec, original)?;
+    if !matches!(&state.waiting_for,
+        WaitingFor::ChooseFromZoneOpponentChooser { player, .. } if *player == election.elector
+    ) || !election.candidates.contains(&elected)
+    {
         return Err(EffectError::InvalidParam(format!(
-            "{elected:?} has left the game and cannot be elected"
+            "{elected:?} is not eligible for the current substitute election"
         )));
     }
     let (ability, mut cursor) = take_frame_for_prompt(
@@ -1567,12 +1680,22 @@ pub(crate) fn validate_public_answer(
         return Ok(());
     }
     let spec = PerPlayerSpec::of(&frame.ability)?;
-    if frame.current != Some(player) || !players::is_alive(state, player) {
+    let expected_maker = frame.nominee.or(frame.current);
+    if expected_maker != Some(player) || !players::is_alive(state, player) {
         return Err(EffectError::InvalidParam(
             "wrong player for the current public choice".into(),
         ));
     }
-    let pool = spec.pool(state, &frame.ability, player, frame.tracked_pool);
+    let owner = frame
+        .current
+        .expect("a public choice binds its original chooser");
+    let pool = spec.reduced_pool(
+        state,
+        &frame.ability,
+        owner,
+        frame.tracked_pool,
+        &frame.prior_choices,
+    );
     let valid = match chosen {
         [] => spec.up_to && !pool.is_empty(),
         [id] => pool.contains(id),
@@ -1830,7 +1953,13 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         return Err(UNESTABLISHED.to_string());
     }
     let spec = PerPlayerSpec::of(&frame.ability).map_err(|e| e.to_string())?;
-    let pool = spec.pool(state, &frame.ability, owner, frame.tracked_pool);
+    let pool = spec.reduced_pool(
+        state,
+        &frame.ability,
+        owner,
+        frame.tracked_pool,
+        &frame.prior_choices,
+    );
     let consistent = prompt_cards
         .iter()
         .filter(|id| {
@@ -6771,7 +6900,9 @@ mod tests {
                 additional_zones: vec![],
                 zone_owner: ZoneOwner::AllOwners,
                 filter: None,
-                chooser: ZoneChoiceChooser::Each(PerPlayerScope::AllPlayers),
+                chooser: ZoneChoiceChooser::Each(
+                    crate::types::ability::DistributedZoneChoice::Scope(PerPlayerScope::AllPlayers),
+                ),
                 candidate_source: ZoneChoiceCandidateSource::Direct,
                 reciprocal_role: None,
                 gather_role: None,
@@ -6831,8 +6962,20 @@ mod tests {
                 unreachable!()
             };
             match mutation {
-                0 => *chooser = ZoneChoiceChooser::Each(PerPlayerScope::OtherPlayers),
-                1 => *chooser = ZoneChoiceChooser::Each(PerPlayerScope::Opponents),
+                0 => {
+                    *chooser = ZoneChoiceChooser::Each(
+                        crate::types::ability::DistributedZoneChoice::Scope(
+                            PerPlayerScope::OtherPlayers,
+                        ),
+                    )
+                }
+                1 => {
+                    *chooser = ZoneChoiceChooser::Each(
+                        crate::types::ability::DistributedZoneChoice::Scope(
+                            PerPlayerScope::Opponents,
+                        ),
+                    )
+                }
                 2 => *zone = Zone::Graveyard,
                 3 => *count = 2,
                 4 => additional_zones.push(Zone::Exile),

@@ -126,7 +126,6 @@ use super::oracle_util::{
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
 use crate::types::ability::AttackRelationReading;
-use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_owns_resolution_zone_choice,
     effect_parent_ref_slot_count, effect_requires_parent_target_object,
@@ -158,6 +157,7 @@ use crate::types::ability::{
     UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry, ZoneChoiceCandidateSource,
     ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
+use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // Imported on its own line rather than folded into the block above: that block
 // is the busiest merge point in this file, and a one-name addition inside it
 // conflicts with every sibling branch that adds one too.
@@ -228,7 +228,23 @@ use crate::parser::oracle_ir::effect_chain::{
     ReplaceMeaningKind, ReplicateKind, ResidualConditionPolicy, ShellStage,
 };
 use crate::types::ability::TargetChoiceTiming;
+
 use crate::types::mana::ManaExpiry;
+
+/// CR 101.1 + CR 101.4: Printed starting positions for sequential choices.
+fn parse_turn_order_anchor(input: &str) -> OracleResult<'_, TurnOrderAnchor> {
+    nom::sequence::preceded(
+        tag("starting with "),
+        alt((
+            value(ControllerRef::You.into(), tag("you")),
+            value(
+                TurnOrderAnchor::NEXT_OPPONENT,
+                tag("the next opponent in turn order"),
+            ),
+        )),
+    )
+    .parse(input)
+}
 
 /// CR 608.2c + CR 400.7: what, if anything, a delayed trigger's payload
 /// introduces — the referent a following continuation's anaphor can bind to.
@@ -54389,7 +54405,7 @@ fn parse_effect_chain_ir_body(
     // into its own chunk when followed by a comma. Capture the override here
     // when that chunk is consumed standalone, so the next chunk (which holds
     // the actual `player_scope: All` payload) can stamp `starting_with`.
-    let mut pending_starting_with: Option<ControllerRef> = None;
+    let mut pending_starting_with = None;
     // CR 101.4 + CR 608.2c + CR 608.2f: "Repeat the following process for
     // each {opponent,player} [in turn order]." — forward-carry the
     // per-player iteration scope to the next clause. Sibling of
@@ -54698,31 +54714,21 @@ fn parse_effect_chain_ir_body(
             continue;
         }
 
-        // CR 101.4 + CR 800.4: "Starting with you," — turn-order override for
-        // `player_scope` iteration (Join Forces: "Starting with you, each
-        // player may pay any amount of mana"). `split_clause_sequence` may
-        // split at the comma so the phrase lives in its own chunk; capture
-        // it as `pending_starting_with` and apply on the NEXT non-empty
-        // chunk. When the comma stays attached, strip the prefix in-place.
-        // The lowering step stamps the captured override onto the produced
-        // `AbilityDefinition.starting_with` so the iteration site in
-        // `effects/mod.rs` reads it via
-        // `players::apnap_order_from(state, starting_with, controller)`.
+        // CR 101.1 + CR 101.4: the printed anchor overrides APNAP. The
+        // chunker may split the comma or leave the anchor attached to its body.
         let (normalized_text, starting_with) = {
             let temp_lower = normalized_text.to_lowercase();
-            if tag::<_, _, OracleError<'_>>("starting with you")
-                .parse(temp_lower.as_str())
-                .is_ok_and(|(rest, _)| rest.trim().is_empty())
+            if let Ok(anchor) = nom::combinator::all_consuming(parse_turn_order_anchor)
+                .parse(temp_lower.trim())
+                .map(|(_, anchor)| anchor)
             {
-                // Standalone "starting with you" chunk — stash the override
-                // for the next body chunk and skip this empty marker.
-                pending_starting_with = Some(ControllerRef::You);
+                pending_starting_with = Some(anchor);
                 continue;
             }
             match nom_on_lower(normalized_text, &temp_lower, |i| {
-                value((), tag("starting with you, ")).parse(i)
+                nom::sequence::terminated(parse_turn_order_anchor, tag(", ")).parse(i)
             }) {
-                Some(((), rest)) => (rest, Some(ControllerRef::You)),
+                Some((anchor, rest)) => (rest, Some(anchor)),
                 None => (normalized_text, pending_starting_with.take()),
             }
         };
@@ -54739,6 +54745,16 @@ fn parse_effect_chain_ir_body(
                 swallowed_chunk_indices.push(chunk_idx + 1);
                 continue;
             }
+        }
+
+        if starting_with == Some(TurnOrderAnchor::NEXT_OPPONENT) {
+            unimplemented_clause(
+                &mut builder,
+                per_opponent_choice::LOCAL_PAIR_GAP,
+                &chunk.text,
+                chunk.boundary_after,
+            );
+            continue;
         }
 
         // CR 614.1 + CR 614.12 + CR 303.4 + CR 613.1d + CR 613.1f + CR 113.10 +

@@ -4181,14 +4181,11 @@ pub struct ResolvedAbility {
     /// When set, the effect iterates over matching players (each becomes the acting player).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player_scope: Option<PlayerFilter>,
-    /// CR 101.4 + CR 800.4: Override the default APNAP turn-order start for
-    /// `player_scope` iteration. Carried through from `AbilityDefinition` so
-    /// the iteration site in `effects/mod.rs` can call
-    /// `players::apnap_order_from(state, starting_with, controller)`.
-    /// `None` = use active player (standard APNAP). `Some(ControllerRef::You)`
-    /// = start with `controller` (Join Forces: "Starting with you, ...").
+    /// CR 101.1 + CR 101.4: Override the default APNAP start for player-scope
+    /// effects and distributed zone choices. The resolution frame carries the
+    /// parsed anchor through pauses. An absent anchor starts at the active player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub starting_with: Option<ControllerRef>,
+    pub starting_with: Option<TurnOrderAnchor>,
     /// CR 107.1b + CR 601.2f: The value of X chosen by the caster when this
     /// ability was cast/activated. `None` for abilities whose cost has no X.
     /// Read during resolution by `QuantityRef::Variable { name: "X" }`.
