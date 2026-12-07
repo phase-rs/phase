@@ -211,6 +211,34 @@ const FORMS = [
 
 const MODE_NAMES = ["Full control", "Normal", "Fewer stops", "Auto-pass"];
 
+type Reach = { centre: boolean; wide: boolean; tall: boolean };
+type ReachWindow = { reachOf: (button: Element) => Reach };
+
+/** Installs `reachOf` in the page: from the element's centre it steps outward
+ *  along each axis 1/64 px at a time (Chromium's layout unit) until the first
+ *  press that does not land on the element. The two sides, each counted up to
+ *  that first miss, give the unbroken hittable span on that axis to within one
+ *  step, and it must reach 44px. */
+function installReach(): void {
+  const STEP = 1 / 64;
+  const reachOf = (button: Element): Reach => {
+    const box = button.getBoundingClientRect();
+    const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+    const lands = (x: number, y: number) => {
+      const hit = document.elementFromPoint(x, y);
+      return !!hit && (hit === button || button.contains(hit));
+    };
+    const side = (dx: number, dy: number) => {
+      let steps = 0;
+      while (steps < 200 * 64 && lands(cx + dx * (steps + 1) * STEP, cy + dy * (steps + 1) * STEP)) steps += 1;
+      return steps * STEP;
+    };
+    const span = (dx: number, dy: number) => side(-dx, -dy) + side(dx, dy) + 2 * STEP;
+    return { centre: lands(cx, cy), wide: span(1, 0) >= 44, tall: span(0, 1) >= 44 };
+  };
+  (window as unknown as ReachWindow).reachOf = reachOf;
+}
+
 for (const form of FORMS) test.describe(form.name, () => {
   test.use({ viewport: form.viewport, hasTouch: form.touch });
   for (const seats of [2, 3, 4]) {
@@ -232,35 +260,35 @@ for (const form of FORMS) test.describe(form.name, () => {
       expect(shown).toEqual(MODE_NAMES.map((name) => (
         { name, tooltip: name, glyph: form.glyphs, text: !form.glyphs }
       )));
-      // The tap target is the tile plus its ::after hit area. From the tile's
-      // centre, walk outward along each axis until a press stops landing on the
-      // tile, then bisect that last pixel: the unbroken span is at least 44px
-      // (to within 1/256 px).
-      const reach = await tiles.evaluateAll((buttons) => buttons.map((button) => {
-        const box = button.getBoundingClientRect();
-        const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
-        const lands = (x: number, y: number) => {
-          const hit = document.elementFromPoint(x, y);
-          return !!hit && (hit === button || button.contains(hit));
-        };
-        const run = (dx: number, dy: number) => {
-          const at = (d: number) => lands(cx + dx * d, cy + dy * d);
-          let d = 0;
-          while (d < 200 && at(d + 1)) d += 1;
-          let miss = d + 1;
-          for (let i = 0; i < 8; i += 1) {
-            const mid = (d + miss) / 2;
-            if (at(mid)) d = mid; else miss = mid;
-          }
-          return miss;
-        };
-        return {
-          centre: lands(cx, cy),
-          wide: run(-1, 0) + run(1, 0) >= 44,
-          tall: run(0, -1) + run(0, 1) >= 44,
-        };
-      }));
+      // The tap target is the tile plus its ::after hit area.
+      await page.evaluate(installReach);
+      const reach = await tiles.evaluateAll((buttons) => buttons.map((button) => (window as unknown as ReachWindow).reachOf(button)));
       expect(reach).toEqual(MODE_NAMES.map(() => ({ centre: true, wide: true, tall: true })));
     });
   }
+});
+
+// The measure itself, on plain boxes whose hittable span is known exactly: it
+// rejects 43.5px (from a fractional edge, 100.75 to 144.25) and accepts 44px,
+// across and down, and it stops at a gap rather than adding hits beyond it.
+test("the 44px reach measure rejects 43.5px and a gap, and accepts 44px", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.setContent(`<style>
+    body { margin: 0 }
+    button { position: absolute; margin: 0; padding: 0; border: 0; box-sizing: border-box }
+    #split::after { content: ""; position: absolute; left: 0; right: 0; top: 30px; height: 20px }
+  </style>
+  <button id="short-tall" style="left: 10px; top: 100.75px; width: 60px; height: 43.5px"></button>
+  <button id="full-tall" style="left: 100px; top: 100.75px; width: 60px; height: 44px"></button>
+  <button id="short-wide" style="left: 200.75px; top: 100px; width: 43.5px; height: 60px"></button>
+  <button id="full-wide" style="left: 300.75px; top: 100px; width: 44px; height: 60px"></button>
+  <button id="split" style="left: 400px; top: 100px; width: 60px; height: 26px"></button>`);
+  await page.evaluate(installReach);
+  const reachOf = (id: string) => page.locator(`#${id}`).evaluate((button) => (window as unknown as ReachWindow).reachOf(button));
+  expect(await reachOf("short-tall")).toEqual({ centre: true, wide: true, tall: false });
+  expect(await reachOf("full-tall")).toEqual({ centre: true, wide: true, tall: true });
+  expect(await reachOf("short-wide")).toEqual({ centre: true, wide: false, tall: true });
+  expect(await reachOf("full-wide")).toEqual({ centre: true, wide: true, tall: true });
+  // 26px of box, a 4px gap, then 20px of ::after: 46px of hits, but only 26 unbroken.
+  expect(await reachOf("split")).toEqual({ centre: true, wide: true, tall: false });
 });
