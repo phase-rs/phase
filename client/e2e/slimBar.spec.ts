@@ -138,6 +138,19 @@ test("the hand and the bar keep clear of an action rail that Flex Layout scales 
   expect(await coveredByRail(page)).toEqual([]);
 });
 
+// The buttons beside the bar sit outside it; the action panel must not take
+// their clicks. Sizes where the bar fills its slot, with each log setting.
+for (const [width, height, log] of [[1024, 768, "closed"], [1024, 768, "open"], [1366, 1024, "open"]] as const) {
+  test(`the buttons beside the bar stay clickable at ${width}x${height} with the log ${log}`, async ({ page }) => {
+    await load(page, width, height, log);
+    const button = page.locator("[data-player-hud-side-controls] button").first();
+    await expect.poll(() => button.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return [0.2, 0.5, 0.8].map((at) => node.contains(document.elementFromPoint(box.left + box.width * at, box.top + box.height / 2)));
+    })).toEqual([true, true, true]);
+  });
+}
+
 test("a card dragged from the lifted hand is drawn over the bar", async ({ page }) => {
   await load(page, 1280, 800, "closed");
   const liftTop = () => page.locator("[data-hand-lift]").evaluate((node) => node.getBoundingClientRect().top);

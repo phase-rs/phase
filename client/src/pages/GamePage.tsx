@@ -1952,8 +1952,8 @@ function GamePageContent({
               className="@container pointer-events-none absolute inset-x-0 flex justify-center"
               style={{
                 bottom: "var(--player-bar-bottom, 0px)",
-                paddingLeft: "var(--hand-piles-reserve, 0px)",
-                paddingRight: "var(--corner-hand-reserve, 0px)",
+                paddingLeft: "calc(var(--hand-piles-reserve, 0px) + var(--hud-side-reserve, 0px))",
+                paddingRight: "calc(var(--corner-hand-reserve, 0px) + var(--hud-side-reserve, 0px))",
                 zIndex: GAME_Z.slimBar,
               }}
             >

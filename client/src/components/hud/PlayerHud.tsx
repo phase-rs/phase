@@ -37,6 +37,25 @@ interface PlayerHudProps {
   ref?: Ref<HTMLDivElement>;
 }
 
+/** The buttons beside the slim bar hang outside its box. The dock reserves
+ *  their overhang on both sides, so the bar stays centred under the hand and
+ *  the buttons stay clear of the action panel. */
+function reserveSideControls(column: HTMLDivElement | null) {
+  const slot = column?.closest<HTMLElement>("[data-player-bar-slot]");
+  const hud = column?.closest<HTMLElement>("[data-player-hud]");
+  if (!column || !slot || !hud || typeof ResizeObserver === "undefined") return;
+  const publish = () => {
+    const overhang = column.getBoundingClientRect().right - hud.getBoundingClientRect().right;
+    slot.style.setProperty("--hud-side-reserve", `${Math.max(0, Math.ceil(overhang))}px`);
+  };
+  const observer = new ResizeObserver(publish);
+  observer.observe(column);
+  return () => {
+    observer.disconnect();
+    slot.style.removeProperty("--hud-side-reserve");
+  };
+}
+
 export function PlayerHud({ ref }: PlayerHudProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
@@ -168,6 +187,7 @@ export function PlayerHud({ ref }: PlayerHudProps) {
   const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
   const sideControls = (
     <div
+      ref={slimBar ? reserveSideControls : undefined}
       data-player-hud-side-controls=""
       className={slimBar
         ? "pointer-events-none absolute left-full bottom-0 z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto"
