@@ -17,7 +17,7 @@ use crate::types::events::GameEvent;
 /// (`SpellContext::discard_cause`, `PendingDiscardBatch::cause`) and
 /// re-exported for this layer's callers.
 pub(crate) use crate::types::game_state::DiscardCause;
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::game_state::{DiscardOccurrenceOwner, GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, ProposedEvent};
@@ -247,6 +247,7 @@ fn park_discard_batch(
     events: &mut Vec<GameEvent>,
     events_before_self: usize,
     completion: crate::types::game_state::PendingDiscardBatchCompletion,
+    occurrence_owner: DiscardOccurrenceOwner,
 ) {
     let preceding_events = events[events_before_self..].to_vec();
     state.pending_discard_batch = Some(Box::new(crate::types::game_state::PendingDiscardBatch {
@@ -262,6 +263,7 @@ fn park_discard_batch(
         // as it unwinds — this layer only knows about one seat.
         fan_out: None,
         preceding_events,
+        occurrence_owner,
     }));
     crate::game::triggers::defer_observer_triggers_for_paused_choice(
         state,
@@ -404,8 +406,13 @@ pub fn resolve(
     // CR 608.2c + CR 603.2c: the positions of the discard reports this
     // instruction delivers, when it is a standalone instruction whose discards
     // form one occurrence of their own (see `collect_completed_hand_discard`).
+    let occurrence_owner = if owns_discard_instruction(state, ability, discard_frame) {
+        DiscardOccurrenceOwner::Instruction
+    } else {
+        DiscardOccurrenceOwner::EnclosingAction
+    };
     let mut member_positions =
-        owns_discard_instruction(state, ability, discard_frame).then(Vec::new);
+        (occurrence_owner == DiscardOccurrenceOwner::Instruction).then(Vec::new);
 
     if let Some(specific_targets) = specific_discard_cards(state, ability) {
         // CR 608.2c: Apply `card_filter` to object-bound / declared-target hand
@@ -524,6 +531,7 @@ pub fn resolve(
                                     events,
                                     events_before_self,
                                     crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                                    occurrence_owner,
                                 );
                                 return Ok(());
                             }
@@ -587,6 +595,7 @@ pub fn resolve(
                         events,
                         events_before_self,
                         crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                        occurrence_owner,
                     );
                     return Ok(());
                 }
@@ -691,6 +700,7 @@ pub fn resolve(
                     events,
                     events_before_self,
                     crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                    occurrence_owner,
                 );
                 return Ok(());
             }
@@ -733,6 +743,7 @@ pub fn resolve(
                         events,
                         events_before_self,
                         crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                        occurrence_owner,
                     );
                     return Ok(());
                 }

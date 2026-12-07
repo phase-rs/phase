@@ -8093,6 +8093,45 @@ pub struct PendingDiscardBatch {
     /// hand-written rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preceding_events: Vec<GameEvent>,
+    /// CR 608.2c + CR 603.2c: who queues the ordinary trigger occurrence of
+    /// the discards this batch settles when it resumes. Latched at the pause
+    /// from the same ownership test the un-paused resolver applies, because
+    /// the resume no longer has the instruction's node to test.
+    #[serde(
+        default,
+        skip_serializing_if = "DiscardOccurrenceOwner::is_enclosing_action"
+    )]
+    pub occurrence_owner: DiscardOccurrenceOwner,
+}
+
+/// Who queues the ordinary trigger occurrence of a resumed discard batch.
+///
+/// CR 608.2c: "The controller of the spell or ability follows its
+/// instructions in the order written." CR 603.2c: "An ability triggers only
+/// once each time its trigger event occurs." A standalone discard instruction
+/// is one occurrence, finished before the next written instruction runs
+/// (Tourach's Canticle's "then discards a card at random"). A discard that is
+/// only part of an enclosing action — a cost payment inside a simultaneous
+/// unless delivery (CR 118.12, Rottenmouth Viper), a seat leg, a list slot, a
+/// counted repeat or a framed discard — belongs to that action, whose own
+/// settlement collects it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DiscardOccurrenceOwner {
+    /// The enclosing action collects the discards when it settles. Also the
+    /// reading of a save written before this field existed: that writer left
+    /// every resumed discard to the action's scan.
+    #[default]
+    EnclosingAction,
+    /// The paused discard is a standalone instruction: its resume collects
+    /// the discards it settles as their own occurrence.
+    Instruction,
+}
+
+impl DiscardOccurrenceOwner {
+    /// `skip_serializing_if` predicate — the default needs no JSON byte.
+    pub fn is_enclosing_action(owner: &Self) -> bool {
+        matches!(owner, Self::EnclosingAction)
+    }
 }
 
 /// What a paused discard batch still owes, by selection mode.
@@ -58220,6 +58259,7 @@ mod tests {
             cause: DiscardCause::Effect,
             fan_out: None,
             preceding_events: vec![persisted_zone_change_event(record)],
+            occurrence_owner: DiscardOccurrenceOwner::EnclosingAction,
         })
     }
 

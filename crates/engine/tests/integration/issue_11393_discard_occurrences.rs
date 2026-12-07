@@ -987,7 +987,8 @@ fn tourachs_canticle_replacement_prompt_keeps_the_selected_discard_its_own_riell
 }
 
 /// CR 702.35a + CR 608.2c: a Madness redirect of the selected card is likewise
-/// its own occurrence: it is exiled, then the random discard follows.
+/// its own occurrence: it is exiled, then the random discard follows. The
+/// Madness trigger still offers its own cast, and Rielle draws exactly one.
 #[test]
 fn tourachs_canticle_madness_redirect_keeps_the_selected_discard_its_own_rielle_occurrence() {
     let scenario = main_phase(&[
@@ -996,29 +997,107 @@ fn tourachs_canticle_madness_redirect_keeps_the_selected_discard_its_own_rielle_
         ManaType::Colorless,
         ManaType::Colorless,
     ]);
-    let (runner, spell, rielle, rootwalla, _cards) = canticle_reveal_answered(
+    let (mut runner, spell, rielle, rootwalla, cards) = canticle_reveal_answered(
         scenario,
         &["Island", "Basking Rootwalla"],
         "Basking Rootwalla",
     );
+    let island = cards[0];
     assert_eq!(runner.state().objects[&rootwalla].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&island].zone, Zone::Graveyard);
+    assert!(runner.state().players[1].hand.is_empty());
     // The Madness trigger and Rielle share P1's order group.
-    let order = runner
-        .state()
-        .pending_trigger_order
-        .as_ref()
-        .expect("P1 orders Rootwalla's Madness trigger and Rielle");
-    let rielle_firings: Vec<_> = order
-        .groups
-        .iter()
-        .flat_map(|group| group.triggers.iter().map(discard_context))
-        .filter(|context| context.0 == rielle)
-        .collect();
-    assert_eq!(
-        rielle_firings,
-        [(rielle, P1, vec![(P1, rootwalla, Some(spell))])],
-        "only the Madness-redirected card belongs to Rielle's firing"
+    let [rielle_index, madness_index] = {
+        let state = runner.state();
+        let WaitingFor::OrderTriggers {
+            player: P1,
+            triggers,
+        } = &state.waiting_for
+        else {
+            panic!(
+                "expected P1 to order Madness and Rielle, got {:?}",
+                state.waiting_for
+            );
+        };
+        let order = state
+            .pending_trigger_order
+            .as_ref()
+            .expect("P1 orders Rootwalla's Madness trigger and Rielle");
+        let [group] = order.groups.as_slice() else {
+            panic!("expected exactly one controller's order group: {order:?}");
+        };
+        assert_eq!(group.controller, P1);
+        let contexts: Vec<_> = group.triggers.iter().map(discard_context).collect();
+        assert_eq!(
+            triggers
+                .iter()
+                .map(|summary| summary.source_id)
+                .collect::<Vec<_>>(),
+            contexts.iter().map(|context| context.0).collect::<Vec<_>>()
+        );
+        let rootwalla_report = (P1, rootwalla, Some(spell));
+        let rielle_firings: Vec<_> = contexts
+            .iter()
+            .filter(|context| context.0 == rielle)
+            .cloned()
+            .collect();
+        assert_eq!(
+            rielle_firings,
+            [(rielle, P1, vec![rootwalla_report])],
+            "only the Madness-redirected card belongs to Rielle's firing"
+        );
+        assert_eq!(contexts.len(), 2);
+        let rielle_index = contexts
+            .iter()
+            .position(|context| context.0 == rielle)
+            .expect("Rielle's firing is in the order group");
+        let madness_index = contexts
+            .iter()
+            .position(|context| *context == (rootwalla, P1, vec![rootwalla_report]))
+            .expect("Rootwalla witnessed its own redirected discard");
+        assert!(matches!(
+            &group.triggers[madness_index].pending.ability.effect,
+            Effect::MadnessCast { .. }
+        ));
+        [rielle_index, madness_index]
+    };
+    // Bottom to top: Rielle resolves first, then the Madness trigger.
+    act(
+        &mut runner,
+        GameAction::OrderTriggers {
+            order: vec![madness_index, rielle_index],
+        },
     );
+    let rielle_resolution = pass_to_resolve(&mut runner);
+    // Rielle: "draw that many cards" — one, the selected card alone.
+    assert_eq!(
+        drawn_by(&rielle_resolution, P1).len(),
+        1,
+        "Rielle must draw exactly one card for the selected card's discard"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    pass_to_resolve(&mut runner);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            player: P1,
+            kind: CastOfferKind::Madness {
+                object_id: rootwalla,
+                cost: ManaCost::Cost {
+                    shards: vec![],
+                    generic: 0
+                },
+            },
+        }
+    );
+    assert_eq!(runner.state().objects[&rootwalla].zone, Zone::Exile);
+    act(
+        &mut runner,
+        GameAction::DecideOptionalEffect { accept: false },
+    );
+    assert_eq!(runner.state().objects[&rootwalla].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().players[1].hand.len(), 1);
 }
 
 struct MindRot {
