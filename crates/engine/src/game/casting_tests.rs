@@ -64907,6 +64907,18 @@ fn priority_preflight_honors_cant_activate_during_for_crew_ninjutsu_station_sadd
     }
 
     // --- Part B: Station & Saddle symmetry under main-phase `CantActivateDuring` ---
+    // Note: No printed card carries `CantActivateDuring(AllPlayers, DuringYourTurn, None)`.
+    // The nearest printed cards are:
+    // - `Grand Abolisher`: "During your turn, your opponents can't cast spells or activate
+    //   abilities of artifacts, creatures, or enchantments."
+    // - `Yuriko, Blade of the Mighty`: "During combat, players can't cast spells or activate
+    //   abilities that aren't mana abilities."
+    // Because Station (CR 702.184a) and Saddle (CR 702.171a) can only be activated as a
+    // sorcery (active player's main phase, empty stack), neither printed card coincides
+    // with a legal Station/Saddle timing window. This synthetic static exists solely to
+    // exercise the defense-in-depth Station/Saddle symmetry guards in
+    // `crew_payment::priority_tap_payment_announcements` and `engine.rs`
+    // (`handle_station_activation` / `handle_saddle_activation`).
     {
         let mut state = setup_game_at_main_phase();
         let p0 = PlayerId(0);
@@ -64925,43 +64937,71 @@ fn priority_preflight_honors_cant_activate_during_for_crew_ninjutsu_station_sadd
         );
         {
             let obj = state.objects.get_mut(&pilot).unwrap();
-            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types.subtypes.push("Human".to_string());
+            obj.base_card_types.subtypes.push("Soldier".to_string());
+            obj.card_types = obj.base_card_types.clone();
             obj.base_power = Some(2);
             obj.base_toughness = Some(1);
             obj.power = Some(2);
             obj.toughness = Some(1);
         }
 
-        let spacecraft_cid = CardId(state.next_object_id);
-        let spacecraft = create_object(
+        // Sledge-Class Seedship ({2}{G}, Artifact — Spacecraft, 4/5):
+        // "Station (Tap another creature you control: Put charge counters equal to its power
+        // on this Spacecraft. Station only as a sorcery. It's an artifact creature at 7+.)"
+        let seedship_cid = CardId(state.next_object_id);
+        let seedship = create_object(
             &mut state,
-            spacecraft_cid,
+            seedship_cid,
             p0,
-            "Test Spacecraft".to_string(),
+            "Sledge-Class Seedship".to_string(),
             Zone::Battlefield,
         );
         {
-            let obj = state.objects.get_mut(&spacecraft).unwrap();
-            obj.card_types.core_types.push(CoreType::Artifact);
+            let obj = state.objects.get_mut(&seedship).unwrap();
+            obj.base_mana_cost = ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 2,
+            };
+            obj.mana_cost = obj.base_mana_cost.clone();
+            obj.base_card_types.core_types.push(CoreType::Artifact);
+            obj.base_card_types.subtypes.push("Spacecraft".to_string());
+            obj.card_types = obj.base_card_types.clone();
+            obj.base_power = Some(4);
+            obj.base_toughness = Some(5);
+            obj.power = Some(4);
+            obj.toughness = Some(5);
             obj.base_keywords.push(Keyword::Station);
             obj.keywords.push(Keyword::Station);
         }
 
-        let mount_cid = CardId(state.next_object_id);
-        let mount = create_object(
+        // Rambling Possum ({2}{G}, Creature — Possum Mount, 3/3):
+        // "Saddle 1 (Tap any number of other creatures you control with total power 1 or more:
+        // This Mount becomes saddled until end of turn. Saddle only as a sorcery.)"
+        let possum_cid = CardId(state.next_object_id);
+        let possum = create_object(
             &mut state,
-            mount_cid,
+            possum_cid,
             p0,
-            "Test Mount".to_string(),
+            "Rambling Possum".to_string(),
             Zone::Battlefield,
         );
         {
-            let obj = state.objects.get_mut(&mount).unwrap();
-            obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            let obj = state.objects.get_mut(&possum).unwrap();
+            obj.base_mana_cost = ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 2,
+            };
+            obj.mana_cost = obj.base_mana_cost.clone();
+            obj.base_card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types.subtypes.push("Possum".to_string());
+            obj.base_card_types.subtypes.push("Mount".to_string());
+            obj.card_types = obj.base_card_types.clone();
+            obj.base_power = Some(3);
+            obj.base_toughness = Some(3);
+            obj.power = Some(3);
+            obj.toughness = Some(3);
             obj.base_keywords.push(Keyword::Saddle(1));
             obj.keywords.push(Keyword::Saddle(1));
         }
@@ -64979,7 +65019,7 @@ fn priority_preflight_honors_cant_activate_during_for_crew_ninjutsu_station_sadd
             PriorityPreflight::Actionable { .. }
         ));
 
-        // Add main-phase `CantActivateDuring(AllPlayers, DuringYourTurn, None)`.
+        // Synthetic defense-in-depth static (no printed card carries this shape; see Part B note).
         add_cant_activate_during_permanent(
             &mut state,
             p0,
@@ -65009,7 +65049,7 @@ fn priority_preflight_honors_cant_activate_during_for_crew_ninjutsu_station_sadd
             apply_as_current(
                 &mut state,
                 GameAction::ActivateStation {
-                    spacecraft_id: spacecraft,
+                    spacecraft_id: seedship,
                     creature_id: None,
                 },
             )
@@ -65020,12 +65060,176 @@ fn priority_preflight_honors_cant_activate_during_for_crew_ninjutsu_station_sadd
             apply_as_current(
                 &mut state,
                 GameAction::SaddleMount {
-                    mount_id: mount,
+                    mount_id: possum,
                     creature_ids: vec![],
                 },
             )
             .is_err(),
             "handle_saddle_activation must reject under CantActivateDuring"
+        );
+    }
+
+    // --- Part C (Row V8): Grand Abolisher (P0) blocking P1's Smuggler's Copter Crew ---
+    {
+        let mut state = setup_game_at_main_phase();
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+
+        // Grand Abolisher ({W}{W}, Creature — Human Cleric, 2/2) controlled by P0,
+        // parsed from verbatim Oracle text.
+        let abolisher_text = "During your turn, your opponents can't cast spells or activate abilities of artifacts, creatures, or enchantments.";
+        let parsed_abolisher = parse_oracle_text(
+            abolisher_text,
+            "Grand Abolisher",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Cleric".to_string()],
+        );
+        assert!(
+            parsed_abolisher
+                .statics
+                .iter()
+                .any(|def| matches!(def.mode, StaticMode::CantActivateDuring { .. })),
+            "reach guard: Grand Abolisher must parse to CantActivateDuring"
+        );
+        let abolisher_cid = CardId(state.next_object_id);
+        let abolisher = create_object(
+            &mut state,
+            abolisher_cid,
+            p0,
+            "Grand Abolisher".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&abolisher).unwrap();
+            obj.base_mana_cost = ManaCost::Cost {
+                shards: vec![ManaCostShard::White, ManaCostShard::White],
+                generic: 0,
+            };
+            obj.mana_cost = obj.base_mana_cost.clone();
+            obj.base_card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types.subtypes.push("Human".to_string());
+            obj.base_card_types.subtypes.push("Cleric".to_string());
+            obj.card_types = obj.base_card_types.clone();
+            obj.base_power = Some(2);
+            obj.base_toughness = Some(2);
+            obj.power = Some(2);
+            obj.toughness = Some(2);
+            obj.base_static_definitions = Arc::new(parsed_abolisher.statics.clone());
+            obj.static_definitions = parsed_abolisher.statics.into();
+        }
+
+        // Smuggler's Copter ({2}, Artifact — Vehicle, 3/3) controlled by P1,
+        // parsed from verbatim Oracle text.
+        let copter_text = "Flying\nWhenever this Vehicle attacks or blocks, you may draw a card. If you do, discard a card.\nCrew 1 (Tap any number of creatures you control with total power 1 or more: This Vehicle becomes an artifact creature until end of turn.)";
+        let parsed_copter = parse_oracle_text(
+            copter_text,
+            "Smuggler's Copter",
+            &["Crew".to_string(), "Flying".to_string()],
+            &["Artifact".to_string()],
+            &["Vehicle".to_string()],
+        );
+        assert!(
+            parsed_copter
+                .extracted_keywords
+                .iter()
+                .any(|kw| matches!(kw, Keyword::Crew { power: 1, .. })),
+            "reach guard: Smuggler's Copter must parse Crew 1; got {:?}",
+            parsed_copter.extracted_keywords
+        );
+        let copter_cid = CardId(state.next_object_id);
+        let copter = create_object(
+            &mut state,
+            copter_cid,
+            p1,
+            "Smuggler's Copter".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&copter).unwrap();
+            obj.base_mana_cost = ManaCost::generic(2);
+            obj.mana_cost = obj.base_mana_cost.clone();
+            obj.base_card_types.core_types.push(CoreType::Artifact);
+            obj.base_card_types.subtypes.push("Vehicle".to_string());
+            obj.card_types = obj.base_card_types.clone();
+            obj.base_power = Some(3);
+            obj.base_toughness = Some(3);
+            obj.power = Some(3);
+            obj.toughness = Some(3);
+            obj.base_keywords = parsed_copter.extracted_keywords.clone();
+            obj.keywords = parsed_copter.extracted_keywords;
+            obj.base_trigger_definitions = Arc::new(parsed_copter.triggers.clone());
+            obj.trigger_definitions = parsed_copter.triggers.into();
+        }
+
+        // Grizzly Bears ({1}{G}, Creature — Bear, 2/2) controlled by P1 to tap for Crew 1.
+        let bears_cid = CardId(state.next_object_id);
+        let bears = create_object(
+            &mut state,
+            bears_cid,
+            p1,
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&bears).unwrap();
+            obj.base_mana_cost = ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 1,
+            };
+            obj.mana_cost = obj.base_mana_cost.clone();
+            obj.base_card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types.subtypes.push("Bear".to_string());
+            obj.card_types = obj.base_card_types.clone();
+            obj.base_power = Some(2);
+            obj.base_toughness = Some(2);
+            obj.power = Some(2);
+            obj.toughness = Some(2);
+        }
+
+        // On P0's turn, P1 holds priority: Grand Abolisher blocks Smuggler's Copter Crew 1.
+        state.active_player = p0;
+        state.priority_player = p1;
+        state.phase = Phase::PreCombatMain;
+        state.waiting_for = WaitingFor::Priority { player: p1 };
+        super::super::layers::evaluate_layers(&mut state);
+        let principal_p0_turn =
+            priority_principal_for_preflight(&state).expect("priority principal on P0 turn");
+
+        let (crew_p0_turn, station_p0_turn, saddle_p0_turn) =
+            priority_tap_payment_announcements(&state, &principal_p0_turn).into_partitioned();
+        assert!(
+            crew_p0_turn.is_empty() && station_p0_turn.is_empty() && saddle_p0_turn.is_empty(),
+            "Row V8: Grand Abolisher must suppress P1's Smuggler's Copter Crew preflight on P0's turn"
+        );
+        assert_eq!(
+            preflight_priority_window(&state),
+            PriorityPreflight::Actionless,
+            "Row V8: preflight_priority_window must return Actionless (not ReducerRejected) for P1 on P0's turn"
+        );
+
+        // Paired positive reach-guard: on P1's turn, Grand Abolisher does NOT block P1's Crew.
+        state.active_player = p1;
+        state.priority_player = p1;
+        state.phase = Phase::PreCombatMain;
+        state.waiting_for = WaitingFor::Priority { player: p1 };
+        super::super::layers::evaluate_layers(&mut state);
+        let principal_p1_turn =
+            priority_principal_for_preflight(&state).expect("priority principal on P1 turn");
+
+        let (crew_p1_turn, _, _) =
+            priority_tap_payment_announcements(&state, &principal_p1_turn).into_partitioned();
+        assert_eq!(
+            crew_p1_turn.len(),
+            1,
+            "positive reach-guard: P1's Smuggler's Copter Crew must be announced on P1's turn"
+        );
+        assert!(
+            matches!(
+                preflight_priority_window(&state),
+                PriorityPreflight::Actionable { .. }
+            ),
+            "positive reach-guard: preflight_priority_window must be Actionable for P1 on P1's turn"
         );
     }
 }
