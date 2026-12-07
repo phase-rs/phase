@@ -265,31 +265,52 @@ fn grave_sifter_still_filters_the_graveyard_by_creature_subtype() {
 
 #[test]
 fn turnabout_keeps_its_labeled_choice() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let spell = scenario.add_spell_to_hand_from_oracle(
-        P0, "Turnabout", true,
-        "Choose artifact, creature, or land. Tap all untapped permanents of the chosen type target player controls, or untap all tapped permanents of that type that player controls.",
-    ).with_mana_cost(ManaCost::zero()).id();
-    let mut runner = scenario.build();
-    runner.cast(spell).target_player(P1).resolve();
+    for (index, initially_tapped) in [(0, false), (1, true)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let artifact = scenario.add_artifact_from_oracle(P1, "Artifact", "").id();
+        let other_artifact = scenario
+            .add_artifact_from_oracle(P0, "Other Artifact", "")
+            .id();
+        let creature = scenario.add_creature(P1, "Creature", 2, 2).id();
+        let spell = scenario.add_spell_to_hand_from_oracle(
+            P0, "Turnabout", true,
+            "Choose artifact, creature, or land. Tap all untapped permanents of the chosen type target player controls, or untap all tapped permanents of that type that player controls.",
+        ).with_mana_cost(ManaCost::zero()).id();
+        let mut runner = scenario.build();
+        for id in [artifact, other_artifact, creature] {
+            runner.state_mut().objects.get_mut(&id).unwrap().tapped = initially_tapped;
+        }
+        runner.cast(spell).target_player(P1).resolve();
 
-    let WaitingFor::NamedChoice {
-        player,
-        choice_type,
-        options,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!(
-            "expected Turnabout's labeled choice, got {:?}",
-            runner.state().waiting_for
+        let WaitingFor::NamedChoice {
+            player,
+            choice_type,
+            options,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected Turnabout's labeled choice, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        assert!(matches!(choice_type, ChoiceType::Labeled { .. }));
+        assert_eq!(options, &["Artifact", "Creature", "Land"]);
+        answer(&mut runner, "Artifact");
+        assert!(matches!(&runner.state().waiting_for,
+            WaitingFor::ChooseOneOfBranch { player: P0, branches, .. } if branches.len() == 2));
+        for id in [artifact, other_artifact, creature] {
+            assert_eq!(runner.state().objects[&id].tapped, initially_tapped);
+        }
+        runner.act(GameAction::ChooseBranch { index }).unwrap();
+        assert_resolved(&runner);
+        assert_eq!(runner.state().objects[&artifact].tapped, !initially_tapped);
+        assert_eq!(
+            runner.state().objects[&other_artifact].tapped,
+            initially_tapped
         );
-    };
-    assert_eq!(*player, P0);
-    assert!(matches!(choice_type, ChoiceType::Labeled { .. }));
-    assert_eq!(options, &["Artifact", "Creature", "Land"]);
-    answer(&mut runner, "Artifact");
-    assert!(matches!(&runner.state().waiting_for,
-        WaitingFor::ChooseOneOfBranch { player: P0, branches, .. } if branches.len() == 2));
+        assert_eq!(runner.state().objects[&creature].tapped, initially_tapped);
+    }
 }

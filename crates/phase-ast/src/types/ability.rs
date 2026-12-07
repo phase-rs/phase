@@ -39459,9 +39459,9 @@ pub struct ModalChoice {
     /// point budget (Σ of chosen `mode_pawprints` ≤ `max_choices`), NOT a mode count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mode_pawprints: Vec<u8>,
-    /// Printed header consumed by the pawprint modal parser, for coverage attribution.
+    /// Physical source lines consumed by the pawprint modal parser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pawprint_header: Option<String>,
+    pub pawprint_block: Option<Box<PawprintBlock>>,
     /// CR 702.42a: Entwine cost — when all modes are chosen, this additional cost is paid.
     #[serde(
         default,
@@ -39910,6 +39910,26 @@ pub enum LinkedExileRole {
     Reader { supplier: PrintedTriggerLocator },
 }
 
+/// Zero-based physical Oracle line of the header that owns a pawprint block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintBlockId(pub usize);
+
+/// Identity of one printed mode, scoped to its owning block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintRow {
+    pub block: PawprintBlockId,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintBlock {
+    pub id: PawprintBlockId,
+    pub rows: Vec<PawprintRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionCardTypeReader {}
+
 /// Parsed ability definition with typed effect. Zero remaining_params.
 ///
 /// `Serialize` is hand-written (see `impl Serialize for AbilityDefinition`) so
@@ -39922,6 +39942,10 @@ pub enum LinkedExileRole {
 /// field fails to compile at the Serialize destructure until it is mirrored (#506).**
 #[derive(Clone, PartialEq, Eq)]
 pub struct AbilityDefinition {
+    /// Physical row that produced this pawprint mode root.
+    pub pawprint_row: Option<Box<PawprintRow>>,
+    /// This instruction consumes the immediately preceding card-type choice.
+    pub reads_instruction_card_type: Option<InstructionCardTypeReader>,
     pub kind: AbilityKind,
     pub linked_exile_role: Option<LinkedExileRole>,
     pub effect: Box<Effect>,
@@ -40403,6 +40427,10 @@ pub fn could_be_triggered_mana_ability_body(def: &AbilityDefinition) -> bool {
 /// `consumes_source` key. See #506.
 #[derive(Serialize)]
 struct AbilityDefinitionRepr<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pawprint_row: &'a Option<Box<PawprintRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads_instruction_card_type: &'a Option<InstructionCardTypeReader>,
     // NOTE: every field below carries the EXACT serde attributes of the
     // matching `AbilityDefinition` field. Fields with only `#[serde(default)]`
     // on the original (no `skip_serializing_if`) must NOT gain one here — that
@@ -40513,6 +40541,8 @@ impl Serialize for AbilityDefinition {
         // also added to `AbilityDefinitionRepr` below (#506).
         let AbilityDefinition {
             kind,
+            pawprint_row,
+            reads_instruction_card_type,
             linked_exile_role,
             effect,
             declares_chosen_group,
@@ -40569,6 +40599,8 @@ impl Serialize for AbilityDefinition {
         } = self;
         let repr = AbilityDefinitionRepr {
             kind,
+            pawprint_row,
+            reads_instruction_card_type,
             linked_exile_role,
             // `effect` is `&Box<Effect>` from the destructure; deref to `&Effect`.
             effect,
@@ -40657,6 +40689,10 @@ impl Serialize for AbilityDefinition {
 /// (no `deny_unknown_fields`).
 #[derive(Deserialize)]
 struct AbilityDefinitionDe {
+    #[serde(default)]
+    pawprint_row: Option<Box<PawprintRow>>,
+    #[serde(default)]
+    reads_instruction_card_type: Option<InstructionCardTypeReader>,
     kind: AbilityKind,
     #[serde(default)]
     linked_exile_role: Option<LinkedExileRole>,
@@ -40792,6 +40828,8 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
         }
         Ok(AbilityDefinition {
             kind: de.kind,
+            pawprint_row: de.pawprint_row,
+            reads_instruction_card_type: de.reads_instruction_card_type,
             linked_exile_role: de.linked_exile_role,
             effect: de.effect,
             declares_chosen_group: de.declares_chosen_group,
@@ -41233,6 +41271,8 @@ impl AbilityDefinition {
     pub fn new(kind: AbilityKind, effect: Effect) -> Self {
         Self {
             kind,
+            pawprint_row: None,
+            reads_instruction_card_type: None,
             linked_exile_role: None,
             effect: Box::new(effect),
             declares_chosen_group: None,

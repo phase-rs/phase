@@ -319,6 +319,12 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
 /// support status and any nested children (sub-abilities, modal modes, etc.).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawprint_block: Option<Box<crate::types::ability::PawprintBlock>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawprint_row: Option<crate::types::ability::PawprintRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_pawprint_block: Option<Box<crate::types::ability::PawprintBlock>>,
     /// Category of the parsed item.
     pub category: ParseCategory,
     /// Human-readable label (e.g. "DealDamage", "Flying", "ChangesZone").
@@ -6416,9 +6422,6 @@ fn keyword_gap_label(kw: &Keyword) -> Option<String> {
 
 /// Build a hierarchical parse tree from a `CardFace`, checking each item against
 /// the engine's trigger and static registries for support status.
-const PAWPRINT_HEADER_DETAIL: &str = "pawprint_header";
-const FACE_PAWPRINT_HEADER_DETAIL: &str = "face_pawprint_header";
-
 pub fn build_parse_details(
     face: &CardFace,
     trigger_registry: &HashMap<TriggerMode, crate::game::triggers::TriggerMatcher>,
@@ -6429,6 +6432,9 @@ pub fn build_parse_details(
     // Keywords
     for kw in &face.keywords {
         items.push(ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Keyword,
             label: keyword_label(kw),
             source_text: None,
@@ -6450,17 +6456,20 @@ pub fn build_parse_details(
         ));
     }
 
-    if let Some(header) = face
+    if let Some(block) = face
         .modal
         .as_ref()
-        .and_then(|modal| modal.pawprint_header.as_ref())
+        .and_then(|modal| modal.pawprint_block.clone())
     {
         items.push(ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: Some(block),
             category: ParseCategory::Ability,
             label: "Modal".to_owned(),
             source_text: None,
             supported: true,
-            details: vec![(FACE_PAWPRINT_HEADER_DETAIL.to_owned(), header.clone())],
+            details: Vec::new(),
             children: Vec::new(),
             diagnoses: Vec::new(),
             gap: None,
@@ -6504,6 +6513,9 @@ pub fn build_parse_details(
             children.push(item);
         });
         items.push(ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Replacement,
             label: format!("{}", repl.event),
             source_text: repl.description.clone(),
@@ -6570,6 +6582,9 @@ fn build_trigger_item(
         ));
     }
     ParsedItem {
+        pawprint_block: None,
+        pawprint_row: None,
+        face_pawprint_block: None,
         category: ParseCategory::Trigger,
         label: format!("{}", trig.mode),
         source_text: trig.description.clone(),
@@ -6702,13 +6717,6 @@ fn build_ability_item(
     };
 
     let mut details = effect_details(&def.effect);
-    if let Some(header) = def
-        .modal
-        .as_ref()
-        .and_then(|modal| modal.pawprint_header.as_ref())
-    {
-        details.push((PAWPRINT_HEADER_DETAIL.to_owned(), header.clone()));
-    }
     let ability_dets = ability_details(def);
     // Avoid duplicate keys (e.g. GenericEffect already emits "duration")
     for pair in ability_dets {
@@ -6795,6 +6803,12 @@ fn build_ability_item(
     });
 
     ParsedItem {
+        pawprint_block: def
+            .modal
+            .as_ref()
+            .and_then(|modal| modal.pawprint_block.clone()),
+        pawprint_row: def.pawprint_row.as_deref().copied(),
+        face_pawprint_block: None,
         category: ParseCategory::Ability,
         label,
         source_text,
@@ -6828,6 +6842,9 @@ fn build_static_item(
         );
     }
     ParsedItem {
+        pawprint_block: None,
+        pawprint_row: None,
+        face_pawprint_block: None,
         category: ParseCategory::Static,
         label: format!("{}", stat.mode),
         source_text: stat.description.clone(),
@@ -6994,6 +7011,9 @@ fn build_cost_item(cost: &AbilityCost, items: &mut Vec<ParsedItem>) {
     cost.for_each_cost_node(&mut |node| match node {
         AbilityCost::Unimplemented { description } => {
             items.push(ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Cost,
                 label: description.clone(),
                 source_text: Some(description.clone()),
@@ -7007,6 +7027,9 @@ fn build_cost_item(cost: &AbilityCost, items: &mut Vec<ParsedItem>) {
         AbilityCost::EffectCost { effect } => {
             if let Effect::Unimplemented { name, description } = effect.as_ref() {
                 items.push(ParsedItem {
+                    pawprint_block: None,
+                    pawprint_row: None,
+                    face_pawprint_block: None,
                     category: ParseCategory::Cost,
                     label: name.clone(),
                     source_text: description.clone().or_else(|| Some(name.clone())),
@@ -7079,6 +7102,9 @@ fn build_additional_cost_items(additional_cost: &AdditionalCost, items: &mut Vec
         AdditionalCost::Choice(_) => "AdditionalCost:Choice",
     };
     items.push(ParsedItem {
+        pawprint_block: None,
+        pawprint_row: None,
+        face_pawprint_block: None,
         category: ParseCategory::Cost,
         label: label.to_string(),
         source_text: None,
@@ -7128,6 +7154,9 @@ fn build_casting_option_item(option: &SpellCastingOption, items: &mut Vec<Parsed
         .as_ref()
         .is_none_or(|c| !c.contains_unimplemented());
     items.push(ParsedItem {
+        pawprint_block: None,
+        pawprint_row: None,
+        face_pawprint_block: None,
         category: ParseCategory::Cost,
         label: format!("CastingOption:{kind_label}"),
         source_text: None,
@@ -8862,7 +8891,7 @@ fn clause_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String>
 /// the printed line holding the text in its handler's argument
 /// (`Static:Unrecognized(...)`) or its label (`Keyword:X`); and last the
 /// handler itself, so the text is never empty.
-fn blank_gap_text(gap: &GapDetail, lines: &[String], dropped: &[&str]) -> String {
+fn blank_gap_text(gap: &GapDetail, lines: &[EffectiveOracleLine], dropped: &[&str]) -> String {
     // The report never emits these two deck-only labels, so nothing else here
     // has ever described them; say what the projection limit means.
     if gap.handler == ENTRY_PROJECTION_GAP {
@@ -8915,9 +8944,9 @@ fn blank_gap_text(gap: &GapDetail, lines: &[String], dropped: &[&str]) -> String
         }
         if let Some(line) = lines
             .iter()
-            .find(|line| line.to_lowercase().contains(&needle))
+            .find(|line| line.text.to_lowercase().contains(&needle))
         {
-            return line.clone();
+            return line.text.clone();
         }
     }
     match argument {
@@ -10049,11 +10078,11 @@ fn check_silent_drops(
     let mut qualifier_drops = 0;
     let mut possibly_already_counted = 0;
     for line in &lines {
-        let lower = line.to_lowercase();
+        let lower = line.text.to_lowercase();
         let effective = strip_structural_prefix(&lower).unwrap_or(lower);
         if !pt_cost_qualifier_covered(&effective, &card_name_lower, statics) {
             qualifier_drops += 1;
-            if uncovered.contains(&line.as_str()) {
+            if uncovered.contains(&line.text.as_str()) {
                 possibly_already_counted += 1;
             }
         }
@@ -10091,40 +10120,29 @@ fn check_silent_drops(
 /// line went unrepresented, and can never fire on cardinality alone. Pawprint
 /// rows lacking a matching root are counted independently of these measures.
 fn dropped_oracle_lines<'a>(
-    lines: &'a [String],
+    lines: &'a [EffectiveOracleLine],
     card_name: &str,
     parse_details: &[ParsedItem],
 ) -> (usize, Vec<&'a str>) {
     let mut paired_lines = vec![None; lines.len()];
     let mut paired_roots = vec![false; parse_details.len()];
-    pair_pawprint_blocks(
-        lines,
-        card_name,
-        parse_details,
-        &mut paired_lines,
-        &mut paired_roots,
-    );
+    pair_pawprint_blocks(lines, parse_details, &mut paired_lines, &mut paired_roots);
 
     let mut uncovered: Vec<_> = lines
         .iter()
         .zip(&paired_lines)
-        .filter_map(|(line, paired)| (*paired == Some(false)).then_some(line.as_str()))
+        .filter_map(|(line, paired)| (*paired == Some(false)).then_some(line.text.as_str()))
         .collect();
     let forced_drops = uncovered.len();
     let remaining_lines = lines
         .iter()
         .zip(&paired_lines)
-        .filter_map(|(line, paired)| paired.is_none().then_some(line));
+        .filter_map(|(line, paired)| paired.is_none().then_some(&line.text));
     let remaining_roots = parse_details
         .iter()
         .zip(&paired_roots)
         .filter_map(|(root, paired)| {
-            (!paired
-                && !root
-                    .details
-                    .iter()
-                    .any(|(key, _)| key == FACE_PAWPRINT_HEADER_DETAIL))
-            .then_some(root)
+            (!paired && root.face_pawprint_block.is_none()).then_some(root)
         });
     let cardinality = remaining_lines
         .clone()
@@ -10143,12 +10161,10 @@ fn dropped_oracle_lines<'a>(
     (forced_drops + text_drops, uncovered)
 }
 
-/// Pair the parser's header and emitted root descriptions with the printed
-/// block. Each emitted root can cover one row. Other roots and descendant
-/// descriptions cannot stand in for a missing mode.
+/// Credit only roots bearing the physical row identity assigned by the owning
+/// block. A missing row is a drop even when other roots supply matching prose.
 fn pair_pawprint_blocks(
-    lines: &[String],
-    card_name: &str,
+    lines: &[EffectiveOracleLine],
     roots: &[ParsedItem],
     paired_lines: &mut [Option<bool>],
     paired_roots: &mut [bool],
@@ -10157,93 +10173,40 @@ fn pair_pawprint_blocks(
         item: &ParsedItem,
         root_index: usize,
         roots: &[ParsedItem],
-        lines: &[String],
-        normalize: &impl Fn(&str) -> String,
+        lines: &[EffectiveOracleLine],
         paired_lines: &mut [Option<bool>],
         paired_roots: &mut [bool],
     ) {
-        if let Some((key, header)) = item.details.iter().find(|(key, _)| {
-            matches!(
-                key.as_str(),
-                PAWPRINT_HEADER_DETAIL | FACE_PAWPRINT_HEADER_DETAIL
-            )
-        }) {
-            let header = normalize(header);
-            if let Some(index) = lines.iter().enumerate().position(|(index, line)| {
-                paired_lines[index].is_none()
-                    && lines
-                        .get(index + 1)
-                        .is_some_and(|row| row.starts_with("{P}"))
-                    && normalize(line)
-                        .trim_end_matches('.')
-                        .ends_with(header.trim_end_matches('.'))
-            }) {
-                paired_lines[index] = Some(true);
-                paired_roots[root_index] = true;
-                let face_modal = key == FACE_PAWPRINT_HEADER_DETAIL;
-                let mode_roots = if face_modal { roots } else { &item.children };
-                let mut available: Vec<_> = mode_roots
+        let (block, mode_roots) = if item.face_pawprint_block.is_some() {
+            (&item.face_pawprint_block, roots)
+        } else {
+            (&item.pawprint_block, item.children.as_slice())
+        };
+        if let Some(block) = block {
+            let mark_line = |line, covered, paired_lines: &mut [Option<bool>]| {
+                if let Ok(index) = lines.binary_search_by_key(&line, |line| line.index) {
+                    paired_lines[index] = Some(covered);
+                }
+            };
+            mark_line(block.id.0, true, paired_lines);
+            paired_roots[root_index] = true;
+            for row in &block.rows {
+                let emitted = mode_roots
                     .iter()
-                    .enumerate()
-                    .filter_map(|(i, mode)| {
-                        mode.source_text
-                            .as_deref()
-                            .filter(|text| text.starts_with("{P}"))
-                            .map(|text| (i, normalize(text)))
-                    })
-                    .collect();
-                for (row, result) in lines[index + 1..]
-                    .iter()
-                    .zip(&mut paired_lines[index + 1..])
-                {
-                    if !row.starts_with("{P}") {
-                        break;
-                    }
-                    let row = normalize(row);
-                    let matched = available.iter().position(|(_, source)| *source == row);
-                    if let Some(matched) = matched {
-                        let (i, _) = available.swap_remove(matched);
-                        if face_modal {
-                            paired_roots[i] = true;
-                        }
-                    }
-                    *result = Some(matched.is_some());
+                    .position(|root| root.pawprint_row == Some(*row));
+                mark_line(row.line, emitted.is_some(), paired_lines);
+                if let Some(index) = emitted.filter(|_| item.face_pawprint_block.is_some()) {
+                    paired_roots[index] = true;
                 }
             }
         }
         for child in &item.children {
-            visit(
-                child,
-                root_index,
-                roots,
-                lines,
-                normalize,
-                paired_lines,
-                paired_roots,
-            );
+            visit(child, root_index, roots, lines, paired_lines, paired_roots);
         }
     }
 
-    if !lines.iter().any(|line| line.starts_with("{P}")) {
-        return;
-    }
-    let name = card_name.to_lowercase();
-    let normalize = |text: &str| {
-        normalize_for_matching(
-            &strip_parenthesized_reminder(text).trim().to_lowercase(),
-            &name,
-        )
-    };
     for (index, root) in roots.iter().enumerate() {
-        visit(
-            root,
-            index,
-            roots,
-            lines,
-            &normalize,
-            paired_lines,
-            paired_roots,
-        );
+        visit(root, index, roots, lines, paired_lines, paired_roots);
     }
 }
 
@@ -10687,23 +10650,26 @@ pub fn audit_silent_drops(summary: &CoverageSummary) -> Vec<SilentDropResult> {
 #[cfg_attr(not(test), allow(dead_code))]
 fn effective_oracle_lines(oracle_text: &str) -> Vec<String> {
     effective_oracle_lines_for_card(oracle_text, "")
+        .into_iter()
+        .map(|line| line.text)
+        .collect()
+}
+
+#[derive(Debug)]
+struct EffectiveOracleLine {
+    index: usize,
+    text: String,
 }
 
 /// Card-name-aware [`effective_oracle_lines`]: the Class A/B maximum-size
 /// sentences are deck-construction metadata, not abilities.
-fn effective_oracle_lines_for_card(oracle_text: &str, card_name: &str) -> Vec<String> {
-    let lines: Vec<&str> = oracle_text
-        .split('\n')
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .collect();
-
+fn effective_oracle_lines_for_card(oracle_text: &str, card_name: &str) -> Vec<EffectiveOracleLine> {
     let mut effective = Vec::new();
     let mut in_modal = false;
 
-    for line in &lines {
+    for (index, line) in oracle_text.split('\n').enumerate() {
         // Strip reminder text (parenthesized text)
-        let stripped = strip_parenthesized_reminder(line);
+        let stripped = strip_parenthesized_reminder(line.trim());
         let stripped = stripped.trim();
         if stripped.is_empty() {
             continue;
@@ -10745,7 +10711,10 @@ fn effective_oracle_lines_for_card(oracle_text: &str, card_name: &str) -> Vec<St
         // Handles standalone headers, triggered modals ("when enters, choose one —"),
         // activated modals ("{cost}: choose one —"), and period-terminated ("choose three.")
         if is_modal_header_line(&lower) {
-            effective.push(stripped.to_string());
+            effective.push(EffectiveOracleLine {
+                index,
+                text: stripped.to_owned(),
+            });
             in_modal = true;
             continue;
         }
@@ -10777,7 +10746,10 @@ fn effective_oracle_lines_for_card(oracle_text: &str, card_name: &str) -> Vec<St
             continue;
         }
 
-        effective.push(stripped.to_string());
+        effective.push(EffectiveOracleLine {
+            index,
+            text: stripped.to_owned(),
+        });
     }
 
     effective
@@ -22483,7 +22455,6 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         "Choose up to five {P} worth of modes. You may choose the same mode more than once.";
     const PAWPRINT_COVERAGE_CASES: &[(&str, &str)] = &[
         ("Blustering Barnyard", "Storm (Pretend it works on a land.)\n{T}: Add one mana of any color and lose life equal to the number of barnyards you control.\nChannelstorm — {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} — Create a 1/1 white Bird token with flying.\n{P}{P} — Create a 2/2 white Horse token with horsemanship.\n{P}{P}{P} — Create a 3/3 green Ox token with trample."),
-        ("Hela's Arcanum", "{P} — Target creature gets +1/+0 and gains deathtouch until end of turn.\n{P}{P} — Until end of turn, target creature gains \"When this creature dies, return it to the battlefield tapped under its owner's control.\"\n{P}{P}{P} — Destroy each non-Zombie creature with power 3 or less."),
         ("Season of Gathering", "{P} — Put a +1/+1 counter on a creature you control. It gains vigilance and trample until end of turn.\n{P}{P} — Choose artifact or enchantment. Destroy all permanents of the chosen type.\n{P}{P}{P} — Draw cards equal to the greatest power among creatures you control."),
         ("Season of Loss", "{P} — Each player sacrifices a creature of their choice.\n{P}{P} — Draw a card for each creature that died under your control this turn.\n{P}{P}{P} — Each opponent loses X life, where X is the number of creature cards in your graveyard."),
         ("Season of Weaving", "{P} — Draw a card.\n{P}{P} — Choose an artifact or creature you control. Create a token that's a copy of it.\n{P}{P}{P} — Return each nonland, nontoken permanent to its owner's hand."),
@@ -22532,10 +22503,24 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         face
     }
 
+    fn exported_hela_pawprint_face() -> CardFace {
+        let face: CardFace = serde_json::from_str(include_str!(
+            "../../tests/fixtures/hela_arcanum_pawprint.json"
+        ))
+        .expect("exported Hela's Arcanum face");
+        assert_eq!(face.card_type.core_types, [CoreType::Instant]);
+        assert_eq!(face.card_type.subtypes, ["Arcane"]);
+        face
+    }
+
     #[test]
     fn pawprint_coverage_pairs_seasons_and_owned_modal_rows() {
-        for &(name, oracle) in PAWPRINT_COVERAGE_CASES {
-            let face = parsed_pawprint_face(name, oracle);
+        let faces = PAWPRINT_COVERAGE_CASES
+            .iter()
+            .map(|&(name, oracle)| parsed_pawprint_face(name, oracle))
+            .chain(std::iter::once(exported_hela_pawprint_face()));
+        for face in faces {
+            let name = face.name.clone();
             if name == "Blustering Barnyard" {
                 let modal = face
                     .abilities
@@ -22564,21 +22549,15 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 let modal = report
                     .parse_details
                     .iter()
-                    .find(|item| {
-                        item.details
-                            .iter()
-                            .any(|(key, _)| key == PAWPRINT_HEADER_DETAIL)
-                    })
+                    .find(|item| item.pawprint_block.is_some())
                     .expect("ability-owned modal");
-                for token in ["Horse", "Ox"] {
+                let block = modal.pawprint_block.as_ref().unwrap();
+                assert_eq!(block.rows.len(), 3);
+                for (id, token) in block.rows.iter().skip(1).zip(["Horse", "Ox"]) {
                     let row = modal
                         .children
                         .iter()
-                        .find(|item| {
-                            item.source_text
-                                .as_deref()
-                                .is_some_and(|text| text.contains(token))
-                        })
+                        .find(|item| item.pawprint_row.as_ref() == Some(id))
                         .expect("emitted token mode");
                     assert!(!row.is_fully_supported(), "{token} rider is unsupported");
                 }
@@ -22589,16 +22568,34 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     }
 
     #[test]
+    fn pawprint_coverage_rejects_a_matching_root_from_outside_the_block() {
+        let mut face = exported_hela_pawprint_face();
+        let row = face.abilities[0].pawprint_row.as_deref().unwrap();
+        let text = face
+            .oracle_text
+            .as_ref()
+            .unwrap()
+            .lines()
+            .nth(row.line)
+            .unwrap();
+        face.abilities[0].description = Some(text.to_owned());
+        face.abilities[0].pawprint_row = None;
+
+        let report = coverage_result_for_face(face);
+        assert!(report
+            .gap_details
+            .iter()
+            .any(|gap| gap.handler == "SilentDrop:3_of_4"));
+    }
+
+    #[test]
     fn pawprint_coverage_names_missing_root_in_report_and_audit() {
         // The nested dies trigger in Hela's surviving second mode supplies
         // source text that used to mask a missing sibling row.
-        let (name, text) = PAWPRINT_COVERAGE_CASES
-            .iter()
-            .copied()
-            .find(|(name, _)| *name == "Hela's Arcanum")
-            .unwrap();
-        let mut face = parsed_pawprint_face(name, text);
-        let removed_row = text.lines().next().unwrap();
+        let mut face = exported_hela_pawprint_face();
+        let name = face.name.clone();
+        let text = face.oracle_text.clone().unwrap();
+        let removed_row = text.lines().nth(1).unwrap();
         face.abilities.remove(0);
         assert_eq!(face.modal.as_ref().unwrap().mode_pawprints, [1, 2, 3]);
 
@@ -25458,6 +25455,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     #[test]
     fn extract_gap_details_from_unsupported_ability() {
         let items = vec![ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Ability,
             label: "unknown".to_string(),
             source_text: Some("exile target creature".to_string()),
@@ -25480,6 +25480,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     fn extract_gap_details_deduplicates_by_handler() {
         let items = vec![
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Ability,
                 label: "unknown".to_string(),
                 source_text: Some("first line".to_string()),
@@ -25490,6 +25493,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 gap: None,
             },
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Ability,
                 label: "unknown".to_string(),
                 source_text: Some("second line".to_string()),
@@ -25508,12 +25514,18 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     #[test]
     fn extract_gap_details_recurses_into_replacement_children() {
         let items = vec![ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Replacement,
             label: "EntersBattlefield".to_string(),
             source_text: None,
             supported: true,
             details: vec![],
             children: vec![ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Ability,
                 label: "unknown".to_string(),
                 source_text: Some("do something".to_string()),
@@ -25534,12 +25546,18 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     #[test]
     fn extract_gap_details_does_not_blame_supported_trigger_for_child_gap() {
         let items = vec![ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Trigger,
             label: "ChangesZone".to_string(),
             source_text: Some("when this enters".to_string()),
             supported: true,
             details: vec![],
             children: vec![ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Ability,
                 label: "unknown".to_string(),
                 source_text: Some("do something".to_string()),
@@ -25560,6 +25578,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     #[test]
     fn extract_gap_details_skips_supported_items() {
         let items = vec![ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Keyword,
             label: "Flying".to_string(),
             source_text: None,
@@ -25577,6 +25598,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     fn extract_gap_details_categories() {
         let items = vec![
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Keyword,
                 label: "Bogus".to_string(),
                 source_text: None,
@@ -25587,6 +25611,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 gap: None,
             },
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Trigger,
                 label: "ChangesZone".to_string(),
                 source_text: Some("when this enters".to_string()),
@@ -25597,6 +25624,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 gap: None,
             },
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Static,
                 label: "Prevention".to_string(),
                 source_text: None,
@@ -25607,6 +25637,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 gap: None,
             },
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Cost,
                 label: "sacrifice a creature".to_string(),
                 source_text: Some("sacrifice a creature".to_string()),
@@ -25730,6 +25763,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(back.diagnoses.is_empty());
 
         let item = ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Ability,
             label: "l".to_string(),
             source_text: None,
@@ -25954,6 +25990,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     source: &str,
                     diagnosis: GapDiagnosis,
                     children: Vec<ParsedItem>| ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Ability,
             label: label.to_string(),
             source_text: Some(source.to_string()),
@@ -29123,7 +29162,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
 
         let lines = effective_oracle_lines_for_card(COVERT_VERBATIM, "The Covert Blue Mage");
         assert!(
-            !lines.iter().any(|line| line.contains("maximum deck size")),
+            !lines
+                .iter()
+                .any(|line| line.text.contains("maximum deck size")),
             "the size sentence must not count as a runtime line: {lines:?}"
         );
         assert!(
@@ -31828,13 +31869,11 @@ mod blank_gap_text_tests {
         }
     }
 
-    fn lines() -> Vec<String> {
-        vec![
-            "Flying".to_string(),
-            "Cumulative upkeep {1}".to_string(),
-            "As long as defending player controls two or more nonland permanents, draw a card."
-                .to_string(),
-        ]
+    fn lines() -> Vec<EffectiveOracleLine> {
+        effective_oracle_lines_for_card(
+            "Flying\nCumulative upkeep {1}\nAs long as defending player controls two or more nonland permanents, draw a card.",
+            "",
+        )
     }
 
     #[test]

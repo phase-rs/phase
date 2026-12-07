@@ -73,8 +73,10 @@ Blustering Barnyard. Hela’s Arcanum remains the passing pawprint control.
 Blustering Barnyard still has gaps for the Horse and Ox token riders and for the
 mana ability’s dynamic life-loss quantity. Season of Gathering’s two-pawprint
 mode now chooses Artifact or Enchantment for each selected occurrence. Winding
-Way, Grave Sifter, and Turnabout preserve their existing choice paths. This
-removes one Season of Gathering entry from root cause 12.
+Way and Grave Sifter preserve their existing choice paths. Turnabout keeps its
+labeled type choice and applies either tap-state instruction to permanents of
+that type controlled by the target player. This removes one Season of Gathering
+entry from root cause 12.
 
 ## Ranked root causes
 

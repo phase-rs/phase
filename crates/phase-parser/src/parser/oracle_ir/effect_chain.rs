@@ -233,6 +233,8 @@ fn ability_definition_has_result_table_roll_die(def: &AbilityDefinition) -> bool
 /// for the one-line rule each obeys.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct AbilityShellIr {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pawprint_row: Option<crate::types::ability::PawprintRow>,
     /// CR 608.2c: how the lowered root attaches to its parent — a resolution step
     /// of the parent's instruction, or an independent following instruction that
     /// resolves even when an optional parent is declined.

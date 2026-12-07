@@ -51586,6 +51586,9 @@ fn attach_die_result_branches_to_roll_before_finalization(
 /// Split out of `lower_ability_ir` so the pinned step order above reads as six
 /// named steps rather than one field-stamp wall.
 fn apply_ability_shell_envelope(def: &mut AbilityDefinition, shell: &AbilityShellIr) {
+    if let Some(row) = shell.pawprint_row {
+        def.pawprint_row = Some(Box::new(row));
+    }
     // CR 602.1a: the activation cost (everything before the colon).
     if let Some(cost) = &shell.cost {
         def.cost = Some(cost.clone());
@@ -52224,7 +52227,7 @@ pub(crate) fn finalize_effect_chain(def: &mut AbilityDefinition) {
     sequence::patch_reveal_until_for_tracked_set_choose(def);
     sequence::rewrite_revealed_sweep_other_as_pick_exclusion(def);
     sequence::promote_labeled_card_predicate_choices_for_chosen_kind(def);
-    sequence::promote_labeled_card_type_choice_for_destroy_all(def);
+    sequence::bind_labeled_card_type_sequence(def);
     sequence::rewrite_reorder_dig_backref_reveal_to_top(def);
     fold_speed_floor_sentences(def);
     rewrite_choose_tracked_set_exclusion(def);

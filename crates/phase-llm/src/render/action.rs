@@ -2405,7 +2405,7 @@ mod tests {
                 ],
                 allow_repeat_modes: true,
                 mode_pawprints: vec![1, 2, 3],
-                pawprint_header: None,
+                pawprint_block: None,
                 ..Default::default()
             },
         );

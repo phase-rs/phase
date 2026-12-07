@@ -1750,6 +1750,7 @@ fn parse_modal_mode_irs(
     kind: AbilityKind,
     base_ctx: &mut ParseContext,
 ) -> Vec<ModalModeIr> {
+    let pawprint_block = pawprint_block_id(modes);
     modes
         .iter()
         .map(|mode| {
@@ -1784,25 +1785,12 @@ fn parse_modal_mode_irs(
                 source_line: mode.source_line,
                 ability: Box::new(ability),
             };
-            if mode.mode_pawprint.is_some() {
-                preserve_pawprint_mode_row(&mut row);
-            }
+            row.ability.shell.pawprint_row = pawprint_block
+                .zip(row.source_line)
+                .map(|(block, line)| crate::types::ability::PawprintRow { block, line });
             row
         })
         .collect()
-}
-
-/// Keep the complete printed row on its emitted root so coverage can pair it
-/// independently of the mode's nested effect descriptions.
-#[inline(never)]
-fn preserve_pawprint_mode_row(mode: &mut ModalModeIr) {
-    if mode.source_line.is_some() {
-        mode.ability.root_transforms.push(
-            super::oracle_ir::effect_chain::AbilityRootTransform::SetDescription(
-                mode.source_text.clone(),
-            ),
-        );
-    }
 }
 
 /// CR 700.2: A characteristic-only token bullet is a complete token mode even
@@ -2366,6 +2354,15 @@ fn build_mode_costs(modes: &[ModeAst]) -> Vec<ManaCost> {
     }
 }
 
+fn pawprint_block_id(modes: &[ModeAst]) -> Option<crate::types::ability::PawprintBlockId> {
+    if !modes.iter().any(|mode| mode.mode_pawprint.is_some()) {
+        return None;
+    }
+    // The physical block collector starts immediately after the header.
+    let header_line = modes.first()?.source_line?.checked_sub(1)?;
+    Some(crate::types::ability::PawprintBlockId(header_line))
+}
+
 fn build_modal_choice(header: &ModalHeaderAst, modes: &[ModeAst]) -> ModalChoice {
     let mode_count = modes.len();
     let mode_pawprints: Vec<u8> = modes.iter().filter_map(|m| m.mode_pawprint).collect();
@@ -2389,7 +2386,18 @@ fn build_modal_choice(header: &ModalHeaderAst, modes: &[ModeAst]) -> ModalChoice
             !mode_pawprints.is_empty(),
         ),
         mode_costs: build_mode_costs(modes),
-        pawprint_header: (!mode_pawprints.is_empty()).then(|| header.raw.clone()),
+        pawprint_block: pawprint_block_id(modes).map(|id| {
+            Box::new(crate::types::ability::PawprintBlock {
+                id,
+                rows: modes
+                    .iter()
+                    .filter_map(|mode| {
+                        mode.source_line
+                            .map(|line| crate::types::ability::PawprintRow { block: id, line })
+                    })
+                    .collect(),
+            })
+        }),
         mode_pawprints,
         entwine_cost: None,
         // CR 700.2e: the player who chooses the mode(s).

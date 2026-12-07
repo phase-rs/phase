@@ -1330,52 +1330,149 @@ pub(super) fn promote_labeled_card_predicate_choices_for_chosen_kind(def: &mut A
     }
 }
 
-/// CR 205.2a + CR 608.2c: An immediately following type-dependent sweep
+/// CR 205.2a + CR 608.2c: An immediately following type-dependent instruction
 /// establishes the meaning of an otherwise opaque card-type list.
 #[inline(never)]
-pub(super) fn promote_labeled_card_type_choice_for_destroy_all(def: &mut AbilityDefinition) {
+pub(super) fn bind_labeled_card_type_sequence(def: &mut AbilityDefinition) {
     if let Some(sub) = def.sub_ability.as_deref_mut() {
-        bind_labeled_card_type_sweep(def.effect.as_mut(), sub.effect.as_mut());
-        promote_labeled_card_type_choice_for_destroy_all(sub);
+        let target = bind_labeled_card_type_consumer(def.effect.as_mut(), sub);
+        bind_labeled_card_type_sequence(sub);
+        if let Some(target) = target {
+            let mut declaration = AbilityDefinition::new(def.kind, Effect::TargetOnly { target });
+            declaration.description = def.description.clone();
+            let chooser = std::mem::replace(def, declaration);
+            def.sub_ability = Some(Box::new(chooser));
+            def.sub_link = SubAbilityLink::SequentialSibling;
+        }
     }
     if let Some(otherwise) = def.else_ability.as_deref_mut() {
-        promote_labeled_card_type_choice_for_destroy_all(otherwise);
+        bind_labeled_card_type_sequence(otherwise);
     }
 }
 
 #[inline(never)]
-fn bind_labeled_card_type_sweep(chooser: &mut Effect, consumer: &mut Effect) {
-    let (
-        Effect::Choose {
-            choice_type,
-            persist,
-            ..
-        },
-        Effect::DestroyAll {
-            target: TargetFilter::Typed(filter),
-            ..
-        },
-    ) = (chooser, consumer)
+fn bind_labeled_card_type_consumer(
+    chooser: &mut Effect,
+    consumer: &mut AbilityDefinition,
+) -> Option<TargetFilter> {
+    use crate::types::ability::InstructionCardTypeReader;
+
+    let Effect::Choose {
+        choice_type,
+        persist,
+        ..
+    } = chooser
     else {
-        return;
+        return None;
     };
     let ChoiceType::Labeled { options } = choice_type else {
-        return;
+        return None;
     };
-    let Some(types) = crate::parser::oracle::labeled_card_type_options(options) else {
-        return;
+    let types = crate::parser::oracle::labeled_card_type_options(options)?;
+    match consumer.effect.as_mut() {
+        Effect::DestroyAll { target, .. } => {
+            if let Some(prop) = chosen_type_property(target) {
+                *prop = FilterProp::IsChosenCardType;
+                *choice_type = ChoiceType::card_type_from(types);
+                *persist = false;
+                consumer.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            }
+            None
+        }
+        Effect::ChooseOneOf { branches, .. }
+            if !branches.is_empty()
+                && branches
+                    .iter()
+                    .all(|branch| chosen_type_tap_population(branch).is_some()) =>
+        {
+            // CR 115.1a + CR 608.2c: A player named by a population is the
+            // spell's target. The branch choice happens after the type choice.
+            let mut declarations = branches.iter().enumerate().filter_map(|(index, branch)| {
+                chosen_type_tap_population(branch)
+                    .is_some_and(|filter| filter.controller == Some(ControllerRef::TargetPlayer))
+                    .then_some(index)
+            });
+            let declared_player = declarations.next();
+            if declarations.next().is_some() {
+                return None;
+            }
+            for (index, branch) in branches.iter_mut().enumerate() {
+                let reads_target_player = declared_player.is_some_and(|declared| declared < index)
+                    && branch.description.as_deref().is_some_and(|text| {
+                        use crate::parser::oracle_nom::target::ControllerPhrase;
+                        nom_primitives::scan_at_word_boundaries(
+                            &text.to_ascii_lowercase(),
+                            |input| {
+                                terminated(
+                                    controller_phrase_among(&[
+                                        ControllerPhrase::THAT_PLAYER_CONTROLS,
+                                        ControllerPhrase::THEY_CONTROL,
+                                    ]),
+                                    eof,
+                                )
+                                .parse(input)
+                            },
+                        )
+                        .is_some()
+                    });
+                let Effect::SetTapState {
+                    target: TargetFilter::Typed(filter),
+                    ..
+                } = branch.effect.as_mut()
+                else {
+                    unreachable!("all branches were checked for a typed tap population");
+                };
+                if reads_target_player {
+                    filter.controller = Some(ControllerRef::TargetPlayer);
+                }
+                if let Some(prop) = filter
+                    .properties
+                    .iter_mut()
+                    .find(|prop| is_chosen_type_property(prop))
+                {
+                    *prop = FilterProp::IsChosenCardType;
+                }
+                branch.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            }
+            *persist = false;
+            consumer.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            declared_player.map(|_| TargetFilter::Player)
+        }
+        _ => None,
+    }
+}
+
+fn chosen_type_tap_population(branch: &AbilityDefinition) -> Option<&TypedFilter> {
+    let Effect::SetTapState {
+        target: TargetFilter::Typed(filter),
+        scope: EffectScope::All,
+        ..
+    } = branch.effect.as_ref()
+    else {
+        return None;
     };
-    let Some(prop) = filter.properties.iter_mut().find(|prop| {
-        matches!(
-            prop,
-            FilterProp::IsChosenCreatureType | FilterProp::IsChosenCardType
-        )
-    }) else {
-        return;
+    filter
+        .properties
+        .iter()
+        .any(is_chosen_type_property)
+        .then_some(filter)
+}
+
+fn is_chosen_type_property(prop: &FilterProp) -> bool {
+    matches!(
+        prop,
+        FilterProp::IsChosenCreatureType | FilterProp::IsChosenCardType
+    )
+}
+
+fn chosen_type_property(target: &mut TargetFilter) -> Option<&mut FilterProp> {
+    let TargetFilter::Typed(filter) = target else {
+        return None;
     };
-    *prop = FilterProp::IsChosenCardType;
-    *choice_type = ChoiceType::card_type_from(types);
-    *persist = false;
+    filter
+        .properties
+        .iter_mut()
+        .find(|prop| is_chosen_type_property(prop))
 }
 
 /// CR 701.20b + CR 608.2c: In a reorder-only look instruction ("look at the

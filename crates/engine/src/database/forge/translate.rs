@@ -177,7 +177,7 @@ fn translate_charm(
         constraints: Vec::new(),
         mode_costs: Vec::new(),
         mode_pawprints: Vec::new(),
-        pawprint_header: None,
+        pawprint_block: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         selection: TargetSelectionMode::Chosen,

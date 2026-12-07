@@ -13024,8 +13024,11 @@ fn matches_filter_prop(
         // resolves both forms to a `CoreType`.
         FilterProp::IsChosenCardType => source
             .ability
-            .and_then(|ability| ability.context.instruction_chosen_card_type)
-            .or_else(|| crate::game::game_object::chosen_card_type_of(&source.chosen_attributes))
+            .and_then(|ability| ability.instruction_card_type)
+            .map_or_else(
+                || crate::game::game_object::chosen_card_type_of(&source.chosen_attributes),
+                |binding| binding.answer,
+            )
             .is_some_and(|chosen| obj.card_types.core_types.contains(&chosen)),
         FilterProp::MatchesLastChosenCardPredicate => matches_last_chosen_card_predicate(
             &state.last_named_choice,
