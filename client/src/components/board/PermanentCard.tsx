@@ -60,6 +60,7 @@ import {
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, tapRestOverhangCss } from "./tapGeometry.ts";
+import { useTiltHold } from "./useTiltHold.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -468,6 +469,8 @@ export const PermanentCard = memo(function PermanentCard({
   const cardRef = useRef<HTMLDivElement | null>(null);
 
   const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
+  // Keeps the tilt's room until the untap spring has settled.
+  const reservesTilt = useTiltHold(obj?.tapped ? 1 : 0) > 0;
   const useArtCropFace = battlefieldCardDisplay === "art_crop";
 
   const exileLinks = useGameStore(
@@ -1023,14 +1026,25 @@ export const PermanentCard = memo(function PermanentCard({
         // A tapped permanent on the board takes the room its tilt paints into on the inline axis (its own slot grows, untapped cards
         // keep theirs); the row reserves the block axis once for all its cards so tapped and untapped cards keep one baseline.
         // Attachments are positioned by their host.
-        ...(isRotatedFull && attachmentRenderPath.length === 0
+        ...(reservesTilt && attachmentRenderPath.length === 0
           ? { marginInline: tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline }
           : {}),
-        // Reserve space below for exile ghost cards
+        // A host whose attachments were fanned out on demand (selected, or a choice among them) also takes the room the fan
+        // peeks into past its right edge, so it cannot cover the next permanent.
+        ...(obj.attachments.length > 1 && attachmentsExpanded && attachmentRenderPath.length === 0
+          ? {
+            marginRight: reservesTilt
+              ? `calc(${attachmentPeekPx(renderableAttachmentIds.length - 1)}px + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
+              : `${attachmentPeekPx(renderableAttachmentIds.length - 1)}px`,
+          }
+          : {}),
+        // Reserve space below for exile ghost cards, and for the peek a tapped host's fanned attachments swing down by.
         marginBottom:
           visibleExileLinks.length > 0
             ? `${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px`
-            : undefined,
+            : reservesTilt && obj.attachments.length > 1 && attachmentsExpanded && attachmentRenderPath.length === 0
+              ? `${Math.ceil(attachmentPeekPx(renderableAttachmentIds.length - 1) * Math.sin(tapAngle * Math.PI / 180))}px`
+              : undefined,
       }}
       animate={{
         rotate: isRotatedFull ? tapAngle : 0,

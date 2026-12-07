@@ -27,6 +27,7 @@ import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
+import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -189,7 +190,13 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       // Bottom edge measured from the middle row's top: a taller neighbour
       // (support) centres this row lower, and that offset is part of the cut.
       const middleRow = fittedRow.closest('[data-debug-label="Middle Row"]') ?? fittedRow;
-      const extent = () => fittedRow.getBoundingClientRect().bottom - middleRow.getBoundingClientRect().top;
+      // What must stay inside the band is the cards as painted (a tapped card's tilted box included). The row's clearance
+      // padding is empty space: shrinking for it would shrink cards that already fit.
+      const extent = () => {
+        const bottoms = Array.from(fittedRow.querySelectorAll("[data-permanent-card]"), (card) => card.getBoundingClientRect().bottom);
+        const bottom = bottoms.length > 0 ? Math.max(...bottoms) : fittedRow.getBoundingClientRect().bottom;
+        return bottom - middleRow.getBoundingClientRect().top;
+      };
       if (fitActual && extent() > cap + 0.5) {
         let high = zoom ?? 1;
         let low = Math.min(high, MIN_WRAPPED_ROW_ZOOM);
@@ -303,6 +310,8 @@ interface PlayerAreaProps {
   hud?: React.ReactNode;
   /** Split multiplayer overview uses the focused layout, but top-anchors it. */
   splitOverview?: boolean;
+  /** Zoom this area to fit when a many-seat split board leaves it too little room. */
+  fitSeat?: boolean;
 }
 
 export function PlayerArea({
@@ -314,6 +323,7 @@ export function PlayerArea({
   battlefieldView,
   hud,
   splitOverview = false,
+  fitSeat = false,
 }: PlayerAreaProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -349,6 +359,10 @@ export function PlayerArea({
     () => [...(battlefieldView?.support ?? []), ...(battlefieldView?.planeswalkers ?? [])],
     [battlefieldView?.support, battlefieldView?.planeswalkers],
   );
+
+  // Many seats on a small screen: a split pane (or the viewer's area beside them) that does not fit is zoomed until it does.
+  const seatContentRef = useRef<HTMLDivElement>(null);
+  useFitSeatZoom(seatContentRef, splitOverview || fitSeat);
 
   if (!gameState) return null;
 
@@ -657,6 +671,7 @@ export function PlayerArea({
       data-phased-out={isPhasedOut ? "true" : undefined}
     >
       <div
+        ref={seatContentRef}
         className={`flex min-w-0 flex-1 flex-col px-1 ${constrainOpponentRows ? "min-h-0 " : ""}${areaGap} ${verticalPlacement}`}
       >
         {isMirrored ? (

@@ -158,29 +158,61 @@ export function tapSweepClearance(face: "--card" | "--art-crop", angle: number) 
   };
 }
 
-/** Resting-pose overhang of a tilted card beyond its layout box, per unit of card height, on each side.
- * A card of aspect w/h = `aspect` rotated by `angle` paints (h*sin + w*cos) wide and (w*sin + h*cos) tall around the same
- * centre; the excess over its layout box is what a neighbour or the next row must leave free so tilted cards never
- * overlap or cross into another row. Rows reserve it permanently (tapping must not reflow the row).
+/** The full-card face is an inline-block inside a block wrapper, so the wrapper (and the tilting root) is taller than the face by the line
+ * box's gap below the baseline, about 0.3em at the board's font. The tilt pivots on the taller box, so the reserve counts it. */
+export const FULL_CARD_LINE_GAP_EM = 0.3;
+const ROOT_FONT_PX = 16;
+
+/** The part of a tapped card's inline overhang that does not scale with card height (the line gap above), in px per side. */
+export function tapRestOverhangFixedPx(isArtCrop: boolean, angle: number): number {
+  return isArtCrop ? 0 : FULL_CARD_LINE_GAP_EM * ROOT_FONT_PX * Math.sin(angle * Math.PI / 180) / 2;
+}
+
+/** The furthest angle (radians) the tap spring reaches on the way to `angle`: it overshoots. */
+const sweptAngle = (angle: number) => Math.min(Math.PI / 2, angle * Math.PI / 180 * SWEEP_MULTIPLIER);
+/** The angle the inline reserve is sized for. A small tilt takes its resting reserve (its overshoot paints into the row gap, and a
+ * wider reserve wraps narrow lands rows); a quarter turn paints widest halfway, so it takes the whole sweep. */
+const inlineAngle = (angle: number) => (angle > 45 ? sweptAngle(angle) : angle * Math.PI / 180);
+
+/** Overhang of a tilting card beyond its layout box, per unit of card height, on each side, over the WHOLE tap or untap spring (it
+ * overshoots the destination, and a classic 90-degree tap paints widest halfway). A card of aspect w/h = `aspect` rotated by x paints
+ * (h*sin x + w*cos x) wide and (w*sin x + h*cos x) tall around the same centre; each peaks at its own angle.
  */
 export function tapRestOverhang(aspect: number, angle: number): { inline: number; block: number } {
-  const a = angle * Math.PI / 180;
+  const block = Math.min(sweptAngle(angle), Math.atan2(aspect, 1));
+  const inline = Math.min(inlineAngle(angle), Math.atan2(1, aspect));
   return {
-    inline: Math.max(0, (Math.sin(a) + aspect * (Math.cos(a) - 1)) / 2),
-    block: Math.max(0, (aspect * Math.sin(a) + Math.cos(a) - 1) / 2),
+    inline: Math.max(0, (Math.sin(inline) + aspect * (Math.cos(inline) - 1)) / 2),
+    block: Math.max(0, (aspect * Math.sin(block) + Math.cos(block) - 1) / 2),
   };
 }
 
-/** The same resting overhang resolved in the row's own CSS size context from the rendered face (`--card-w/h` or `--art-crop-w/h`, times
+/** The same swept overhang resolved in the row's own CSS size context from the rendered face (`--card-w/h` or `--art-crop-w/h`, times
  * the largest group scale in the row), so rows whose face aspect differs from the nominal one (lands and support render art-crop
- * faces at about 1.18, creatures at 4:3) reserve what they actually paint. `shrink` scales the block reserve (1 = all of it).
+ * faces at about 1.18, creatures at 4:3) reserve what they actually paint.
  */
-export function tapRestOverhangCss(face: "--card" | "--art-crop", angle: number, scale: number, shrink = 1) {
-  const a = angle * Math.PI / 180;
+export function tapRestOverhangCss(face: "--card" | "--art-crop", angle: number, scale: number) {
   const w = `(var(${face}-w) * ${scale})`;
   const h = `(var(${face}-h) * ${scale})`;
+  // The full-card face sits in an inline-block, so the box that tilts is taller than the face by the line gap below it; its
+  // top corner swings out that much further (see FULL_CARD_LINE_GAP_EM).
+  const hInline = face === "--card" ? `(${h} + ${FULL_CARD_LINE_GAP_EM}em)` : h;
+  const blockPeak = `min(${sweptAngle(angle)}rad, atan2(${w}, ${h}))`;
+  const inlinePeak = `min(${inlineAngle(angle)}rad, atan2(${hInline}, ${w}))`;
   return {
-    inline: `max(0px, calc((${h} * ${Math.sin(a)} + ${w} * ${Math.cos(a) - 1}) / 2))`,
-    block: `max(0px, calc((${w} * ${Math.sin(a)} + ${h} * ${Math.cos(a) - 1}) / 2 * ${shrink}))`,
+    inline: `max(0px, calc((${hInline} * sin(${inlinePeak}) + ${w} * cos(${inlinePeak}) - ${w}) / 2))`,
+    block: `max(0px, calc((${w} * sin(${blockPeak}) + ${h} * cos(${blockPeak}) - ${h}) / 2))`,
   };
+}
+
+/** How much further than the resting reserve a small tilt's spring overshoot paints sideways. Between cards it falls in the row gap;
+ * a row adds it once at each of its own edges. */
+export function tapInlineOvershootCss(face: "--card" | "--art-crop", angle: number): string {
+  const rest = inlineAngle(angle);
+  const swept = sweptAngle(angle);
+  const w = `var(${face}-w)`;
+  const h = `var(${face}-h)`;
+  return swept > rest
+    ? `max(0px, calc((${h} * ${Math.sin(swept) - Math.sin(rest)} + ${w} * ${Math.cos(swept) - Math.cos(rest)}) / 2))`
+    : "0px";
 }

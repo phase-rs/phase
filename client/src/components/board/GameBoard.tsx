@@ -316,6 +316,7 @@ export const GameBoard = memo(function GameBoard({
           battlefieldView={playerBattlefieldView}
           playerId={myId}
           mode="full"
+          fitSeat={splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
         />

@@ -8,7 +8,8 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
-import { permanentTapAngle, tapRestOverhang, tapRestOverhangCss } from "./tapGeometry.ts";
+import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestOverhangCss, tapRestOverhangFixedPx } from "./tapGeometry.ts";
+import { useTiltHold } from "./useTiltHold.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   getGroupRenderMode,
@@ -43,16 +44,20 @@ interface BattlefieldRowProps {
   reserveBlock?: boolean;
 }
 
+// "safe" alignment: a row narrower than its content (a narrow split pane) starts at its inline start instead of centring or end-aligning
+// the overflow into the negative scroll region, where no scrollbar can reach it.
 const ROW_JUSTIFY: Record<string, string> = {
-  creatures: "justify-center",
+  creatures: "[justify-content:safe_center]",
   lands: "justify-start",
-  support: "justify-end",
-  planeswalkers: "justify-end",
-  other: "justify-end",
+  support: "[justify-content:safe_flex-end]",
+  planeswalkers: "[justify-content:safe_flex-end]",
+  other: "[justify-content:safe_flex-end]",
 };
 
 /** Aspect ratios: art crop is 4:3 (w:h), full card is 5:7 (w:h) */
 const ART_CROP_AR = 4 / 3;
+/** The split pane's mini-card height. */
+const MINI_CARD_H = 44;
 const FULL_CARD_AR = 5 / 7;
 
 /**
@@ -136,10 +141,17 @@ export function BattlefieldRow({
     });
   }, [groups]);
 
+  // Tapped permanents in this row, each weighted by its card scale (a melded card tilts its whole oversized face), held for the
+  // untap spring (see useTiltHold).
+  const heldTapped = useTiltHold(groups.reduce((total, group) => total + group.ids.filter((id) => gameObjects?.[id]?.tapped).length * groupCardScale(group), 0));
+
   if (!hasGroups) return null;
 
   const isArtCrop = battlefieldCardDisplay === "art_crop";
-  const overhang = tapRestOverhang(isArtCrop ? ART_CROP_AR : FULL_CARD_AR, permanentTapAngle(isCompactHeight, tapRotation));
+  const tapAngleNow = permanentTapAngle(isCompactHeight, tapRotation);
+  const overhang = tapRestOverhang(isArtCrop ? ART_CROP_AR : FULL_CARD_AR, tapAngleNow);
+  // Per side, in px, independent of the card height (the full-card line gap).
+  const overhangFixedPx = tapRestOverhangFixedPx(isArtCrop, tapAngleNow);
 
   // Non-creature rows keep a min-height from CSS vars
   const minH = rowType !== "creatures"
@@ -154,7 +166,7 @@ export function BattlefieldRow({
    *  wrapped rows fit the band, and it's only the up-clamp to this floor that
    *  can break containment — 44px matches the pane's mini-card scale, so the
    *  clamp stops firing for any band tall enough to matter. */
-  const MIN_CARD_H = splitOverview ? 44 : isCompactHeight ? 56 : 80;
+  const MIN_CARD_H = splitOverview ? MINI_CARD_H : isCompactHeight ? 56 : 80;
   /** Maximum creature card height — prevents oversized cards with few creatures */
   const MAX_CARD_H = isCompactHeight ? 90 : Math.round(150 * viewportScale);
   let creatureWrap = false;
@@ -177,10 +189,7 @@ export function BattlefieldRow({
   );
   // Tilted (tapped) cards paint past their layout box, so a tapped card's own slot grows by that overhang (PermanentCard); an untapped
   // row is laid out exactly as before. The creature size solve below counts those slots.
-  const tappedSlots = Math.min(
-    totalVisibleCardSlots,
-    groups.reduce((count, group) => count + group.ids.filter((id) => gameObjects?.[id]?.tapped).length, 0),
-  );
+  const tappedSlots = Math.min(totalVisibleCardSlots * Math.max(1, ...renderedGroups.map(({ group }) => groupCardScale(group))), heldTapped);
   const anyTapped = tappedSlots > 0;
   // Oversized (melded) cards are wider and taller than the row's card size, so
   // the row reserves their extra width and fits their height.
@@ -212,7 +221,7 @@ export function BattlefieldRow({
       // Only the rendered height is clamped up to MIN_CARD_H, keeping the
       // decision independent of the clamp.
       // Overhang reserve: (n - 1) gaps and both row edges each add `overhang.inline` per unit card height; top and bottom add `overhang.block`.
-      const availableForCards = cw - Math.max(0, n - 1) * gap - totalVisibleStagger;
+      const availableForCards = cw - Math.max(0, n - 1) * gap - totalVisibleStagger - 2 * tappedSlots * overhangFixedPx;
       const heightFromWidth = n > 0 ? availableForCards / (totalVisibleSlotWidth * activeAr + 2 * tappedSlots * overhang.inline) : cw;
       // A melded card (tallestCardScale > 1) tilts its whole oversized face, so its block overhang scales with it.
       const blockSolve = anyTapped ? overhang.block * tallestCardScale : 0;
@@ -235,7 +244,10 @@ export function BattlefieldRow({
         // floor even under pathological creature counts.
         creatureWrap = true;
         const rowGap = 12; // gap-y-3
-        let bestH = MIN_CARD_H;
+        // Wrapped rows may not spill into the rows beside them, so they shrink past the readability floor when that is what fits
+        // them (never past the split pane's mini-card height).
+        const wrapFloor = Math.min(MIN_CARD_H, MINI_CARD_H);
+        let bestH = wrapFloor;
         let bestRows = 4;
         for (let rows = 2; rows <= 4; rows++) {
           const cardHFromHeight = (ch - (rows - 1) * rowGap) / (rows * tallestCardScale + (anyTapped ? 2 * rows * overhang.block * tallestCardScale : 0));
@@ -243,8 +255,8 @@ export function BattlefieldRow({
           const staggerPerRow = totalVisibleStagger / rows; // approximate
           // Conservatively assume every oversized card's extra width lands in one row.
           const slotWidthPerRow = groupsPerRow + (totalVisibleSlotWidth - n);
-          const cardHFromWidth = (cw - (groupsPerRow - 1) * gap - staggerPerRow) / (slotWidthPerRow * activeAr + 2 * Math.min(tappedSlots, groupsPerRow) * overhang.inline);
-          const cardH = Math.max(MIN_CARD_H, Math.min(cardHFromHeight, cardHFromWidth, MAX_CARD_H));
+          const cardHFromWidth = (cw - (groupsPerRow - 1) * gap - staggerPerRow - 2 * Math.min(tappedSlots, groupsPerRow) * overhangFixedPx) / (slotWidthPerRow * activeAr + 2 * Math.min(tappedSlots, groupsPerRow) * overhang.inline);
+          const cardH = Math.max(wrapFloor, Math.min(cardHFromHeight, cardHFromWidth, MAX_CARD_H));
           if (cardH > bestH) {
             bestH = cardH;
             bestRows = rows;
@@ -292,13 +304,21 @@ export function BattlefieldRow({
   return (
     <div
       ref={containerRef}
+      data-battlefield-row={rowType}
       className={`relative flex ${minH} ${rowType === "creatures" ? `${creatureClass} ${creatureWrap ? "gap-x-2 gap-y-3" : "gap-2"}` : nonCreatureClass} ${ROW_JUSTIFY[rowType]} ${className ?? ""}`}
       style={{
         ...rowStyle,
         // The tilt's top and bottom overhang, once per row and only while something in it is tapped.
         ...(anyTapped && reserveBlock ? (() => {
           const block = tapRestOverhangCss(isArtCrop ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), tallestCardScale).block;
-          return { paddingBlock: block, rowGap: `calc(${rowType === "creatures" ? "0.75rem" : "0.5rem"} + 2 * ${block})` };
+          // The spring's sideways overshoot at the row's two edges: the row box grows by it into the space around it (padding
+          // cancelled by a negative margin), so the width the cards lay out in does not change.
+          const edge = tapInlineOvershootCss(isArtCrop ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation));
+          return {
+            paddingInline: edge,
+            marginInline: `calc(-1 * ${edge})`,
+            ...(className?.includes("w-full") ? { width: `calc(100% + 2 * ${edge})` } : {}),
+            paddingBlock: block, rowGap: `calc(${rowType === "creatures" ? "0.75rem" : "0.5rem"} + 2 * ${block})` };
         })() : {}),
         ...(creatureScrolls ? { maxHeight: `${creatureScrolls.maxHeight}px`, overflowY: "auto" as const, overscrollBehavior: "contain" as const } : {}),
       }}
