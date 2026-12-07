@@ -214,13 +214,13 @@ const MODE_NAMES = ["Full control", "Normal", "Fewer stops", "Auto-pass"];
 type Reach = { centre: boolean; wide: boolean; tall: boolean };
 type ReachWindow = { reachOf: (button: Element) => Reach };
 
-/** Installs `reachOf` in the page: from the element's centre it steps outward
- *  along each axis 1/64 px at a time (Chromium's layout unit) until the first
- *  press that does not land on the element. The two sides, each counted up to
- *  that first miss, give the unbroken hittable span on that axis to within one
- *  step, and it must reach 44px. */
+/** Installs `reachOf` in the page. A tile's hit area is its own box plus its
+ *  absolutely positioned `::after`. Along each centre line, the unbroken span
+ *  is the union of those two boxes' extents that contains the centre, measured
+ *  from their exact fractional geometry; it must reach 44px. Presses at every
+ *  pixel inside that span, at least 1px from its ends (Chromium hit-tests a
+ *  1x1px area), must land on the tile, so nothing covers any of it. */
 function installReach(): void {
-  const STEP = 1 / 64;
   const reachOf = (button: Element): Reach => {
     const box = button.getBoundingClientRect();
     const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
@@ -228,13 +228,39 @@ function installReach(): void {
       const hit = document.elementFromPoint(x, y);
       return !!hit && (hit === button || button.contains(hit));
     };
-    const side = (dx: number, dy: number) => {
-      let steps = 0;
-      while (steps < 200 * 64 && lands(cx + dx * (steps + 1) * STEP, cy + dy * (steps + 1) * STEP)) steps += 1;
-      return steps * STEP;
+    const rects = [{ left: box.left, right: box.right, top: box.top, bottom: box.bottom }];
+    const after = getComputedStyle(button, "::after");
+    if (after.content !== "none" && after.position === "absolute" && button instanceof HTMLElement) {
+      // The containing block is the tile's padding box.
+      const left = box.left + button.clientLeft, top = box.top + button.clientTop;
+      const right = left + button.clientWidth, bottom = top + button.clientHeight;
+      rects.push({
+        left: left + parseFloat(after.left), right: right - parseFloat(after.right),
+        top: top + parseFloat(after.top), bottom: bottom - parseFloat(after.bottom),
+      });
+    }
+    // The unbroken extent along one axis through the centre, from the rects that cross that line.
+    const extent = (segments: Array<[number, number]>, centre: number) => {
+      let [from, to] = [centre, centre];
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const [a, b] of segments) {
+          if (a <= to && b >= from && (a < from || b > to)) { from = Math.min(from, a); to = Math.max(to, b); grew = true; }
+        }
+      }
+      return [from, to] as const;
     };
-    const span = (dx: number, dy: number) => side(-dx, -dy) + side(dx, dy) + 2 * STEP;
-    return { centre: lands(cx, cy), wide: span(1, 0) >= 44, tall: span(0, 1) >= 44 };
+    const [x0, x1] = extent(rects.filter((r) => r.top <= cy && r.bottom > cy).map((r) => [r.left, r.right]), cx);
+    const [y0, y1] = extent(rects.filter((r) => r.left <= cx && r.right > cx).map((r) => [r.top, r.bottom]), cy);
+    const clear = (from: number, to: number, at: (p: number) => boolean) => {
+      for (let p = from + 1; p <= to - 1; p += 1) if (!at(p)) return false;
+      return true;
+    };
+    return {
+      centre: lands(cx, cy),
+      wide: x1 - x0 >= 44 && clear(x0, x1, (x) => lands(x, cy)),
+      tall: y1 - y0 >= 44 && clear(y0, y1, (y) => lands(cx, y)),
+    };
   };
   (window as unknown as ReachWindow).reachOf = reachOf;
 }
@@ -269,8 +295,9 @@ for (const form of FORMS) test.describe(form.name, () => {
 });
 
 // The measure itself, on plain boxes whose hittable span is known exactly: it
-// rejects 43.5px (from a fractional edge, 100.75 to 144.25) and accepts 44px,
-// across and down, and it stops at a gap rather than adding hits beyond it.
+// rejects 43.5px (from a fractional edge, 100.75 to 144.25) and 43.984375px,
+// and accepts 44px, across and down; and it stops at a gap rather than adding
+// the hittable island beyond it.
 test("the 44px reach measure rejects 43.5px and a gap, and accepts 44px", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 600 });
   await page.setContent(`<style>
@@ -282,13 +309,18 @@ test("the 44px reach measure rejects 43.5px and a gap, and accepts 44px", async 
   <button id="full-tall" style="left: 100px; top: 100.75px; width: 60px; height: 44px"></button>
   <button id="short-wide" style="left: 200.75px; top: 100px; width: 43.5px; height: 60px"></button>
   <button id="full-wide" style="left: 300.75px; top: 100px; width: 44px; height: 60px"></button>
-  <button id="split" style="left: 400px; top: 100px; width: 60px; height: 26px"></button>`);
+  <button id="split" style="left: 400px; top: 100px; width: 60px; height: 26px"></button>
+  <button id="nearly-tall" style="left: 500px; top: 100.75px; width: 60px; height: 43.984375px"></button>`);
   await page.evaluate(installReach);
   const reachOf = (id: string) => page.locator(`#${id}`).evaluate((button) => (window as unknown as ReachWindow).reachOf(button));
   expect(await reachOf("short-tall")).toEqual({ centre: true, wide: true, tall: false });
+  expect(await reachOf("nearly-tall")).toEqual({ centre: true, wide: true, tall: false });
   expect(await reachOf("full-tall")).toEqual({ centre: true, wide: true, tall: true });
   expect(await reachOf("short-wide")).toEqual({ centre: true, wide: false, tall: true });
   expect(await reachOf("full-wide")).toEqual({ centre: true, wide: true, tall: true });
-  // 26px of box, a 4px gap, then 20px of ::after: 46px of hits, but only 26 unbroken.
+  // 26px of box, a 4px gap, then 20px of ::after: 46px that take a press, but
+  // only 26 unbroken. The island past the gap does take presses.
+  expect(await page.evaluate(() => document.elementFromPoint(430, 140)?.id)).toBe("split");
+  expect(await page.evaluate(() => document.elementFromPoint(430, 128)?.id)).not.toBe("split");
   expect(await reachOf("split")).toEqual({ centre: true, wide: true, tall: false });
 });
