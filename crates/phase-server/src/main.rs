@@ -33518,13 +33518,17 @@ mod pt_projection_tests {
 #[cfg(test)]
 mod auto_pass_refusal_wire_tests {
     use super::*;
+    use engine::game::derived_views::DerivedViews;
     use engine::game::scenario::{GameScenario, P0, P1};
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::actions::PrecastCopyShortcutResponse;
     use engine::types::game_state::{CastPaymentMode, WaitingFor};
 
-    /// The playable `StateUpdate` for `viewer`, serialized and decoded again.
-    fn round_trip(state: &GameState, viewer: PlayerId) -> (serde_json::Value, ServerMessage) {
+    /// The playable `StateUpdate` for `viewer` as sent: its JSON, and the
+    /// `derived` block decoded from that text. The whole frame is not decoded
+    /// here: this board has triggered abilities on the stack, which the filtered
+    /// state does not decode back into the engine's `GameState`.
+    fn sent_frame(state: &GameState, viewer: PlayerId) -> (serde_json::Value, DerivedViews) {
         let decision = DecisionSnapshot::from_state(state);
         let source = game_executor::StateUpdateSource {
             revision: 1,
@@ -33538,10 +33542,12 @@ mod auto_pass_refusal_wire_tests {
             generation: 1,
         };
         let message = build_state_update_message(&source, &full_key, viewer, Vec::new(), &[]);
-        // Decode the message's own text, which carries the "type" tag first.
-        let decoded = serde_json::from_str(&serde_json::to_string(&message).unwrap())
-            .expect("the frame decodes");
-        (serde_json::to_value(&message).unwrap(), decoded)
+        let wire: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&message).unwrap()).unwrap();
+        assert_eq!(wire["type"], "StateUpdate");
+        let derived = serde_json::from_value(wire["data"]["derived"].clone())
+            .expect("the derived block decodes");
+        (wire, derived)
     }
 
     /// CR 732.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
@@ -33614,10 +33620,7 @@ mod auto_pass_refusal_wire_tests {
             .expect("shorten");
 
         for (viewer, expected) in [(P1, Some(AutoPassRefusal::ShortenedShortcut)), (P0, None)] {
-            let (wire, decoded) = round_trip(runner.state(), viewer);
-            let ServerMessage::StateUpdate { derived, .. } = decoded else {
-                panic!("expected a StateUpdate")
-            };
+            let (wire, derived) = sent_frame(runner.state(), viewer);
             assert_eq!(derived.auto_pass_refusal, expected, "{viewer:?}");
             assert_eq!(
                 wire["data"]["derived"]["auto_pass_refusal"].as_str(),
