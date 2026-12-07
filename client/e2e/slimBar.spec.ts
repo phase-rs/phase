@@ -40,9 +40,9 @@ function stateWithHand(cards: number, seats = 2) {
 }
 
 
-async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2) {
+async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce") {
   await page.setViewportSize({ width, height });
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: motion });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -197,6 +197,76 @@ test.describe("on a touch tablet", () => {
         expect(short, name).toEqual([]);
       }
     });
+  }
+});
+
+test("a life change amount rising out of the bar is not clipped", async ({ page }) => {
+  // With motion on: a reduced-motion readout draws no amount at all.
+  await load(page, 1280, 800, "closed", 7, 2, "no-preference");
+  // The amount the life readout draws on a change, held half way up its rise.
+  const drawn = await page.locator("[data-player-bar-layout] [data-life-pop-host]").evaluate((host) => {
+    const pop = document.createElement("span");
+    pop.className = "life-pop life-pop-loss";
+    pop.dataset.pop = "-13";
+    Object.assign(pop.style, { animationDelay: "-0.45s", animationPlayState: "paused", pointerEvents: "auto" });
+    host.append(pop);
+    const box = pop.getBoundingClientRect();
+    const bar = host.closest("[data-player-bar-layout]")!.getBoundingClientRect();
+    return {
+      aboveBar: box.top < bar.top,
+      inView: box.top >= 0 && box.left >= 0 && box.right <= window.innerWidth,
+      painted: [2, box.height / 2, box.height - 2].map((at) => document.elementFromPoint(box.left + box.width / 2, box.top + at) === pop),
+    };
+  });
+  expect(drawn).toEqual({ aboveBar: true, inView: true, painted: [true, true, true] });
+});
+
+/** The controls whose tap area, which may reach past what they draw, is under
+ *  `min` wide or tall through their centre. */
+function smallTargets(nodes: Element[], min: { width: number; height: number }) {
+  return nodes.filter((node) => node.getBoundingClientRect().width > 0).flatMap((node) => {
+    const box = node.getBoundingClientRect();
+    const [cx, cy] = [box.left + box.width / 2, box.top + box.height / 2];
+    const run = (dx: number, dy: number) => {
+      let steps = 0;
+      while (steps < 80 && node.contains(document.elementFromPoint(cx + dx * (steps + 0.5), cy + dy * (steps + 0.5)))) steps += 1;
+      return steps;
+    };
+    const width = run(-1, 0) + run(1, 0);
+    const height = run(0, -1) + run(0, 1);
+    return width >= min.width && height >= min.height
+      ? []
+      : [`${node.getAttribute("aria-label") || node.textContent?.trim()}: ${width}x${height}`];
+  });
+}
+
+test.describe("the bar's controls on a touch tablet", () => {
+  test.use({ hasTouch: true });
+  for (const [width, height] of [[1024, 768], [1366, 1024]] as const) {
+    for (const log of ["open", "closed"] as const) {
+      test(`take a finger at ${width}x${height} with the log ${log}`, async ({ page }) => {
+        await load(page, width, height, log);
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
+        const bar = page.locator("[data-player-bar-layout]");
+        const side = page.locator("[data-player-hud-side-controls] button");
+        await expect(side).toHaveCount(2);
+        // 44px both ways for the side buttons and the menu buttons.
+        const finger = { width: 44, height: 44 };
+        await expect.poll(() => side.evaluateAll(smallTargets, finger)).toEqual([]);
+        // Stop tiles sit 31px apart: 44px tall, and their whole pitch wide.
+        const tiles = bar.locator("button[aria-pressed]:visible");
+        expect(await tiles.count()).toBeGreaterThan(0);
+        expect(await tiles.evaluateAll(smallTargets, { width: 30, height: 44 })).toEqual([]);
+        const triggers = bar.locator('button[aria-haspopup]:visible');
+        expect(await triggers.evaluateAll(smallTargets, finger)).toEqual([]);
+        if (await triggers.count()) {
+          await triggers.first().click();
+          const stops = page.getByTestId("bar-phase-stops").getByRole("button");
+          await expect(stops).toHaveCount(11);
+          expect(await stops.evaluateAll(smallTargets, finger)).toEqual([]);
+        }
+      });
+    }
   }
 });
 

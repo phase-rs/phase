@@ -275,6 +275,41 @@ describe("PlayerHud", () => {
     expect(screen.queryByTestId("hud-phase-row")).toBeNull();
   });
 
+  it("brings the badges back inline when a new board needs less room", () => {
+    const gameState = buildGameState();
+    gameState.players[0].speed = 3;
+    act(() => useGameStore.setState({ gameState }));
+    render(<PlayerHud />);
+    const bar = () => document.querySelector("[data-player-bar-layout]")!;
+    // Neither the tiles nor the trailing row fits until the badge is gone.
+    let crowded = true;
+    const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return crowded && this.matches("[data-hud-bar-content], [data-hud-bar-trailing]") ? 300 : 0;
+    });
+    const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
+    act(() => useGameStore.setState({ gameState: { ...gameState } }));
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(bar()).toHaveAttribute("data-player-bar-layout", "collapsed");
+
+    // A new board while the popover is open must not close it.
+    const more = screen.getByRole("button", { name: "Show more bar details" });
+    fireEvent.click(more);
+    act(() => useGameStore.setState({ gameState: { ...gameState } }));
+    expect(screen.getByLabelText("Speed 3")).toBeInTheDocument();
+    fireEvent.click(more);
+    expect(bar()).toHaveAttribute("data-player-bar-layout", "collapsed");
+
+    // The badge goes with no resize and no popover.
+    crowded = false;
+    const players = gameState.players.map((player, seat) => (seat === 0 ? { ...player, speed: 0 } : player));
+    act(() => useGameStore.setState({ gameState: { ...gameState, players } }));
+    expect(bar()).toHaveAttribute("data-player-bar-layout", "full");
+    scrollWidth.mockRestore();
+    clientWidth.mockRestore();
+  });
+
   it("floats life changes from the docked bar's own number", () => {
     render(<PlayerHud />);
     expect(document.querySelector('[data-hud-plate] [data-life-pop-host="0"]')).not.toBeNull();

@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import type { PlayerId } from "../../adapter/types.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import type { PlayerAvatarIdentity } from "../../services/playerAvatars.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
@@ -198,6 +199,8 @@ export function PlayerBar({
     setLayout((current) => nextBarLayout(current, false, true));
     bumpMeasureRevision((revision) => revision + 1);
   }, []);
+  const gameState = useGameStore((s) => s.gameState);
+  const moreOpenRef = useRef(false);
   const TargetCluster = onClick ? "button" : "div";
   const hasTile = step.phase != null && PHASE_TILE_ORDER.includes(step.phase);
   const activeChrome = active ? ` ${HUD_ACTIVE_TURN_CLASSES[tone]}` : "";
@@ -250,6 +253,14 @@ export function PlayerBar({
     if (layout === "collapsed" || next === "collapsed") selfSwapRef.current = true;
     setLayout(next);
   });
+
+  // Collapsed unmounts the trailing content, so nothing here can see it shrink.
+  // Each new board gives the widest arrangement a fresh try, and the pass above
+  // steps it down again before paint where it still does not fit. Not while the
+  // popover is open: that would close it under the player.
+  useLayoutEffect(() => {
+    if (prevLayoutRef.current === "collapsed" && !moreOpenRef.current) restoreWidestLayout();
+  }, [gameState, restoreWidestLayout]);
 
   // Giving room back only happens on a slot resize: that is the one input the
   // bar cannot see in its own box. `ResizeObserver` reports the slot's
@@ -342,14 +353,16 @@ export function PlayerBar({
           />
         )}
         {/* The clipping layer sits inside the bar's own chrome so the
-            under-attack ring and the attention glow are never cut. Nothing is
+            under-attack ring and the attention glow are never cut. It clips
+            sideways only, so a life change amount can rise out of the bar.
+            Nothing is
             ever allowed to sit only under its edge: the measurement above
             degrades the row until it fits, and the last arrangement carries
             no content that is not also reachable from the popover. */}
         <div
           ref={contentRef}
           data-hud-bar-content=""
-          className={`flex h-full min-w-0 flex-1 items-center overflow-hidden whitespace-nowrap ${tight ? "gap-[6px]" : "gap-[10px]"}`}
+          className={`flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap ${tight ? "gap-[6px] touch-tablet:-mr-[11px] touch-tablet:pr-[11px]" : "gap-[10px]"}`}
         >
         {/* Avatar + turn owner over the life total. While the seat is a legal
             target this whole cluster is the target button the plate used to
@@ -448,7 +461,7 @@ export function PlayerBar({
             ariaLabel={t("phaseStop.chipAria", { phase: step.step })}
             menuWidthPx={248}
             ownsActivationKeys
-            triggerClassName="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white"
+            triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
           >
             {(close) => (
               <div
@@ -459,7 +472,7 @@ export function PlayerBar({
                   {t("phaseStop.sheetTitle")}
                 </span>
                 <div data-testid="bar-phase-stops" className="flex flex-wrap gap-[3px]">
-                  <PhaseBarTiles className="flex-wrap" />
+                  <PhaseBarTiles className="flex-wrap touch-tablet:gap-[18px] touch-tablet:[&_button]:before:-inset-x-[9px]" />
                 </div>
               </div>
             )}
@@ -478,9 +491,10 @@ export function PlayerBar({
             // content observer. Re-measure when the popover closes: the widest
             // arrangement that now fits comes back.
             onOpenChange={(open) => {
+              moreOpenRef.current = open;
               if (!open) restoreWidestLayout();
             }}
-            triggerClassName="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white"
+            triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
           >
             {() => (
               <div className="flex flex-col gap-2 p-2">
@@ -499,7 +513,7 @@ export function PlayerBar({
                   {nextUp}
                 </div>
                 <div data-testid="bar-phase-stops" className="flex flex-wrap gap-[3px]">
-                  <PhaseBarTiles className="flex-wrap" />
+                  <PhaseBarTiles className="flex-wrap touch-tablet:gap-[18px] touch-tablet:[&_button]:before:-inset-x-[9px]" />
                 </div>
               </div>
             )}

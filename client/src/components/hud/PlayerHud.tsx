@@ -190,7 +190,7 @@ export function PlayerHud({ ref }: PlayerHudProps) {
       ref={slimBar ? reserveSideControls : undefined}
       data-player-hud-side-controls=""
       className={slimBar
-        ? "pointer-events-none absolute left-full bottom-0 z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto"
+        ? "pointer-events-none absolute left-full bottom-0 z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-5 touch-tablet:[&>button]:relative touch-tablet:[&>button]:before:absolute touch-tablet:[&>button]:before:left-0 touch-tablet:[&>button]:before:-right-2 touch-tablet:[&>button]:before:top-auto touch-tablet:[&>button]:before:bottom-0 touch-tablet:[&>button]:before:h-11 touch-tablet:[&>button]:before:content-['']"
         : "pointer-events-none absolute left-full top-1/2 z-20 ml-1 flex -translate-y-1/2 flex-col items-start gap-1 [&>*]:pointer-events-auto"}
     >
       <ManualManaToggle />
