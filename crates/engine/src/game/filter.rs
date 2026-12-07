@@ -33422,6 +33422,7 @@ mod attached_set_host_filter_tests {
         let source = creature(&mut state, PlayerId(0), "Trigger source");
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(source, host)],
+            blocker_incarnations: Vec::new(),
         });
         let filter = host_filter(TargetFilter::ParentTarget);
         let mut ability = ability(destroyed(), vec![]);
@@ -33893,6 +33894,7 @@ mod attached_set_host_filter_tests {
         // fire).
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         });
         let source_ctx = FilterContext::from_source_with_controller(blocker, PlayerId(0));
         assert!(matches_target_filter(
