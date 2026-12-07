@@ -21484,6 +21484,9 @@ mod staged_batch_tests {
             up_to: false,
             unless_filter: None,
             discard_frame: None,
+            occurrence_owner: Some(
+                crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+            ),
         };
         let mut events = Vec::new();
         crate::game::effects::resume_resolution_frames(&mut state, &mut events);

@@ -28144,6 +28144,17 @@ pub(crate) fn drain_pending_discard_batch(
         }
     }
 
+    // CR 608.2c + CR 608.2f + CR 603.2c: when the paused discard is a
+    // standalone instruction, this resume finishes it. Queue every card it
+    // discarded — the ones its pauses held, the paused card, and the rest —
+    // as one occurrence before the parked continuation can run the next
+    // written instruction (Tourach's Canticle's "then discards a card at
+    // random"). A discard that is part of an enclosing action (a CR 118.12
+    // unless-cost delivery that still holds its sacrifice batch, Rottenmouth
+    // Viper) is left to that action, which releases its reports when it
+    // settles.
+    crate::game::triggers::collect_completed_paused_instruction_discards(state, events, &batch);
+
     if matches!(
         &batch.completion,
         PendingDiscardBatchCompletion::DiscardChoice { .. }
@@ -56688,6 +56699,9 @@ mod tests {
                 cause: crate::types::game_state::DiscardCause::Effect,
                 fan_out,
                 preceding_events: Vec::new(),
+                occurrence_owner: Some(
+                    crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
             }));
     }
 
