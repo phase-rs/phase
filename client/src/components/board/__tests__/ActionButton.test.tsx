@@ -363,7 +363,7 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     const resolve = screen.queryByRole("button", { name: "Resolve" });
-    expect(resolve).toBeInTheDocument();
+    expect(resolve).not.toBeNull();
     expect(resolve).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
     expect(screen.queryByRole("button", { name: /^Resolve All/ })).not.toBeInTheDocument();
@@ -378,7 +378,7 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     const resolve = screen.queryByRole("button", { name: "Resolve" });
-    expect(resolve).toBeInTheDocument();
+    expect(resolve).not.toBeNull();
     expect(resolve).toBeDisabled();
   });
 
@@ -415,7 +415,7 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     const resolve = screen.queryByRole("button", { name: "Resolve" });
-    expect(resolve).toBeInTheDocument();
+    expect(resolve).not.toBeNull();
     expect(resolve).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
   });
