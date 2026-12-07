@@ -249,7 +249,8 @@ export function BattlefieldRow({
         const wrapFloor = Math.min(MIN_CARD_H, MINI_CARD_H);
         let bestH = wrapFloor;
         let bestRows = 4;
-        for (let rows = 2; rows <= 4; rows++) {
+        // One line is a candidate too: below the readability floor it can still be the largest size that fits.
+        for (let rows = 1; rows <= 4; rows++) {
           const cardHFromHeight = (ch - (rows - 1) * rowGap) / (rows * tallestCardScale + (anyTapped ? 2 * rows * overhang.block * tallestCardScale : 0));
           const groupsPerRow = Math.ceil(n / rows);
           const staggerPerRow = totalVisibleStagger / rows; // approximate
