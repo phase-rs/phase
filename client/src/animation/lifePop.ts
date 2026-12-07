@@ -1,5 +1,10 @@
 import type { PlayerId, TargetRef } from "../adapter/types.ts";
-import { isPlayerDamageAnimationEvent, type StepEffect } from "./types.ts";
+import {
+  type AnimationEvent,
+  isLossOfHit,
+  isPlayerDamageAnimationEvent,
+  type StepEffect,
+} from "./types.ts";
 
 // One floating amount per life change. The life readout's pop and the table's
 // floating numbers both ask here which of them draws it.
@@ -7,22 +12,27 @@ import { isPlayerDamageAnimationEvent, type StepEffect } from "./types.ts";
 /**
  * Whether the readout's pop can carry this step's amount for the seat: the step
  * changes the seat's life exactly once, and either no hit on the seat is in the
- * step or its one hit dealt exactly the life lost. Otherwise the hit's own
- * floating number draws its damage: several hits, a grouped flurry, and damage
- * that differs from the loss (infect among the sources, a replaced loss).
+ * step or the change is its one hit's own loss (`isLossOfHit`) of exactly the
+ * damage dealt. Otherwise the hit's own floating number draws its damage:
+ * several hits, a grouped flurry, a change that is not the hit's, and damage that
+ * differs from the loss (a replaced loss).
  */
 export function lifePopOwnsStep(effects: readonly StepEffect[], playerId: PlayerId): boolean {
-  const changes: number[] = [];
-  const hits: (number | null)[] = [];
+  const changes: Extract<AnimationEvent, { type: "LifeChanged" }>[] = [];
+  const hits: AnimationEvent[] = [];
   for (const { event } of effects) {
     if (event.type === "LifeChanged") {
-      if (event.data.player_id === playerId && event.data.amount !== 0) changes.push(event.data.amount);
+      if (event.data.player_id === playerId && event.data.amount !== 0) changes.push(event);
     } else if (isPlayerDamageAnimationEvent(event, playerId)) {
-      hits.push(event.type === "DamageDealt" ? event.data.amount : null);
+      hits.push(event);
     }
   }
   if (changes.length !== 1) return false;
-  return hits.length === 0 || (hits.length === 1 && hits[0] === -changes[0]);
+  if (hits.length === 0) return true;
+  const [change] = changes;
+  const [hit] = hits;
+  return hits.length === 1 && hit.type === "DamageDealt" && isLossOfHit(change, hit)
+    && hit.data.amount === -change.data.amount;
 }
 
 /**

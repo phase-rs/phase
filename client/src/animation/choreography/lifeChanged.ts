@@ -2,6 +2,7 @@ import { damageCauseState } from "../../components/animation/cardVfx/cardVfxSpec
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
+  isLossOfHit,
   isPlayerDamageAnimationEvent,
   lifeChangeImpactDelayMs,
 } from "../types.ts";
@@ -39,29 +40,26 @@ export const presentLifeChanged: Choreography = (effect, context) => {
     );
   }
 
-  // Damage on this player in the step shows its own number for the life it
-  // takes (CR 120.3a). It never stands for a gain that shares the step.
+  // A hit shows its own number for the life it takes (CR 120.3a), so only the
+  // loss the engine names as that hit's goes unnumbered. Any other change that
+  // shares the step is its own. CR 119.9: gaining 0 life is no gain, so a zero
+  // change beside damage shows nothing.
+  const shownByHit = stepEffects.some((e) => isLossOfHit(event, e.event));
   const hasDamageDealt = stepEffects.some(
     (e) => isPlayerDamageAnimationEvent(e.event, player_id),
   );
-  const groupedDamageEvent = effect.displayOnly
-    ? stepEffects.find((e) => e.event.type === "GroupedDamageFlurry")
-    : undefined;
   const showLifeChange = () => {
     const { x, y } = classic.playerHudPosition(player_id);
-    if (!(amount <= 0 && hasDamageDealt) && !lifePopShows(stepEffects, player_id)) {
+    if (!shownByHit && !(amount === 0 && hasDamageDealt) && !lifePopShows(stepEffects, player_id)) {
       classic.spawnFloat({ x, y }, amount, amount > 0 ? "#22c55e" : "#ef4444");
     }
 
     const heal = () => {
       if (amount > 0 && vfxQuality !== "minimal") classic.particles.healEffect(x, y, amount);
     };
-    // Under the New style the layer shows the change, unless damage
-    // this step already shows the loss it causes (CR 120.3a: damage
-    // to a player makes them lose that much life). A gain is never
-    // damage's, so it always shows.
-    const lossShownByDamage = amount < 0 && (hasDamageDealt || groupedDamageEvent !== undefined);
-    if (cardVfx.available && !lossShownByDamage) {
+    // Under the New style the layer shows the change, unless a hit in
+    // this step already shows the loss it causes.
+    if (cardVfx.available && !shownByHit) {
       cardVfx.present({ kind: "life", playerId: player_id, amount, pace }, heal);
     } else {
       heal();
