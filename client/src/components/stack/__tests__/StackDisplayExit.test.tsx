@@ -602,6 +602,75 @@ describe("an ability bubble that leaves with its menu open, its entry staying", 
 
   // Matt, third review F2: the bell is the bubble's last stop, and Tab from it once its menu
   // was open left for the next row, whose bubble replaced A's and took the menu with it.
+  // A's auto-pass menu opened by keyboard alone, from the covered row's bubble.
+  const openAMenuByKeyboard = async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(a, b).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const tabTo = async (done: () => boolean) => {
+      for (let step = 0; step < 20 && !done(); step += 1) {
+        await user.tab();
+        await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      }
+      expect(done()).toBe(true);
+    };
+    await tabTo(() => document.activeElement === card(10));
+    const aBubble = bubbleOf(10)!;
+    expect(aBubble).toHaveAttribute("data-testid", "stack-callout");
+    const bell = within(aBubble).getByRole("button", { name: /auto-pass/i });
+    await tabTo(() => document.activeElement === bell);
+    await user.keyboard("{Enter}");
+    const menu = screen.getByRole("menu");
+    return { user, aBubble, bell, menu };
+  };
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
+
+  // Review of Matt's F2 fix: picking an option, or Tab out of either end of the menu, left
+  // focus on the page or past it, and Shift+Tab with a menu open no longer reached the card.
+  it("puts focus back on the bell when an option is picked by keyboard", async () => {
+    const { user, aBubble, bell } = await openAMenuByKeyboard();
+    await user.tab();
+    await settle();
+    expect(screen.getByRole("menuitem", { name: /only this one/i })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(bubbleOf(10)).toBe(aBubble);
+    expect(bell).toHaveFocus();
+  });
+
+  it("closes the menu and goes on to the next row on Tab from its last option", async () => {
+    const { user, menu } = await openAMenuByKeyboard();
+    const options = within(menu).getAllByRole("menuitem");
+    act(() => options[options.length - 1].focus());
+    await user.tab();
+    await settle();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(card(11).contains(document.activeElement)).toBe(true);
+  });
+
+  it("closes the menu onto the bell on Shift+Tab from its first option", async () => {
+    const { user, bell } = await openAMenuByKeyboard();
+    await user.tab();
+    await settle();
+    await user.tab({ shift: true });
+    await settle();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(bell).toHaveFocus();
+  });
+
+  it("still takes Shift+Tab from the bubble's first control back to the card while a menu is open", async () => {
+    const { aBubble } = await openAMenuByKeyboard();
+    const first = aBubble.querySelector<HTMLElement>("button, [tabindex]:not([tabindex='-1'])")!;
+    act(() => first.focus());
+    const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+    act(() => { first.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(card(10).contains(document.activeElement)).toBe(true);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+  });
+
   it("lets the keyboard alone reach and pick an option of a covered row's open auto-pass menu", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     dispatchActionMock.mockClear();

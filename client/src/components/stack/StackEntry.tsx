@@ -564,7 +564,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const calloutEnteredFromCardRef = useRef(false);
   const handleCalloutFocus = (event: FocusEvent<HTMLDivElement>) => {
     const from = event.relatedTarget as Node | null;
-    if (from && event.currentTarget.contains(from)) return;
+    // Focus coming back from the bubble's own menu (portaled apart from it) stays where it was.
+    if (from && (event.currentTarget.contains(from) || (from instanceof Element && from.closest('[role="menu"]')))) return;
     calloutEnteredFromCardRef.current = !from || Boolean(cardRef.current?.contains(from));
   };
   // Tab out of the callout's last control continues after the card; Shift+Tab out of its
@@ -572,10 +573,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const handleCalloutKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (dismissCallout(event)) return;
     if (event.key !== "Tab" || !calloutEnteredFromCardRef.current || !cardRef.current || !calloutRef.current) return;
-    // A menu opened from the bubble is portaled after it, so Tab from its trigger reaches
-    // the menu's options natively; leaving for the next row would replace this bubble and
-    // take the open menu with it.
-    if (openCalloutMenus.current > 0) return;
+    // While one of the bubble's menus is open, Tab from its trigger belongs to the menu, which
+    // takes it to its options (PopoverMenu); leaving for the next row would replace this bubble
+    // and take the open menu with it. Shift+Tab still goes back to the card.
+    if (!event.shiftKey && openCalloutMenus.current > 0) return;
     const inCallout = tabbables(calloutRef.current, false);
     const edge = event.shiftKey ? inCallout[0] : inCallout[inCallout.length - 1];
     if (document.activeElement !== edge) return;

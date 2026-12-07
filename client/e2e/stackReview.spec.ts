@@ -1618,10 +1618,20 @@ test("third bubble review F2: the keyboard alone picks an option of a covered ro
   await expect(onlyThis).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toBeHidden();
-  // The covered row's trigger auto-passes; the next row's does not.
-  await openCallout(page, covered);
-  await expect(shownCallout(page).getByRole("button", { name: "Auto-passing — change or revoke", exact: true })).toBeVisible();
-  await openCallout(page, next);
+  // The covered row's trigger auto-passes, and focus is back on its bell, not on the page.
+  const active = shownCallout(page).getByRole("button", { name: "Auto-passing — change or revoke", exact: true });
+  await expect(active).toBeFocused();
+  // Tab out of the menu's last option closes it and goes on to the next row.
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+  for (let option = 0; option < 3 && !(await menu.getByRole("menuitem").last().evaluate((element) => element === document.activeElement)); option += 1) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(menu.getByRole("menuitem").last()).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(menu).toBeHidden();
+  await expect.poll(() => next.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  // The next row's trigger does not auto-pass.
   await expect(shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true })).toBeVisible();
 });
 

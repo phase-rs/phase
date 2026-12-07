@@ -223,6 +223,66 @@ describe("PopoverMenu", () => {
     expect(shut.defaultPrevented).toBe(false);
   });
 
+  describe("leaving an open menu by keyboard", () => {
+    const tab = (from: HTMLElement, shiftKey = false) => {
+      const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      act(() => { from.dispatchEvent(event); });
+      return event;
+    };
+    const openMenu = () => {
+      render(
+        <>
+          <button type="button">Before</button>
+          <PopoverMenu ariaLabel="Auto-pass" variant="menu">
+            {(close) => (
+              <>
+                <button type="button" role="menuitem" onClick={close}>Only this one</button>
+                <button type="button" role="menuitem" onClick={close}>All copies</button>
+              </>
+            )}
+          </PopoverMenu>
+          <button type="button">Later control</button>
+        </>,
+      );
+      const trigger = screen.getByRole("button", { name: "Auto-pass" });
+      fireEvent.click(trigger);
+      act(() => trigger.focus());
+      tab(trigger);
+      // Reach guard: focus is in the open menu.
+      expect(screen.getByRole("menuitem", { name: "Only this one" })).toHaveFocus();
+      return trigger;
+    };
+
+    it("tab_from_the_last_option_closes_the_menu_and_goes_on_from_its_trigger", () => {
+      openMenu();
+      const last = screen.getByRole("menuitem", { name: "All copies" });
+      act(() => last.focus());
+      expect(tab(last).defaultPrevented).toBe(true);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Later control" })).toHaveFocus();
+    });
+
+    it("shift_tab_from_the_first_option_closes_the_menu_onto_its_trigger", () => {
+      const trigger = openMenu();
+      expect(tab(screen.getByRole("menuitem", { name: "Only this one" }), true).defaultPrevented).toBe(true);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
+
+    it("tab_between_options_keeps_the_menu_open", () => {
+      openMenu();
+      expect(tab(screen.getByRole("menuitem", { name: "Only this one" })).defaultPrevented).toBe(false);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+    });
+
+    it("picking_an_option_by_keyboard_returns_focus_to_the_trigger", () => {
+      const trigger = openMenu();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Only this one" }));
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
+  });
+
   it("moves_focus_into_an_opt_in_dialog_on_open", () => {
     const { dialog } = openDialog();
 
