@@ -64320,6 +64320,131 @@ fn void_winnower_runtime_does_not_block_its_own_controller() {
     );
 }
 
+#[test]
+fn index_combinations_enumerates_each_selection_once() {
+    let distinct: Vec<Vec<usize>> = index_combinations(4, 2, Repetition::Distinct).collect();
+    assert_eq!(
+        distinct,
+        vec![
+            vec![0, 1],
+            vec![0, 2],
+            vec![0, 3],
+            vec![1, 2],
+            vec![1, 3],
+            vec![2, 3]
+        ]
+    );
+    let multisets: Vec<Vec<usize>> = index_combinations(3, 2, Repetition::Allowed).collect();
+    assert_eq!(
+        multisets,
+        vec![
+            vec![0, 0],
+            vec![0, 1],
+            vec![0, 2],
+            vec![1, 1],
+            vec![1, 2],
+            vec![2, 2]
+        ]
+    );
+    assert_eq!(
+        index_combinations(2, 3, Repetition::Distinct).count(),
+        0,
+        "more picks than distinct indices"
+    );
+    assert_eq!(index_combinations(0, 1, Repetition::Allowed).count(), 0);
+    assert_eq!(
+        index_combinations(0, 0, Repetition::Distinct).collect::<Vec<_>>(),
+        vec![Vec::<usize>::new()],
+        "the empty selection"
+    );
+}
+
+/// CR 701.59a: each minimal collect-evidence answer is offered once, the
+/// greedy one first; a card worth nothing is in none, and an answer with a
+/// member it could do without is not minimal.
+#[test]
+fn minimal_evidence_answers_lists_each_minimal_set_greedy_first() {
+    // Mana values: a 4, a 3, a 0, a 1 and a 2.
+    let values = [4, 3, 0, 1, 2];
+    let (answers, complete) = minimal_evidence_answers(&values, 3, 64);
+    assert!(complete);
+    assert_eq!(
+        answers,
+        vec![vec![0], vec![1], vec![4, 3]],
+        "the 4 alone (greedy), the 3 alone, then the 1 and the 2 together"
+    );
+    assert!(
+        !answers.iter().any(|answer| answer.contains(&2)),
+        "the zero-value card is in no minimal answer"
+    );
+
+    let (answers, complete) = minimal_evidence_answers(&[1, 1], 3, 64);
+    assert!(complete);
+    assert!(answers.is_empty(), "a total of 2 can't reach 3");
+
+    let (answers, complete) = minimal_evidence_answers(&values, 3, 2);
+    assert_eq!(answers, vec![vec![0], vec![1]]);
+    assert!(!complete, "a capped enumeration says it is incomplete");
+
+    assert_eq!(
+        minimal_evidence_answers(&values, 0, 64),
+        (vec![Vec::new()], true),
+        "evidence 0 is collected with no cards"
+    );
+}
+
+#[test]
+fn mana_choice_answers_produces_choices_lazily() {
+    let single = ManaChoicePrompt::SingleColor {
+        options: vec![ManaType::Red, ManaType::Green],
+    };
+    let answers: Vec<_> = mana_choice_answers(&single).collect();
+    assert_eq!(
+        answers,
+        vec![
+            ManaChoice::SingleColor(ManaType::Red),
+            ManaChoice::SingleColor(ManaType::Green)
+        ]
+    );
+
+    let comb = ManaChoicePrompt::Combination {
+        options: vec![
+            vec![ManaType::White, ManaType::Blue],
+            vec![ManaType::Red, ManaType::Black],
+        ],
+    };
+    let answers: Vec<_> = mana_choice_answers(&comb).collect();
+    assert_eq!(
+        answers,
+        vec![
+            ManaChoice::Combination(vec![ManaType::White, ManaType::Blue]),
+            ManaChoice::Combination(vec![ManaType::Red, ManaType::Black]),
+        ]
+    );
+
+    // AnyCombination with count = 60 and 5 options would produce millions of
+    // multisets if eagerly materialized. The iterator yields the first ones lazily.
+    let any = ManaChoicePrompt::AnyCombination {
+        count: 60,
+        options: vec![
+            ManaType::White,
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Green,
+        ],
+    };
+    let first_two: Vec<_> = mana_choice_answers(&any).take(2).collect();
+    assert_eq!(first_two.len(), 2);
+    assert_eq!(
+        first_two[0],
+        ManaChoice::Combination(vec![ManaType::White; 60])
+    );
+    let mut second_expected = vec![ManaType::White; 59];
+    second_expected.push(ManaType::Blue);
+    assert_eq!(first_two[1], ManaChoice::Combination(second_expected));
+}
+
 /// CR 601.2a (C27): a menu answer is bound to the grant's digest, so a grant
 /// whose enters-tapped rider changed (Edgar, Master Machinist) must digest
 /// differently and be refused as stale.
@@ -64734,5 +64859,188 @@ fn rider_zone_authority_index_reads_only_budgeted_normal_cost_grants() {
         read(&state, Some(CastingVariant::FaceDown)),
         None,
         "a spent budget no longer authorizes a cast"
+    );
+}
+
+/// CR 601.2g (#10190): [`capacity_multisets`] yields only capacity-valid
+/// multisets, so a group chosen more times than it has members is never
+/// generated (Hazel of the Rootbloom tapping X untapped tokens, each its own
+/// single-member group). Three single-member groups choosing two give the three
+/// distinct pairs, never a repeated group; a capacity too small for `size`
+/// yields nothing.
+#[test]
+fn capacity_multisets_yields_only_capacity_valid_selection() {
+    let singles = capacity_multisets(&[1, 1, 1], 2).collect::<Vec<_>>();
+    assert_eq!(
+        singles,
+        vec![vec![0, 1], vec![0, 2], vec![1, 2]],
+        "the three distinct pairs, no repeated group"
+    );
+    // A group with capacity two may be chosen twice.
+    let with_pair = capacity_multisets(&[2, 1], 2).collect::<Vec<_>>();
+    assert_eq!(
+        with_pair,
+        vec![vec![0, 0], vec![0, 1]],
+        "the doubled group and the mixed pair"
+    );
+    // Total capacity below size yields nothing.
+    assert!(capacity_multisets(&[1, 1], 3).next().is_none());
+    // The empty selection.
+    assert_eq!(
+        capacity_multisets(&[1, 1], 0).collect::<Vec<_>>(),
+        vec![Vec::<usize>::new()]
+    );
+}
+
+/// CR 601.2g (#10190 review F3): a generated selection is never thrown away, so
+/// the work charged per selection is all the work done. Forty single-member
+/// groups (forty distinct tokens for Hazel of the Rootbloom's "Tap X untapped
+/// tokens you control") choosing three yield exactly the C(40, 3) distinct
+/// triples, each within its groups' capacities.
+#[test]
+fn capacity_multisets_generates_no_over_capacity_selection() {
+    let capacities = [1usize; 40];
+    let mut yielded = 0usize;
+    for picked in capacity_multisets(&capacities, 3) {
+        let mut used = [0usize; 40];
+        for &group in &picked {
+            used[group] += 1;
+        }
+        assert!(
+            used.iter().zip(capacities).all(|(&u, c)| u <= c),
+            "{picked:?} exceeds a group's capacity"
+        );
+        yielded += 1;
+    }
+    assert_eq!(yielded, 40 * 39 * 38 / 6, "every distinct triple, once");
+}
+
+/// CR 601.2g + CR 605.3a (#10190 review F5): each content fingerprint keeps
+/// the group it opened, however many unkeyed singletons come between, and the
+/// activation's own source stands alone beside its twin. Two Squirrel tokens
+/// around an unkeyed object, then two Saprolings: the Squirrels share group 0,
+/// the unkeyed object is group 1, and the Saprolings share group 2 — not the
+/// unkeyed object's group. A source token's twin opens a group of its own.
+#[test]
+fn interchangeable_choice_groups_bind_each_fingerprint_to_its_own_group() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_artifact_from_oracle(P0, "Jayemdae Tome", "{4}, {T}: Draw a card.")
+        .id();
+    let twin = scenario
+        .add_artifact_from_oracle(P0, "Jayemdae Tome", "{4}, {T}: Draw a card.")
+        .id();
+    let squirrel_a = scenario.add_creature(P0, "Squirrel", 1, 1).id();
+    let unkeyed = scenario.add_creature(P0, "Saddled Mount", 2, 2).id();
+    let squirrel_b = scenario.add_creature(P0, "Squirrel", 1, 1).id();
+    let saproling_a = scenario.add_creature(P0, "Saproling", 1, 1).id();
+    let saproling_b = scenario.add_creature(P0, "Saproling", 1, 1).id();
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    // FORCES-None: a saddled creature carries a relation to a specific other
+    // object, so it has no content fingerprint.
+    state
+        .objects
+        .get_mut(&unkeyed)
+        .unwrap()
+        .saddled_by
+        .push(squirrel_a);
+    assert!(
+        crate::ai_support::filter::object_fingerprint(state, unkeyed).is_none(),
+        "reach: the saddled creature is unkeyed"
+    );
+
+    let choices = [squirrel_a, unkeyed, squirrel_b, saproling_a, saproling_b];
+    assert_eq!(
+        interchangeable_choice_groups(state, &choices, source),
+        vec![vec![0, 2], vec![1], vec![3, 4]],
+        "each fingerprint stays on the group it opened"
+    );
+    assert_eq!(
+        interchangeable_choice_groups(state, &[source, twin], source),
+        vec![vec![0], vec![1]],
+        "the source is never grouped with its twin"
+    );
+}
+
+/// CR 601.2g (#10190 review F2): a snapshot's proof that a manual activation is
+/// payable answers only the same activation, cost and board, in the manual
+/// window. Mindless Automaton's "{1}, Discard a card" is payable through
+/// Ashnod's Altar with a card in hand. In the same snapshot, the automatic
+/// payer still refuses it on that board (it never sacrifices for mana), and a
+/// probe's board with the hand emptied is refused too, though the proof for
+/// the first board stands.
+#[test]
+fn a_window_cost_proof_answers_only_its_own_board_and_manual_window() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let automaton = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Mindless Automaton",
+            2,
+            2,
+            "{1}, Discard a card: Put a +1/+1 counter on this creature.",
+        )
+        .id();
+    scenario
+        .add_artifact_from_oracle(P0, "Ashnod's Altar", "Sacrifice a creature: Add {C}{C}.")
+        .id();
+    scenario.add_vanilla(P0, 2, 2);
+    let in_hand = scenario.add_card_to_hand(P0, "Spare card");
+    let runner = scenario.build();
+    let state = runner.state();
+    let index = state.objects[&automaton]
+        .abilities
+        .iter()
+        .position(|ability| {
+            crate::types::ability::cost_has_component(&ability.cost, |component| {
+                matches!(component, AbilityCost::Discard { .. })
+            })
+        })
+        .expect("the Automaton's discard ability");
+    let cost = state.objects[&automaton].abilities[index]
+        .cost
+        .clone()
+        .expect("a cost");
+    let manual = || ActivationLifeWindow::for_payment_mode(P0, automaton, CastPaymentMode::Manual);
+
+    let _scope = window_witness_snapshot_scope();
+    assert!(
+        can_pay_ability_cost_now(state, P0, automaton, &cost, Some(index), &manual()),
+        "the Altar's window pays the {{1}}"
+    );
+    let key = WindowCostProofKey {
+        player: P0,
+        source_id: automaton,
+        ability_index: Some(index),
+        cost: &cost,
+    };
+    assert!(
+        window_cost_proven(state, &key),
+        "reach: the window's verdict was recorded as a proof"
+    );
+    assert!(
+        !can_pay_ability_cost_now(
+            state,
+            P0,
+            automaton,
+            &cost,
+            Some(index),
+            &ActivationLifeWindow::Current
+        ),
+        "the manual proof does not answer the automatic payer"
+    );
+
+    let mut emptied = state.clone();
+    zones::move_to_zone(&mut emptied, in_hand, Zone::Exile, &mut Vec::new());
+    assert!(
+        !can_pay_ability_cost_now(&emptied, P0, automaton, &cost, Some(index), &manual()),
+        "with nothing to discard the cost can't be paid, proof or not"
+    );
+    assert!(
+        window_cost_proven(state, &key),
+        "the first board's proof still stands"
     );
 }
