@@ -25,7 +25,7 @@ const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
  *  the loss first (`life_loss_precedes_combat_damage_event.rs`). */
 function combatHit(sourceId: number, playerId: number, amount: number, newTotal: number): GameEvent[] {
   return [
-    { type: "LifeChanged", data: { player_id: playerId, amount: -amount, new_total: { total: newTotal } } },
+    { type: "LifeChanged", data: { player_id: playerId, amount: -amount, new_total: { total: newTotal }, damage_source: sourceId } },
     {
       type: "DamageDealt",
       data: { source_id: sourceId, target: { Player: playerId }, amount, is_combat: true },
@@ -283,7 +283,7 @@ describe("life totals during a damage animation", () => {
       { members: [2, 3], current: afterCombat ? 17 : 30, starting: 30 },
     ] } });
     const events: GameEvent[] = targets.flatMap((head, index): GameEvent[] => [
-      { type: "LifeChanged", data: { player_id: head, amount: -1, new_total: { total: 29 - index } } },
+      { type: "LifeChanged", data: { player_id: head, amount: -1, new_total: { total: 29 - index }, damage_source: warriors[index].id } },
       { type: "DamageDealt", data: { source_id: warriors[index].id, target: { Player: head }, amount: 1, is_combat: true } },
     ]);
     for (const head of [2, 3]) {

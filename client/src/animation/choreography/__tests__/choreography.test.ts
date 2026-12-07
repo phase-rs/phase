@@ -534,7 +534,7 @@ describe("DamageDealt under reduced motion", () => {
   it("lands the hit and the life total on the same frame", () => {
     const lifeEffect = effectFor({
       type: "LifeChanged",
-      data: { player_id: 1, amount: -3, new_total: { total: 17 } },
+      data: { player_id: 1, amount: -3, new_total: { total: 17 }, damage_source: X },
     });
     const effects = [slamAtPlayer, lifeEffect];
     seed(gameState(damageSource), gameState(damageSource));

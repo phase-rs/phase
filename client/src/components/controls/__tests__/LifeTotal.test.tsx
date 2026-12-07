@@ -27,7 +27,7 @@ function combatDamageStep(playerId: number, amount: number): QueuedStep {
     snapshotSeq: 1,
     effects: [
       {
-        event: { type: "LifeChanged", data: { player_id: playerId, amount } },
+        event: { type: "LifeChanged", data: { player_id: playerId, amount, damage_source: 1 } },
         duration: 300,
       } as AnimationStep["effects"][number],
       {

@@ -455,7 +455,7 @@ describe("AnimationOverlay life changes", () => {
   it("V13-5: a loss damage already shows is not presented again", () => {
     layer.supported = true;
     const hit = { type: "DamageDealt", data: { source_id: X, target: { Player: 1 }, amount: 2, is_combat: false } } as const;
-    const lost = { type: "LifeChanged", data: { player_id: 1, amount: -2 } } as const;
+    const lost = { type: "LifeChanged", data: { player_id: 1, amount: -2, damage_source: X } } as const;
     seedLife([
       { event: hit, duration: 500 },
       { event: lost, duration: 500 },
