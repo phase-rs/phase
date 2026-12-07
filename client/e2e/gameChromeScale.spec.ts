@@ -1414,7 +1414,11 @@ test("4-seat split: a first-run hint shows over an opponent's staggered pair of 
   // Seat 3's two Grizzly Bears, grouped and drawn staggered: both faces
   // positioned over the group, an empty layout spacer its one child in the flow.
   const faces = [104, 173].map((id) => area.locator(`[data-permanent-card="${id}"]`));
-  const group = area.locator("[data-board-surface]").filter({ has: faces[0] }).filter({ has: faces[1] }).last();
+  // `has` is matched inside each candidate, so its locators must not start from the area.
+  const group = area.locator("[data-board-surface]")
+    .filter({ has: page.locator('[data-permanent-card="104"]') })
+    .filter({ has: page.locator('[data-permanent-card="173"]') })
+    .last();
   const spacer = group.locator(":scope > [data-layout-spacer]");
   const count = group.getByRole("button", { name: "Expand Grizzly Bears group" });
   await expect(hint).toHaveCount(1);
