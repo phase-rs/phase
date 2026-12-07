@@ -68,12 +68,35 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         fit();
       });
     };
-    const settled = window.setTimeout(fit, 900);
+    // A zoomed seat gives its rows different room, so their card sizes are only true for the zoom they were solved at, and a seat
+    // that would fit at full size can look as if it did not. Try full size for real: drop the zoom, let the rows re-solve, and keep
+    // it if the seat fits. A seat that still does not fit goes back to its zoom and is fitted from there as before.
+    let relook = 0;
+    const afterRowsResolve = (then: () => void) => {
+      relook = requestAnimationFrame(() => {
+        relook = requestAnimationFrame(then);
+      });
+    };
+    const settle = () => {
+      const zoomed = content.style.zoom;
+      if (!zoomed) {
+        fit();
+        return;
+      }
+      content.style.zoom = "";
+      afterRowsResolve(() => {
+        if (seatFits(content)) return;
+        content.style.zoom = zoomed;
+        afterRowsResolve(fit);
+      });
+    };
+    const settled = window.setTimeout(settle, 900);
     const observer = new ResizeObserver(schedule);
     if (content.parentElement) observer.observe(content.parentElement);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(relook);
       window.clearTimeout(settled);
       content.style.zoom = "";
     };
