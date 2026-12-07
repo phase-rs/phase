@@ -228,6 +228,7 @@ mod stack_bulk_token_executor;
 mod stack_entry_declared_targets;
 mod stack_entry_node_reach;
 mod stack_object_keyword_grants;
+mod stack_run_pause_projection;
 mod stack_session_batch_authority;
 mod staged_replacement_scheduler;
 mod stargaze_dynamic_keep;
