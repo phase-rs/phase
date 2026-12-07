@@ -93,6 +93,10 @@ export function ActionButton() {
   // it. Absent or `Unknown` reads as a plain pass, and an explicit null (the
   // engine withholding the pass) disables the control.
   const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
+  // CR 117.1 + CR 117.4: the engine publishes when the viewer's own Resolve
+  // All run waits on their explicit pass at this window. It only decides that
+  // Resolve is shown; `destination` still decides whether it can be pressed.
+  const stackRunPause = useGameStore((s) => s.gameState?.derived?.stack_run_pause);
   const passLabel =
     destination?.type === "Step"
       ? t("advance.toPhase", { phase: t(`phaseName.${destination.data}`) })
@@ -285,14 +289,11 @@ export function ActionButton() {
   // reads as no auto-pass.
   const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
   const isResolvingStack = stateDisplay.autoPass === "stackResolving";
-  // CR 117.1 + CR 117.4: Full Control is never auto-passed, not even by the
-  // player's own Resolve All, so the engine hands each stack window of that
-  // run back to this player and resolves one entry per explicit pass. While
-  // the engine waits on that pass, the Resolve control stays beside the
-  // run's cancel; without it the run could never move on.
-  const stepsOwnStackRun = isResolvingStack &&
-    mode === "priority-stack" &&
-    gameState?.priority_passing_modes?.[playerId] === "FullControl";
+  // A stack window offers Resolve, and, during the viewer's own run, only when
+  // the engine says that run waits on the viewer's pass; the run's cancel
+  // stays beside it.
+  const showsStackResolve =
+    (mode === "priority-stack" && !isResolvingStack) || stackRunPause != null;
   const canActDuringAutoPass =
     mode === "combat-attackers" || mode === "combat-blockers";
 
@@ -383,9 +384,9 @@ export function ActionButton() {
           </>
         )}
 
-        {mode === "priority-stack" && !isResolvingStack && (
+        {showsStackResolve && (
           <>
-            {canCompanionToHand && (
+            {!isResolvingStack && canCompanionToHand && (
               <button
                 disabled={actionBlocked}
                 onClick={() => dispatchAction({ type: "CompanionToHand" })}
@@ -397,7 +398,7 @@ export function ActionButton() {
             {/* CR 116.2c: pay a continuous effect's printed termination cost.
                 No timing gate — the engine offers this at any priority window
                 for as long as the effect lives and the cost is payable. */}
-            {endContinuousEffectOffers.map((offer) => (
+            {!isResolvingStack && endContinuousEffectOffers.map((offer) => (
               <button
                 key={offer.data.group}
                 disabled={actionBlocked}
@@ -429,19 +430,21 @@ export function ActionButton() {
                 {t("actionButton.resolveTooltip")}
               </GameplayTooltip>
             </button>
-            <button
-              disabled={actionBlocked}
-              onClick={() => {
-                void dispatchResolveAll(playerId);
-              }}
-              aria-describedby={resolveAllTooltipId}
-              className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} group relative` })}
-            >
-              {t("actionButton.resolveAll")}
-              <GameplayTooltip id={resolveAllTooltipId}>
-                {t("actionButton.resolveAllTooltip")}
-              </GameplayTooltip>
-            </button>
+            {!isResolvingStack && (
+              <button
+                disabled={actionBlocked}
+                onClick={() => {
+                  void dispatchResolveAll(playerId);
+                }}
+                aria-describedby={resolveAllTooltipId}
+                className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} group relative` })}
+              >
+                {t("actionButton.resolveAll")}
+                <GameplayTooltip id={resolveAllTooltipId}>
+                  {t("actionButton.resolveAllTooltip")}
+                </GameplayTooltip>
+              </button>
+            )}
           </>
         )}
 
@@ -525,20 +528,6 @@ export function ActionButton() {
               </GameplayTooltip>
             </button>
           </>
-        )}
-
-        {stepsOwnStackRun && (
-          <button
-            disabled={actionBlocked || destination === null}
-            onClick={() => dispatchAction({ type: "PassPriority" })}
-            aria-describedby={resolveTooltipId}
-            className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} group relative ${attentionClass}` })}
-          >
-            {t("actionButton.resolve")}
-            <GameplayTooltip id={resolveTooltipId}>
-              {t("actionButton.resolveTooltip")}
-            </GameplayTooltip>
-          </button>
         )}
 
         {(isEndingTurn || isResolvingStack) && !canActDuringAutoPass && (
