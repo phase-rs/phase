@@ -118,23 +118,27 @@ Orchestrates the full export:
 
 ### Card Database — `crates/engine/src/database/card_db.rs`
 
-Three loading methods:
+Loading methods:
 
 | Method | Used By | What It Loads |
 |--------|---------|--------------|
 | `from_mtgjson(path)` | `oracle_gen`, tests | Full parse — runs Oracle parser on raw MTGJSON |
-| `from_export(path)` | `phase-server`, `coverage-report` | Pre-processed `card-data.json` with flattened face entries + legalities |
-| `from_json_str(json)` | `engine-wasm` (browser), deck validation tests | Same as `from_export` but takes string input |
+| `from_export(path)` / `from_export_reader(reader)` | native: `phase-server`, `coverage-report`, the bins | Eager: pre-processed `card-data.json` with flattened face entries + legalities, every face typed at load |
+| `from_json_str(json)` | `engine-wasm`/`draft-wasm` today | Eager: same as `from_export` but takes string input |
+| `from_export_bytes(Vec<u8>)` | lazy production loader | Export text retained as the backing store, one `FaceHeader` per face, each face typed on first read; every record validated at load, failing with a `CardDataLoadError` that names the key |
+| `from_export_reader_typing_faces_on_read`, `from_integration_fixture{,_typing_faces_on_read,_cached}` | tests (`test-support`) | First-read typing; the `_cached` loader serves the fixture cache |
 
 **Internal structure:**
 ```rust
 pub struct CardDatabase {
-    pub cards: HashMap<String, CardRules>,     // Populated by from_mtgjson
-    pub face_index: HashMap<String, CardFace>, // Populated by all loading paths
+    pub cards: HashMap<String, CardRules>, // Populated by from_mtgjson
+    pub face_index: FaceIndex,             // Slots: Typed(Box<CardFace>) / Raw(Box<RawFace>)
     pub legalities: HashMap<String, CardLegalities>,
     pub errors: Vec<(PathBuf, String)>,
 }
 ```
+
+Scans that must not type faces read `FaceHeader` via `face_headers*`; a field such a scan reads belongs in `FaceHeader`.
 
 ### Card Face — `crates/phase-ast/src/types/card.rs`
 
