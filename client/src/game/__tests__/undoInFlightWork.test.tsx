@@ -708,7 +708,7 @@ describe("work in flight when Undo is pressed", () => {
     const { adapter, answersByKind, restoresSlowly } = await startGame();
     const engine = answersByKind();
     usePreferencesStore.setState({ phaseStops: [], priorityPassingMode: "Standard", unCardActionsEnabled: false });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     render(<PreferencesSyncHarness />);
     await vi.advanceTimersByTimeAsync(0);
     // Reach guard: the sync has sent the standing mode.
@@ -729,7 +729,7 @@ describe("work in flight when Undo is pressed", () => {
     // the sync's send queues behind the animation too.
     const restore = restoresSlowly();
     const undoing = undoLastAction();
-    act(() => useUiStore.setState({ fullControl: true }));
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
     await vi.advanceTimersByTimeAsync(0);
     expect(adapter.submitAction).not.toHaveBeenCalledWith(
       { type: "SetPriorityPassingMode", data: { mode: "FullControl" } },

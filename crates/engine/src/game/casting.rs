@@ -5280,25 +5280,24 @@ pub(super) fn selected_exile_alt_cost_permission_single_use_group(
     }
 }
 
-/// CR 603.2h + CR 601.2i: the CR 603.2h limit carried by the resolution cast elected
-/// for THIS cast (the selected permission's cleanup), read before the stack move drops
-/// it. Mirrors `selected_exile_alt_cost_permission_graveyard_replacement`, so a
-/// non-elected sibling permission's limit cannot be spent by this cast.
-pub(super) fn selected_resolution_cast_indicated_action(
+/// Read the selected resolution cast's cleanup before the stack move drops it.
+pub(super) fn selected_resolution_cast_cleanup(
     state: &GameState,
     object_id: ObjectId,
     player: PlayerId,
     casting_permission_index: Option<CastingPermissionIndex>,
-) -> Option<Box<crate::types::ability::IndicatedActionLimit>> {
+) -> Option<&crate::types::ability::ResolutionCastCleanup> {
     let obj = state.objects.get(&object_id)?;
-    let permission =
-        selected_exile_alt_cost_permission(state, obj, player, casting_permission_index)?;
-    match permission {
-        crate::types::ability::CastingPermission::ExileWithAltCost {
-            resolution_cleanup: Some(cleanup),
-            ..
-        } => cleanup.indicated_action.clone(),
-        _ => None,
+    match selected_exile_alt_cost_permission(state, obj, player, casting_permission_index)? {
+        CastingPermission::ExileWithAltCost {
+            resolution_cleanup, ..
+        } => resolution_cleanup.as_ref(),
+        CastingPermission::AdventureCreature
+        | CastingPermission::ExileWithAltAbilityCost { .. }
+        | CastingPermission::PlayFromExile { .. }
+        | CastingPermission::WarpExile { .. }
+        | CastingPermission::Plotted { .. }
+        | CastingPermission::Foretold { .. } => None,
     }
 }
 

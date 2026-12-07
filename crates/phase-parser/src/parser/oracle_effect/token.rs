@@ -35,8 +35,8 @@ use super::super::oracle_static::{
 use super::super::oracle_target::{parse_direct_attacker_target, parse_target_with_ctx};
 use super::super::oracle_util::{
     comma_short_self_name, granting_self_reference_count, normalize_card_name_refs_reporting,
-    parse_count_expr, parse_count_head, parse_count_slot, parse_rounding_suffix_only,
-    rewrite_quantity_expr_rounding, strip_reminder_text, CountHead, TextPair,
+    parse_count_head, parse_count_slot, parse_rounding_suffix_only, rewrite_quantity_expr_rounding,
+    strip_reminder_text, CountHead, TextPair,
 };
 use crate::parser::oracle_ir::ast::*;
 
@@ -233,10 +233,10 @@ pub(super) fn parse_copy_token_entry_modifiers(input: &str) -> OracleResult<'_, 
     let (rest, has_count) =
         if let Ok((rest, _)) = alt((tag::<_, _, OracleError<'_>>("a "), tag("one "))).parse(rest) {
             (rest, true)
-        } else if let Some((_, rest_after)) = parse_count_expr(rest) {
-            (rest_after, true)
         } else {
-            (rest, false)
+            let (rest, count) =
+                opt(super::super::oracle_util::parse_count_expr_combinator).parse(rest)?;
+            (rest, count.is_some())
         };
     let (rest, _) = if has_count {
         opt(tag(" ")).parse(rest)?
@@ -838,13 +838,13 @@ fn parse_token_description_with_context(
     // CR 111.1 + CR 107.3c: the token count is the shared count position; its
     // noun is the token descriptor. A body with no count word is a named-token
     // preamble ("Tibalt, the Fiend-Blooded, a … token").
-    let (slot_count, slot_where_x, text) = if matches!(parse_count_head(text).0, CountHead::Absent)
-    {
-        (None, None, text)
-    } else {
-        let slot = parse_count_slot(text, &mut ctx.clone())?;
-        (Some(slot.count), slot.where_x, slot.noun)
-    };
+    let (slot_count, slot_where_x, text) =
+        if matches!(parse_count_head(text).ok()?.0, CountHead::Absent) {
+            (None, None, text)
+        } else {
+            let slot = parse_count_slot(text, &mut ctx.clone())?;
+            (Some(slot.count), slot.where_x, slot.noun)
+        };
 
     // CR 508.4 + CR 506.3a: Strip inline "that's tapped and attacking" /
     // "that is tapped and attacking" / "thats tapped and attacking" /

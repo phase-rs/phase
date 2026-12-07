@@ -44,6 +44,7 @@ import type {
 import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
+import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
@@ -83,7 +84,7 @@ import { CardReportDialog } from "../components/card/CardReportDialog.tsx";
 import { isFocusTargetAvailable } from "../components/ui/focusTarget.ts";
 import { ActionButton } from "../components/board/ActionButton.tsx";
 import { ActionRailStatusRow } from "../components/board/ActionRailStatusRow.tsx";
-import { FullControlToggle } from "../components/controls/FullControlToggle.tsx";
+import { PriorityControl } from "../components/controls/PriorityControl.tsx";
 import { CombatPhaseIndicator } from "../components/controls/PhaseStopBar.tsx";
 import { MobilePhaseChip } from "../components/controls/MobilePhaseChip.tsx";
 import { MayTriggerAutoChoiceList } from "../components/board/MayTriggerAutoChoiceList.tsx";
@@ -1607,6 +1608,17 @@ function GamePageContent({
     canActForWaitingState &&
     stackLength === 0;
 
+  // A first-run hint yields only while it would push the action rail over an
+  // opponent's battlefield rows (measured), so their lands are never covered.
+  const railNudge = showFlowHelpNudge
+    ? "flow"
+    : showSandboxToolsNudge
+      ? "sandbox"
+      : showReportCardNudge
+        ? "report"
+        : null;
+  const railNudgeYields = useNudgeYieldsToOpponentRows(railNudge, effectiveMultiplayerBoardLayout);
+
   return (
     <div
       className={`game-no-select flex h-[100dvh] w-full flex-col bg-gray-950 lg:flex-row${showDebugBounds ? " debug-bounds" : ""}`}
@@ -1855,7 +1867,6 @@ function GamePageContent({
             <div className="flex items-center gap-1.5">
               <PriorityYieldList />
               <MayTriggerAutoChoiceList />
-              <FullControlToggle className="w-full" />
             </div>
           </div>
         )}
@@ -1863,9 +1874,9 @@ function GamePageContent({
           data-mobile-action-right
           className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end"
         >
-          {showFlowHelpNudge && <FlowHelpNudge />}
-          {showSandboxToolsNudge && <SandboxToolsNudge />}
-          {showReportCardNudge && <ReportCardNudge />}
+          {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
+          {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
+          {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
           <div className="hidden max-lg:landscape:block lg:block">
             <CombatPhaseIndicator />
           </div>
@@ -1880,7 +1891,13 @@ function GamePageContent({
                 <TurnStatusLine />
               </div>
               <ActionRailStatusRow playerHud={playerHudElement} />
-              <ActionButton />
+              {/* The control is as wide as the action panel under it, never wider:
+                  `w-0 min-w-full` keeps it out of the column's content width, so the
+                  panel sets that width and the control stretches to it. */}
+              <div className="flex min-w-[15rem] w-fit flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0">
+                <PriorityControl className="w-0 min-w-full" />
+                <ActionButton />
+              </div>
             </>
           )}
         </div>
