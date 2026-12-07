@@ -442,6 +442,7 @@ export function PlayerBar({
           <PopoverMenu
             ariaLabel={t("phaseStop.chipAria", { phase: step.step })}
             menuWidthPx={248}
+            ownsActivationKeys
             triggerClassName="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white"
           >
             {(close) => (
@@ -466,6 +467,7 @@ export function PlayerBar({
           <PopoverMenu
             ariaLabel={t("playerBar.moreAria")}
             menuWidthPx={248}
+            ownsActivationKeys
             // The trailing content is unmounted while collapsed, so a mana
             // spend or badge loss inside the popover is invisible to the
             // content observer. Re-measure when the popover closes: the widest

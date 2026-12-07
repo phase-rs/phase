@@ -10,6 +10,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
+
 const MENU_GAP_PX = 4;
 const MENU_VIEWPORT_PADDING_PX = 8;
 const OPEN_UP_THRESHOLD_PX = 200;
@@ -34,7 +36,8 @@ interface PopoverMenuProps {
   ariaLabel: string;
   /** The default menu preserves existing action-menu semantics. */
   variant?: "menu" | "dialog";
-  /** Keep focused board-menu options' activation out of global game shortcuts. */
+  /** Keep activation of the default trigger and of focused board-menu options
+   *  out of global game shortcuts. A `renderTrigger` element handles its own. */
   ownsActivationKeys?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
@@ -186,6 +189,7 @@ export function PopoverMenu({
           aria-expanded={open}
           aria-label={ariaLabel}
           onClick={toggle}
+          onKeyDown={ownsActivationKeys ? keepActivationKeysLocal : undefined}
           className={
             triggerClassName ??
             "flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/35 text-gray-400 transition-colors hover:bg-white/15 hover:text-white"
