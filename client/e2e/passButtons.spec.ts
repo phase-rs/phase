@@ -186,7 +186,7 @@ const noOverflow = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
 
 // Tablet portrait, tablet landscape and desktop. The browser job is close to its time limit, so this spec stays small:
-// four locales at the narrowest width, German (the longest labels) at the other two.
+// four locales at the narrowest width, German at the other two.
 const VIEWPORTS = [
   { width: 768, height: 1024, locales: ["en", "de", "fr", "ja"], stack: true },
   { width: 1180, height: 820, locales: ["de"], stack: false },
