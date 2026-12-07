@@ -15,8 +15,8 @@ fail-fast = false
 # .github/workflows/ci.yml). This profile adds two CI-appropriate behaviors:
 #   - fail-fast = false: a shard reports every failure, not just the first one.
 #   - slow-timeout: warn on any test running past 60s and hard-kill it after
-#     4 periods (240s) as a runaway/hang guard. Every legitimate test
-#     finishes inside that; the two longest get the override below.
+#     4 periods (240s) as a runaway/hang guard. The override below reserves all
+#     test slots for coin-flip seeds 9 and 12.
 [profile.ci]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 4 }
