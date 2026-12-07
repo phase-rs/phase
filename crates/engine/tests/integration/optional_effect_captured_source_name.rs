@@ -238,6 +238,108 @@ fn a_trigger_keeps_the_name_captured_before_its_source_turns_face_down() {
 }
 
 #[test]
+fn face_down_source_name_is_redacted_from_the_parked_mana_resume() {
+    use engine::types::game_state::{CastPaymentMode, ManaAbilityResume, PendingManaAbility};
+
+    let mut scenario = GameScenario::new();
+    let source = scenario.add_creature(P1, "Sneaky", 2, 2).id();
+    let mut runner = scenario.build();
+    let source_object = runner
+        .state_mut()
+        .objects
+        .get_mut(&source)
+        .expect("the source exists");
+    source_object.face_down = true;
+    source_object.back_face = Some(engine::game::game_object::BackFaceData {
+        name: "Sneaky".to_string(),
+        ..Default::default()
+    });
+    let resume = ManaAbilityResume::OptionalEffectPayment {
+        player: P0,
+        decision_subject_id: None,
+        source_id: source,
+        source_display_name: engine::types::display_only::DisplayOnly::new(Some(
+            "Sneaky".to_string(),
+        )),
+        description: None,
+        may_trigger_key: None,
+        same_card_may_trigger_choice_available: false,
+    };
+    runner.state_mut().waiting_for = WaitingFor::ManaAbilityManaPayment {
+        player: P0,
+        pending_mana_ability: Box::new(PendingManaAbility {
+            player: P0,
+            source_id: source,
+            ability_index: None,
+            rules_execution_node: None,
+            ability_snapshot: None,
+            announced_source_incarnation: None,
+            announced_usage_key: None,
+            color_override: None,
+            resume,
+            cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
+            chosen_tappers: None,
+            chosen_discards: Vec::new(),
+            chosen_mana_payment: None,
+            payment_mode: CastPaymentMode::Auto,
+            pinned_pool_units: Vec::new(),
+            chosen_counter_counts: Vec::new(),
+            chosen_x: None,
+            collected_evidence: Vec::new(),
+            chosen_exiled: Vec::new(),
+            chosen_sacrificed_battlefield: Vec::new(),
+            cost_paid_object: None,
+            cost_removed_counters: None,
+            batch_siblings: Vec::new(),
+        }),
+    };
+
+    let projected = filter_state_for_viewer(runner.state(), P0);
+    let WaitingFor::ManaAbilityManaPayment {
+        pending_mana_ability,
+        ..
+    } = &projected.waiting_for
+    else {
+        panic!(
+            "projection changed the mana prompt: {:?}",
+            projected.waiting_for
+        );
+    };
+    let ManaAbilityResume::OptionalEffectPayment {
+        source_display_name,
+        ..
+    } = &pending_mana_ability.resume
+    else {
+        panic!("projection changed the mana resume");
+    };
+    assert!(
+        source_display_name.is_none(),
+        "a face-down source's captured name must not reach an opponent through the parked resume"
+    );
+
+    let WaitingFor::ManaAbilityManaPayment {
+        pending_mana_ability,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("authoritative prompt changed");
+    };
+    let ManaAbilityResume::OptionalEffectPayment {
+        source_display_name,
+        ..
+    } = &pending_mana_ability.resume
+    else {
+        panic!("authoritative resume changed");
+    };
+    assert_eq!(
+        source_display_name.get().as_deref(),
+        Some("Sneaky"),
+        "the authoritative prompt keeps the captured name"
+    );
+}
+
+#[test]
 fn begin_game_prompt_source_display_name_is_hidden_from_opponents() {
     let Some(db) = shared_card_db() else {
         return;

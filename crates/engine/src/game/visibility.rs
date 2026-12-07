@@ -4323,7 +4323,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // after every `waiting_for` rebuild
     // above (`PayCost`, `CostTypeChoice`, ...), which re-clone the authoritative prompt and
     // would otherwise restore an unredacted ability.
-    redact_waiting_for_payment(&mut filtered.waiting_for, &hidden_zone_change_ids);
+    redact_waiting_for_payment(
+        &mut filtered.waiting_for,
+        &hidden_zone_change_ids,
+        &face_down_observed_ids,
+    );
     redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids);
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking
@@ -5445,6 +5449,7 @@ fn redact_pending_cast_payment(
 fn redact_pending_mana_ability_payment(
     pending: &mut crate::types::game_state::PendingManaAbility,
     hidden_ids: &HashSet<ObjectId>,
+    face_down_ids: &HashSet<ObjectId>,
 ) {
     // CR 602.2a + CR 602.5c: the paused mana ability's own announced usage
     // key is engine authority — never shown to a viewer. The single
@@ -5462,9 +5467,9 @@ fn redact_pending_mana_ability_payment(
             redact_granter_lineage_node(node, hidden_ids);
         });
     }
-    redact_mana_ability_resume_payment(&mut pending.resume, hidden_ids);
+    redact_mana_ability_resume_payment(&mut pending.resume, hidden_ids, face_down_ids);
     if let Some(resume) = pending.cost_move_resume.as_mut() {
-        redact_mana_ability_resume_payment(resume, hidden_ids);
+        redact_mana_ability_resume_payment(resume, hidden_ids, face_down_ids);
     }
 }
 
@@ -5475,6 +5480,7 @@ fn redact_pending_mana_ability_payment(
 fn redact_mana_ability_resume_payment(
     resume: &mut crate::types::game_state::ManaAbilityResume,
     hidden_ids: &HashSet<ObjectId>,
+    face_down_ids: &HashSet<ObjectId>,
 ) {
     use crate::types::game_state::ManaAbilityResume;
     match resume {
@@ -5495,12 +5501,12 @@ fn redact_mana_ability_resume_payment(
         // CR 605.3a: the outer mana ability whose payment window this one was activated in.
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
-        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids),
+        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
         ManaAbilityResume::OptionalEffectPayment {
             source_id,
             source_display_name,
             ..
-        } if hidden_ids.contains(source_id) => {
+        } if hidden_ids.contains(source_id) || face_down_ids.contains(source_id) => {
             *source_display_name = Default::default();
         }
         // CR 400.2 + CR 702.143a: a foretell card in hand is in a hidden zone,
@@ -5537,11 +5543,12 @@ fn redact_mana_ability_resume_payment(
 fn redact_mana_choice_context_payment(
     context: &mut crate::types::game_state::ManaChoiceContext,
     hidden_ids: &HashSet<ObjectId>,
+    face_down_ids: &HashSet<ObjectId>,
 ) {
     use crate::types::game_state::ManaChoiceContext;
     match context {
         ManaChoiceContext::ManaAbility(pending) => {
-            redact_pending_mana_ability_payment(pending, hidden_ids);
+            redact_pending_mana_ability_payment(pending, hidden_ids, face_down_ids);
         }
         ManaChoiceContext::ResolvingEffect(ability) => redact_ability_payment(ability, hidden_ids),
     }
@@ -5566,7 +5573,11 @@ fn redact_mana_choice_context_payment(
 /// `PendingManaAbility`, `ManaAbilityResume`, `CostResume`, `CollectEvidenceResume` or
 /// `ManaChoiceContext` must be listed here or in `pending_cast_mut`; the compiler does not
 /// enforce it.
-fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet<ObjectId>) {
+fn redact_waiting_for_payment(
+    waiting_for: &mut WaitingFor,
+    hidden_ids: &HashSet<ObjectId>,
+    face_down_ids: &HashSet<ObjectId>,
+) {
     use crate::types::game_state::{CollectEvidenceResume, CostResume};
     // Every casting prompt that holds a `PendingCast` (including a `PayCost` spell resume
     // and a casting `CollectEvidenceChoice`); the match below covers only the rest.
@@ -5616,7 +5627,7 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
         | WaitingFor::ManaAbilityManaPayment {
             pending_mana_ability,
             ..
-        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids),
+        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
         // CR 605.3b: a reveal selection inside a mana ability's immediate
         // resolution (Metalworker) carries the paused activation.
         WaitingFor::PayAmountChoice {
@@ -5628,15 +5639,15 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
             ..
         } => {
             if let Some(pending) = pending_mana_ability.as_deref_mut() {
-                redact_pending_mana_ability_payment(pending, hidden_ids);
+                redact_pending_mana_ability_payment(pending, hidden_ids, face_down_ids);
             }
         }
         WaitingFor::ChooseManaColor { context, .. } => {
-            redact_mana_choice_context_payment(context, hidden_ids);
+            redact_mana_choice_context_payment(context, hidden_ids, face_down_ids);
         }
         WaitingFor::PayCost { resume, .. } => match resume {
             CostResume::ManaAbility { mana_ability } => {
-                redact_pending_mana_ability_payment(mana_ability, hidden_ids);
+                redact_pending_mana_ability_payment(mana_ability, hidden_ids, face_down_ids);
             }
             // The spell resumes are the `pending_cast_mut()` call above.
             // `TeamTapPayment`'s creature ids are public board state (already
@@ -5660,7 +5671,7 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
             CollectEvidenceResume::Resolution { .. } => {}
             CollectEvidenceResume::ManaAbility {
                 pending_mana_ability,
-            } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids),
+            } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
             // The casting resume is the `pending_cast_mut()` call above.
             CollectEvidenceResume::Casting { .. } => {}
         },
@@ -15230,6 +15241,111 @@ mod tests {
             state.pending_triggered_mana_resume.is_some()
                 && state.pending_trigger_construction_priority_recipient == Some(PlayerId(1)),
             "filtering must not alter the authoritative carriers"
+        );
+    }
+
+    #[test]
+    fn face_down_source_name_is_redacted_from_the_parked_mana_resume() {
+        use crate::types::game_state::{
+            CastPaymentMode, ManaAbilityResume, PendingManaAbility, WaitingFor,
+        };
+
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(80_011),
+            PlayerId(1),
+            "Sneaky".to_string(),
+            Zone::Battlefield,
+        );
+        let source_object = state.objects.get_mut(&source).unwrap();
+        source_object.face_down = true;
+        source_object.back_face = Some(crate::game::game_object::BackFaceData {
+            name: "Sneaky".to_string(),
+            ..Default::default()
+        });
+        let resume = ManaAbilityResume::OptionalEffectPayment {
+            player: PlayerId(0),
+            decision_subject_id: None,
+            source_id: source,
+            source_display_name: crate::types::display_only::DisplayOnly::new(Some(
+                "Sneaky".to_string(),
+            )),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        state.waiting_for = WaitingFor::ManaAbilityManaPayment {
+            player: PlayerId(0),
+            pending_mana_ability: Box::new(PendingManaAbility {
+                player: PlayerId(0),
+                source_id: source,
+                ability_index: None,
+                rules_execution_node: None,
+                ability_snapshot: None,
+                announced_source_incarnation: None,
+                announced_usage_key: None,
+                color_override: None,
+                resume,
+                cost_move_resume: None,
+                selected_taps_for_mana: Vec::new(),
+                chosen_tappers: None,
+                chosen_discards: Vec::new(),
+                chosen_mana_payment: None,
+                payment_mode: CastPaymentMode::Auto,
+                pinned_pool_units: Vec::new(),
+                chosen_counter_counts: Vec::new(),
+                chosen_x: None,
+                collected_evidence: Vec::new(),
+                chosen_exiled: Vec::new(),
+                chosen_sacrificed_battlefield: Vec::new(),
+                cost_paid_object: None,
+                cost_removed_counters: None,
+                batch_siblings: Vec::new(),
+            }),
+        };
+
+        let projected = filter_state_for_viewer(&state, PlayerId(0));
+        let WaitingFor::ManaAbilityManaPayment {
+            pending_mana_ability,
+            ..
+        } = &projected.waiting_for
+        else {
+            panic!(
+                "projection changed the mana prompt: {:?}",
+                projected.waiting_for
+            );
+        };
+        let ManaAbilityResume::OptionalEffectPayment {
+            source_display_name,
+            ..
+        } = &pending_mana_ability.resume
+        else {
+            panic!("projection changed the mana resume");
+        };
+        assert!(
+            source_display_name.is_none(),
+            "a face-down source's captured name must not reach an opponent through the parked resume"
+        );
+
+        let WaitingFor::ManaAbilityManaPayment {
+            pending_mana_ability,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("authoritative prompt changed");
+        };
+        let ManaAbilityResume::OptionalEffectPayment {
+            source_display_name,
+            ..
+        } = &pending_mana_ability.resume
+        else {
+            panic!("authoritative resume changed");
+        };
+        assert_eq!(
+            source_display_name.get().as_deref(),
+            Some("Sneaky"),
+            "the authoritative prompt keeps the captured name"
         );
     }
 
