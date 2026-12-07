@@ -217,7 +217,8 @@ type ReachWindow = { reachOf: (button: Element) => Reach };
 /** Installs `reachOf` in the page. A tile's hit area is its own box plus its
  *  absolutely positioned `::after`. Along each centre line, the unbroken span
  *  is the union of those two boxes' extents that contains the centre, measured
- *  from their fractional geometry; it must reach 44px. Presses along that
+ *  on screen from their fractional geometry (an ancestor scale included, a
+ *  rotation not); it must reach 44px. Presses along that
  *  centre line, a pixel apart and at least 1px in from its ends (Chromium
  *  hit-tests a 1x1px area), must all land on the tile: a sample that nothing
  *  else sits over the span, not proof for every point of it. */
@@ -234,12 +235,20 @@ function installReach(): void {
     if (after.content !== "none" && after.position === "absolute") {
       // The containing block is the tile's padding box: its border box less the
       // computed border widths (fractional, unlike clientWidth and clientHeight).
+      // Computed lengths are in the tile's own space, the box is on screen: an
+      // ancestor's scale (the action rail can be scaled) maps one to the other,
+      // per axis, as on-screen size over the computed border-box size.
       const own = getComputedStyle(button);
-      const left = box.left + parseFloat(own.borderLeftWidth), right = box.right - parseFloat(own.borderRightWidth);
-      const top = box.top + parseFloat(own.borderTopWidth), bottom = box.bottom - parseFloat(own.borderBottomWidth);
+      const px = (v: string) => parseFloat(v) || 0;
+      const content = own.boxSizing === "content-box";
+      const layoutW = px(own.width) + (content ? px(own.paddingLeft) + px(own.paddingRight) + px(own.borderLeftWidth) + px(own.borderRightWidth) : 0);
+      const layoutH = px(own.height) + (content ? px(own.paddingTop) + px(own.paddingBottom) + px(own.borderTopWidth) + px(own.borderBottomWidth) : 0);
+      const sx = layoutW > 0 ? box.width / layoutW : 1, sy = layoutH > 0 ? box.height / layoutH : 1;
+      const left = box.left + px(own.borderLeftWidth) * sx, right = box.right - px(own.borderRightWidth) * sx;
+      const top = box.top + px(own.borderTopWidth) * sy, bottom = box.bottom - px(own.borderBottomWidth) * sy;
       rects.push({
-        left: left + parseFloat(after.left), right: right - parseFloat(after.right),
-        top: top + parseFloat(after.top), bottom: bottom - parseFloat(after.bottom),
+        left: left + px(after.left) * sx, right: right - px(after.right) * sx,
+        top: top + px(after.top) * sy, bottom: bottom - px(after.bottom) * sy,
       });
     }
     // The unbroken extent along one axis through the centre, from the rects that cross that line.
@@ -317,7 +326,13 @@ test("the 44px reach measure rejects 43.5px and a gap, and accepts 44px", async 
   <button id="nearly-tall" style="left: 500px; top: 100.75px; width: 60px; height: 43.984375px"></button>
   <button class="tile" id="tile-short" style="left: 10px; top: 300.75px; width: 60px; height: 31.5px"></button>
   <button class="tile" id="tile-nearly" style="left: 100px; top: 300.75px; width: 60px; height: 31.984375px"></button>
-  <button class="tile" id="tile-full" style="left: 200px; top: 300.75px; width: 60px; height: 34px; border: 1px solid"></button>`);
+  <button class="tile" id="tile-full" style="left: 200px; top: 300.75px; width: 60px; height: 34px; border: 1px solid"></button>
+  <div style="position: absolute; left: 300px; top: 300px; transform: scale(0.90625); transform-origin: 0 0">
+    <button class="tile" id="tile-shrunk" style="left: 0; top: 10px; width: 60px; height: 36px"></button>
+  </div>
+  <div style="position: absolute; left: 400px; top: 300px; transform: scale(2); transform-origin: 0 0">
+    <button class="tile" id="tile-grown" style="left: 0; top: 10px; width: 30px; height: 10px"></button>
+  </div>`);
   await page.evaluate(installReach);
   const reachOf = (id: string) => page.locator(`#${id}`).evaluate((button) => (window as unknown as ReachWindow).reachOf(button));
   expect(await reachOf("short-tall")).toEqual({ centre: true, wide: true, tall: false });
@@ -336,4 +351,8 @@ test("the 44px reach measure rejects 43.5px and a gap, and accepts 44px", async 
   expect(await reachOf("tile-short")).toEqual({ centre: true, wide: true, tall: false });
   expect(await reachOf("tile-nearly")).toEqual({ centre: true, wide: true, tall: false });
   expect(await reachOf("tile-full")).toEqual({ centre: true, wide: true, tall: true });
+  // Inside a scaled ancestor the span is what reaches the screen: 36px at 0.90625
+  // with its ::after reaches 43.5px; 10px at 2x reaches exactly 44px.
+  expect(await reachOf("tile-shrunk")).toEqual({ centre: true, wide: true, tall: false });
+  expect(await reachOf("tile-grown")).toEqual({ centre: true, wide: true, tall: true });
 });
