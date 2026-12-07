@@ -416,6 +416,30 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
   });
 
+  // CR 723.5: the viewer (seat 1) controls seat 0's turn, and its own run waits
+  // at seat 0's window, which the viewer answers for seat 0.
+  it("renders the run-pause Resolve at a controlled seat's window inside the controller's own run", () => {
+    const state = ownStackRunState(0, { type: "Resolve" }, "FullControl");
+    useGameStore.setState({
+      ...state,
+      gameState: {
+        ...state.gameState,
+        turn_decision_controller: 1,
+        auto_pass: { 1: { type: "UntilStackEmpty", initial_stack_len: 2, policy: "Committed" } },
+      } as GameState,
+    });
+    useMultiplayerStore.setState({ activePlayerId: 1, actionPending: false });
+
+    render(<ActionButton />);
+
+    const resolve = screen.queryByRole("button", { name: "Resolve" });
+    expect(resolve).not.toBeNull();
+    expect(resolve).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
+    fireEvent.click(resolve as HTMLElement);
+    expect(vi.mocked(dispatchAction)).toHaveBeenLastCalledWith({ type: "PassPriority" });
+  });
+
   it("does not surface an AI recheck session as a human Resolving Stack control", () => {
     useGameStore.setState({
       gameMode: "ai",
