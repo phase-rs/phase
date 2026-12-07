@@ -9780,10 +9780,12 @@ pub fn default_valid_subtypes() -> &'static HashSet<String> {
 /// The MTG Comprehensive Rules define valid subtypes (CR 205.3), but the
 /// printed corpus is the authoritative source for the engine — anything
 /// that has appeared on a real card's type line is valid.
+///
+/// Reads face headers, so it types no face on a lazily loaded database.
 pub fn collect_valid_subtypes(card_db: &CardDatabase) -> HashSet<String> {
     card_db
-        .face_iter()
-        .flat_map(|(_, face)| face.card_type.subtypes.iter().cloned())
+        .face_headers()
+        .flat_map(|(_, header)| header.card_type.subtypes.iter().cloned())
         .collect()
 }
 

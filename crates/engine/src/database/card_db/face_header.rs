@@ -67,8 +67,6 @@ impl FaceHeader {
 }
 
 /// A borrowed [`FaceHeader`], read alike from a typed face and from a lazily loaded one.
-// the header-first corpus scans (phase 2) read every field
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FaceHeaderView<'a> {
     pub(crate) name: &'a str,

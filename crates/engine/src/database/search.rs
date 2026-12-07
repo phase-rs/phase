@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::card_db::CardDatabase;
+use super::card_db::{CardDatabase, FaceHeaderView};
 use super::legality::LegalityFormat;
 use crate::types::card::{CardFace, LayoutKind};
 use crate::types::card_type::CardType;
@@ -113,30 +113,27 @@ impl CardDatabase {
         // (relevance rank, lowercased name for tiebreak, result)
         let mut matched: Vec<(u8, String, CardSearchResult)> = Vec::new();
 
-        for key in &self.search_face_keys {
-            let Some(face) = self.face_index.get(key) else {
-                continue;
-            };
-            let name_lower = face.name.to_lowercase();
+        for (key, header) in self.face_headers_in_scan_order() {
+            let name_lower = header.name.to_lowercase();
 
-            if !words.is_empty() && !self.text_matches(&name_lower, face, &words) {
+            if !words.is_empty() && !self.text_matches(&name_lower, header, &words) {
                 continue;
             }
             if !requested_colors.is_empty() {
                 // CR 105.2 + CR 202.3d + CR 709.4b: off-stack a split card's colors
                 // are the combined colors of both halves.
-                let colors = self.off_stack_colors_for_face(face);
+                let colors = self.off_stack_colors(header);
                 if !requested_colors.iter().all(|c| colors.contains(c)) {
                     continue;
                 }
             }
-            if !type_needle.is_empty() && !type_matches(&face.card_type, &type_needle) {
+            if !type_needle.is_empty() && !type_matches(header.card_type, &type_needle) {
                 continue;
             }
             if let Some(max) = query.cmc_max {
                 // CR 202.3d + CR 709.4b: off-stack a split card's mana value is the
                 // combined value of both halves.
-                if self.off_stack_mana_value_for_face(face) > max {
+                if self.off_stack_mana_value(header) > max {
                     continue;
                 }
             }
@@ -164,7 +161,7 @@ impl CardDatabase {
             // battlefield or stack, a double-faced card has only its front-face
             // characteristics. Deduplicate multi-face cards by oracle id while
             // scanning the precomputed front-face order.
-            if let Some(oracle_id) = face.scryfall_oracle_id.as_deref() {
+            if let Some(oracle_id) = header.scryfall_oracle_id {
                 if !seen_oracle.insert(oracle_id) {
                     continue;
                 }
@@ -175,7 +172,7 @@ impl CardDatabase {
             } else {
                 1
             };
-            matched.push((rank, name_lower, self.build_result(key.as_str(), face)));
+            matched.push((rank, name_lower, self.build_result(key, header)));
         }
 
         let total = matched.len();
@@ -191,7 +188,7 @@ impl CardDatabase {
         CardSearchResults { results, total }
     }
 
-    fn build_result(&self, key: &str, face: &CardFace) -> CardSearchResult {
+    fn build_result(&self, key: &str, header: FaceHeaderView<'_>) -> CardSearchResult {
         let legalities = self
             .legalities
             .get(key)
@@ -208,13 +205,13 @@ impl CardDatabase {
             .unwrap_or_default();
 
         CardSearchResult {
-            name: face.name.clone(),
-            oracle_id: face.scryfall_oracle_id.clone(),
+            name: header.name.to_string(),
+            oracle_id: header.scryfall_oracle_id.map(str::to_string),
             // CR 202.3d + CR 709.4b + CR 903.4: off the stack a split card reports
             // the COMBINED mana value and color identity of both halves.
-            mana_value: self.off_stack_mana_value_for_face(face),
+            mana_value: self.off_stack_mana_value(header),
             color_identity: self
-                .off_stack_color_identity_for_face(face)
+                .off_stack_color_identity(header)
                 .into_iter()
                 .map(color_letter)
                 .collect(),
@@ -228,14 +225,14 @@ impl CardDatabase {
     /// Adventure, and MDFC are all indexed per-face, so without the sibling
     /// names no single face's haystack contains every word of its combined
     /// name. Siblings are enumerated layout-agnostically via
-    /// `scryfall_oracle_id` → `oracle_id_index` → `face_index`.
-    fn text_matches(&self, name_lower: &str, face: &CardFace, words: &[&str]) -> bool {
+    /// `scryfall_oracle_id` → `oracle_id_index` → `face_index` headers.
+    fn text_matches(&self, name_lower: &str, header: FaceHeaderView<'_>, words: &[&str]) -> bool {
         let mut haystack = name_lower.to_string();
-        if let Some(oid) = face.scryfall_oracle_id.as_deref() {
+        if let Some(oid) = header.scryfall_oracle_id {
             if let Some(keys) = self.oracle_id_index.get(oid) {
                 for key in keys {
-                    if let Some(sibling) = self.face_index.get(key) {
-                        if !sibling.name.eq_ignore_ascii_case(&face.name) {
+                    if let Some(sibling) = self.face_index.header(key) {
+                        if !sibling.name.eq_ignore_ascii_case(header.name) {
                             haystack.push(' ');
                             haystack.push_str(&sibling.name.to_lowercase());
                         }
@@ -243,7 +240,7 @@ impl CardDatabase {
                 }
             }
         }
-        if let Some(text) = &face.oracle_text {
+        if let Some(text) = header.oracle_text {
             haystack.push(' ');
             haystack.push_str(&text.to_lowercase());
         }
@@ -253,37 +250,35 @@ impl CardDatabase {
 
 impl CardDatabase {
     /// CR 202.3d + CR 709.4b: The faces to combine for an OFF-STACK characteristic
-    /// of the whole card `face` belongs to. In every zone except the stack a SPLIT
+    /// of the whole card `header` belongs to. In every zone except the stack a SPLIT
     /// card's mana value and colors are the COMBINED value of both halves, so this
     /// returns BOTH halves for a split card; every other layout (single-face, DFC,
     /// MDFC, Adventure, Flip, …) keeps its per-face value, so it returns just
-    /// `face`. Siblings are enumerated via `scryfall_oracle_id` (`oracle_id_index`
+    /// `header`. Siblings are enumerated via `scryfall_oracle_id` (`oracle_id_index`
     /// → `face_index`); Split-ness is read from `layout_index`. This is the single
     /// authority routed through by deck-builder search, `CardSearchResult`, and
-    /// off-stack deck-legality checks.
-    fn off_stack_faces<'a>(&'a self, face: &'a CardFace) -> Vec<&'a CardFace> {
-        let is_split = face
+    /// off-stack deck-legality checks. Reads headers only, so it types no face.
+    fn off_stack_headers<'a>(&'a self, header: FaceHeaderView<'a>) -> Vec<FaceHeaderView<'a>> {
+        let is_split = header
             .scryfall_oracle_id
-            .as_deref()
             .and_then(|oid| self.layout_index.get(oid))
             .is_some_and(|kind| *kind == LayoutKind::Split);
         if !is_split {
-            return vec![face];
+            return vec![header];
         }
-        let siblings: Vec<&CardFace> = face
+        let siblings: Vec<FaceHeaderView<'a>> = header
             .scryfall_oracle_id
-            .as_deref()
             .and_then(|oid| self.oracle_id_index.get(oid))
             .map(|keys| {
                 keys.iter()
-                    .filter_map(|key| self.face_index.get(key))
+                    .filter_map(|key| self.face_index.header(key))
                     .collect()
             })
             .unwrap_or_default();
         // Defensive: if the sibling index is somehow empty, fall back to the single
         // face rather than reporting a zero mana value / no colors.
         if siblings.is_empty() {
-            vec![face]
+            vec![header]
         } else {
             siblings
         }
@@ -291,58 +286,71 @@ impl CardDatabase {
 
     /// CR 202.3d + CR 709.4b: off-stack mana value of the whole card — the combined
     /// mana value of both halves for a split card, else the face's own mana value.
-    pub(crate) fn off_stack_mana_value_for_face(&self, face: &CardFace) -> u32 {
-        self.off_stack_faces(face)
+    fn off_stack_mana_value(&self, header: FaceHeaderView<'_>) -> u32 {
+        self.off_stack_headers(header)
             .iter()
-            .map(|f| f.mana_cost.mana_value())
+            .map(|h| h.mana_cost.mana_value())
             .sum()
     }
 
     /// CR 709.4b: each half's own mana cost for a split card (face order), else
     /// just the face's. An effect that refers to the symbols in a split card's
     /// mana cost sees the separate symbols rather than the whole mana cost.
-    pub(crate) fn off_stack_mana_costs_for_face(&self, face: &CardFace) -> Vec<ManaCost> {
-        self.off_stack_faces(face)
+    fn off_stack_mana_costs(&self, header: FaceHeaderView<'_>) -> Vec<ManaCost> {
+        self.off_stack_headers(header)
             .iter()
-            .map(|f| f.mana_cost.clone())
+            .map(|h| h.mana_cost.clone())
             .collect()
     }
 
     /// CR 105.2 + CR 202.3d + CR 709.4b: off-stack colors (mana-symbol + color
     /// indicator colors) — the union across both halves for a split card, else the
     /// face's colors. Returned in canonical WUBRG order.
-    pub(crate) fn off_stack_colors_for_face(&self, face: &CardFace) -> Vec<ManaColor> {
-        let faces = self.off_stack_faces(face);
+    fn off_stack_colors(&self, header: FaceHeaderView<'_>) -> Vec<ManaColor> {
+        let faces = self.off_stack_headers(header);
         ManaColor::ALL
             .into_iter()
-            .filter(|color| faces.iter().any(|f| face_colors(f).contains(color)))
+            .filter(|color| faces.iter().any(|h| face_colors(*h).contains(color)))
             .collect()
     }
 
     /// CR 903.4 + CR 202.3d + CR 709.4b: off-stack color identity — the union
     /// across both halves for a split card, else the face's color identity.
     /// Returned in canonical WUBRG order.
-    pub(crate) fn off_stack_color_identity_for_face(&self, face: &CardFace) -> Vec<ManaColor> {
-        let faces = self.off_stack_faces(face);
+    fn off_stack_color_identity(&self, header: FaceHeaderView<'_>) -> Vec<ManaColor> {
+        let faces = self.off_stack_headers(header);
         ManaColor::ALL
             .into_iter()
-            .filter(|color| faces.iter().any(|f| f.color_identity.contains(color)))
+            .filter(|color| faces.iter().any(|h| h.color_identity.contains(color)))
             .collect()
+    }
+
+    /// CR 202.3d + CR 709.4b: off-stack mana value of the whole card — the combined
+    /// mana value of both halves for a split card, else the face's own mana value.
+    pub(crate) fn off_stack_mana_value_for_face(&self, face: &CardFace) -> u32 {
+        self.off_stack_mana_value(FaceHeaderView::of_face(face))
+    }
+
+    /// CR 709.4b: each half's own mana cost for a split card (face order), else
+    /// just the face's. An effect that refers to the symbols in a split card's
+    /// mana cost sees the separate symbols rather than the whole mana cost.
+    pub(crate) fn off_stack_mana_costs_for_face(&self, face: &CardFace) -> Vec<ManaCost> {
+        self.off_stack_mana_costs(FaceHeaderView::of_face(face))
     }
 }
 
 /// A card's colors per CR 105.2: the colors of its mana-cost symbols, plus any
 /// color indicator (`color_override`). Hybrid symbols count for each color.
-fn face_colors(face: &CardFace) -> Vec<ManaColor> {
+fn face_colors(header: FaceHeaderView<'_>) -> Vec<ManaColor> {
     let mut colors: Vec<ManaColor> = Vec::new();
-    if let ManaCost::Cost { shards, .. } = &face.mana_cost {
+    if let ManaCost::Cost { shards, .. } = header.mana_cost {
         for &color in &ManaColor::ALL {
             if shards.iter().any(|s| s.contributes_to(color)) {
                 colors.push(color);
             }
         }
     }
-    if let Some(indicator) = &face.color_override {
+    if let Some(indicator) = header.color_override {
         for &color in indicator {
             if !colors.contains(&color) {
                 colors.push(color);

@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 
 use std::ops::ControlFlow;
 
-use crate::database::card_db::CardDatabase;
+use crate::database::card_db::{CardDatabase, FaceHeaderView};
 use crate::types::ability::Effect;
 use crate::types::ability_visit::{
     visit_ability_def, visit_replacement, visit_static, visit_trigger,
@@ -167,22 +167,24 @@ where
 pub fn build_shelf(db: &CardDatabase, seed: u64) -> BoosterShelf {
     let mut rng = ChaCha20Rng::seed_from_u64(seed ^ SHELF_SEED_SALT);
 
-    // Bucket every FRONT face by (set code, rarity). Back faces are stored in
-    // the face index beside their fronts and inherit the whole card's
-    // printings, so including them would deal the same physical card twice.
+    // Bucket every FRONT face by (set code, rarity), reading headers only. Back
+    // faces are stored in the face index beside their fronts and inherit the
+    // whole card's printings, so including them would deal the same physical
+    // card twice.
     let mut by_set: BTreeMap<&str, RarityBuckets<'_>> = BTreeMap::new();
-    for (key, face) in db.face_iter() {
+    for (key, header) in db.face_headers() {
         if !db.is_front_face_key(key) {
             continue;
         }
         for set_code in db.printings_for_key(key) {
             let buckets = by_set.entry(set_code.as_str()).or_default();
-            for rarity in &face.rarities {
+            for rarity in header.rarities {
+                let candidate = ShelfCandidate { key, header };
                 match rarity {
-                    Rarity::Common => buckets.commons.push(face),
-                    Rarity::Uncommon => buckets.uncommons.push(face),
-                    Rarity::Rare => buckets.rares.push(face),
-                    Rarity::Mythic => buckets.mythics.push(face),
+                    Rarity::Common => buckets.commons.push(candidate),
+                    Rarity::Uncommon => buckets.uncommons.push(candidate),
+                    Rarity::Rare => buckets.rares.push(candidate),
+                    Rarity::Mythic => buckets.mythics.push(candidate),
                     // Special/bonus printings (Timeshifted sheets, box toppers,
                     // The List slots) are a print-run convention, not a CR
                     // rarity skeleton, so they fill no draft-booster slot.
@@ -210,10 +212,10 @@ pub fn build_shelf(db: &CardDatabase, seed: u64) -> BoosterShelf {
         .into_iter()
         .map(|(set_code, buckets)| BoosterProduct {
             set_code: set_code.to_string(),
-            commons: sample_bucket(buckets.commons, &mut rng),
-            uncommons: sample_bucket(buckets.uncommons, &mut rng),
-            rares: sample_bucket(buckets.rares, &mut rng),
-            mythics: sample_bucket(buckets.mythics, &mut rng),
+            commons: sample_bucket(db, buckets.commons, &mut rng),
+            uncommons: sample_bucket(db, buckets.uncommons, &mut rng),
+            rares: sample_bucket(db, buckets.rares, &mut rng),
+            mythics: sample_bucket(db, buckets.mythics, &mut rng),
         })
         .collect();
     // Deterministic shelf order regardless of the shuffle, so a product index is
@@ -288,14 +290,22 @@ pub fn collate_pack(product: &BoosterProduct, rng: &mut impl Rng) -> Vec<CardFac
     pack
 }
 
-/// Cards of one set grouped by the pack slot they can fill, borrowed from the
-/// card database while the shelf is being stocked.
+/// One shelf candidate: a face's storage key and its header view, borrowed from the card
+/// database while the shelf is being stocked.
+#[derive(Clone, Copy)]
+struct ShelfCandidate<'a> {
+    key: &'a str,
+    header: FaceHeaderView<'a>,
+}
+
+/// Cards of one set grouped by the pack slot they can fill: storage keys and header views
+/// borrowed from the card database. Only the sampled survivors are typed.
 #[derive(Default)]
 struct RarityBuckets<'a> {
-    commons: Vec<&'a CardFace>,
-    uncommons: Vec<&'a CardFace>,
-    rares: Vec<&'a CardFace>,
-    mythics: Vec<&'a CardFace>,
+    commons: Vec<ShelfCandidate<'a>>,
+    uncommons: Vec<ShelfCandidate<'a>>,
+    rares: Vec<ShelfCandidate<'a>>,
+    mythics: Vec<ShelfCandidate<'a>>,
 }
 
 impl RarityBuckets<'_> {
@@ -309,19 +319,31 @@ impl RarityBuckets<'_> {
 }
 
 /// Hydrate up to [`MAX_BUCKET`] faces of one bucket into owned card data.
+/// Only the returned faces are typed.
 /// Buckets at or under the cap are taken whole (in database order, which
-/// `face_iter` derives from a `HashMap` — so the bucket is sorted first to keep
+/// `face_headers` derives from a `HashMap` — so the bucket is sorted first to keep
 /// the shelf independent of iteration order); larger buckets are sampled.
-fn sample_bucket(mut bucket: Vec<&CardFace>, rng: &mut impl Rng) -> Vec<CardFace> {
-    bucket.sort_by(|a, b| a.name.cmp(&b.name));
+fn sample_bucket(
+    db: &CardDatabase,
+    mut bucket: Vec<ShelfCandidate<'_>>,
+    rng: &mut impl Rng,
+) -> Vec<CardFace> {
+    bucket.sort_by(|a, b| a.header.name.cmp(b.header.name));
     if bucket.len() > MAX_BUCKET {
         bucket = bucket
             .choose_multiple(rng, MAX_BUCKET)
             .copied()
             .collect::<Vec<_>>();
-        bucket.sort_by(|a, b| a.name.cmp(&b.name));
+        bucket.sort_by(|a, b| a.header.name.cmp(b.header.name));
     }
-    bucket.into_iter().cloned().collect()
+    bucket
+        .into_iter()
+        .map(|candidate| {
+            db.face_for_key(candidate.key)
+                .expect("a shelved key is stored in the same face index")
+                .clone()
+        })
+        .collect()
 }
 
 /// Deal up to `count` cards from `bucket` into `pack`, skipping any card
@@ -351,6 +373,7 @@ mod tests {
     use super::*;
     use crate::types::card_type::{CardType, CoreType};
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     /// One card-data export entry, built from a real `CardFace` so the shelf
     /// builder is exercised through the production export path
@@ -540,5 +563,274 @@ mod tests {
                 .map(|face| face.name.as_str())
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// Verbatim MTGJSON Oracle text of Booster Tutor, including its reminder.
+    const BOOSTER_TUTOR_ORACLE: &str =
+        "Open a sealed Magic booster pack, reveal the cards, and put one of them into your hand. (Remove that card from your deck before beginning a new game.)";
+
+    /// The committed fixture through the production (lazy) loader.
+    fn lazy_fixture() -> CardDatabase {
+        CardDatabase::from_export_bytes(
+            crate::database::integration_fixture::json()
+                .unwrap()
+                .into_bytes(),
+        )
+        .unwrap()
+    }
+
+    /// The typed scan as it stood before the header-first shelf: the reference the header shelf
+    /// must reproduce. Also returns the storage keys of the faces it shelves.
+    fn typed_reference_shelf(db: &CardDatabase, seed: u64) -> (BoosterShelf, BTreeSet<String>) {
+        type Bucket<'a> = Vec<(&'a str, &'a CardFace)>;
+        #[derive(Default)]
+        struct Buckets<'a> {
+            commons: Bucket<'a>,
+            uncommons: Bucket<'a>,
+            rares: Bucket<'a>,
+            mythics: Bucket<'a>,
+        }
+
+        let mut rng = ChaCha20Rng::seed_from_u64(seed ^ SHELF_SEED_SALT);
+        let mut by_set: BTreeMap<&str, Buckets<'_>> = BTreeMap::new();
+        for (key, face) in db.face_iter() {
+            if !db.is_front_face_key(key) {
+                continue;
+            }
+            for set_code in db.printings_for_key(key) {
+                let buckets = by_set.entry(set_code.as_str()).or_default();
+                for rarity in &face.rarities {
+                    match rarity {
+                        Rarity::Common => buckets.commons.push((key, face)),
+                        Rarity::Uncommon => buckets.uncommons.push((key, face)),
+                        Rarity::Rare => buckets.rares.push((key, face)),
+                        Rarity::Mythic => buckets.mythics.push((key, face)),
+                        Rarity::Special | Rarity::Bonus => {}
+                    }
+                }
+            }
+        }
+        let mut candidates: Vec<(&str, Buckets<'_>)> = by_set
+            .into_iter()
+            .filter(|(_, buckets)| {
+                buckets.commons.len() >= COMMON_SLOTS
+                    && buckets.uncommons.len() >= UNCOMMON_SLOTS
+                    && buckets.rares.len() + buckets.mythics.len() >= 1
+            })
+            .collect();
+        candidates.shuffle(&mut rng);
+        candidates.truncate(SHELF_PRODUCTS);
+
+        let mut keys = BTreeSet::new();
+        let mut sample = |mut bucket: Bucket<'_>, rng: &mut ChaCha20Rng| -> Vec<CardFace> {
+            bucket.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+            if bucket.len() > MAX_BUCKET {
+                bucket = bucket.choose_multiple(rng, MAX_BUCKET).copied().collect();
+                bucket.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+            }
+            bucket
+                .into_iter()
+                .map(|(key, face)| {
+                    keys.insert(key.to_string());
+                    face.clone()
+                })
+                .collect()
+        };
+        let mut products: Vec<BoosterProduct> = candidates
+            .into_iter()
+            .map(|(set_code, buckets)| BoosterProduct {
+                set_code: set_code.to_string(),
+                commons: sample(buckets.commons, &mut rng),
+                uncommons: sample(buckets.uncommons, &mut rng),
+                rares: sample(buckets.rares, &mut rng),
+                mythics: sample(buckets.mythics, &mut rng),
+            })
+            .collect();
+        products.sort_by(|a, b| a.set_code.cmp(&b.set_code));
+        (BoosterShelf::Products(products), keys)
+    }
+
+    /// Whether any product of `shelf` holds a bucket of exactly [`MAX_BUCKET`] cards: the
+    /// sampling branch of `sample_bucket` ran.
+    fn has_a_capped_bucket(shelf: &BoosterShelf) -> bool {
+        products(shelf).iter().any(|product| {
+            [
+                &product.commons,
+                &product.uncommons,
+                &product.rares,
+                &product.mythics,
+            ]
+            .iter()
+            .any(|bucket| bucket.len() == MAX_BUCKET)
+        })
+    }
+
+    /// CR 400.11 + CR 400.11b (rulings R1, R2): the header-first shelf stocks exactly the
+    /// products and cards the typed scan stocked, for every seed: the candidate set (the
+    /// whole corpus, format-illegal cards included), the bucket order and the RNG stream are
+    /// unchanged.
+    #[test]
+    fn header_shelf_equals_the_typed_scan() {
+        let db = lazy_fixture();
+        let mut sampled = false;
+        for seed in 0..32 {
+            let shelf = build_shelf(&db, seed);
+            assert_eq!(products(&shelf).len(), SHELF_PRODUCTS, "seed {seed}");
+            sampled |= has_a_capped_bucket(&shelf);
+            assert!(
+                shelf == typed_reference_shelf(&db, seed).0,
+                "seed {seed}: the header shelf differs from the typed scan's"
+            );
+        }
+        assert!(
+            sampled,
+            "some product bucket went through the sampling branch"
+        );
+    }
+
+    /// The header-first shelf types only the faces it shelves.
+    #[test]
+    fn header_shelf_types_only_its_survivors() {
+        let db = lazy_fixture();
+        let shelf = build_shelf(&db, 3);
+        let typed = db.typed_face_count();
+
+        let (expected, keys) = typed_reference_shelf(&db, 3);
+        assert!(
+            shelf == expected,
+            "the header shelf equals the typed scan's"
+        );
+        assert!(!keys.is_empty());
+        assert!(
+            keys.len() < db.face_index.len() / 4,
+            "{} survivors",
+            keys.len()
+        );
+        assert_eq!(typed, keys.len(), "only the shelved faces are typed");
+    }
+
+    /// Production path: loading a game that holds a real Booster Tutor stocks the header shelf
+    /// during hydration, typing a bounded set of faces, and the pack the Tutor opens deals from
+    /// that shelf (CR 400.11 + CR 400.11b).
+    #[test]
+    fn booster_tutor_game_stocks_the_header_shelf() {
+        use crate::database::ComboTable;
+        use crate::game::deck_loading::{load_and_hydrate_decks, resolve_deck_list, DeckList};
+        use crate::game::scenario::{GameRunner, GameScenario, P0};
+        use crate::types::actions::{GameAction, OutsideGameSelection};
+        use crate::types::game_state::{OutsideGameChoiceSource, WaitingFor};
+        use crate::types::identifiers::ObjectId;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+
+        let db = lazy_fixture();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let tutor = scenario
+            .add_spell_to_hand_from_oracle(P0, "Booster Tutor", true, BOOSTER_TUTOR_ORACLE)
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Black, ObjectId(9_999), false, vec![]); 1],
+        );
+        let mut runner = scenario.build();
+        let forests = vec!["Forest"; 10];
+        let mut main = vec!["Booster Tutor"];
+        main.extend(&forests);
+        let list: DeckList = serde_json::from_value(json!({
+            "player": { "main_deck": main },
+            "opponent": { "main_deck": forests },
+        }))
+        .unwrap();
+        load_and_hydrate_decks(
+            runner.state_mut(),
+            &resolve_deck_list(&db, &ComboTable::default(), &list),
+            Some(&db),
+        );
+
+        // Before any typed reference runs: hydration typed a bounded set of faces.
+        let typed = db.typed_face_count();
+        assert!(
+            typed < db.face_index.len() / 4,
+            "hydration typed {typed} of {} faces",
+            db.face_index.len()
+        );
+        assert!(
+            game_opens_booster_packs(runner.state(), &db),
+            "the fixture's Booster Tutor passes the shelf gate"
+        );
+        assert_eq!(
+            products(&runner.state().booster_shelf).len(),
+            SHELF_PRODUCTS,
+            "hydration stocked a set shelf"
+        );
+        let (expected, keys) = typed_reference_shelf(&db, runner.state().rng_seed);
+        assert!(!keys.is_empty());
+        assert!(
+            typed >= keys.len(),
+            "the production build typed its survivors"
+        );
+        assert!(
+            *runner.state().booster_shelf == expected,
+            "the hydrated shelf equals the typed scan's at the game's seed"
+        );
+
+        let outcome = runner.cast(tutor).resolve();
+        let WaitingFor::OutsideGameChoice {
+            player,
+            choices,
+            count,
+            destination,
+            ..
+        } = outcome.final_waiting_for().clone()
+        else {
+            panic!(
+                "opening a pack raises an outside-the-game choice, got {:?}",
+                outcome.final_waiting_for()
+            );
+        };
+        assert_eq!((player, count, destination), (P0, 1, Zone::Hand));
+        let (pack_slot, name) = choices
+            .iter()
+            .find_map(|choice| match &choice.source {
+                OutsideGameChoiceSource::BoosterPack {
+                    pack_slot, card, ..
+                } => Some((*pack_slot, card.name.clone())),
+                _ => None,
+            })
+            .expect("the pack offers a card");
+
+        let mut runner = GameRunner::from_state(outcome.state().clone());
+        runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![OutsideGameSelection::BoosterPack { pack_slot }],
+            })
+            .expect("taking one card from the opened pack is legal");
+
+        let state = runner.state();
+        assert!(
+            state.players[P0.0 as usize]
+                .hand
+                .iter()
+                .filter_map(|id| state.objects.get(id))
+                .any(|object| object.name == name),
+            "{name} is in P0's hand"
+        );
+        assert!(
+            products(&state.booster_shelf).iter().any(|product| {
+                [
+                    &product.commons,
+                    &product.uncommons,
+                    &product.rares,
+                    &product.mythics,
+                ]
+                .iter()
+                .any(|bucket| bucket.iter().any(|face| face.name == name))
+            }),
+            "{name} came from a shelved product"
+        );
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     }
 }

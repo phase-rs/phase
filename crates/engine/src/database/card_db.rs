@@ -153,6 +153,11 @@ impl FaceIndex {
         self.0.iter().map(|(key, slot)| (key, slot.header()))
     }
 
+    /// The header of the face stored under `key`, without typing it.
+    pub(crate) fn header(&self, key: &str) -> Option<FaceHeaderView<'_>> {
+        self.0.get(key).map(FaceSlot::header)
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn typed_face_count(&self) -> usize {
         self.0
@@ -592,6 +597,13 @@ impl CardDatabase {
             .unwrap_or(&[])
     }
 
+    /// The face stored under `key`, a key a `face_headers*` scan already holds: typed on its
+    /// first read, with no name resolution (as [`Self::printings_for_key`]). A header-first scan
+    /// types through this only the faces it hands out.
+    pub(crate) fn face_for_key(&self, key: &str) -> Option<&CardFace> {
+        self.face_index.get(key)
+    }
+
     /// Returns the official WotC rulings for a card. Returns an empty slice
     /// when the card has no recorded rulings, when the card was loaded via a
     /// path that doesn't record rulings, or when looking up a back-face name
@@ -717,6 +729,9 @@ impl CardDatabase {
         self.cards.iter().map(|(k, v)| (k.as_str(), v))
     }
 
+    /// Types every face on a lazily loaded database; a production scan reads
+    /// [`Self::face_headers`] / [`Self::face_headers_in_scan_order`] and types only the faces it
+    /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn face_iter(&self) -> impl Iterator<Item = (&str, &CardFace)> {
         self.face_index.iter().map(|(k, v)| (k.as_str(), v))
     }
@@ -729,11 +744,19 @@ impl CardDatabase {
     /// loads of the same card data. Use this — never `face_iter` — whenever
     /// the ORDER is load-bearing, such as an RNG draw whose result has to
     /// match across peers and replays.
+    ///
+    /// Types every face on a lazily loaded database; a production scan reads
+    /// [`Self::face_headers`] / [`Self::face_headers_in_scan_order`] and types only the faces it
+    /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn faces_in_scan_order(&self) -> impl Iterator<Item = &CardFace> {
         self.face_iter_in_scan_order().map(|(_, face)| face)
     }
 
     /// `face_iter` in the deterministic order `faces_in_scan_order` documents.
+    ///
+    /// Types every face on a lazily loaded database; a production scan reads
+    /// [`Self::face_headers`] / [`Self::face_headers_in_scan_order`] and types only the faces it
+    /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn face_iter_in_scan_order(&self) -> impl Iterator<Item = (&str, &CardFace)> {
         self.search_face_keys
             .iter()
@@ -769,8 +792,6 @@ impl CardDatabase {
     /// documents: identical for any two loads of the same card data, so an order-bearing scan
     /// (an RNG draw that must match across peers and replays) can read headers without typing a
     /// face.
-    // no non-test caller until the header-first corpus scans (phase 2) read it
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn face_headers_in_scan_order(
         &self,
     ) -> impl Iterator<Item = (&str, FaceHeaderView<'_>)> {
