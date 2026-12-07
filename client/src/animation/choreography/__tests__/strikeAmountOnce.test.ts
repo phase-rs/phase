@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { GameEvent } from "../../../adapter/types.ts";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
-import type { StepEffect } from "../../types.ts";
+import { normalizeEvents } from "../../eventNormalizer.ts";
 import { presentEffect } from "../index.ts";
 
 // A resolving spell's damage is the card VFX layer's strike: the layer times
@@ -12,20 +13,20 @@ vi.mock("../../../components/animation/cardVfx/cardVfxSpecs.ts", async (importOr
   cardVfxSpecFor: () => ({ kind: "strike" }) as unknown as CardVfxSpec,
 }));
 
-const strike: StepEffect = {
-  event: { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: false } },
-  duration: 500,
-};
-const loss: StepEffect = {
-  event: { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: 17 } },
-  duration: 500,
-};
+// The engine's order: the loss, then the damage that causes it.
+const burn: GameEvent[] = [
+  { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: 17 } },
+  { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: false } },
+];
 
 /** Whether the strike's impact asked for a floating number. */
 function strikeShowsNumber(): boolean {
   const landDamageHit = vi.fn();
+  const steps = normalizeEvents(burn);
+  expect(steps).toHaveLength(1);
+  const strike = steps[0].effects.find(({ event }) => event.type === "DamageDealt")!;
   const context = {
-    stepEffects: [strike, loss],
+    stepEffects: steps[0].effects,
     owningStepMs: 500,
     snapshotSeq: 1,
     pace: 1,

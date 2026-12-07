@@ -28,9 +28,7 @@ fn attack_unblocked(runner: &mut GameRunner, attackers: &[ObjectId]) -> Vec<Game
         .iter()
         .map(|&id| (id, AttackTarget::Player(P1)))
         .collect();
-    runner
-        .declare_attackers(&attacks)
-        .expect("attack is legal");
+    runner.declare_attackers(&attacks).expect("attack is legal");
     runner.combat_damage().events().to_vec()
 }
 

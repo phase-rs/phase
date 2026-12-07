@@ -6,20 +6,23 @@ import { isPlayerDamageAnimationEvent, type StepEffect } from "./types.ts";
 
 /**
  * Whether the readout's pop can carry this step's amount for the seat: the step
- * changes the seat's life exactly once, by at most one hit. A step with several
- * hits keeps one floating number per hit instead.
+ * changes the seat's life exactly once, and either no hit on the seat is in the
+ * step or its one hit dealt exactly the life lost. Otherwise the hit's own
+ * floating number draws its damage: several hits, a grouped flurry, and damage
+ * that differs from the loss (infect among the sources, a replaced loss).
  */
 export function lifePopOwnsStep(effects: readonly StepEffect[], playerId: PlayerId): boolean {
-  let changes = 0;
-  let hits = 0;
+  const changes: number[] = [];
+  const hits: (number | null)[] = [];
   for (const { event } of effects) {
     if (event.type === "LifeChanged") {
-      if (event.data.player_id === playerId && event.data.amount !== 0) changes += 1;
+      if (event.data.player_id === playerId && event.data.amount !== 0) changes.push(event.data.amount);
     } else if (isPlayerDamageAnimationEvent(event, playerId)) {
-      hits += 1;
+      hits.push(event.type === "DamageDealt" ? event.data.amount : null);
     }
   }
-  return changes === 1 && hits <= 1;
+  if (changes.length !== 1) return false;
+  return hits.length === 0 || (hits.length === 1 && hits[0] === -changes[0]);
 }
 
 /**

@@ -906,6 +906,24 @@ function findFallbackRun(
   };
 }
 
+/**
+ * Whether `events[index]` is a player's life loss that the next hit on that
+ * player causes: CR 120.3a damage to a player makes them lose life, and the
+ * engine reports the loss just before the damage, with the damage's other player
+ * results (CR 120.3b, CR 702.164c poison) and non-visual events between.
+ */
+function lossOfNextDamage(events: GameEvent[], index: number): boolean {
+  const loss = events[index];
+  if (loss.type !== "LifeChanged" || loss.data.amount >= 0) return false;
+  for (let next = index + 1; next < events.length; next++) {
+    const event = events[next];
+    if (isNonVisualEvent(event) || isCombatDamageSideEffect(event)) continue;
+    return event.type === "DamageDealt" && "Player" in event.data.target
+      && event.data.target.Player === loss.data.player_id;
+  }
+  return false;
+}
+
 /** The spells announced in `events` whose cast is still pending after them. */
 function pausedSpellAnnouncements(events: GameEvent[], state: AnnouncementState | null | undefined): Set<number> {
   if (!state?.has_pending_cast) return new Set();
@@ -942,6 +960,8 @@ export function normalizeEvents(
   let boundary = 0;
   const openStep = () => (steps.length > boundary ? steps[steps.length - 1] : undefined);
   let destructionTail: { step: AnimationStep; until: number } | null = null;
+  // A loss waiting for the step of the hit that causes it.
+  let heldLoss: StepEffect | null = null;
   const { replacements: aggregateReplacements, fallbackBlockedIndices } = findAggregateReplacements(events, pacingMultipliers);
   const replacementByAggregateIndex = new Map(
     aggregateReplacements.map((replacement) => [replacement.aggregateIndex, replacement]),
@@ -996,6 +1016,12 @@ export function normalizeEvents(
       continue;
     }
 
+    // Merging it backward would show it with the PREVIOUS hit.
+    if (lossOfNextDamage(events, index)) {
+      heldLoss = effect;
+      continue;
+    }
+
     const destruction = destructionOfMove(events, index);
     if (destruction) {
       // It joins a run of the same destructions, or starts its own.
@@ -1034,6 +1060,13 @@ export function normalizeEvents(
       effect.duration = pair.slamming.duration;
       pair.step.effects.push(effect);
       pair.step.duration = stepDuration(pair.step.effects);
+      continue;
+    }
+
+    if (heldLoss && event.type === "DamageDealt") {
+      const effects = [effect, heldLoss];
+      steps.push({ effects, duration: stepDuration(effects) });
+      heldLoss = null;
       continue;
     }
 
