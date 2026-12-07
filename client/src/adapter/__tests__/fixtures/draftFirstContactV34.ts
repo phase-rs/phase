@@ -12,8 +12,13 @@
 //   capture_test=client/src/adapter/__tests__/captureDraftV34.test.ts
 //   cp "$fixture" "$capture_dir/$capture_test"
 //   (cd "$capture_dir" && node scripts/protocol-versions.mjs generate)
-//   (cp "$fixture" "$capture_test" && trap 'rm "$capture_test"' EXIT &&
-//     (cd client && DRAFT_V34_OUTPUT="$capture_dir/current.json" pnpm exec vitest run --coverage.enabled=false src/adapter/__tests__/captureDraftV34.test.ts))
+//   current_dir=$(mktemp -d "$TMPDIR/draft-v35.XXXXXX")
+//   git archive 5a154d17d49ce8c8026421b92b64cc4af2048f4f | tar -x -C "$current_dir"
+//   ln -s "$PWD/client/node_modules" "$current_dir/client/node_modules"
+//   cp client/src/wasm/*_bg.wasm client/src/wasm/*_wasm.js "$current_dir/client/src/wasm/"
+//   cp "$fixture" "$current_dir/$capture_test"
+//   (cd "$current_dir" && node scripts/protocol-versions.mjs generate)
+//   (cd "$current_dir/client" && DRAFT_V34_OUTPUT="$capture_dir/current.json" pnpm exec vitest run --coverage.enabled=false src/adapter/__tests__/captureDraftV34.test.ts)
 //   (cd "$capture_dir/client" && DRAFT_CURRENT_INPUT="$capture_dir/current.json" DRAFT_V34_OUTPUT="$capture_dir/v34.json" pnpm exec vitest run --coverage.enabled=false src/adapter/__tests__/captureDraftV34.test.ts)
 // Take *_current_request from current.json and *_rejected from v34.json. The v34 pass
 // also captures the same-version request and acknowledgement for each contact.
