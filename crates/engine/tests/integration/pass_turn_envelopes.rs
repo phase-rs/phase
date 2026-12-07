@@ -565,6 +565,13 @@ fn pass_turn_the_kept_window_survives_what_the_player_does_at_it() {
         held,
         "producing mana does not start a new chain"
     );
+    // The Bolt is payable now, so the hold above would stand either way.
+    assert!(
+        !runner.state().pass_turn_shortcuts[&P1]
+            .passed_triggers
+            .is_empty(),
+        "the triggers passed earlier are still remembered"
+    );
 
     runner
         .act(GameAction::CancelAutoPass)
