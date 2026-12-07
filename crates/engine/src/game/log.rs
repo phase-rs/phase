@@ -917,6 +917,7 @@ fn player_action_label(action: PlayerActionKind) -> &'static str {
         PlayerActionKind::Investigate => "investigates",
         PlayerActionKind::Forage => "forages",
         PlayerActionKind::Draw => "draws",
+        PlayerActionKind::Discard => "discards",
         PlayerActionKind::FaceDilemma => "faces a dilemma",
     }
 }
@@ -1633,7 +1634,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             segs
         }
 
-        GameEvent::BlockersDeclared { assignments } => {
+        GameEvent::BlockersDeclared { assignments, .. } => {
             if assignments.is_empty() {
                 return vec![text("No blockers declared")];
             }

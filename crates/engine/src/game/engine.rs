@@ -28,7 +28,7 @@ use crate::types::game_state::{
     ResolveAllConsentParticipant, ResolveAllConsentRun, ResolveAllPrioritySnapshot, RetargetScope,
     RetargetSlotAddress, StackEntry, StackEntryKind, StackResolutionAutoPassOverlay,
     StackResolutionBudget, StackResolutionEntryFence, StackResolutionPolicy,
-    StackResolutionSession, UntapStepProgress, WaitingFor,
+    StackResolutionSession, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
@@ -53,6 +53,7 @@ use super::casting;
 use super::casting_costs;
 use super::companion;
 use super::crew_payment;
+use super::derived_views::AutoPassRefusal;
 use super::effects;
 use super::end_continuous_effect;
 use super::engine_casting;
@@ -12663,6 +12664,52 @@ fn materialize_live_resolve_all_session(
     })
 }
 
+/// CR 732.2c: a direct auto-pass install by the seat holding the window is that
+/// seat's pass, so a shortened shortcut that obliges it to act differently
+/// refuses it. A teammate's install passes nothing and is never refused here.
+fn direct_auto_pass_legality(
+    state: &GameState,
+    holder: PlayerId,
+    auto_pass_owner: PlayerId,
+) -> Result<(), EngineError> {
+    if holder == auto_pass_owner
+        && super::precast_copy_shortcut::blocks_pass(state, auto_pass_owner)
+    {
+        return Err(EngineError::ActionNotAllowed(
+            "A shortened shortcut requires a different meaningful action before passing"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Why the live Priority window refuses an end-of-turn `SetAutoPass` that
+/// `actor` is otherwise authorized to submit (`None` for any other actor).
+/// Published to the viewer for the controls that send it; it asks the same owner
+/// resolution (CR 805.5a, CR 805.8) and the same guard the reducer applies.
+pub(crate) fn end_turn_auto_pass_refusal(
+    state: &GameState,
+    actor: PlayerId,
+) -> Option<AutoPassRefusal> {
+    let WaitingFor::Priority { player: holder } = state.waiting_for else {
+        return None;
+    };
+    let action = GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    };
+    let refused = check_actor_authorization(state, actor, &action).is_ok()
+        && direct_auto_pass_legality(
+            state,
+            holder,
+            resolve_team_priority_owner(state, holder, actor, &action),
+        )
+        .is_err();
+    // The guard has one cause: a shortened shortcut (CR 732.2c).
+    refused.then_some(AutoPassRefusal::ShortenedShortcut)
+}
+
 /// Installs one player's requested auto-pass mode and, when that player holds
 /// the current Priority window, consumes it through the ordinary pipeline.
 ///
@@ -12683,12 +12730,7 @@ fn install_auto_pass_and_pass_priority(
     // teammate and the boundary runner drives that seat from its own
     // preference instead.
     let pass_immediately = player == auto_pass_owner;
-    if pass_immediately && super::precast_copy_shortcut::blocks_pass(state, auto_pass_owner) {
-        return Err(EngineError::ActionNotAllowed(
-            "A shortened shortcut requires a different meaningful action before passing"
-                .to_string(),
-        ));
-    }
+    direct_auto_pass_legality(state, player, auto_pass_owner)?;
     store_direct_auto_pass_request(state, auto_pass_owner, mode);
     if !pass_immediately {
         return Ok(ActionResult::applied(
@@ -14528,7 +14570,7 @@ fn apply_non_priority_pass_action(
             );
             if resolution_permission.is_none()
                 && casting::library_spell_face_choice(state, *object_id)
-                && !casting::library_spell_face_is_castable(
+                && !casting::spell_face_is_castable(
                     state,
                     *player,
                     *object_id,
@@ -20205,6 +20247,17 @@ pub(crate) fn validate_retarget_submission(
                 .unwrap_or(false)
         })
     };
+    // CR 115.7a + CR 601.2c: the announced group restriction ("controlled by
+    // the same player") binds the final target set too.
+    if positions_changed.iter().any(|changed| *changed)
+        && !crate::game::ability_utils::retarget_final_targets_satisfy_constraints(
+            state, &mutated, &written,
+        )
+    {
+        return Err(EngineError::InvalidAction(
+            "Retarget: targets do not satisfy the declaration's target restriction".into(),
+        ));
+    }
     if !crate::game::ability_utils::changed_target_runs_satisfy_shared_qualities(
         state, &mutated, &derived, &changed,
     ) {
@@ -26241,7 +26294,9 @@ mod stage2_injector_tests {
             }
             if test_file || spans.iter().any(|(a, b)| (*a..=*b).contains(&n)) {
                 in_test.push(rel.to_string());
-            } else if code.contains("waiting_for = ")
+            // A constructor can be bound locally before publication, as in scoped
+            // search's offer_acceptance, which passes the prompt to sync_waiting_for.
+            } else if code[..open].ends_with(" = ")
                 || code.contains("Ok(Some(")
                 // `install_direct_choice_frame` owns the actual `state.waiting_for`
                 // write, so its typed prompt argument is a mint, not a read. The
@@ -26271,7 +26326,7 @@ mod stage2_injector_tests {
     /// (`file::fn {fields}`, whitespace stripped), and the qualifying
     /// `.install_direct_choice_frame(` look-back is bounded by that same function. NO line
     /// coordinate is asserted, so movement above a producer is not an event and a REPLACEMENT
-    /// inside a pinned function is. The pin is a sorted MULTISET, so a sixth mint in one of them
+    /// inside a pinned function is. The pin is a sorted MULTISET, so a fifth mint in one of them
     /// still fails here; comment text is never a site (`source_census::code`).
     ///
     /// **NOT THE SAME BOUNDARY AS THE CONJUNCT CENSUS.** The retained
@@ -26323,7 +26378,7 @@ mod stage2_injector_tests {
     /// to the previous pin, so no PRODUCER appeared; with #11781's fixture merged in, the
     /// partition is `4 / 11 / 49`.
     #[test]
-    fn the_cr_603_5_prompt_census_is_pinned_so_a_sixth_producer_is_a_counted_event() {
+    fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
         fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).expect("readable source dir") {
@@ -26373,7 +26428,8 @@ mod stage2_injector_tests {
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
             (4, 11, 49),
-            "the partition, not just the total: four PRODUCTION producers, 11 PRODUCTION \
+            "the partition, not just the total: four PRODUCTION producers (including scoped \
+             search's offer_acceptance), 11 PRODUCTION \
              readers (including the two optional-subject projection reads and the two \
              optional-payment mana-resumption sites), and 49 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
@@ -26404,7 +26460,7 @@ mod stage2_injector_tests {
             vec![
                 "game/effects/mod.rs::offer_repeated_payment {player,decision_subject_id:None,source_id:payment_unit.source_id,description:payment_unit.description.clone(),may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
                 "game/effects/mod.rs::resolve_chain_body {player:prompt_player,decision_subject_id,source_id:ability.source_id,description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
-                "game/effects/scoped_library_search.rs::advance_acceptance {player,decision_subject_id:None,source_id,description,may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
+                "game/effects/scoped_library_search.rs::offer_acceptance {player,decision_subject_id:None,source_id,description,may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
                 "game/engine.rs::begin_pending_trigger_target_selection {player,decision_subject_id:None,source_id,description:trigger_description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
             ],
             "the four production producers, each keyed by its ENCLOSING FUNCTION and the \

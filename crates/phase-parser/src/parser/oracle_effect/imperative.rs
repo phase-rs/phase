@@ -3080,6 +3080,7 @@ pub(super) fn parse_targeted_action_ast(
                     ctx.prior_zone_choice_partition,
                     Some(PriorZoneChoicePartition {
                         candidate_source: ZoneChoiceCandidateSource::CostPaidObjects,
+                        zone: Zone::Exile,
                     })
                 );
                 let is_cost_paid_complement = follows_cost_paid_partition
@@ -18298,7 +18299,7 @@ fn try_parse_exchange_control_targets(
     // CR 601.2c + CR 115.1: a trailing "controlled by different players"
     // (Kitsune, Dragon's Daughter: "exchange control of two other target
     // creatures controlled by different players") is a target-SET constraint
-    // (`TargetSelectionConstraint::DifferentObjectControllers`), extracted
+    // (`TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }`), extracted
     // separately in the chain lowerer — it is not part of either per-slot filter.
     // Strip it via the shared `strip_controlled_by_different_players` combinator
     // (single source of truth with the detector

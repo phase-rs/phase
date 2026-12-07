@@ -9,8 +9,9 @@ use engine::types::ability::{Effect, ObjectSelectionCardinality, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastOfferKind, DiscardBatchCursor, DiscardCause, GameRng, GameState,
-    PendingDiscardBatchCompletion, RandomDraw, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    CastOfferKind, DiscardBatchCursor, DiscardCause, DiscardOccurrenceOwner, GameRng, GameState,
+    PendingDiscardBatchCompletion, PersistedGameState, PersistedRestoreFinalization, RandomDraw,
+    ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -807,9 +808,11 @@ fn stupor_queues_the_land_before_the_forced_instant_replacement() {
 }
 
 /// CR 603.2c and CR 608.2c: the selected discard occurs before the
-/// random discard started by the same answer. The baseline keeps the land
-/// as Rielle's first cause. The new ordering guard leaves both reports
-/// to the action scan, which still owns grouping for this mixed path.
+/// random discard started by the same answer. "That player discards that
+/// card, then discards a card at random" is two written instructions, so
+/// each one's discard is its own occurrence: Rielle's first-discard trigger
+/// sees only the land and draws one card, and Tinybones fires once per
+/// instruction.
 #[test]
 fn tourachs_canticle_preserves_rielles_first_discard_when_both_finish_in_the_reveal_answer() {
     let db = shared_card_db().expect("integration card database for Tourach's Canticle");
@@ -820,9 +823,14 @@ fn tourachs_canticle_preserves_rielles_first_discard_when_both_finish_in_the_rev
         ManaType::Colorless,
     ]);
     let spell = scenario.add_real_card(P0, "Tourach's Canticle", Zone::Hand, db);
+    let tinybones = scenario.add_real_card(P0, "Tinybones, Pocket Nuisance", Zone::Battlefield, db);
     let rielle = add_rielle(&mut scenario);
     let land = scenario.add_real_card(P1, "Island", Zone::Hand, db);
     let instant = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    // Two library cards, so drawing two instead of one stays observable.
+    for name in ["Mountain", "Forest"] {
+        scenario.add_real_card(P1, name, Zone::Library, db);
+    }
     let mut runner = scenario.build();
     runner.cast(spell).target_player(P1).commit();
     let reveal = pass_to_resolve(&mut runner);
@@ -872,16 +880,225 @@ fn tourachs_canticle_preserves_rielles_first_discard_when_both_finish_in_the_rev
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
+    order_observer_if_offered(&mut runner, P0, tinybones);
     let placed = stack_discards(runner.state());
-    let [(source, controller, members)] = placed.as_slice() else {
-        panic!("expected exactly one first-discard Rielle trigger, got {placed:?}");
-    };
-    assert_eq!((*source, *controller), (rielle, P1));
+    let mut expected = vec![
+        (rielle, P1, vec![land_report]),
+        (tinybones, P0, vec![land_report]),
+        (tinybones, P0, vec![instant_report]),
+    ];
+    expected.sort_unstable();
     assert_eq!(
-        members.first(),
-        Some(&land_report),
-        "the earlier revealed land owns Rielle's first-discard allowance"
+        placed, expected,
+        "each written discard instruction is its own occurrence; the earlier \
+         revealed land alone owns Rielle's first-discard allowance"
     );
+
+    let effects = resolve_observers(&mut runner, None);
+    // Rielle: "draw that many cards" — that many is the one card the first
+    // instruction discarded.
+    assert_eq!(
+        drawn_by(&effects, P1).len(),
+        1,
+        "Rielle must draw exactly one card for the first instruction's discard"
+    );
+    assert_eq!(runner.state().players[1].hand.len(), 1);
+    assert_eq!(
+        tinybones_hits(&effects, tinybones),
+        vec![(TargetRef::Player(P1), 1, false); 2],
+        "Tinybones fires once per written discard instruction"
+    );
+    assert_eq!(runner.state().players[1].life, 18);
+}
+
+/// Cast Tourach's Canticle at P1, who controls Rielle and holds `hand`; P0 answers
+/// the reveal by choosing `chosen`. Returns the runner after that answer.
+fn canticle_reveal_answered(
+    mut scenario: GameScenario,
+    hand: &[&str],
+    chosen_name: &str,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card database for Tourach's Canticle");
+    let spell = scenario.add_real_card(P0, "Tourach's Canticle", Zone::Hand, db);
+    let rielle = add_rielle(&mut scenario);
+    let cards: Vec<_> = hand
+        .iter()
+        .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
+        .collect();
+    for name in ["Mountain", "Forest"] {
+        scenario.add_real_card(P1, name, Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    runner.cast(spell).target_player(P1).commit();
+    pass_to_resolve(&mut runner);
+    let chosen = cards[hand.iter().position(|name| *name == chosen_name).unwrap()];
+    act(
+        &mut runner,
+        GameAction::SelectCards {
+            cards: vec![chosen],
+        },
+    );
+    (runner, spell, rielle, chosen, cards)
+}
+
+/// CR 608.2c + CR 603.2c: the selected card's discard is its own occurrence even
+/// when its replacement prompt pauses the instruction — the random discard that
+/// follows on the resume never joins Rielle's firing, so she draws one.
+#[test]
+fn tourachs_canticle_replacement_prompt_keeps_the_selected_discard_its_own_rielle_occurrence() {
+    let db = shared_card_db().expect("integration card database containing Dryad Militant");
+    let mut scenario = main_phase(&[
+        ManaType::Black,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ]);
+    let dryad = scenario.add_real_card(P0, "Dryad Militant", Zone::Battlefield, db);
+    let leyline = scenario.add_real_card(P0, "Leyline of the Void", Zone::Battlefield, db);
+    let (mut runner, spell, rielle, bolt, cards) =
+        canticle_reveal_answered(scenario, &["Island", "Lightning Bolt"], "Lightning Bolt");
+    let island = cards[0];
+    let [select_leyline, _] = replacement_options(
+        runner.state(),
+        P1,
+        ReplacementChoiceKind::Order,
+        [leyline, dryad],
+    );
+    act(
+        &mut runner,
+        GameAction::ChooseReplacement {
+            index: select_leyline,
+        },
+    );
+    for id in [bolt, island] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+    }
+    order_observer_if_offered(&mut runner, P0, rielle);
+    let rielle_firings: Vec<_> = stack_discards(runner.state())
+        .into_iter()
+        .filter(|context| context.0 == rielle)
+        .collect();
+    assert_eq!(
+        rielle_firings,
+        [(rielle, P1, vec![(P1, bolt, Some(spell))])],
+        "only the selected card belongs to Rielle's first-discard firing"
+    );
+    let effects = resolve_observers(&mut runner, None);
+    assert_eq!(drawn_by(&effects, P1).len(), 1);
+}
+
+/// CR 702.35a + CR 608.2c: a Madness redirect of the selected card is likewise
+/// its own occurrence: it is exiled, then the random discard follows. The
+/// Madness trigger still offers its own cast, and Rielle draws exactly one.
+#[test]
+fn tourachs_canticle_madness_redirect_keeps_the_selected_discard_its_own_rielle_occurrence() {
+    let scenario = main_phase(&[
+        ManaType::Black,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ]);
+    let (mut runner, spell, rielle, rootwalla, cards) = canticle_reveal_answered(
+        scenario,
+        &["Island", "Basking Rootwalla"],
+        "Basking Rootwalla",
+    );
+    let island = cards[0];
+    assert_eq!(runner.state().objects[&rootwalla].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&island].zone, Zone::Graveyard);
+    assert!(runner.state().players[1].hand.is_empty());
+    // The Madness trigger and Rielle share P1's order group.
+    let [rielle_index, madness_index] = {
+        let state = runner.state();
+        let WaitingFor::OrderTriggers {
+            player: P1,
+            triggers,
+        } = &state.waiting_for
+        else {
+            panic!(
+                "expected P1 to order Madness and Rielle, got {:?}",
+                state.waiting_for
+            );
+        };
+        let order = state
+            .pending_trigger_order
+            .as_ref()
+            .expect("P1 orders Rootwalla's Madness trigger and Rielle");
+        let [group] = order.groups.as_slice() else {
+            panic!("expected exactly one controller's order group: {order:?}");
+        };
+        assert_eq!(group.controller, P1);
+        let contexts: Vec<_> = group.triggers.iter().map(discard_context).collect();
+        assert_eq!(
+            triggers
+                .iter()
+                .map(|summary| summary.source_id)
+                .collect::<Vec<_>>(),
+            contexts.iter().map(|context| context.0).collect::<Vec<_>>()
+        );
+        let rootwalla_report = (P1, rootwalla, Some(spell));
+        let rielle_firings: Vec<_> = contexts
+            .iter()
+            .filter(|context| context.0 == rielle)
+            .cloned()
+            .collect();
+        assert_eq!(
+            rielle_firings,
+            [(rielle, P1, vec![rootwalla_report])],
+            "only the Madness-redirected card belongs to Rielle's firing"
+        );
+        assert_eq!(contexts.len(), 2);
+        let rielle_index = contexts
+            .iter()
+            .position(|context| context.0 == rielle)
+            .expect("Rielle's firing is in the order group");
+        let madness_index = contexts
+            .iter()
+            .position(|context| *context == (rootwalla, P1, vec![rootwalla_report]))
+            .expect("Rootwalla witnessed its own redirected discard");
+        assert!(matches!(
+            &group.triggers[madness_index].pending.ability.effect,
+            Effect::MadnessCast { .. }
+        ));
+        [rielle_index, madness_index]
+    };
+    // Bottom to top: Rielle resolves first, then the Madness trigger.
+    act(
+        &mut runner,
+        GameAction::OrderTriggers {
+            order: vec![madness_index, rielle_index],
+        },
+    );
+    let rielle_resolution = pass_to_resolve(&mut runner);
+    // Rielle: "draw that many cards" — one, the selected card alone.
+    assert_eq!(
+        drawn_by(&rielle_resolution, P1).len(),
+        1,
+        "Rielle must draw exactly one card for the selected card's discard"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    pass_to_resolve(&mut runner);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            player: P1,
+            kind: CastOfferKind::Madness {
+                object_id: rootwalla,
+                cost: ManaCost::Cost {
+                    shards: vec![],
+                    generic: 0
+                },
+            },
+        }
+    );
+    assert_eq!(runner.state().objects[&rootwalla].zone, Zone::Exile);
+    act(
+        &mut runner,
+        GameAction::DecideOptionalEffect { accept: false },
+    );
+    assert_eq!(runner.state().objects[&rootwalla].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().players[1].hand.len(), 1);
 }
 
 struct MindRot {
@@ -1021,10 +1238,10 @@ fn mind_rot_retains_grimoires_first_card_while_the_second_card_chooses_a_replace
         Some(spell)
     );
     assert_no_placement(state);
-    assert_eq!(
-        deferred_discards(state),
-        [(grimoire, P0, vec![land_report])]
-    );
+    // CR 608.2f: Mind Rot is one standalone instruction whose two cards are
+    // discarded simultaneously, so the land's report is held — not lost —
+    // until the instant's replacement is chosen.
+    assert!(deferred_discards(state).is_empty());
 
     let answer = act(
         &mut runner,
@@ -1052,4 +1269,467 @@ fn mind_rot_retains_grimoires_first_card_while_the_second_card_chooses_a_replace
         ]
     );
     resolve_observers(&mut runner, Some((grimoire, P0)));
+}
+
+/// Answer the live Library of Leng prompt with "Decline" — the card goes to
+/// its owner's graveyard. Returns the answer's events.
+fn decline_library_of_leng(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected Library of Leng's offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P1, "Library of Leng's controller chooses");
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "Decline")
+        .expect("Library of Leng's offer can be declined");
+    act(runner, GameAction::ChooseReplacement { index })
+}
+
+const MIND_ROT_MANA: [ManaType; 3] = [ManaType::Black, ManaType::Colorless, ManaType::Colorless];
+const HYMN_MANA: [ManaType; 2] = [ManaType::Black, ManaType::Black];
+
+/// P0 casts `spell` ("Target player discards two cards", optionally "at
+/// random") at P1, who controls Magmakin Artillerist and Library of Leng and
+/// holds `hand`. Returns the runner once the spell has started resolving,
+/// Magmakin, and P1's hand.
+fn leng_magmakin_board(
+    spell: &str,
+    mana: &[ManaType],
+    hand: &[&str],
+) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card database for the discard spells");
+    let mut scenario = main_phase(mana);
+    let spell = scenario.add_real_card(P0, spell, Zone::Hand, db);
+    let magmakin = scenario.add_real_card(P1, "Magmakin Artillerist", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Library of Leng", Zone::Battlefield, db);
+    let hand: Vec<_> = hand
+        .iter()
+        .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
+        .collect();
+    let mut runner = scenario.build();
+    runner.cast(spell).target_player(P1).commit();
+    let resolution = pass_to_resolve(&mut runner);
+    assert!(
+        discards(&resolution).is_empty(),
+        "nothing is discarded before the first card is offered or chosen"
+    );
+    (runner, magmakin, hand)
+}
+
+/// How a two-card discard instruction picks its cards (CR 701.9b). Each Leng
+/// regression names the path its card must take, so a test cannot pass by
+/// reaching a different selection path than the one its card prints.
+#[derive(Clone, Copy, Debug)]
+enum TwoCardDiscardPath {
+    /// "Discards two cards" from a hand of exactly two: no choice is offered
+    /// and both cards are discarded in hand order.
+    Forced,
+    /// "Discards two cards" from a larger hand: the discarding player chooses.
+    Selected,
+    /// "Discards two cards at random": no player chooses.
+    Random,
+}
+
+/// From the resolving spell, require the selection path `path`, decline both
+/// Library of Leng offers, and require the two discards to reach Magmakin
+/// Artillerist as one firing that deals two damage.
+fn finish_leng_magmakin(
+    mut runner: GameRunner,
+    magmakin: ObjectId,
+    hand: &[ObjectId],
+    path: TwoCardDiscardPath,
+) {
+    // CR 701.9b: only the default discard lets the affected player choose;
+    // a random discard, or a hand no larger than the count, offers no choice.
+    match (path, runner.state().waiting_for.clone()) {
+        (
+            TwoCardDiscardPath::Selected,
+            WaitingFor::DiscardChoice {
+                player: P1,
+                count: 2,
+                cards,
+                ..
+            },
+        ) => {
+            let chosen: Vec<_> = cards.into_iter().take(2).collect();
+            act(&mut runner, GameAction::SelectCards { cards: chosen });
+        }
+        (
+            TwoCardDiscardPath::Forced | TwoCardDiscardPath::Random,
+            WaitingFor::ReplacementChoice { player: P1, .. },
+        ) => {}
+        (path, other) => panic!("{path:?} discard opened with {other:?}"),
+    }
+    // The first card's offer is open; the instruction is parked on the
+    // cursor of the path it took.
+    let opening = runner
+        .state()
+        .pending_discard_batch
+        .as_ref()
+        .expect("the first card's offer parks the instruction");
+    match (path, &opening.cursor, &opening.completion) {
+        (
+            TwoCardDiscardPath::Forced,
+            DiscardBatchCursor::All { remaining },
+            PendingDiscardBatchCompletion::Standard,
+        ) => assert_eq!(
+            remaining[..],
+            hand[1..],
+            "the second hand card is still due"
+        ),
+        (
+            TwoCardDiscardPath::Selected,
+            DiscardBatchCursor::Ordered { remaining },
+            PendingDiscardBatchCompletion::DiscardChoice { chosen },
+        ) => {
+            assert_eq!(chosen.len(), 2, "both selected cards are held");
+            assert_eq!(
+                remaining[..],
+                chosen[1..],
+                "the second selection is still due"
+            );
+        }
+        (
+            TwoCardDiscardPath::Random,
+            DiscardBatchCursor::Random { pool, remaining: 1 },
+            PendingDiscardBatchCompletion::Standard,
+        ) => assert_eq!(pool.len(), hand.len() - 1, "one more pick from the rest"),
+        (path, cursor, completion) => {
+            panic!("{path:?} discard parked as {cursor:?} / {completion:?}")
+        }
+    }
+    let first = decline_library_of_leng(&mut runner);
+    let [first_report] = discards(&first)[..] else {
+        panic!("the first answer discards one card: {first:?}");
+    };
+    // The second card's offer is open: the first card's discard is held,
+    // not queued as an occurrence of its own.
+    let pending = runner
+        .state()
+        .pending_discard_batch
+        .as_ref()
+        .expect("the second card's offer parks the instruction");
+    assert_eq!(discards(&pending.preceding_events), [first_report]);
+    assert!(
+        deferred_discards(runner.state()).is_empty(),
+        "the first card's report must wait for the rest of its instruction"
+    );
+    assert_no_placement(runner.state());
+
+    let second = decline_library_of_leng(&mut runner);
+    let [second_report] = discards(&second)[..] else {
+        panic!("the second answer discards one card: {second:?}");
+    };
+    assert_ne!(first_report.1, second_report.1);
+    for report in [first_report, second_report] {
+        assert!(hand.contains(&report.1), "{report:?} came from P1's hand");
+        assert_eq!(runner.state().objects[&report.1].zone, Zone::Graveyard);
+    }
+    assert_eq!(runner.state().players[1].hand.len(), hand.len() - 2);
+    assert!(runner.state().pending_discard_batch.is_none());
+    assert_eq!(
+        stack_discards(runner.state()),
+        [(magmakin, P1, vec![first_report, second_report])],
+        "one Magmakin firing holds both cards of the one instruction"
+    );
+    let effects = resolve_observers(&mut runner, None);
+    let magmakin_damage: Vec<_> = effects
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                ..
+            } if *source_id == magmakin => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(magmakin_damage, [(TargetRef::Player(P0), 2)]);
+    assert_eq!(runner.state().players[0].life, 18);
+}
+
+/// CR 608.2f + CR 603.2c: Mind Rot's two cards are one simultaneous discard,
+/// even when Library of Leng asks about each card in turn. The first card's
+/// report is held while the second card's offer is open, then both reach
+/// Magmakin Artillerist as one firing: "deals that much damage" is two.
+/// P1 holds exactly two cards, so the discard is forced: no choice is offered.
+#[test]
+fn mind_rot_library_of_leng_prompts_keep_both_discards_one_magmakin_occurrence() {
+    let (runner, magmakin, hand) =
+        leng_magmakin_board("Mind Rot", &MIND_ROT_MANA, &["Island", "Forest"]);
+    finish_leng_magmakin(runner, magmakin, &hand, TwoCardDiscardPath::Forced);
+}
+
+/// CR 701.9b + CR 608.2f: when P1 holds more cards than Mind Rot takes, P1
+/// selects the two, and the selected cards are still one simultaneous
+/// discard across both Library of Leng offers.
+#[test]
+fn mind_rot_selected_cards_library_of_leng_prompts_keep_one_magmakin_occurrence() {
+    let (runner, magmakin, hand) =
+        leng_magmakin_board("Mind Rot", &MIND_ROT_MANA, &["Island", "Forest", "Swamp"]);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DiscardChoice {
+                player: P1,
+                count: 2,
+                ..
+            }
+        ),
+        "P1 chooses two of three cards, got {:?}",
+        runner.state().waiting_for
+    );
+    finish_leng_magmakin(runner, magmakin, &hand, TwoCardDiscardPath::Selected);
+}
+
+/// CR 701.9a + CR 608.2f: Hymn to Tourach's two random cards are one
+/// simultaneous discard across both Library of Leng offers.
+#[test]
+fn hymn_to_tourach_library_of_leng_prompts_keep_one_magmakin_occurrence() {
+    let (runner, magmakin, hand) = leng_magmakin_board(
+        "Hymn to Tourach",
+        &HYMN_MANA,
+        &["Island", "Forest", "Swamp"],
+    );
+    finish_leng_magmakin(runner, magmakin, &hand, TwoCardDiscardPath::Random);
+}
+
+/// Remove `occurrence_owner` from every serialized paused discard batch, as a
+/// writer from before the field existed would have left it.
+fn strip_discard_occurrence_owner(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(object) => {
+            let own = object
+                .get_mut("pending_discard_batch")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|batch| batch.remove("occurrence_owner"))
+                .map_or(0, |_| 1);
+            own + object
+                .values_mut()
+                .map(strip_discard_occurrence_owner)
+                .sum::<usize>()
+        }
+        serde_json::Value::Array(values) => {
+            values.iter_mut().map(strip_discard_occurrence_owner).sum()
+        }
+        _ => 0,
+    }
+}
+
+fn restore(json: &serde_json::Value) -> Result<GameState, String> {
+    serde_json::from_value::<PersistedGameState>(json.clone())
+        .map_err(|error| error.to_string())?
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .map_err(|error| error.to_string())?
+        .finalize_after_rehydration(|_| Ok(()))
+        .map_err(|error| error.to_string())
+}
+
+/// CR 608.2c + CR 603.2c: a save taken at Tourach's Canticle's first
+/// replacement prompt resumes with the selected card as its own occurrence
+/// (Rielle draws one). The same save without the paused batch's occurrence
+/// owner — the shape a released writer produced — cannot tell its discard from
+/// the random discard that follows, so restore refuses it explicitly.
+#[test]
+fn tourachs_canticle_paused_save_restores_only_with_its_occurrence_owner() {
+    let db = shared_card_db().expect("integration card database containing Dryad Militant");
+    let mut scenario = main_phase(&[
+        ManaType::Black,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ]);
+    let dryad = scenario.add_real_card(P0, "Dryad Militant", Zone::Battlefield, db);
+    let leyline = scenario.add_real_card(P0, "Leyline of the Void", Zone::Battlefield, db);
+    let (runner, spell, rielle, bolt, cards) =
+        canticle_reveal_answered(scenario, &["Island", "Lightning Bolt"], "Lightning Bolt");
+    assert!(runner.state().pending_discard_batch.is_some());
+    let save = serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
+        .expect("the paused discard serializes");
+
+    let mut legacy = save.clone();
+    assert_eq!(strip_discard_occurrence_owner(&mut legacy), 1);
+    let refused = restore(&legacy).expect_err("an unowned paused discard is refused");
+    assert!(
+        refused.contains("RESTORE_INCOMPATIBLE_DISCARD_OCCURRENCE"),
+        "unexpected refusal: {refused}"
+    );
+
+    let mut runner = GameRunner::from_state(restore(&save).expect("a current save restores"));
+    let [select_leyline, _] = replacement_options(
+        runner.state(),
+        P1,
+        ReplacementChoiceKind::Order,
+        [leyline, dryad],
+    );
+    act(
+        &mut runner,
+        GameAction::ChooseReplacement {
+            index: select_leyline,
+        },
+    );
+    for id in [bolt, cards[0]] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+    }
+    order_observer_if_offered(&mut runner, P0, rielle);
+    let rielle_firings: Vec<_> = stack_discards(runner.state())
+        .into_iter()
+        .filter(|context| context.0 == rielle)
+        .collect();
+    assert_eq!(
+        rielle_firings,
+        [(rielle, P1, vec![(P1, bolt, Some(spell))])]
+    );
+    let effects = resolve_observers(&mut runner, None);
+    assert_eq!(drawn_by(&effects, P1).len(), 1);
+}
+
+/// Remove `occurrence_owner` from every serialized `DiscardChoice` prompt, as
+/// a writer from before the prompt recorded it would have left it.
+fn strip_discard_choice_occurrence_owner(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(object) => {
+            let own = if object.get("type").and_then(serde_json::Value::as_str)
+                == Some("DiscardChoice")
+            {
+                object
+                    .get_mut("data")
+                    .and_then(serde_json::Value::as_object_mut)
+                    .and_then(|data| data.remove("occurrence_owner"))
+                    .map_or(0, |_| 1)
+            } else {
+                0
+            };
+            own + object
+                .values_mut()
+                .map(strip_discard_choice_occurrence_owner)
+                .sum::<usize>()
+        }
+        serde_json::Value::Array(values) => values
+            .iter_mut()
+            .map(strip_discard_choice_occurrence_owner)
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// CR 608.2f + CR 603.2c: a save taken while P1 chooses Mind Rot's two cards
+/// resumes with the selected cards as one occurrence across Library of Leng's
+/// offers. The same prompt without its occurrence owner — the shape a released
+/// writer produced — cannot tell a standalone instruction's choice from an
+/// enclosing action's, so restore refuses it explicitly.
+#[test]
+fn mind_rot_discard_choice_save_restores_only_with_its_occurrence_owner() {
+    let (runner, magmakin, hand) =
+        leng_magmakin_board("Mind Rot", &MIND_ROT_MANA, &["Island", "Forest", "Swamp"]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DiscardChoice { player: P1, .. }
+    ));
+    let save = serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
+        .expect("the discard prompt serializes");
+
+    let mut legacy = save.clone();
+    assert_eq!(strip_discard_choice_occurrence_owner(&mut legacy), 1);
+    let refused = restore(&legacy).expect_err("an unowned resolving discard prompt is refused");
+    assert!(
+        refused.contains("RESTORE_INCOMPATIBLE_DISCARD_CHOICE_OCCURRENCE"),
+        "unexpected refusal: {refused}"
+    );
+
+    let restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
+    finish_leng_magmakin(restored, magmakin, &hand, TwoCardDiscardPath::Selected);
+}
+
+/// CR 101.4: "Each player discards a card" (Liliana of the Veil) asks each
+/// seat through the scoped-clause carrier, which delivers every seat's pick
+/// itself. A released save at that prompt carries no occurrence owner, but
+/// the carrier shows the prompt belongs to the clause, so restore rebuilds it
+/// and the clause finishes.
+#[test]
+fn liliana_scoped_discard_choice_legacy_save_rebuilds_its_occurrence_owner() {
+    let db = shared_card_db().expect("integration card database for Liliana of the Veil");
+    let mut scenario = main_phase(&[]);
+    let liliana = scenario.add_real_card(P0, "Liliana of the Veil", Zone::Battlefield, db);
+    let hands: Vec<Vec<ObjectId>> = [P0, P1]
+        .into_iter()
+        .map(|seat| {
+            ["Island", "Forest"]
+                .iter()
+                .map(|name| scenario.add_real_card(seat, name, Zone::Hand, db))
+                .collect()
+        })
+        .collect();
+    let mut runner = scenario.build();
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: liliana,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    );
+    pass_to_resolve(&mut runner);
+    let WaitingFor::DiscardChoice {
+        player,
+        effect_kind,
+        discard_frame,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the first seat's discard choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "the active player chooses first");
+    assert_ne!(effect_kind, engine::types::ability::EffectKind::PayCost);
+    assert_eq!(discard_frame, None, "only the carrier marks this prompt");
+
+    let mut legacy =
+        serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
+            .expect("the discard prompt serializes");
+    assert_eq!(strip_discard_choice_occurrence_owner(&mut legacy), 1);
+    let mut runner = GameRunner::from_state(
+        restore(&legacy).expect("a scoped seat's legacy prompt is rebuilt, not refused"),
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DiscardChoice {
+            occurrence_owner: Some(DiscardOccurrenceOwner::EnclosingAction),
+            ..
+        }
+    ));
+
+    let mut reports = Vec::new();
+    for (seat, cards) in [P0, P1].into_iter().zip(&hands) {
+        let WaitingFor::DiscardChoice { player, .. } = runner.state().waiting_for else {
+            panic!(
+                "expected {seat:?}'s discard choice, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(player, seat);
+        reports.extend(discards(&act(
+            &mut runner,
+            GameAction::SelectCards {
+                cards: vec![cards[0]],
+            },
+        )));
+    }
+    assert_eq!(
+        reports.iter().map(|report| report.1).collect::<Vec<_>>(),
+        [hands[0][0], hands[1][0]]
+    );
+    for cards in &hands {
+        assert_eq!(runner.state().objects[&cards[0]].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&cards[1]].zone, Zone::Hand);
+    }
 }

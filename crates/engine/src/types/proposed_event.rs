@@ -1110,6 +1110,9 @@ pub enum ProposedEvent {
         object_id: ObjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_id: Option<ObjectId>,
+        /// CR 603.3a: The resolving ability's controller can differ from its source's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_controller: Option<PlayerId>,
         /// CR 614.1a + CR 701.9a: `true` when the discard is caused by resolving
         /// a spell or ability effect; `false` for cost payment or turn-based
         /// actions (cleanup hand-size discard).
