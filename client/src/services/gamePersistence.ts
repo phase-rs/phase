@@ -555,21 +555,17 @@ export async function clearFullTerminalCleanupStrict(gameId: string): Promise<vo
 
 // ── P2P Host Session (IndexedDB) ────────────────────────────────────────
 
-function draftRoomClosureKey(session: PersistedP2PHostSession): string | null {
-  const lifetime = session.draftRoom?.admission?.binding?.lifetime;
-  return lifetime ? `phase-draft-room-close:${JSON.stringify([session.gameId, lifetime])}` : null;
+function draftRoomClosureKey(gameId: string, lifetime: string): string {
+  return `phase-draft-room-close:${JSON.stringify([gameId, lifetime])}`;
 }
 
-export function retainDraftRoomClosure(session: PersistedP2PHostSession): void {
-  const key = draftRoomClosureKey(session);
-  if (!key) throw new Error("Draft room closure has no lifetime");
-  localStorage.setItem(key, "closed");
+export function retainDraftRoomClosure(gameId: string, lifetime: string): void {
+  localStorage.setItem(draftRoomClosureKey(gameId, lifetime), "closed");
 }
 
-function hasDraftRoomClosure(session: PersistedP2PHostSession): boolean {
-  const key = draftRoomClosureKey(session);
+export function hasRetainedDraftRoomClosure(gameId: string, lifetime: string): boolean {
   try {
-    return key !== null && localStorage.getItem(key) === "closed";
+    return localStorage.getItem(draftRoomClosureKey(gameId, lifetime)) === "closed";
   } catch {
     return false;
   }
@@ -614,7 +610,7 @@ export async function saveDraftRoomHostStrict(
           draftRoom: {
             ...room,
             ...(priorRoom?.tokenAuthenticated ? { tokenAuthenticated: true } : {}),
-            ...(priorRoom?.closed || hasDraftRoomClosure(session) ? { closed: true } : {}),
+            ...(priorRoom?.closed || (lifetime && hasRetainedDraftRoomClosure(gameId, lifetime)) ? { closed: true } : {}),
           },
         } : session;
         try {
@@ -661,13 +657,13 @@ export async function loadP2PHostSessionStrict(gameId: string): Promise<Persiste
   if (!session || typeof session.sessionKey !== "string" || session.sessionKey.length === 0) {
     throw new Error("Stored P2P host authority is invalid");
   }
-  if (session.draftRoom && !session.draftRoom.closed && hasDraftRoomClosure(session)) {
+  const lifetime = session.draftRoom?.admission?.binding?.lifetime;
+  if (session.draftRoom && !session.draftRoom.closed && lifetime && hasRetainedDraftRoomClosure(gameId, lifetime)) {
     // Retry only the close latch. The transaction retains the latest contents
     // and the obligation can never close a replacement room's lifetime.
-    const key = draftRoomClosureKey(session);
     await update<PersistedP2PHostSession | undefined>(
       P2P_HOST_KEY_PREFIX + gameId,
-      (current) => current?.draftRoom && draftRoomClosureKey(current) === key
+      (current) => current?.draftRoom?.admission?.binding?.lifetime === lifetime
         ? { ...current, draftRoom: { ...current.draftRoom, closed: true } }
         : current,
       getGameStore(),

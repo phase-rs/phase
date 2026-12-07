@@ -95,6 +95,7 @@ import {
   saveDraftRoomHostStrict,
   loadDraftRoomHostAdmissionStrict,
   retainDraftRoomClosure,
+  hasRetainedDraftRoomClosure,
   saveResumableGameStrict,
   saveP2PHostSession,
 } from "../services/gamePersistence";
@@ -3110,6 +3111,7 @@ export class P2PHostAdapter implements EngineAdapter {
           return;
         }
         if (this.closedPregameSessions.has(session)) return;
+        if (this.gameId) this.draftRoomClosed ||= hasRetainedDraftRoomClosure(this.gameId, draftRoom.binding.lifetime);
         if (!verifier || verifier !== draftRoom.guestVerifier || this.draftRoomTokenAuthenticated || this.draftRoomClosed || this.draftRoomClosing
           || Date.now() >= this.draftRoomDeadline || this.gameRunState === "terminal") {
           void this.send(session, {
@@ -5370,27 +5372,42 @@ export class P2PHostAdapter implements EngineAdapter {
       return;
     }
     if (this.draftRoom) this.draftRoomClosing = true;
+    let retainedCloseIntent = false;
     try {
       try {
-        if (this.draftRoom) await this.closeDraftRoomReservation();
-      } catch (error) {
-        try {
-          const snapshot = this.buildPersistedSession();
-          if (snapshot && this.ownsAuthority()) retainDraftRoomClosure(snapshot);
-        } catch (retentionError) {
-          throw new AggregateError([error, retentionError], "Draft room closure could not be retained");
-        } finally {
-          await this.releaseGameRoom(true);
+        if (this.draftRoom) {
+          // Record the lifetime intent in the same turn as the authority
+          // check, before yielding to the authority-bound close write.
+          let intentFailure: { error: unknown } | undefined;
+          if (this.gameId) {
+            try {
+              retainDraftRoomClosure(this.gameId, this.draftRoom.binding.lifetime);
+              retainedCloseIntent = true;
+            } catch (error) {
+              intentFailure = { error };
+            }
+          }
+          try {
+            await this.closeDraftRoomReservation();
+          } catch (error) {
+            if (intentFailure) {
+              throw new AggregateError([error, intentFailure.error], "Draft room closure could not be retained");
+            }
+            throw error;
+          }
+          if (intentFailure && !this.draftRoomClosed) throw intentFailure.error;
         }
+      } catch (error) {
+        await this.releaseGameRoom(true, retainedCloseIntent);
         throw error;
       }
-      await this.releaseGameRoom();
+      await this.releaseGameRoom(false, retainedCloseIntent);
     } finally {
       this.dispose();
     }
   }
 
-  private async releaseGameRoom(forceFarewell = false): Promise<void> {
+  private async releaseGameRoom(forceFarewell = false, retainedCloseIntent = false): Promise<void> {
     // Prefer the committed result and its receipt. Only an explicit release
     // that exhausts the drain deadline falls back to the permanent farewell.
     if (!forceFarewell && !this.nativeBridge && this.terminalResult !== null) {
@@ -5412,9 +5429,13 @@ export class P2PHostAdapter implements EngineAdapter {
     // sessions, so any not-yet-flushed bytes would race the close. Adapter
     // contract: `await terminateGame()` returns once every guest has
     // received the farewell (or the channel was already gone).
+    // A retained close intent authorizes only this farewell on the departing
+    // host's existing sessions, even after the lease has changed hands.
     await Promise.all(
       [...this.guestSessions.values()].map((s) =>
-        this.send(s, { type: "host_left", reason: "Host left the game" }),
+        retainedCloseIntent
+          ? s.send({ type: "host_left", reason: "Host left the game", authority: this.authority })
+          : this.send(s, { type: "host_left", reason: "Host left the game" }),
       ),
     );
     await this.nativeBridge?.abandon().catch(() => {
@@ -5902,6 +5923,9 @@ export class P2PHostAdapter implements EngineAdapter {
     authority?: P2PAuthorityStamp,
   ): Promise<void> {
     if (!this.ownsAuthority() || this.closedPregameSessions.has(session)) return;
+    if (this.gameId && this.draftRoom) {
+      this.draftRoomClosed ||= hasRetainedDraftRoomClosure(this.gameId, this.draftRoom.binding.lifetime);
+    }
     if (this.draftRoomClosing && !this.draftRoomClosed) {
       await this.send(session, {
         type: "reconnect_rejected", reason: "Draft room closure is pending", reasonCode: "draft_reconnect_retryable",

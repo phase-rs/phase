@@ -5101,7 +5101,17 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
       set({ seatIndex: event.seatIndex });
       break;
     case "viewUpdated":
-      installEventView(event.view, event.acceptedDeckOwner);
+      if (event.acceptedDeckOwner && event.confirmDeckOwner) {
+        const requested = event.acceptedDeckOwner;
+        const confirmsInstallation = () => installedDeckRevision?.seat === requested.seat
+          && (installedDeckRevision.revision > requested.revision
+            || (installedDeckRevision.revision === requested.revision
+              && installedDeckRevision.submissionId === requested.submissionId));
+        if (!confirmsInstallation()) installEventView(event.view, requested);
+        if (confirmsInstallation()) event.confirmDeckOwner();
+      } else {
+        installEventView(event.view, event.acceptedDeckOwner);
+      }
       break;
     case "pickAcknowledged":
       if (pendingGuestPick?.generation === lifecycleGeneration) {

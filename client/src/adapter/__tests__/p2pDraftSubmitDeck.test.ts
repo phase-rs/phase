@@ -818,23 +818,28 @@ it("persists exact guest intent before sending and replays the same intent after
   expect(send).toHaveBeenCalledExactlyOnceWith(submission);
   const view = { distribution: "PickAndPass", launch_capability: "None", commanders_required: 0 } as DraftPlayerView;
   const acceptedDeckOwner = { seat: 2, revision: 2, mainDeck: submission.mainDeck, commanders: [],
-    companion: null, copySelection: ["isd-nonfoil", null] };
+    companion: null, copySelection: ["isd-nonfoil", null], sideboardCopyIds: ["isd-foil"] };
   const events = vi.fn();
   second.onEvent(events);
   await runtime(second).handleHostMessage({
     type: "draft_state_update", view, acceptedDeckOwner: { ...acceptedDeckOwner, seat: 3 },
   }, nextSession);
   expect(events).toHaveBeenLastCalledWith({ type: "viewUpdated", view });
+  await runtime(second).handleHostMessage({
+    type: "draft_deck_submit_ack", view, submissionId: submission.submissionId,
+  }, nextSession);
+  expect(await persistence.loadDraftDeckSubmission(hostPeerId, identity)).toMatchObject({ submissionId: submission.submissionId });
   let ownerInstalledWhileQueued: Promise<unknown> | undefined;
   second.onEvent((event) => {
     if (event.type === "viewUpdated" && event.acceptedDeckOwner) {
       ownerInstalledWhileQueued = persistence.loadDraftDeckSubmission(hostPeerId, identity);
+      event.confirmDeckOwner?.();
     }
   });
   await runtime(second).handleHostMessage({
     type: "draft_deck_submit_ack", view, submissionId: submission.submissionId, acceptedDeckOwner,
   }, nextSession);
-  expect(events).toHaveBeenCalledWith({ type: "viewUpdated", view, acceptedDeckOwner });
+  expect(events).toHaveBeenCalledWith({ type: "viewUpdated", view, acceptedDeckOwner, confirmDeckOwner: expect.any(Function) });
   expect(await ownerInstalledWhileQueued).toMatchObject({ submissionId: submission.submissionId });
   expect(await persistence.loadDraftDeckSubmission(hostPeerId, identity)).toBeNull();
 });

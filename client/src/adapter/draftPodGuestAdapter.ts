@@ -18,7 +18,7 @@ import {
   type DraftGuestRecoveryFailure,
   type DraftGuestRecoveryPointer,
 } from "./p2p-draft-guest";
-import type { AcceptedDraftDeckOwner, DraftDeckExactIntent } from "../network/draftProtocol";
+import type { DraftDeckExactIntent } from "../network/draftProtocol";
 import type {
   DraftCommanderLaunch,
   DraftMatchLaunch,
@@ -51,7 +51,7 @@ export type DraftPodGuestEvent =
   | { type: "joined"; seatIndex: number; draftCode: string }
   | { type: "reconnected"; seatIndex: number }
   | { type: "workspaceRestored"; workspaceState: DraftWorkspaceState | null }
-  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner }
+  | Extract<DraftGuestEvent, { type: "viewUpdated" }>
   | { type: "pickAcknowledged"; view: DraftPlayerView }
   | { type: "deckSubmissionAcknowledged"; submissionId: string; view: DraftPlayerView }
   | { type: "recoveredDeckSubmissionAccepted"; mainDeck: string[]; commanders: string[]; companion?: string | null; view: DraftPlayerView }

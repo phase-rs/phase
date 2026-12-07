@@ -1138,7 +1138,7 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
   }
 }, 45_000);
 
-it.each(["disconnect controls", "setup retry", "failed close", "unverified reservation", "unverified token"] as const)(
+it.each(["disconnect controls", "setup retry", "failed close", "close takeover", "unverified reservation", "unverified token"] as const)(
   "handles reserved room %s", async (scenario) => {
   vi.stubGlobal("Worker", class {
     constructor() { throw new Error("force the production main-thread fallback"); }
@@ -1203,20 +1203,44 @@ it.each(["disconnect controls", "setup retry", "failed close", "unverified reser
     const dial = vi.spyOn(connection, "dialPeer").mockImplementation(() => connectPair(accept, hostPeerId, peer.id).guest);
     await guest.initialize();
     await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "roomFull" })));
-    if (scenario === "failed close") {
+    if (scenario === "failed close" || scenario === "close takeover") {
       const stale = await gamePersistence.loadP2PHostSessionStrict(gameId);
       if (!stale) throw new Error("Expected the pre-close admission record");
       const dispose = vi.spyOn(host, "dispose");
       const guestEvents = vi.fn();
       guest.onEvent(guestEvents);
-      vi.spyOn(gamePersistence, "saveDraftRoomHostStrict").mockRejectedValueOnce(new Error("close write failed"));
-      await expect(host.terminateGame()).rejects.toThrow("close write failed");
+      if (scenario === "close takeover") {
+        const save = gamePersistence.saveDraftRoomHostStrict;
+        let resumeWrite!: () => void;
+        const blocked = new Promise<void>((resolve) => { resumeWrite = resolve; });
+        const write = vi.spyOn(gamePersistence, "saveDraftRoomHostStrict").mockImplementationOnce(async (...args) => {
+          await blocked;
+          return save(...args);
+        });
+        const close = expect(host.terminateGame()).rejects.toThrow("authority is no longer current");
+        let successor: P2PHostAdapter | undefined;
+        try {
+          await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+          successor = openHost({ session: stale });
+          await successor.initialize();
+          expect.soft((await gamePersistence.loadP2PHostSessionStrict(gameId))?.draftRoom?.closed).toBe(true);
+        } finally {
+          resumeWrite();
+          if (successor) host = successor;
+          await close;
+        }
+      } else {
+        vi.spyOn(gamePersistence, "saveDraftRoomHostStrict").mockRejectedValueOnce(new Error("close write failed"));
+        await expect(host.terminateGame()).rejects.toThrow("close write failed");
+      }
       expect(dispose).toHaveBeenCalledOnce();
       await vi.waitFor(() => expect(guestEvents).toHaveBeenCalledWith(expect.objectContaining({ type: "gameOver", roomClosed: true })));
       expect((await gamePersistence.loadP2PHostSession(gameId))?.draftRoom?.closed).toBe(true);
       guest.dispose();
-      host = openHost({ session: stale });
-      await host.initialize();
+      if (scenario === "failed close") {
+        host = openHost({ session: stale });
+        await host.initialize();
+      }
       const attempted = connectPair(accept, hostPeerId, peer.id);
       guest = new P2PGuestAdapter(
         { player: guestLaunch.localDeck }, peer, hostPeerId, attempted.guest, undefined, undefined,

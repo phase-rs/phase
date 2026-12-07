@@ -28,6 +28,7 @@ import {
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import {
   deckPayloadFingerprint,
+  hasExactDraftDeckIntent,
   ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
   type DraftReconnectRejectionKind,
@@ -82,7 +83,7 @@ export type DraftGuestEvent =
   | { type: "joined"; seatIndex: number; draftCode: string }
   | { type: "reconnected"; seatIndex: number }
   | { type: "workspaceRestored"; workspaceState: DraftWorkspaceState | null }
-  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner }
+  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner; confirmDeckOwner?: () => void }
   | { type: "pickAcknowledged"; view: DraftPlayerView }
   | { type: "deckSubmissionAcknowledged"; submissionId: string; view: DraftPlayerView }
   | { type: "recoveredDeckSubmissionAccepted"; mainDeck: string[]; commanders: string[]; companion?: string | null; view: DraftPlayerView }
@@ -195,6 +196,7 @@ interface GuestRecoveryRoute {
 }
 
 interface DraftDeckSubmissionWaiter {
+  exact: boolean;
   acknowledgement: Promise<void>;
   resolve: () => void;
   reject: (error: Error) => void;
@@ -566,6 +568,7 @@ export class P2PDraftGuest {
         reject = rejectPromise;
       });
       waiter = {
+        exact: hasExactDraftDeckIntent(intent),
         acknowledgement, resolve, reject, activeAttempts: 0,
         mainDeck, commanders, companion, callerAttempts: 0, acknowledged: false,
         sessions: new Set(), routes: new Set(),
@@ -730,10 +733,10 @@ export class P2PDraftGuest {
     this.emit({ type: "error", message: reason.message });
   }
 
-  private publishView(view: DraftPlayerView, record: AcceptedDraftDeckOwner | undefined): void {
+  private publishView(view: DraftPlayerView, record: AcceptedDraftDeckOwner | undefined, confirmDeckOwner?: () => void): void {
     const acceptedDeckOwner = this.draftToken && record?.seat === this.seatIndex ? record : undefined;
     if (acceptedDeckOwner) this.acceptedDeckOwnerSeat = acceptedDeckOwner.seat;
-    this.emit({ type: "viewUpdated", view, ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}) });
+    this.emit({ type: "viewUpdated", view, ...(acceptedDeckOwner ? { acceptedDeckOwner, ...(confirmDeckOwner ? { confirmDeckOwner } : {}) } : {}) });
   }
 
   private async handleHostMessage(msg: DraftP2PMessage, session: DraftPeerSession): Promise<void> {
@@ -856,14 +859,25 @@ export class P2PDraftGuest {
 
       case "draft_deck_submit_ack": {
         if (this.rejectIncompatibleView(msg.view, session)) break;
+        const ackWaiter = this.deckSubmissionWaiters.get(msg.submissionId);
+        const identity = this.deckSubmissionIdentity();
+        const pending = !ackWaiter && identity
+          ? await loadDraftDeckSubmission(this.hostPeerId, identity)
+          : null;
+        const exact = ackWaiter?.exact
+          ?? (pending?.submissionId === msg.submissionId && hasExactDraftDeckIntent(pending));
+        if (exact && (!msg.acceptedDeckOwner || this.session !== session)) break;
+        let installed = false;
         if (msg.acceptedDeckOwner) {
           if (this.session !== session || msg.acceptedDeckOwner.seat !== this.seatIndex) break;
           this.currentView = msg.view;
-          this.publishView(msg.view, msg.acceptedDeckOwner);
+          this.publishView(msg.view, msg.acceptedDeckOwner, exact ? () => { installed = true; } : undefined);
         }
+        if (exact && (!installed || this.session !== session)) break;
         const outboxOwner = this.recoveryOwner();
-        if (outboxOwner) await clearDraftDeckSubmission(outboxOwner, msg.submissionId);
-        const ackWaiter = this.deckSubmissionWaiters.get(msg.submissionId);
+        if (outboxOwner && (ackWaiter || pending?.submissionId === msg.submissionId)) {
+          await clearDraftDeckSubmission(outboxOwner, msg.submissionId);
+        }
         ackWaiter?.resolve();
         if (ackWaiter && !ackWaiter.acknowledged) {
           ackWaiter.acknowledged = true;

@@ -705,6 +705,34 @@ describe("draftProtocol", () => {
         type: "draft_match_start",
         launch: { ...reserved, roomAdmission: { ...reserved.roomAdmission, registrations: [null, null] } },
       })).toThrow("guest admission");
+      const deck = launch.localDeck;
+      const host = {
+        ...launch, type: "HumanHost", localSeat: 0, opponentSeat: 1,
+        deckPayload: { player: deck, opponent: deck, ai_decks: [] },
+      };
+      const printing = { set_code: "m21", collector_number: "274", finish: { foil: "standard" } };
+      const registration = {
+        main_slots: [{ kind: "physical", name: "Forest", printing }],
+        sideboard: [{ name: "Island", printing: null }],
+        companion_index: null,
+      };
+      const launchWithRegistration = (entry: unknown) => ({
+        type: "draft_match_start",
+        launch: { ...host, roomAdmission: { binding: room, guestVerifier: "a".repeat(64), registrations: [entry, null] } },
+      });
+      expect(validateDraftMessage(launchWithRegistration(registration))).toMatchObject({ type: "draft_match_start" });
+      for (const malformed of [42, { ...printing, set_code: 42 }, { ...printing, collector_number: null },
+        { ...printing, automatic_art_catalog_version: 256 }, { ...printing, finish: new Uint8Array([1]) }]) {
+        expect(() => validateDraftMessage(launchWithRegistration({
+          ...registration, main_slots: [{ kind: "physical", name: "Forest", printing: malformed }],
+        }))).toThrow("accepted room printing");
+      }
+      expect(() => validateDraftMessage(launchWithRegistration({
+        ...registration, sideboard: [{ name: "Island", printing: 42 }],
+      }))).toThrow("accepted room printing");
+      expect(() => validateDraftMessage(launchWithRegistration({
+        ...registration, main_slots: [{ kind: "virtual", name: "Forest" }],
+      }))).toThrow("accepted room main slot");
     });
 
     it("rejects a malformed deck acknowledgement before it can clear an outbox", () => {

@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { clear as idbClear, get, set as idbSet } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
-import { DRAFT_PROTOCOL_VERSION, type DraftMatchLaunch } from "../../network/draftProtocol";
+import { DRAFT_PROTOCOL_VERSION, type AcceptedDraftDeckOwner, type DraftMatchLaunch } from "../../network/draftProtocol";
 import type { ActiveDraftPointerTxn, DraftGuestCapability } from "../../services/draftPersistence";
 import { setCrossTabTxnLockWaitForTests } from "../../services/crossTabTransaction";
 import { watchPointerStepReads } from "../../test/helpers/pointerStepReads";
@@ -67,9 +67,11 @@ import {
   draftMatchGameId,
   getDraftStore,
   inspectActiveDraftGuest,
+  loadDraftDeckSubmission,
   loadDraftGuestSession,
   loadDraftRoomLaunch,
   saveActiveDraftGuest,
+  saveDraftDeckSubmission,
   saveDraftGuestSession,
   saveDraftRoomLaunch,
 } from "../../services/draftPersistence";
@@ -304,6 +306,38 @@ describe("guest recovery pointer publication", () => {
     await vi.waitFor(() => expect(connFor("ABCDE").sentRaw.length).toBeGreaterThan(0));
     return { resumed };
   }
+
+  it.each(["missing", "uninstallable"] as const)("keeps an exact outbox with a %s ACK owner", async (invalidOwner) => {
+    const { joined } = await startNewJoin();
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+    const host = hostPeerIdFor("ABCDE");
+    const identity = { roomCode: "ABCDE", draftToken: "guest-token" };
+    const queue = (submissionId: string, name: string) => saveDraftDeckSubmission(host, {
+      ...identity, draftCode: "draft-xyz", submissionId, mainDeck: [name], commanders: [], copySelection: [null],
+    });
+    const owner: AcceptedDraftDeckOwner = {
+      seat: 2, revision: 2, submissionId: "second", mainDeck: ["Forest"], commanders: [],
+      companion: null, copySelection: [null], sideboardCopyIds: [],
+    };
+    const ack = (submissionId: string, acceptedDeckOwner?: typeof owner) => conn.receiveRaw(rawMessage({
+      type: "draft_deck_submit_ack", submissionId, view: { ...lobbyView(), status: "Deckbuilding" },
+      ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}),
+    }));
+    await queue("second", "Forest");
+    await ack("second", invalidOwner === "missing" ? undefined : { ...owner, sideboardCopyIds: ["missing-card"] });
+    await expect(loadDraftDeckSubmission(host, identity)).resolves.toMatchObject({ submissionId: "second" });
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual([]);
+    await ack("second", owner);
+    await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+
+    await queue("first", "Island");
+    await ack("first", { ...owner, revision: 1, submissionId: "first", mainDeck: ["Island"] });
+    await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+  });
 
   it("publishes the committed pointer once", async () => {
     const { joined } = await startNewJoin();

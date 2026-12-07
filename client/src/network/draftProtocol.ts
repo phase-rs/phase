@@ -1968,6 +1968,32 @@ function validateCommanderLaunch(raw: Record<string, unknown>): DraftP2PMessage 
   return raw as DraftP2PMessage;
 }
 
+function isPrintingFinishJson(value: unknown, depth = 128): boolean {
+  if (depth === 0) return false;
+  if (value === null || typeof value === "boolean" || typeof value === "string") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return Array.from(value).every((entry) => isPrintingFinishJson(entry, depth - 1));
+  return typeof value === "object"
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+    && Object.values(value).every((entry) => isPrintingFinishJson(entry, depth - 1));
+}
+
+function checkAcceptedRoomCopy(copy: Record<string, unknown>, section: "main" | "sideboard"): void {
+  if (typeof copy.name !== "string" || !copy.name
+    || Object.keys(copy).some((key) => key !== "name" && key !== "printing" && (section !== "main" || key !== "kind"))) {
+    throw new Error(`Invalid accepted room ${section} copy`);
+  }
+  if (copy.printing === undefined || copy.printing === null) return;
+  const printing = requireObject(copy.printing, "accepted room printing");
+  const catalog = printing.automatic_art_catalog_version;
+  if (typeof printing.set_code !== "string" || typeof printing.collector_number !== "string"
+    || (catalog !== undefined && catalog !== null
+      && (typeof catalog !== "number" || !Number.isInteger(catalog) || catalog < 1 || catalog > 255))
+    || ("finish" in printing && !isPrintingFinishJson(printing.finish))) {
+    throw new Error("Invalid accepted room printing");
+  }
+}
+
 function validateDraftMatchStart(raw: Record<string, unknown>): DraftP2PMessage {
   const launch = requireObject(raw.launch, "match launch");
   if (launch.type !== "Bot" && launch.type !== "HumanHost" && launch.type !== "HumanGuest") {
@@ -2031,18 +2057,21 @@ function validateDraftMatchStart(raw: Record<string, unknown>): DraftP2PMessage 
       const registration = requireObject(entry, "accepted room registration");
       if (!Array.isArray(registration.main_slots) || !Array.isArray(registration.sideboard)
         || registration.main_slots.length > MAX_EXACT_DECK_SLOTS
-        || registration.sideboard.length > MAX_EXACT_DECK_SLOTS) {
+        || registration.sideboard.length > MAX_EXACT_DECK_SLOTS
+        || Object.keys(registration).some((key) => key !== "main_slots" && key !== "sideboard" && key !== "companion_index")) {
         throw new Error("Invalid accepted room registration");
       }
       for (const rawSlot of registration.main_slots) {
         const slot = requireObject(rawSlot, "accepted room main slot");
-        if (slot.kind !== "virtual" && (slot.kind !== "physical" || typeof slot.name !== "string" || !slot.name)) {
+        if (slot.kind === "physical") {
+          checkAcceptedRoomCopy(slot, "main");
+        } else if (slot.kind !== "virtual" || Object.keys(slot).length !== 1) {
           throw new Error("Invalid accepted room main slot");
         }
       }
       for (const rawCopy of registration.sideboard) {
         const copy = requireObject(rawCopy, "accepted room sideboard copy");
-        if (typeof copy.name !== "string" || !copy.name) throw new Error("Invalid accepted room sideboard copy");
+        checkAcceptedRoomCopy(copy, "sideboard");
       }
       if (registration.companion_index !== undefined && registration.companion_index !== null) {
         requireBoundedInt(registration, "companion_index", "accepted room registration", 0, registration.sideboard.length - 1);
