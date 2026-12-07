@@ -26623,6 +26623,11 @@ fn temporal_prefix_helper_declines_unmodeled_clauses_and_apostrophe_variants() {
 
 #[test]
 fn temporal_prefix_activate_filter_honors_cr_109_2_card_and_zone_rules() {
+    // Synthetic inputs: no printed card pairs Yuriko's "During combat" prefix with
+    // an activation-source filter. They combine two printed grammars to check the
+    // shared filter's CR 109.2 boundaries: Grand Abolisher's temporal prefix with
+    // "activate abilities of artifacts, creatures, or enchantments", and Ashes of
+    // the Abhorrent's "activate abilities of cards in graveyards".
     // CR 109.2: "cards" names `TypeFilter::Card`, which suppresses the battlefield default.
     let cards_defs = parse_static_line_multi(
         "During combat, players can't cast spells or activate abilities of cards.",

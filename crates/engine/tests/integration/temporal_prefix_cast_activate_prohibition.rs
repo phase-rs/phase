@@ -685,9 +685,9 @@ fn v4_hand_to_hand_blocks_instants_and_fuse_allows_flash_creatures_during_combat
 /// Synthetic justification: Nearest printed cards are **Hand to Hand** (time-scoped
 /// combat `CantCastDuring`) and **Meddling Mage** / **Nevermore** (named-card casting
 /// prohibition via `TargetFilter::HasChosenName` + `ChosenAttribute::CardName`). A
-/// synthetic discriminator is required because (a) all 15 printed Fuse cards share
-/// identical card types across both halves (so `Hand to Hand` alone cannot isolate
-/// `fused`), and (b) `apply_casting_variant_characteristics` sets `fused_split_spell`,
+/// synthetic discriminator is required because (a) Wear // Tear's halves are both
+/// instants, so `Hand to Hand` ("can't cast instant spells") blocks all three
+/// Wear // Tear choices alike and cannot isolate `fused`, and (b) `apply_casting_variant_characteristics` sets `fused_split_spell`,
 /// which `spell_cast_record_for` ORs with `fused_hint`. By contrast,
 /// `cant_cast_filter_matches_for` dispatches `TargetFilter::HasChosenName` to
 /// `filter::spell_has_chosen_name(spell_obj, fused, chosen)`, which reads ONLY the
