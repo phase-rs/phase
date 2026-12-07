@@ -202,11 +202,18 @@ fn pass_turn_special_action_only_response_follows_the_ordinary_ladder() {
 
     let (standard, _) = build(false);
     let actions = engine::ai_support::legal_actions(standard.state());
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, GameAction::Foretell { .. })),
+        "reach guard: Foretell is offered, got {actions:?}"
+    );
     let ladder_passes =
         engine::ai_support::auto_pass_recommended_for_viewer(standard.state(), P0, &actions);
 
     let (mut armed_runner, bolt) = build(true);
     let holds = waiting_player(&armed_runner) == P0 && armed_runner.state().stack.len() == 1;
+    assert!(holds && !ladder_passes, "reach guard: both keep the window");
     assert_eq!(
         holds, !ladder_passes,
         "the armed seat holds exactly when the ordinary ladder keeps the window"
@@ -683,6 +690,30 @@ fn pass_turn_spectator_and_opponent_envelopes_carry_no_pass_turn_state() {
         record(&runner, P0).is_some(),
         "reach guard: the authoritative state holds the record"
     );
+    // The interaction envelope is where the hold and the cancel list travel.
+    let mut bound = GameRunner::from_state(runner.state().clone());
+    let _ = bind_interaction_authority(
+        bound.state_mut(),
+        InteractionSessionId("pass-turn-privacy".to_string()),
+    );
+    let interaction = |viewer: PlayerId| {
+        let state = bound.state();
+        let filtered = filter_state_for_viewer(state, viewer);
+        serde_json::to_string(&derive_viewer_interaction(state, &filtered, viewer))
+            .expect("serializes")
+    };
+    for key in ["passTurnResponseTo", "passTurnCancelSeats"] {
+        assert!(
+            interaction(P0).contains(key),
+            "reach guard: the seat's own envelope carries `{key}`"
+        );
+        for outsider in [P1, PlayerId(9)] {
+            assert!(
+                !interaction(outsider).contains(key),
+                "{outsider:?}'s interaction carries `{key}`"
+            );
+        }
+    }
     let state = runner.state();
     for viewer in [None, Some(P1)] {
         let wire =

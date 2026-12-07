@@ -120,6 +120,17 @@ describe("dispatchPassTurn on Fewer stops", () => {
     expect(submitted).toEqual([MODE]);
   });
 
+  it("drops the request when the engine has opened a new window for the same seat", async () => {
+    const { submitted, release } = seed({ ...clicked, derived: { priority_window_identity: 7 } });
+    const sent = dispatchPassTurn();
+    await flush();
+
+    release();
+    await sent;
+    expect(useGameStore.getState().gameState?.derived?.priority_window_identity).toBe(7);
+    expect(submitted).toEqual([MODE]);
+  });
+
   it("does not send a plain request when the mode write is refused", async () => {
     const { submitted, release } = seed(clicked, async () => { throw new Error("refused"); });
     const sent = dispatchPassTurn();

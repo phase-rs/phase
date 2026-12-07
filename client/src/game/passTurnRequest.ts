@@ -31,11 +31,13 @@ export function buildPassTurnRequest(mode: PriorityPassingMode): AutoPassRequest
   return { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" };
 }
 
-/** The decision on screen: the window, the turn position and what is on the stack. */
+/** The decision on screen: the window (and the engine's own count of it, which a
+ *  mana ability also advances), the turn position and what is on the stack. */
 function decisionKey(): string {
   const { waitingFor, gameState } = useGameStore.getState();
   return JSON.stringify([
     waitingFor,
+    gameState?.derived?.priority_window_identity,
     gameState?.turn_number,
     gameState?.phase,
     gameState?.stack.map((entry) => entry.id),

@@ -1221,7 +1221,14 @@ fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
         true,
     );
     assert!(record(&runner, P1).is_some(), "reach guard: armed and held");
-    set_mode(&mut runner, P0, PriorityPassingMode::Standard);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::Standard,
+        },
+    )
+    .expect("P0 switches to Standard");
     assert!(
         runner.state().pass_turn_shortcuts.contains_key(&P1),
         "reach guard: the record outlives the mode"
@@ -1238,7 +1245,14 @@ fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
     assert!(!runner.state().auto_pass.contains_key(&P1));
     assert!(runner.state().pass_turn_shortcuts.is_empty());
 
-    set_mode(&mut runner, P0, PriorityPassingMode::SkipLowUseWindows);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::SkipLowUseWindows,
+        },
+    )
+    .expect("P0 switches back");
     assert!(
         !runner.state().auto_pass.contains_key(&P1)
             && runner.state().pass_turn_shortcuts.is_empty(),

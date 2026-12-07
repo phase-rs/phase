@@ -380,6 +380,10 @@ fn pass_turn_consumed_stop_clears_on_step_change_and_on_stop_edit() {
         Phase::PreCombatMain,
         "reach guard: the step changed"
     );
+    assert!(
+        record(&runner, P0).is_some() && runner.state().auto_pass.contains_key(&P0),
+        "the request and its record survive the step change"
+    );
     assert_eq!(
         record(&runner, P0).and_then(|rec| rec.consumed_step),
         None,
@@ -1511,6 +1515,16 @@ fn pass_turn_survives_a_mana_ability_cost_choice() {
             payment_mode: Default::default(),
         })
         .expect("P0 activates Springleaf Drum");
+    // Two Elves, so which one to tap is a real choice and it must be asked.
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. } | WaitingFor::ChooseManaColor { .. }
+        ),
+        "reach guard: the creature-to-tap choice is open, got {:?}",
+        runner.state().waiting_for
+    );
+    let mut colour_asked = false;
     for _ in 0..6 {
         assert_kept(&runner);
         match runner.state().waiting_for.clone() {
@@ -1519,6 +1533,7 @@ fn pass_turn_survives_a_mana_ability_cost_choice() {
                 choice: ManaChoicePrompt::SingleColor { options },
                 ..
             } => {
+                colour_asked = true;
                 runner
                     .act(GameAction::ChooseManaColor {
                         choice: ManaChoice::SingleColor(options[0]),
@@ -1549,6 +1564,7 @@ fn pass_turn_survives_a_mana_ability_cost_choice() {
         runner.state().players[0].mana_pool.total() >= 1,
         "reach guard: Drum's mana was added"
     );
+    assert!(colour_asked, "reach guard: the colour prompt was answered");
     assert_kept(&runner);
 }
 
