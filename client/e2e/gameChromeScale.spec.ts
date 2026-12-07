@@ -29,7 +29,9 @@ const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Arti
 // opponent controls only its Forest. "commanders": each opponent has only its
 // commander, Isamaru, Hound of Konda, in the command zone. "planeswalker": each
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
-type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker";
+// "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
+// so its two bears group, drawn staggered.
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -66,15 +68,18 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
         ...(scene === "combat" && seat === 1 ? { tapped: true } : {}),
       })),
+    ...(scene === "pair" ? opponents.map((seat) => boardObject("grizzly bears", 170 + seat, seat, "Battlefield", {
+      entered_battlefield_turn: 0,
+    })) : []),
     ...(attachmentZone === "support" || scene === "commanders" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
-      ...(scene === "tapped" ? { tapped: true } : {}),
+      ...(scene === "tapped" || scene === "pair" ? { tapped: true } : {}),
       attachments: attachmentZone === "lands" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
     }))),
     ...opponents.flatMap((seat) => Array.from({ length: auraCount }, (_, index) =>
       boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
         attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
       }))),
-    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle ? [] :
+    ...((scene === "tapped" || scene === "pair" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
         attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
@@ -1398,6 +1403,56 @@ test("4-seat split: a first-run hint over an opponent's veiled creature yields o
     (element as HTMLElement).style.backgroundColor = "transparent";
   });
   await expect(hint).toHaveCount(1);
+});
+
+test("4-seat split: a first-run hint shows over an opponent's staggered pair of veiled creatures, its count button clear, and yields once one is revealed", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "pair", layout: "split" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  // Seat 3's two Grizzly Bears, grouped and drawn staggered: both faces
+  // positioned over the group, which the spacer under them sizes.
+  const faces = [104, 173].map((id) => area.locator(`[data-permanent-card="${id}"]`));
+  // `has` is matched inside each candidate, so its locators must not start from the area.
+  const group = area.locator("[data-board-surface]")
+    .filter({ has: page.locator('[data-permanent-card="104"]') })
+    .filter({ has: page.locator('[data-permanent-card="173"]') })
+    .last();
+  const count = group.getByRole("button", { name: "Expand Grizzly Bears group" });
+  await expect(hint).toHaveCount(1);
+  for (const face of faces) await expect(face).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const groupBox = (await group.boundingBox())!;
+  const centre = { x: groupBox.x + groupBox.width / 2, y: groupBox.y + groupBox.height / 2 };
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(groupBox.y + groupBox.height + 40);
+
+  // Both faces veiled as a flight veils them. Drag up until the shown hint
+  // covers the group's centre: nothing painted is there, so it stays.
+  for (const face of faces) {
+    await face.evaluate((element) => {
+      (element as HTMLElement).style.visibility = "hidden";
+    });
+  }
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays over the veiled pair").toEqual(new Set([1]));
+  const over = (await hint.boundingBox())!;
+  const countBox = (await count.boundingBox())!;
+  expect(over.y, "premise: the shown hint covers the group's centre").toBeLessThan(centre.y);
+  expect(over.y + over.height).toBeGreaterThan(centre.y);
+  expect(over.y, "premise: the count button is clear of the hint").toBeGreaterThan(countBox.y + countBox.height);
+
+  // The top face is revealed where it was: the hint yields.
+  await faces[1].evaluate((element) => {
+    (element as HTMLElement).style.visibility = "";
+  });
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
 });
 
 test("4-seat split, collapsed lands: a first-run hint yields over an opponent's lands summary, which stays tappable, and returns with room", async ({ page }) => {

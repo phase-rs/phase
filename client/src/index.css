@@ -1179,7 +1179,9 @@ select.select-dark option {
   transform: translateY(-55%) scaleY(1.7);
 }
 
-/* Your priority keeps its dark-backed glow and edge at a calmer strength. */
+/* Your priority keeps its dark-backed glow at a calmer strength. It draws no
+   edge line: the wash's box reaches under the hand, so a line at its bottom
+   would cross the hand's cards. */
 .state-light[data-state-tone="emerald"] {
   bottom: 0;
   background: radial-gradient(
@@ -1188,22 +1190,6 @@ select.select-dark option {
     rgb(2 20 14 / 0.3) 45%,
     transparent 78%
   );
-}
-
-.state-light[data-state-tone="emerald"]::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 4px;
-  background: rgb(52 211 153 / 0.5);
-  box-shadow: 0 -2px 10px rgb(52 211 153 / 0.3);
-}
-
-/* A shared turn lights the whole table; an edge across it would mean nothing. */
-.state-light[data-state-tone="emerald"][data-state-side="both"]::after {
-  display: none;
 }
 
 .state-light[data-state-tone="emerald"][data-state-lit="true"] {

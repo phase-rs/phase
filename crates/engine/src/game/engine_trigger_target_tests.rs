@@ -2,8 +2,8 @@ use super::*;
 use crate::game::zones::create_object;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef, Effect, ModalChoice,
-    ModalSelectionConstraint, QuantityExpr, ResolvedAbility, StaticCondition, TargetFilter,
-    TargetRef, TypedFilter,
+    ModalSelectionConstraint, QuantityExpr, ResolvedAbility, SharedQualityRelation,
+    StaticCondition, TargetFilter, TargetRef, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{TargetEffectDetail, TargetSelectionConstraint};
@@ -1561,7 +1561,9 @@ fn required_target_loss_during_vandal_construction_reports_the_pending_entry() {
         .chosen_x = Some(2);
     pending
         .target_constraints
-        .push(TargetSelectionConstraint::DifferentObjectControllers);
+        .push(TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        });
     let slots = crate::game::ability_utils::build_trigger_target_slots(
         &incompatible,
         &incompatible.pending_trigger.as_ref().unwrap().ability,

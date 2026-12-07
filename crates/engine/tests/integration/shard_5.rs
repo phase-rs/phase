@@ -36,6 +36,7 @@ mod restricted_mana_mv_or_x;
 mod restricted_mana_not_from_zone;
 mod restricted_mana_spell_properties;
 mod restricted_mana_x_cost_only;
+mod retarget_group_restriction_kept_illegal_target;
 mod retarget_prompt_softlock;
 mod reveal_hand_trailing_conjunct;
 mod reveal_this_way_single_execution;

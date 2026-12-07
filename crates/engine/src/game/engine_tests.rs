@@ -14264,6 +14264,7 @@ fn instruction_only_pass_completion_selects_the_after_final_part_pipeline() {
         &PendingDiscardBatchCompletion::DiscardChoice {
             chosen: vec![selected],
         },
+        source_id,
         discard_frame,
         &events,
     );
