@@ -20062,7 +20062,10 @@ pub(crate) fn validate_retarget_submission(
     // the same player") binds the final target set too.
     if positions_changed.iter().any(|changed| *changed)
         && !crate::game::ability_utils::retarget_final_targets_satisfy_constraints(
-            state, &mutated, &written,
+            state,
+            &mutated,
+            &written,
+            &positions_changed,
         )
     {
         return Err(EngineError::InvalidAction(

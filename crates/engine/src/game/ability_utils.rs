@@ -5978,6 +5978,7 @@ fn validate_targets_in_chain_inner(
     let verdicts = match node_validation {
         NodeValidation::Verdicts(mut verdicts) => {
             drop_targets_of_unsatisfied_shared_quality(state, &validated, &mut verdicts);
+            drop_targets_of_unsatisfied_target_constraints(state, &validated, &mut verdicts);
             let stored_by_declared = validated.retain_target_occurrences(&verdicts);
             // The storage projection crosses domains only through the mapping
             // `retain_target_occurrences` returns: each stored occurrence is its
@@ -12376,6 +12377,49 @@ fn drop_targets_of_unsatisfied_shared_quality(
     }
 }
 
+/// CR 608.2b + CR 601.2c: the declaration's announced group restrictions
+/// (`target_constraints`, e.g. "controlled by the same player") are part of its
+/// targets' legality on resolution, just like the per-slot filter. They are
+/// re-checked over the occurrences that are still individually legal; if that
+/// group no longer satisfies them (a control change split Cannibalize's pair),
+/// none of the declaration's targets is legal — the same rule
+/// [`drop_targets_of_unsatisfied_shared_quality`] applies to a shared quality.
+///
+/// Restrictions whose inputs cannot change after announcement (a player's
+/// identity, a card's owner) hold trivially over a subset of a group that
+/// satisfied them, so evaluating every constraint here only drops a group whose
+/// mutable state (control, mana value) changed.
+fn drop_targets_of_unsatisfied_target_constraints(
+    state: &GameState,
+    node: &ResolvedAbility,
+    verdicts: &mut [OccurrenceVerdict],
+) {
+    if node.target_constraints.is_empty() {
+        return;
+    }
+    let still_legal: Vec<TargetRef> = verdicts
+        .iter()
+        .zip(&node.targets)
+        .filter(|(verdict, _)| **verdict == OccurrenceVerdict::Legal)
+        .map(|(_, target)| target.clone())
+        .collect();
+    if validate_target_constraints(
+        Some(state),
+        &still_legal,
+        &node.target_constraints,
+        Some(node),
+    )
+    .is_ok()
+    {
+        return;
+    }
+    for verdict in verdicts.iter_mut() {
+        if *verdict == OccurrenceVerdict::Legal {
+            *verdict = OccurrenceVerdict::Dropped;
+        }
+    }
+}
+
 pub(super) fn per_object_target_filter<'a>(
     ability: &ResolvedAbility,
     filter: &'a TargetFilter,
@@ -13413,23 +13457,35 @@ fn assign_selected_slots_after_deferred_effect(
     assign_selected_slots_recursive(state, sub_ability, selected_slots, next_slot, announced)
 }
 
-/// CR 115.7a + CR 115.7d + CR 601.2c: re-validate the declaration's group
-/// restrictions (`target_constraints`, e.g. "controlled by the same player")
-/// over the FINAL target set of a retarget. The per-slot pools only know each
-/// slot's own filter, so a change that is legal slot-by-slot can still break
-/// the group restriction announced with the spell.
+/// CR 115.7a + CR 115.7d + CR 115.7e + CR 601.2c: re-validate the
+/// declaration's group restrictions (`target_constraints`, e.g. "controlled by
+/// the same player") over the FINAL target set of a retarget. The per-slot
+/// pools only know each slot's own filter, so a change that is legal
+/// slot-by-slot can still break the group restriction announced with the
+/// spell.
+///
+/// `changed` is aligned with `written`. A position left unchanged whose
+/// announced incarnation is gone (CR 400.7) is already illegal, and CR 115.7d
+/// lets the player keep it ("even if those targets would be illegal"), so it
+/// does not take part in the group check — the same exemption
+/// [`unchanged_targets_stay_legal`] gives it.
 pub(crate) fn retarget_final_targets_satisfy_constraints(
     state: &GameState,
     ability: &ResolvedAbility,
     written: &[RetargetSlotAddress],
+    changed: &[bool],
 ) -> bool {
     let targets: Vec<TargetRef> = written
         .iter()
-        .filter_map(|address| {
-            node_at(ability, &address.path)?
-                .targets
-                .get(address.slot)
-                .cloned()
+        .enumerate()
+        .filter_map(|(position, address)| {
+            let node = node_at(ability, &address.path)?;
+            let kept_illegal = !changed.get(position).copied().unwrap_or(false)
+                && !target_is_current_at(node, address.slot, state);
+            if kept_illegal {
+                return None;
+            }
+            node.targets.get(address.slot).cloned()
         })
         .collect();
     validate_target_constraints(
@@ -33698,7 +33754,7 @@ mod tests {
             ability.targets = vec![TargetRef::Object(first), TargetRef::Object(second)];
             ability.target_constraints =
                 vec![TargetSelectionConstraint::ObjectControllers { relation }];
-            retarget_final_targets_satisfy_constraints(&state, &ability, &written)
+            retarget_final_targets_satisfy_constraints(&state, &ability, &written, &[true, true])
         };
         assert!(check(SharedQualityRelation::Shares, p0_a, p0_b));
         assert!(!check(SharedQualityRelation::Shares, p0_a, p1_a));
