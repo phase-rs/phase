@@ -979,8 +979,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           // Its own control: never the card's inspect, target choice or long-press. A mouse or
           // tap leaves focus where it was, so the press is not also focus arriving at the
           // entry; opening claims the bubble for this entry instead, ahead of the focused or
-          // hovered one. Its keys are the card's: Enter and Space stay on it, others reach the
-          // game's shortcuts.
+          // hovered one. The one exception is closing a bubble that holds focus: focus moves
+          // to this bolt so it doesn't fall to the page. Its keys are the card's: Enter and
+          // Space stay on it, others reach the game's shortcuts.
           onPointerDown={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
