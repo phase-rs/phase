@@ -200,6 +200,21 @@ describe("PlayerHud", () => {
     });
   });
 
+  describe("the stacked plate", () => {
+    useStackedPlate();
+
+    it("prints no step-and-turn line: the action rail's phase chip names the step", () => {
+      useGameStore.setState({
+        gameState: buildGameState({ turn_number: 5, phase: "PreCombatMain" }),
+      });
+      const { container } = render(<PlayerHud />);
+      // The plate itself is up, so the absence below is not an empty render.
+      expect(container.querySelector("[data-hud-plate]")).not.toBeNull();
+      expect(container).not.toHaveTextContent("Main 1");
+      expect(container).not.toHaveTextContent("Your turn");
+    });
+  });
+
   describe("2HG with the other side eliminated (engine projection: living side only)", () => {
     useStackedPlate();
     // life_views / shared_life_members publish living seats only, so the departed

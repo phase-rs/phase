@@ -26,7 +26,7 @@ import {
   HudAvatarFallback,
   type HudTone,
 } from "./HudPlate.tsx";
-import type { TurnStepText } from "./TurnStepLabel.tsx";
+import type { TurnStepText } from "./turnStepText.ts";
 
 /** How much of the bar its measured width can hold. `full` shows the ten
  *  phase tiles and the trailing plate content inline; `compact` gives the

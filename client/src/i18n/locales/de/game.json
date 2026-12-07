@@ -3201,7 +3201,6 @@
     "moreAria": "Weitere Details zur Leiste anzeigen"
   },
   "stateDisplay": {
-    "stepAndTurn": "{{step}} · {{turn}}",
     "turn": {
       "beforeGame": "Vor Zug 1",
       "named": "{{player}} ist am Zug",

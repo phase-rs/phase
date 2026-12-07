@@ -28,7 +28,7 @@ import { NextUpBadge } from "./NextUpBadge.tsx";
 import { PlayerBar } from "./PlayerBar.tsx";
 import { StormCounter } from "./StormCounter.tsx";
 import { PlayerLatency } from "./PlayerLatency.tsx";
-import { TurnStepLabel, useTurnStepText } from "./TurnStepLabel.tsx";
+import { useTurnStepText } from "./turnStepText.ts";
 
 interface PlayerHudProps {
   /** The HUD's root node. The action rail measures it, together with the
@@ -232,10 +232,6 @@ export function PlayerHud({ ref }: PlayerHudProps) {
         </>
       ) : (
         <>
-          {/* <lg keeps the label floating above the plate as today; the phase groups
-              themselves have always been desktop-only. Rendered only below `lg` so
-              the desktop row below is the label's sole mount. */}
-          {isMobile && <TurnStepLabel className="lg:hidden" />}
           {/* The compact-height desktop keeps the old stacked row: the phase
               groups narrow to the current step on their own (lg: classes). */}
           {!isMobile && (
@@ -243,7 +239,6 @@ export function PlayerHud({ ref }: PlayerHudProps) {
               data-testid="hud-phase-row"
               className={`absolute bottom-full left-1/2 z-30 mb-1 hidden -translate-x-1/2 flex-col items-center gap-1 lg:flex ${phaseLeeway}`}
             >
-              <TurnStepLabel placement="inline" />
               <div data-testid="hud-phase-groups" className="flex items-center gap-1.5">
                 <PhaseIndicatorLeft />
                 <CombatPhaseIndicator />

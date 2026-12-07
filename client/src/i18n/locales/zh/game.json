@@ -3201,7 +3201,6 @@
     "moreAria": "显示更多栏详情"
   },
   "stateDisplay": {
-    "stepAndTurn": "{{step}} · {{turn}}",
     "turn": {
       "beforeGame": "第1回合前",
       "named": "{{player}}的回合",

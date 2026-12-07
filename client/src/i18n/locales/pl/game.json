@@ -3201,7 +3201,6 @@
     "moreAria": "Pokaż więcej szczegółów paska"
   },
   "stateDisplay": {
-    "stepAndTurn": "{{step}} · {{turn}}",
     "turn": {
       "beforeGame": "Przed turą 1",
       "named": "Tura: {{player}}",

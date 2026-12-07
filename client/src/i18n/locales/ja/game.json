@@ -3201,7 +3201,6 @@
     "moreAria": "バーの詳細を表示"
   },
   "stateDisplay": {
-    "stepAndTurn": "{{step}} · {{turn}}",
     "turn": {
       "beforeGame": "ターン1前",
       "named": "{{player}}のターン",

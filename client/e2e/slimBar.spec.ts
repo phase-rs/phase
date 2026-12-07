@@ -298,3 +298,24 @@ test("a card dragged from the lifted hand is drawn over the bar", async ({ page 
   )).toEqual({ card: true, lifted: true });
   await page.mouse.up();
 });
+
+// Under 1024 wide the plate carries no step line, so the action panel's phase
+// chip is what names the step on portrait tablets and phones.
+for (const [width, height, name] of [
+  [744, 1133, "Main Phase 1"],
+  [768, 1024, "Main Phase 1"],
+  [820, 1180, "Main Phase 1"],
+  [390, 844, "Main Phase 1"],
+  [844, 390, "Main 1"],
+] as const) {
+  test(`the phase chip names the step at ${width}x${height}`, async ({ page }) => {
+    await load(page, width, height, "closed");
+    const chip = page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true });
+    await expect(chip).toHaveCount(1);
+    await expect(chip).toContainText(name);
+    await expect(chip).toBeInViewport({ ratio: 1 });
+    // Nothing is drawn over it, and a tap opens the phase stops.
+    await chip.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+  });
+}

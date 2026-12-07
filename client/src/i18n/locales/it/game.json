@@ -3201,7 +3201,6 @@
     "moreAria": "Mostra altri dettagli della barra"
   },
   "stateDisplay": {
-    "stepAndTurn": "{{step}} · {{turn}}",
     "turn": {
       "beforeGame": "Prima del turno 1",
       "named": "Turno di {{player}}",

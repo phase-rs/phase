@@ -1,8 +1,6 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { Phase } from "../../adapter/types.ts";
-import { useClearOfActionPanel } from "../../hooks/useClearOfActionPanel.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
@@ -20,10 +18,10 @@ export interface TurnStepText {
 }
 
 /**
- * The one authority for the "step · turn" reading. `TurnStepLabel` prints it
- * as one line; the desktop slim bar prints the `turn` half over the life total
- * and names `step` on the lit tile (or in its own chip for the steps that have
- * no tile — Untap and Cleanup — and the pre-game "opening hands" state).
+ * The one authority for the "step · turn" reading. The desktop slim bar prints
+ * the `turn` half over the life total and names `step` on the lit tile (or in
+ * its own chip for the steps that have no tile — Untap and the pre-game
+ * "opening hands" state).
  *
  * CR 805.4a: whose turn it is comes from the engine's `derived.turn`, so a
  * teammate's shared turn reads as the team's (emerald), and at 3+ seats the
@@ -70,42 +68,4 @@ export function useTurnStepText(): TurnStepText | null {
     turn,
     tone,
   };
-}
-
-/**
- * "Main 1 · Your turn". The mock-up's `.step` line: the only surface that names
- * Untap and Cleanup on the stacked HUD, because those steps have no phase-stop
- * tile. Desktop uses the slim bar instead (`PlayerBar`), which reads the same
- * `useTurnStepText` authority.
- */
-export function TurnStepLabel({
-  className = "",
-  placement = "floating",
-}: {
-  className?: string;
-  /** `floating` is the line pinned above the plate. `inline` keeps the same
-   *  type but lets its parent place it — the desktop phase row stacks it above
-   *  the phase tiles. */
-  placement?: "floating" | "inline";
-} = {}) {
-  const { t } = useTranslation("game");
-  const text = useTurnStepText();
-  const line = text
-    ? t("stateDisplay.stepAndTurn", { step: text.step, turn: text.turn })
-    : "";
-  const [element, setElement] = useState<HTMLDivElement | null>(null);
-  useClearOfActionPanel(placement === "floating" ? element : null, line);
-  if (!text) return null;
-  return (
-    <div
-      ref={setElement}
-      data-testid="turn-step-label"
-      className={`${placement === "inline"
-        ? "inline-block max-w-full"
-        : "pointer-events-none absolute bottom-full left-1/2 z-30 mb-1 max-w-[min(22rem,calc(100vw-1rem))] -translate-x-1/2"
-      } truncate whitespace-nowrap rounded-md border border-white/15 bg-slate-950/90 px-1.5 py-0.5 text-center text-[11px] font-semibold tracking-[0.04em] [@media(max-height:500px)]:hidden ${text.tone} ${className}`}
-    >
-      {line}
-    </div>
-  );
 }
