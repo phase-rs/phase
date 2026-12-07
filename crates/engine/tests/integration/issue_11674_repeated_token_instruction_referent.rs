@@ -28,11 +28,16 @@
 //! turn if able. They gain haste until end of turn."
 //!
 //! Faithless Looting — "Draw two cards, then discard two cards.\nFlashback
-//! {2}{R}"; Tormenting Voice — "As an additional cost to cast this spell,
-//! discard a card.\nDraw two cards."; Raise the Alarm — "Create two 1/1 white
-//! Soldier creature tokens."; Doubling Season and Parallel Lives — "If an
-//! effect would create one or more tokens under your control, it creates twice
-//! that many of those tokens instead."
+//! {2}{R} (You may cast this card from your graveyard for its flashback cost.
+//! Then exile it.)"; Tormenting Voice — "As an additional cost to cast this
+//! spell, discard a card.\nDraw two cards."; Raise the Alarm — "Create two 1/1
+//! white Soldier creature tokens."; Parallel Lives — "If an effect would create
+//! one or more tokens under your control, it creates twice that many of those
+//! tokens instead."; Doubling Season — "If an effect would create one or more
+//! tokens under your control, it creates twice that many of those tokens
+//! instead.\nIf an effect would put one or more counters on a permanent you
+//! control, it puts twice that many of those counters on that permanent
+//! instead."
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
