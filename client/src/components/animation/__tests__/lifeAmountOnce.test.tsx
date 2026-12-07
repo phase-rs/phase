@@ -106,7 +106,8 @@ describe("a life change paints its amount once", () => {
         expect(painted("-3")).toEqual({ floats: 1, pops: 0 });
       });
 
-      // CR 119.9: a gain of 0 is still reported.
+      // The engine also reports a zero-valued LifeChanged (CR 119.9: gaining 0
+      // life is no life-gain event).
       it("a zero change ahead of a gain does not swallow the gain", () => {
         play([{ type: "LifeChanged", data: { player_id: 1, amount: 0, new_total: 20 } }, ...gain], true);
         expect(painted("+3")).toEqual({ floats: 0, pops: 1 });

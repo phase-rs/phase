@@ -64,8 +64,9 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
     const mine = activeStep.effects.filter(
       (candidate) => candidate.event.type === "LifeChanged" && candidate.event.data.player_id === playerId,
     );
-    // CR 119.9: a gain of 0 is still reported; it must not stand in for a real
-    // change in the same step.
+    // The engine also reports a zero-valued LifeChanged (CR 119.9: gaining 0
+    // life is no life-gain event); it must not stand in for a real change in
+    // the same step.
     const effect = mine.find((candidate) => candidate.event.type === "LifeChanged" && candidate.event.data.amount !== 0)
       ?? mine[0];
     if (effect?.event.type === "LifeChanged") {
