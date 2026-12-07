@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import init, * as engine from "@wasm/engine";
 import initDraft from "@wasm/draft";
-import { DraftAdapter, type DraftKind, type DraftPlayerView, type PairingView, type PoolInput } from "../draft-adapter";
+import { DraftAdapter, type DraftCardInstance, type DraftKind, type DraftPlayerView, type PairingView, type PoolInput } from "../draft-adapter";
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftPeerSession } from "../../network/draftPeerSession";
 import type { DraftP2PMessage } from "../../network/draftProtocol";
@@ -14,6 +14,9 @@ import * as gamePersistence from "../../services/gamePersistence";
 import { clearP2PSession, loadP2PSession } from "../../services/p2pSession";
 import * as p2pSession from "../../services/p2pSession";
 import * as connection from "../../network/connection";
+import * as scryfall from "../../services/scryfall";
+import { useGameStore } from "../../stores/gameStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
@@ -73,7 +76,10 @@ beforeAll(async () => {
   const ratFixture = await readFile(resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards/t.jsonl"), "utf8");
   const rats = ratFixture.trimEnd().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.key === "typhoid rats")?.card;
   expect(rats?.oracle_text).toBe("Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)");
-  cardDatabaseJson = JSON.stringify({ forest, control, island, "typhoid rats": rats });
+  const elvesFixture = await readFile(resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards/l.jsonl"), "utf8");
+  const elves = elvesFixture.trimEnd().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.key === "llanowar elves")?.card;
+  expect(elves?.oracle_text).toBe("{T}: Add {G}.");
+  cardDatabaseJson = JSON.stringify({ forest, control, island, "typhoid rats": rats, "llanowar elves": elves });
   const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
   const module = await WebAssembly.compile(bytes);
   expect((await init({ module_or_path: module })).memory).toBeInstanceOf(WebAssembly.Memory);
@@ -906,3 +912,177 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
     await clearP2PSession(gameId);
   }
 }, 45_000);
+
+it.each([false, true])("loads the bot's selected occurrence and drives its opening prompt (reversed: %s)", async (reversed) => {
+  vi.stubGlobal("Worker", class {
+    constructor() { throw new Error("force the production main-thread fallback"); }
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === "/card-data.json" ? new Response(cardDatabaseJson) : new Response(null, { status: 404 })));
+  const draftBytes = await readFile(resolve(__dirname, "../../wasm/draft_wasm_bg.wasm"));
+  await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
+
+  const peer = { id: "phase-draft-bot", destroyed: false, disconnected: false,
+    on() { return this; }, off() { return this; }, destroy() {},
+  } as unknown as TransportPeer;
+  vi.spyOn(connection, "hostRoom").mockResolvedValue({
+    peer, peerId: peer.id, roomCode: "ABCDE", onGuestConnected: () => () => {}, destroy() {},
+  });
+  const initialize = P2PDraftHost.prototype.initialize;
+  let pod!: P2PDraftHost;
+  vi.spyOn(P2PDraftHost.prototype, "initialize").mockImplementation(function (this: P2PDraftHost) {
+    pod = this;
+    return initialize.call(this);
+  });
+
+  const store = useMultiplayerDraftStore.getState();
+  const preferences = usePreferencesStore.getState();
+  const forestArtId = "baf8a774-65f3-431e-b084-328ff1000895";
+  usePreferencesStore.setState({
+    artChain: [],
+    artOverrides: {
+      [forestOracle]: { scryfallId: forestArtId, setCode: "otj", collectorNumber: "276" },
+    },
+  });
+  vi.spyOn(scryfall, "getCardPrintings").mockImplementation(async (oracleId) =>
+    oracleId === forestOracle ? [{
+      id: forestArtId, set: "otj", set_name: "Outlaws of Thunder Junction", collector_number: "276",
+      released_at: "2024-04-19", border_color: "black", frame_effects: [], full_art: false, faces: [],
+    }] : []);
+  const submitAi = vi.spyOn(WasmAdapter.prototype, "submitAiActionProposal");
+  try {
+    expect(await store.hostDraft({
+      poolInput: ratPool, kind: "Sealed", podSize: 4, hostDisplayName: "Host",
+      tournamentFormat: "Swiss", podPolicy: "Competitive",
+    })).toEqual({ status: "opened" });
+
+    const adapter = new DraftAdapter();
+    const sealedPool: PoolInput = {
+      ...ratPool,
+      data: {
+        ...ratPool.data,
+        pools: ratPool.data.pools.map((pool) => ({
+          ...pool,
+          pack_variants: pool.pack_variants.map((variant) => ({
+            ...variant,
+            contents: [
+              ...variant.contents,
+              ...Array.from({ length: 3 }, (_, index) => ({ ...variant.contents[0], slot: `extra-${index}` })),
+            ],
+          })),
+        })),
+      },
+    };
+    await adapter.createMultiplayerDraft(
+      sealedPool, [{ type: "Human", player_id: 0, display_name: "Host" },
+        { type: "Bot", name: "Bot 1" },
+        { type: "Human", player_id: 2, display_name: "Retiring" },
+        { type: "Bot", name: "Bot 3" }],
+      "Sealed", 117, "bot-proof", "Swiss", "Competitive", 0,
+    );
+    const snapshot = JSON.parse(await adapter.exportSession());
+    const elves = (id: string, set_code: string, collector_number: string, rarity: string,
+      finish: "nonfoil" | { foil: string }): DraftCardInstance => ({
+      instance_id: id, name: "Llanowar Elves", set_code, collector_number, rarity,
+      printing: { set_code, collector_number, finish },
+      colors: ["G"], cmc: 1, type_line: "Creature — Elf Druid",
+    });
+    // The two rare printings score above the common printings. The 23-slot
+    // spell budget leaves both earlier copies outside the deck in either order.
+    const lead = elves("lead", "m19", "314", "common", "nonfoil");
+    const first = elves("common", "dom", "168", "common", reversed ? foilFinish : "nonfoil");
+    const selected = elves("rare", "sld", "1129", "rare", reversed ? "nonfoil" : foilFinish);
+    const fillers = Array.from({ length: 22 }, (_, index) => elves(`filler-${index}`, "sld", "800", "rare", "nonfoil"));
+    snapshot.pools[1] = [
+      lead, ...(reversed ? [selected, first] : [first, selected]), ...fillers,
+      ...snapshot.pools[1].slice(25),
+    ];
+    await adapter.importSession(JSON.stringify(snapshot), 0);
+    const human = (await adapter.getViewForSeat(0)).pool.find((copy) =>
+      typeof copy.printing?.resolved_finish === "object");
+    if (!human) throw new Error("expected an opened human foil");
+    await adapter.submitDeckForSeat(0, [ratName, ...Array<string>(39).fill("Forest")], [], undefined,
+      [human.instance_id, ...Array<null>(39).fill(null)]);
+    const retiring = (await adapter.getViewForSeat(2)).pool.find((copy) =>
+      typeof copy.printing?.resolved_finish === "object");
+    if (!retiring) throw new Error("expected an opened foil for the retiring seat");
+    await adapter.submitDeckForSeat(2, [ratName, ...Array<string>(39).fill("Forest")], [], undefined,
+      [retiring.instance_id, ...Array<null>(39).fill(null)]);
+    const view = await adapter.replaceSeatWithBot(2, "Retiring's pilot");
+    expect(view.seats[2].is_bot).toBe(true);
+    expect(view.deck_submission_open).toBe(false);
+    const before = await adapter.exportSession();
+
+    const suggest = vi.spyOn(DraftAdapter.prototype, "getBotDeck");
+    const runtime = pod as unknown as {
+      dispatchMatchLaunch(pairing: PairingView, view: DraftPlayerView): Promise<void>;
+    };
+    await runtime.dispatchMatchLaunch(podPairing(`bot-${reversed}`, 0, 1), view);
+    expect(suggest).toHaveBeenCalledExactlyOnceWith(1);
+    const suggestion = await suggest.mock.results[0].value;
+    expect(suggestion.main_copy_ids).toEqual([selected.instance_id, ...fillers.map((copy) => copy.instance_id)]);
+    expect(suggestion.main_copy_ids?.[0]).toBe(snapshot.pools[1][reversed ? 1 : 2].instance_id);
+    expect(suggestion.main_copy_ids).not.toContain(lead.instance_id);
+    expect(suggestion.main_copy_ids).not.toContain(first.instance_id);
+    expect(await adapter.exportSession()).toBe(before);
+
+    const launch = useMultiplayerDraftStore.getState().matchPairing;
+    if (launch?.type !== "Bot") throw new Error("expected a bot launch");
+    expect(launch.deckPayload.player.acceptedRegistration?.main_slots[0]).toMatchObject({
+      kind: "physical", name: ratName, printing: { finish: foilFinish },
+    });
+    // CR 100.4b: the unused physical copies remain in the Limited sideboard.
+    expect(launch.deckPayload.opponent.acceptedRegistration?.sideboard.slice(0, 2)).toEqual(
+      [lead, first].map(({ name, printing }) => expect.objectContaining({ name, printing: expect.objectContaining(printing!) })),
+    );
+    expect(launch.deckPayload.opponent.printings).toEqual(expect.arrayContaining([
+      { section: "main_deck", name: "Forest", count: 17, printing: virtualForestPrinting },
+    ]));
+    usePreferencesStore.setState({ artOverrides: {} });
+    await runtime.dispatchMatchLaunch(podPairing(`pilot-${reversed}`, 0, 2), view);
+    const pilot = useMultiplayerDraftStore.getState().matchPairing;
+    if (pilot?.type !== "Bot") throw new Error("expected a launch against the replaced seat");
+    expect(pilot.deckPayload.opponent.acceptedRegistration?.main_slots[0]).toMatchObject({
+      kind: "physical", name: ratName, printing: { finish: foilFinish },
+    });
+    expect(suggest).toHaveBeenCalledTimes(1);
+    await runtime.dispatchMatchLaunch(podPairing(`bot-${reversed}`, 0, 1), view);
+    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(useMultiplayerDraftStore.getState().matchPairing).toEqual(launch);
+
+    expect(await store.startMatch()).toBe(`draft-match-${launch.matchId}`);
+    const wasm = useMultiplayerDraftStore.getState().matchAdapter as WasmAdapter;
+    const waiting = (await wasm.getState()).waiting_for;
+    if (waiting.type === "ChooseStartingPlayer" && waiting.data.player === 0) {
+      await useGameStore.getState().dispatch({ type: "ChooseStartingPlayer", data: { player: 0 } });
+    }
+    await vi.waitFor(async () => {
+      const index = submitAi.mock.calls.findIndex(([proposal]) =>
+        proposal.actor === 1 && proposal.action.type === "MulliganDecision");
+      expect(index).toBeGreaterThanOrEqual(0);
+      await expect(submitAi.mock.results[index].value).resolves.toMatchObject({ status: "applied" });
+    }, { timeout: 10_000 });
+
+    const state = JSON.parse(await wasm.exportPersistenceState()).state as GameState;
+    expect(state.waiting_for.type).toBe("MulliganDecision");
+    const inventory = (seat: number) => [...state.players[seat].hand, ...state.players[seat].library]
+      .map((id) => state.objects[id]);
+    const expected = { set_code: "sld", collector_number: "1129", resolved_finish: selected.printing!.finish };
+    expect(inventory(1)).toContainEqual(expect.objectContaining({
+      name: selected.name, printing: expect.objectContaining(expected), base_printing: expect.objectContaining(expected),
+    }));
+    expect(inventory(1).filter((card) => card.name === selected.name)).toHaveLength(23);
+    expect(inventory(1)).not.toContainEqual(expect.objectContaining({
+      printing: expect.objectContaining({ set_code: "dom", collector_number: "168" }),
+    }));
+    expect(inventory(1)).toContainEqual(expect.objectContaining({
+      name: "Forest", printing: expect.objectContaining(virtualForestPrinting),
+    }));
+    expect(inventory(0)).toContainEqual(expect.objectContaining({
+      name: ratName, printing: expect.objectContaining({ ...ratPrinting, resolved_finish: foilFinish }),
+    }));
+  } finally {
+    store.reset();
+    usePreferencesStore.setState({ artChain: preferences.artChain, artOverrides: preferences.artOverrides });
+  }
+}, 40_000);

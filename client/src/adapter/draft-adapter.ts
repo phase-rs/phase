@@ -22,6 +22,18 @@ export interface LlmDraftResponsePayload {
 /** One slot per main-deck name, with null for a virtual addable copy. */
 export type DraftDeckCopySelection = ReadonlyArray<string | null>;
 
+export interface AcceptedDraftPhysicalCopy {
+  instance_id: string;
+  name: string;
+  printing?: CardPrinting;
+}
+
+export interface AcceptedDraftCopyPartition {
+  main_slots: Array<AcceptedDraftPhysicalCopy | null>;
+  sideboard: AcceptedDraftPhysicalCopy[];
+  companion_index?: number;
+}
+
 /** Private result of the P2P coordinator's seat submission. Remove before publishing the view. */
 export type DraftSeatDeckSubmission = DraftPlayerView & {
   accepted_deck?: {
@@ -1310,6 +1322,7 @@ export function setPackSequence(
 
 export interface SuggestedDeck {
   main_deck: string[];
+  main_copy_ids?: string[];
   main_printings?: DeckPrinting[];
   lands: Record<string, number>;
   /**
@@ -1536,6 +1549,12 @@ export class DraftEngineOperationLease {
 
   getBotDeck(botSeat: number): SuggestedDeck {
     return this.wasm.get_bot_deck(botSeat) as SuggestedDeck;
+  }
+
+  prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): AcceptedDraftCopyPartition {
+    return this.wasm.prepare_bot_deck(
+      seat, JSON.stringify(mainDeck), JSON.stringify(selection),
+    ) as AcceptedDraftCopyPartition;
   }
 
   loadCardDatabase(json: string): number {
@@ -2026,6 +2045,10 @@ export class DraftAdapter {
 
   async getBotDeck(botSeat: number): Promise<SuggestedDeck> {
     return withDraftEngineOperation((lease) => lease.getBotDeck(botSeat));
+  }
+
+  async prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): Promise<AcceptedDraftCopyPartition> {
+    return withDraftEngineOperation((lease) => lease.prepareBotDeck(seat, mainDeck, selection));
   }
 
   async boosterPackPoolForGame(): Promise<string[] | null> {

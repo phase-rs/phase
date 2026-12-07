@@ -2767,22 +2767,16 @@ impl From<&DraftCardInstance> for AcceptedPhysicalCopy {
     }
 }
 
-fn apply_submit_deck(
-    session: &mut DraftSession,
+/// Prepare a deck against its seat's pool without changing pod state.
+pub fn prepare_deck_submission(
+    session: &DraftSession,
     seat: u8,
     main_deck: Vec<String>,
     commanders: Vec<String>,
     companion: Option<String>,
     mut printings: Vec<DeckPrinting>,
     copy_selection: Option<Vec<Option<String>>>,
-) -> Result<Vec<DraftDelta>, DraftError> {
-    if !session.deck_submission_open() {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "SubmitDeck".to_string(),
-        });
-    }
-
+) -> Result<DraftDeckSubmission, DraftError> {
     let pod_size = session.seats.len() as u8;
     if seat >= pod_size {
         return Err(DraftError::SeatOutOfRange { seat, pod_size });
@@ -2859,12 +2853,6 @@ fn apply_submit_deck(
         return Err(DraftError::ValidationFailed { errors });
     }
 
-    // Find the PlayerId for this seat
-    let player_id = match &session.seats[seat as usize] {
-        DraftSeat::Human { player_id, .. } => *player_id,
-        DraftSeat::Bot { .. } => PlayerId(seat),
-    };
-
     // Fresh draft submissions carry owner art only.
     for row in &mut printings {
         row.printing.finish = None;
@@ -2908,21 +2896,49 @@ fn apply_submit_deck(
                     .collect(),
                 companion_index,
             });
-    session.submitted_decks.insert(
-        player_id,
-        DraftDeckSubmission {
-            seat,
-            main_deck,
-            // CR 903.3: snapshotted, not re-derived. A later pool change
-            // must never silently re-designate this seat's commander(s).
-            commanders,
-            companion,
-            // Replace names and owner choices together, including empty clearing.
-            printings,
-            main_printings,
-            accepted_copy_partition,
-        },
-    );
+    Ok(DraftDeckSubmission {
+        seat,
+        main_deck,
+        // CR 903.3: snapshotted, not re-derived. A later pool change
+        // must never silently re-designate this seat's commander(s).
+        commanders,
+        companion,
+        printings,
+        main_printings,
+        accepted_copy_partition,
+    })
+}
+
+fn apply_submit_deck(
+    session: &mut DraftSession,
+    seat: u8,
+    main_deck: Vec<String>,
+    commanders: Vec<String>,
+    companion: Option<String>,
+    printings: Vec<DeckPrinting>,
+    copy_selection: Option<Vec<Option<String>>>,
+) -> Result<Vec<DraftDelta>, DraftError> {
+    if !session.deck_submission_open() {
+        return Err(DraftError::InvalidTransition {
+            from: session.status,
+            action: "SubmitDeck".to_string(),
+        });
+    }
+
+    let submission = prepare_deck_submission(
+        session,
+        seat,
+        main_deck,
+        commanders,
+        companion,
+        printings,
+        copy_selection,
+    )?;
+    let player_id = match &session.seats[seat as usize] {
+        DraftSeat::Human { player_id, .. } => *player_id,
+        DraftSeat::Bot { .. } => PlayerId(seat),
+    };
+    session.submitted_decks.insert(player_id, submission);
 
     let mut deltas = vec![DraftDelta::DeckSubmitted { seat }];
 

@@ -350,6 +350,11 @@ export function local_fifo_view(owner: number): any;
 export function pool_filter_options(pool_json: string): any;
 
 /**
+ * Bind the bot's ordered suggestion against its pool without submitting a deck.
+ */
+export function prepare_bot_deck(bot_seat: number, main_deck_json: string, copy_selection_json: string): any;
+
+/**
  * Resolve every consecutive shared-stack turn owned by a bot seat, and return
  * the `DraftDelta`s produced (an empty array when the active seat is human, the
  * draft is over, or the session has no shared stack).
@@ -575,6 +580,7 @@ export interface InitOutput {
     readonly local_fifo_suggest_lands: (a: number, b: number, c: number) => [number, number, number];
     readonly local_fifo_view: (a: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
+    readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly resolve_shared_stack_bot_turns: () => [number, number, number];
     readonly set_draft_pick_enhancements: (a: number) => void;
     readonly set_seat_connected: (a: number, b: number) => [number, number, number];

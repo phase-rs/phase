@@ -4326,11 +4326,17 @@ export const useMultiplayerDraftStore = create<
         });
         await matchAdapter.initialize();
         abort.signal.throwIfAborted();
+        const registrations = player.acceptedRegistration || opponent.acceptedRegistration
+          ? [player.acceptedRegistration ?? null, opponent.acceptedRegistration ?? null]
+          : undefined;
         const initResult = await matchAdapter.initializeGame(
           { ...matchPairing.deckPayload, player, opponent, ai_decks: aiDecks },
           matchFormatConfig,
           2,
           matchPairing.matchConfig,
+          undefined,
+          undefined,
+          registrations,
         );
         runtime = { adapter: matchAdapter, initResult, mode: "ai" };
       }

@@ -1769,6 +1769,43 @@ pub fn get_bot_deck(bot_seat: u8) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&e))
 }
 
+/// Bind the bot's ordered suggestion against its pool without submitting a deck.
+#[wasm_bindgen]
+pub fn prepare_bot_deck(
+    bot_seat: u8,
+    main_deck_json: &str,
+    copy_selection_json: &str,
+) -> Result<JsValue, JsValue> {
+    let prepare = || {
+        let main_deck = serde_json::from_str(main_deck_json).map_err(|e| e.to_string())?;
+        let selection = serde_json::from_str(copy_selection_json).map_err(|e| e.to_string())?;
+        with_draft_inner(|session| {
+            if !matches!(
+                session.seats.get(usize::from(bot_seat)),
+                Some(DraftSeat::Bot { .. })
+            ) {
+                return Err("Expected a draft bot seat".into());
+            }
+            let prepared = session::prepare_deck_submission(
+                session,
+                bot_seat,
+                main_deck,
+                Vec::new(),
+                None,
+                Vec::new(),
+                Some(selection),
+            )
+            .map_err(|e| e.to_string())?;
+            prepared
+                .accepted_copy_partition
+                .ok_or_else(|| "Missing bot copy partition".into())
+        })
+    };
+    prepare()
+        .map(|partition| to_js(&partition))
+        .map_err(|err| JsValue::from_str(&err))
+}
+
 /// Pure-Rust core for `get_bot_deck`, so the CR 903.3 designation argument is
 /// reachable from `cargo test` without `js_sys` — the same reason
 /// `create_multiplayer_draft_inner`, `submit_pick_for_seat_inner` and

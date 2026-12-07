@@ -10,13 +10,14 @@
  */
 
 import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution } from "./draft-adapter";
-import type { DraftCardInstance, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
+import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import type { DraftKind, DraftProcedure, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
 import {
   createDraftPeerSession,
   type DraftPeerSession,
 } from "../network/draftPeerSession";
+import { submitDeckList } from "../services/deckSubmission";
 import { parseRoomCode } from "../network/connection";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import {
@@ -41,7 +42,7 @@ import type {
   DraftP2PMessage,
   DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
-import type { CardPrinting, DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
+import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
 import {
   saveDraftHostSession,
   clearDraftHostSession,
@@ -446,11 +447,6 @@ interface PickOptions {
   resolveBots?: boolean;
 }
 
-interface AcceptedPhysicalCopy {
-  name: string;
-  printing?: CardPrinting;
-}
-
 interface ExportedDraftSession {
   pools?: Array<Array<{ name: string }>>;
   submitted_decks?: Record<
@@ -466,13 +462,19 @@ interface ExportedDraftSession {
       commanders?: string[];
       companion?: string | null;
       printings?: DeckPrinting[];
-      accepted_copy_partition?: {
-        main_slots: Array<AcceptedPhysicalCopy | null>;
-        sideboard: AcceptedPhysicalCopy[];
-        companion_index?: number;
-      };
+      accepted_copy_partition?: AcceptedDraftCopyPartition;
     }
   >;
+}
+
+function acceptedRegistration(partition: AcceptedDraftCopyPartition): DraftDeckPayload["acceptedRegistration"] {
+  return {
+    main_slots: partition.main_slots.map((copy) => copy ? {
+      kind: "physical", name: copy.name, printing: copy.printing,
+    } : { kind: "virtual" }),
+    sideboard: partition.sideboard.map(({ name, printing }) => ({ name, printing })),
+    companion_index: partition.companion_index,
+  };
 }
 
 /**
@@ -3123,14 +3125,23 @@ export class P2PDraftHost {
       return;
     }
 
+    const ordinary = (this.kind === "Premier" || this.kind === "Sealed")
+      && view.match_config?.match_type === "Bo1";
     if (seatAIsBot || seatBIsBot) {
-      const session = await this.exportDraftSession();
       const humanSeat = seatAIsBot ? seatB : seatA;
+      const frozen = this.matchLaunches.get(pairing.match_id)?.get(humanSeat);
+      if (ordinary && frozen?.type === "Bot") {
+        await this.persistSessionStrict();
+        this.sendToSeat(humanSeat, { type: "draft_match_start", launch: frozen });
+        return;
+      }
+      const session = await this.exportDraftSession();
       const binding = this.matchBindingFor(pairing, humanSeat);
       const botSeat = seatAIsBot ? seatA : seatB;
       const botName = seatAIsBot ? pairing.name_a : pairing.name_b;
-      const humanDeck = this.submittedDeckForSeat(session, humanSeat);
-      const botDeck = await this.botDeckForSeat(session, botSeat);
+      const route = ordinary ? "OrdinaryLimited" : undefined;
+      const humanDeck = this.submittedDeckForSeat(session, humanSeat, route);
+      const botDeck = await this.botDeckForSeat(session, botSeat, route);
       const deckPayload: DraftMatchDeckPayload = {
         player: humanDeck,
         opponent: botDeck,
@@ -3156,8 +3167,6 @@ export class P2PDraftHost {
     const binding = this.matchBindingFor(pairing, matchHostSeat);
     const guestSeat = matchHostSeat === seatA ? seatB : seatA;
     const matchRoomCode = `${this.draftCode ?? "draft"}-${pairing.match_id}`;
-    const ordinary = (this.kind === "Premier" || this.kind === "Sealed")
-      && view.match_config?.match_type === "Bo1";
     const frozen = this.matchLaunches.get(pairing.match_id);
     const frozenHost = frozen?.get(matchHostSeat);
     const frozenGuest = frozen?.get(guestSeat);
@@ -3327,13 +3336,7 @@ export class P2PDraftHost {
       deck.printings = ownerArtRows(submitted.printings ?? []);
     }
     if (partition) {
-      deck.acceptedRegistration = {
-        main_slots: partition.main_slots.map((copy) => copy ? {
-          kind: "physical", name: copy.name, printing: copy.printing,
-        } : { kind: "virtual" }),
-        sideboard: partition.sideboard.map(({ name, printing }) => ({ name, printing })),
-        companion_index: partition.companion_index,
-      };
+      deck.acceptedRegistration = acceptedRegistration(partition);
     }
     return deck;
   }
@@ -3341,7 +3344,14 @@ export class P2PDraftHost {
   private async botDeckForSeat(
     session: ExportedDraftSession,
     botSeat: number,
+    route?: DraftRoomBinding["route"],
   ): Promise<DraftDeckPayload> {
+    // A replaced human seat retains its deck registration when its pilot changes.
+    if (route === "OrdinaryLimited" && Object.values(session.submitted_decks ?? {}).some(
+      ({ seat }) => seat === botSeat,
+    )) {
+      return this.submittedDeckForSeat(session, botSeat, route);
+    }
     const suggested = await this.adapter.getBotDeck(botSeat);
     const mainDeck = [
       ...suggested.main_deck,
@@ -3349,6 +3359,22 @@ export class P2PDraftHost {
         Array<string>(count).fill(name),
       ),
     ];
+    if (route === "OrdinaryLimited") {
+      const ids = suggested.main_copy_ids;
+      if (!ids || ids.length !== suggested.main_deck.length) {
+        throw new Error("Draft bot suggestion is missing its selected copies");
+      }
+      const partition = await this.adapter.prepareBotDeck(botSeat, mainDeck, [
+        ...ids,
+        ...Array<null>(mainDeck.length - ids.length).fill(null),
+      ]);
+      const deck = await submitDeckList(deckPayload(mainDeck, partition.sideboard.map(({ name }) => name)));
+      return {
+        ...deck,
+        printings: ownerArtRows(deck.printings ?? []),
+        acceptedRegistration: acceptedRegistration(partition),
+      };
+    }
     // CR 903.3: the designation is a member of `suggested.main_deck` (the
     // engine guarantees it), so carrying it here adds no name and loses none.
     return deckPayload(
