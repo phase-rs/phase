@@ -11861,9 +11861,10 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
             }
             AutoPassDecision::Pass => {
                 // A finished resolve-the-stack request would end the run after
-                // this pass (CR 508.1a: a stopped request must not outlive it),
-                // so sweep first when a standing member's request stops on this
-                // window, wherever that member sits in the scan.
+                // this pass, and a stopped Pass turn request must not outlive it
+                // (engine policy for request bookkeeping), so sweep first when a
+                // standing member's request stops on this window, wherever that
+                // member sits in the scan.
                 if standing_request_stops_here {
                     finish_completed_or_interrupted_until_stack_empty_sessions(state);
                 }

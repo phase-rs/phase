@@ -5052,7 +5052,7 @@ fn a_standing_members_phase_stop_does_not_strand_the_others_on_a_side_of_three()
     }
 }
 
-/// CR 805.5b + CR 508.1a: P1's resolve-the-stack request is already complete when
+/// CR 805.5b: P1's resolve-the-stack request is already complete when
 /// its standing pass is taken. P0's stopped Pass turn request still ends in the
 /// same run.
 #[test]
@@ -5094,7 +5094,7 @@ fn a_stopped_standing_request_does_not_outlive_a_pass_that_completes_a_teammates
     assert!(!state.auto_pass.contains_key(&PlayerId(1)));
 }
 
-/// CR 805.5b + CR 508.1a: the same outcome when the completed request is scanned
+/// CR 805.5b: the same outcome when the completed request is scanned
 /// before the stopped one. On a side of three (Archenemy's heroes), all on
 /// standing Auto-pass, P1's resolve-the-stack request is complete, P2's Pass turn
 /// request stops here and P3 has none. P1 and P3 pass and P2 keeps priority.
