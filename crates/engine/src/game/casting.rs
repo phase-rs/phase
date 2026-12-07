@@ -41384,9 +41384,10 @@ fn evaluate_casting_prohibition_condition(
 /// the battlefield prevents `caster` from casting `spell_obj` (optionally fused)
 /// during the current turn/phase.
 ///
-/// E.g., Teferi, Time Raveler / Grand Abolisher / Myrel (`affected: None`,
-/// `DuringYourTurn`), Yuriko (`affected: None`, `DuringCombat`), Hand to Hand
-/// (`affected: Instant`, `DuringCombat`), Dosan (`NotDuringAffectedPlayersTurn`).
+/// E.g., Teferi, Time Raveler (`NotSorcerySpeed`), Grand Abolisher / Myrel
+/// (`affected: None`, `DuringYourTurn`), Yuriko (`affected: None`,
+/// `DuringCombat`), Hand to Hand (`affected: Instant`, `DuringCombat`), Dosan
+/// (`NotDuringAffectedPlayersTurn`).
 fn is_blocked_by_cant_cast_during_for(
     state: &GameState,
     caster: PlayerId,

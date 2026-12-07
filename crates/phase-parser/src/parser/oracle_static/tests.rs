@@ -26558,7 +26558,7 @@ fn cant_cast_during_combat_instants() {
 }
 
 #[test]
-fn temporal_prefix_cast_activate_fail_closed_and_apostrophe_variants() {
+fn temporal_prefix_helper_declines_unmodeled_clauses_and_apostrophe_variants() {
     // CR 605.1a: U+2019 apostrophe in "that aren’t mana abilities" still parses.
     let curly = parse_static_line_multi(
         "During combat, players can\u{2019}t cast spells or activate abilities that aren\u{2019}t mana abilities.",
@@ -26573,7 +26573,10 @@ fn temporal_prefix_cast_activate_fail_closed_and_apostrophe_variants() {
         }
     );
 
-    // Fail-closed on unmodeled trailing clauses and empty/unrecognized "of ..." clauses.
+    // The temporal-prefix helper declines unmodeled trailing clauses and empty or
+    // unrecognized "of ..." clauses. This checks the helper's ownership only, not
+    // rejection by the public static dispatcher. The graveyard line is a synthetic
+    // boundary case; the nearest printed card is Grafdigger's Cage.
     for hostile in [
         "During combat, players can't cast spells or activate abilities unless they're loyalty abilities.",
         "During combat, players can't cast spells from graveyards.",
@@ -26585,7 +26588,7 @@ fn temporal_prefix_cast_activate_fail_closed_and_apostrophe_variants() {
         let tp = TextPair::new(hostile, &tp_lower);
         assert!(
             super::restriction::parse_temporal_prefix_cant_cast_or_activate(&tp, hostile).is_none(),
-            "hostile temporal-prefix line must fail closed: {hostile:?}"
+            "temporal-prefix helper must decline: {hostile:?}"
         );
     }
 
