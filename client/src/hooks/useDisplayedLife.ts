@@ -3,6 +3,7 @@ import type { TFunction } from "i18next";
 import type { GameState, PlayerId } from "../adapter/types.ts";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useGameStore } from "../stores/gameStore.ts";
+import { LIFE_TIER_TEXT_CLASS, lifeTier } from "../viewmodel/lifeBar.ts";
 
 /** What a life readout shows: the engine-marked `∞`, or a finite total. */
 export type LifeReadout =
@@ -48,9 +49,12 @@ export function lifeReadoutTitle(
     : undefined;
 }
 
-export function lifeTierClass(readout: LifeReadout): string {
-  if (readout.magnitude === "Unbounded" || readout.life >= 10) return "text-green-400";
-  return readout.life >= 5 ? "text-yellow-400" : "text-red-400";
+/**
+ * The number's tier colour. Thresholds are fractions of the seat's engine-published
+ * starting total (`lifeTier`); pass it from `startingLifeForSeat`.
+ */
+export function lifeTierClass(readout: LifeReadout, startingLife: number | null = null): string {
+  return LIFE_TIER_TEXT_CLASS[lifeTier(readout, startingLife)];
 }
 
 /**

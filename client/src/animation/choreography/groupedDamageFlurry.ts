@@ -4,11 +4,12 @@ import {
   impactDelayMsForAnimationEvent,
 } from "../types.ts";
 import type { Choreography, Point } from "../presenters/types.ts";
+import { lifePopShows } from "../lifePop.ts";
 
 export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
   const { event } = effect;
   if (event.type !== "GroupedDamageFlurry") return;
-  const { classic, cardVfx, pace, vfxQuality } = context;
+  const { classic, cardVfx, pace, stepEffects, vfxQuality } = context;
 
   const { player_id, source_ids, total_damage, hit_count } = event.data;
   const to = classic.playerHudPosition(player_id);
@@ -38,7 +39,7 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
 
   classic.scheduleStepTimeout(() => {
     audioManager.playSfx("DamageDealt");
-    classic.spawnFloat(to, -total_damage, "#ef4444");
+    if (!lifePopShows(stepEffects, player_id)) classic.spawnFloat(to, -total_damage, "#ef4444");
 
     if (vfxQuality !== "minimal") {
       landBlow();

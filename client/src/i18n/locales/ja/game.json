@@ -501,7 +501,8 @@
     "creaturesLeft_one": "残り{{count}}体のクリーチャー",
     "creaturesLeft_few": "残り{{count}}体のクリーチャー",
     "creaturesLeft_many": "残り{{count}}体のクリーチャー",
-    "creaturesLeft_other": "残り{{count}}体のクリーチャー"
+    "creaturesLeft_other": "残り{{count}}体のクリーチャー",
+    "surplus": "ライフ{{life}}、開始値より{{surplus}}多い"
   },
   "phaseStop": {
     "untapLabel": "アンタップ・ステップ",

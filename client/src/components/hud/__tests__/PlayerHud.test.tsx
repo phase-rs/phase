@@ -1,5 +1,5 @@
 import { act, createRef } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, TargetRef, WaitingFor } from "../../../adapter/types.ts";
@@ -8,6 +8,7 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import {
   buildCopyTargetSlot,
   buildGameState,
+  buildPlayers,
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
   chooseTokenHostWaitingForFactory,
@@ -16,6 +17,7 @@ import {
   returnAsAuraTargetWaitingForFactory,
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
+import { LIFE_BAR_MIN_HEIGHT } from "../../../hooks/useLifeBarFits.ts";
 import { PlayerHud } from "../PlayerHud.tsx";
 
 describe("PlayerHud", () => {
@@ -60,6 +62,166 @@ describe("PlayerHud", () => {
 
     expect(ref.current).toHaveAttribute("data-player-hud", "0");
     expect(ref.current?.querySelector("[data-player-hud-side-controls]")).not.toBeNull();
+  });
+
+  describe("turn mark (CR 805.4a, CR 800.4j)", () => {
+    const ACTIVE = "border-emerald-300/60";
+    const plateClass = () => document.querySelector("[data-hud-plate]")!.className;
+    const turnState = (active: number, derivedTurn: NonNullable<GameState["derived"]>["turn"]) =>
+      buildGameState({
+        turn_number: 5,
+        active_player: active,
+        players: buildPlayers([0, 1, 2, 3]),
+        derived: { turn: derivedTurn },
+      });
+
+    it("marks the plate on a teammate's shared team turn", () => {
+      useGameStore.setState({ gameState: turnState(1, { owner: { type: "Team", data: [0, 1] } }) });
+      render(<PlayerHud />);
+      expect(plateClass()).toContain(ACTIVE);
+    });
+
+    it("marks nobody while a beginning-of-game ability is offered (CR 103.6)", () => {
+      // Captured shape: the engine begins turn 1 at the starter but publishes no
+      // `turn` view (derived_views.rs `turn_view`, mulligan.rs begin-game test)
+      // and still writes `pass_destination`. The prompt is not one of the four
+      // pregame prompts, so only the engine's omission says "not yet".
+      const gameState = buildGameState({
+        turn_number: 1,
+        active_player: 0,
+        players: buildPlayers([0, 1]),
+        derived: { pass_destination: null },
+      });
+      useGameStore.setState({
+        gameState,
+        waitingFor: { type: "OptionalEffectChoice", data: { player: 0, source_id: 1 } },
+      });
+      render(<PlayerHud />);
+      expect(plateClass()).not.toContain(ACTIVE);
+    });
+
+    it("still marks the active seat when an older wire path carries no derived views", () => {
+      useGameStore.setState({
+        gameState: buildGameState({
+          turn_number: 1, active_player: 0, players: buildPlayers([0, 1]), derived: {},
+        }),
+        waitingFor: { type: "OptionalEffectChoice", data: { player: 0, source_id: 1 } },
+      });
+      render(<PlayerHud />);
+      expect(plateClass()).toContain(ACTIVE);
+    });
+
+    it("leaves the plate unmarked on the opposing team's turn and on a turn with no owner", () => {
+      useGameStore.setState({ gameState: turnState(2, { owner: { type: "Team", data: [2, 3] } }) });
+      const { unmount } = render(<PlayerHud />);
+      expect(plateClass()).not.toContain(ACTIVE);
+      unmount();
+
+      // The departed seat 0 is still `active_player`; the engine says nobody owns the turn.
+      useGameStore.setState({ gameState: turnState(0, { owner: null }) });
+      render(<PlayerHud />);
+      expect(plateClass()).not.toContain(ACTIVE);
+    });
+  });
+
+  describe("life bar hide threshold (Howard 2026-12-06)", () => {
+    const originalHeight = window.innerHeight;
+    afterEach(() => {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+    });
+    const renderAt = (height: number) => {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+      useGameStore.setState({
+        gameState: buildGameState({
+          turn_number: 5,
+          players: buildPlayers([{ id: 0, life: 17 }, { id: 1, life: 20 }]),
+          derived: { starting_life: { "0": 20, "1": 20 } },
+        }),
+      });
+      return render(<PlayerHud />);
+    };
+
+    it("draws the plate's bar at the first clean height", () => {
+      const { container } = renderAt(LIFE_BAR_MIN_HEIGHT);
+      expect(container.querySelector("[data-hud-plate] [data-life-bar]")).not.toBeNull();
+    });
+
+    it("hides the plate's bar one pixel below it and keeps the name row and number", () => {
+      const { container } = renderAt(LIFE_BAR_MIN_HEIGHT - 1);
+      expect(container.querySelector("[data-life-bar]")).toBeNull();
+      expect(container.querySelector("[data-hud-plate]")?.textContent).toContain("17");
+    });
+  });
+
+  describe("a seat with no bar reserves no bar space (mounted, with the rail and phase chip)", () => {
+    const states = {
+      "an infinite total": { players: [{ id: 0, life: 17 }, { id: 1, life: 20 }], derived: { starting_life: { "0": 20, "1": 20 }, life_magnitude: { "0": "Unbounded" as const } } },
+      "no published starting total": { players: [{ id: 0, life: 17 }, { id: 1, life: 20 }], derived: {} },
+    };
+    for (const [name, { players, derived }] of Object.entries(states)) {
+      it(`${name}: no bar, no bar row, no bar minimum width`, () => {
+        useGameStore.setState({
+          gameState: buildGameState({ turn_number: 5, players: buildPlayers(players), derived }),
+        });
+        const { container } = render(<PlayerHud />);
+        const plate = container.querySelector("[data-hud-plate]")!;
+        expect(plate.querySelector("[data-life-bar]")).toBeNull();
+        expect(plate.innerHTML).not.toContain("min-w-[7.4rem]");
+        expect(plate.querySelector(":scope > div > div.w-full.min-w-0:empty")).toBeNull();
+        expect(container.querySelector("[data-player-hud-side-controls]")).not.toBeNull();
+      });
+    }
+
+    it("a seat with a bar keeps the default minimum width (control case)", () => {
+      useGameStore.setState({
+        gameState: buildGameState({
+          turn_number: 5,
+          players: buildPlayers([{ id: 0, life: 17 }, { id: 1, life: 20 }]),
+          derived: { starting_life: { "0": 20, "1": 20 } },
+        }),
+      });
+      const { container } = render(<PlayerHud />);
+      expect(container.querySelector("[data-hud-plate] [data-life-bar]")).not.toBeNull();
+      expect(container.querySelector("[data-hud-plate]")!.innerHTML).toContain("min-w-[7.4rem]");
+    });
+  });
+
+  describe("2HG with the other side eliminated (engine projection: living side only)", () => {
+    // life_views / shared_life_members publish living seats only, so the departed
+    // side appears nowhere: no shared_life entry and no per-seat starting_life.
+    const sideGone = () => buildGameState({
+      turn_number: 6,
+      // The engine sums the members' own life fields into the pool (players.rs life_fields_total,
+      // derived_views.rs life_views), so unequal shares that add up to the published 22.
+      players: buildPlayers([{ id: 0, life: 9 }, { id: 1, life: 13 }, { id: 2, life: 0 }, { id: 3, life: 0 }]),
+      eliminated_players: [2, 3],
+      derived: {
+        pass_destination: null,
+        shared_life: [{ current: 22, starting: 30, members: [0, 1] }],
+        starting_life: null,
+      } as never,
+    });
+
+    it("a surviving seat draws the side's 22 of 30 as a 73.33% bar", () => {
+      useGameStore.setState({ gameState: sideGone() });
+      const { container } = render(<PlayerHud />);
+      const now = container.querySelector<HTMLElement>("[data-hud-plate] .life-bar-now");
+      expect(now?.style.width).toMatch(/^73\.33/);
+      expect(within(container.querySelector("[data-hud-plate]") as HTMLElement).getByText("22")).toBeInTheDocument();
+    });
+
+    it("a departed seat's own plate draws no bar and keeps its red number", () => {
+      useMultiplayerStore.setState({ activePlayerId: 2, isSpectator: false });
+      // An online table takes its seat off the wire, so the plate is the departed seat 2's.
+      useGameStore.setState({ gameMode: "online", gameState: sideGone() });
+      const { container } = render(<PlayerHud />);
+      const plate = container.querySelector("[data-hud-plate]")!;
+      expect(plate.querySelector("[data-life-bar]")).toBeNull();
+      expect(plate.innerHTML).not.toContain("min-w-[7.4rem]");
+      // getByText throws when the number is missing, so removing it cannot pass.
+      const number = within(plate as HTMLElement).getByText("0");
+      expect(number.closest("[class*='text-red-400']")).not.toBeNull();
+    });
   });
 
   it("hides local zero poison counters", () => {

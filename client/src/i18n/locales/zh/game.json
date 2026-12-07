@@ -1920,7 +1920,8 @@
     "creaturesLeft_one": "剩余{{count}}个生物",
     "creaturesLeft_few": "剩余{{count}}个生物",
     "creaturesLeft_many": "剩余{{count}}个生物",
-    "creaturesLeft_other": "剩余{{count}}个生物"
+    "creaturesLeft_other": "剩余{{count}}个生物",
+    "surplus": "{{life}} 点生命，比初始总值多 {{surplus}}"
   },
   "log": {
     "abilityActivated": "异能已起动（来源 {{sourceId}}）",

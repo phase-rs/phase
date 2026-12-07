@@ -11,6 +11,7 @@ import {
   type StepEffect,
 } from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
+import { showsDamageNumber } from "../lifePop.ts";
 import { visiblePreEventSnapshot } from "./snapshots.ts";
 
 /** Hits whose card slam actually started, so a pair's return can follow it. */
@@ -27,6 +28,8 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   // (for a player) vignette — and drops the swing, knockback, impact particles
   // and screen shake, as the forge does.
   const still = reduceMotion === true;
+  // A hit on a player whose life readout pops the amount draws no second number.
+  const showNumber = () => showsDamageNumber(stepEffects, target);
 
   /**
    * The reduced-motion hit. There is no travel to show, but the hit keeps its
@@ -42,11 +45,11 @@ export const presentDamageDealt: Choreography = (effect, context) => {
     const isPlayerTarget = "Player" in target;
     if (delayMs > 0) {
       classic.scheduleStepTimeout(
-        () => classic.landDamageHit(pos, amount, isPlayerTarget),
+        () => classic.landDamageHit(pos, amount, isPlayerTarget, showNumber()),
         delayMs,
       );
     } else {
-      classic.landDamageHit(pos, amount, isPlayerTarget);
+      classic.landDamageHit(pos, amount, isPlayerTarget, showNumber());
     }
   };
 
@@ -163,7 +166,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           pace,
           () => {
             landBlow();
-            classic.landDamageHit(pos, amount, "Player" in target);
+            classic.landDamageHit(pos, amount, "Player" in target, showNumber());
           },
           slamStartMs,
           effect.strikeBand,
@@ -186,7 +189,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
 
     if (!slammed) {
       audioManager.playSfx("DamageDealt");
-      classic.spawnFloat(pos, -amount, "#ef4444");
+      if (showNumber()) classic.spawnFloat(pos, -amount, "#ef4444");
     }
   }
 };

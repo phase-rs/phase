@@ -465,7 +465,8 @@
     "creaturesLeft_one": "{{count}} creatura rimasta",
     "creaturesLeft_few": "{{count}} creature rimaste",
     "creaturesLeft_many": "{{count}} creature rimaste",
-    "creaturesLeft_other": "{{count}} creature rimaste"
+    "creaturesLeft_other": "{{count}} creature rimaste",
+    "surplus": "{{life}} punti vita, {{surplus}} sopra il totale iniziale"
   },
   "phaseStop": {
     "untapLabel": "Passo di STAP",

@@ -22,6 +22,7 @@ import {
   priorityPauseThreshold,
   priorityWaitSeat,
   publishedPriorityActors,
+  seatTurnTone,
   stateDisplayFor,
   waitingActors,
 } from "../stateDisplay.ts";
@@ -522,4 +523,179 @@ describe("priorityPauseThreshold", () => {
     expect(priorityPauseThreshold(bystander)).toBe(PRIORITY_PAUSE_MS);
   });
 
+});
+
+describe("stateDisplay turn model (CR 805.4a, CR 800.4j, CR 103.8)", () => {
+  const players4 = buildPlayers([0, 1, 2, 3]);
+
+  function turnDisplay(
+    overrides: Parameters<typeof buildGameState>[0],
+    input: Partial<Parameters<typeof stateDisplayFor>[0]> = {},
+  ) {
+    return stateDisplayFor({
+      gameState: buildGameState({ turn_number: 4, stack: [], ...overrides }),
+      waitingFor: null,
+      perspective: 0,
+      canActLocal: false,
+      autoPass: null,
+      spectating: false,
+      ...input,
+    });
+  }
+
+  it("names the viewer's own individual turn", () => {
+    const view = turnDisplay({
+      players: players4,
+      active_player: 0,
+      derived: { turn: { owner: { type: "Individual", data: 0 } } },
+    });
+    expect(view).toMatchObject({
+      turn: "mine",
+      turnTone: "emerald",
+      turnSeats: [0],
+      turnIsTeammate: false,
+    });
+  });
+
+  it("reads a teammate's shared turn as the viewer's team turn, for both seats", () => {
+    // 2HG: seats 0 and 1 are one team. Seat 1 is active; the engine publishes
+    // the whole team as the owner.
+    const derived = { turn: { owner: { type: "Team" as const, data: [0, 1] } } };
+    const view = turnDisplay({ players: players4, active_player: 1, derived });
+    expect(view).toMatchObject({
+      turn: "mine",
+      turnTone: "emerald",
+      turnSeats: [0, 1],
+      turnIsTeammate: true,
+    });
+    expect(seatTurnTone(view, 0)).toBe("emerald");
+    expect(seatTurnTone(view, 1)).toBe("emerald");
+    expect(seatTurnTone(view, 2)).toBeNull();
+    expect(seatTurnTone(view, 3)).toBeNull();
+  });
+
+  it("marks every seat of the opposing team rose and nobody else", () => {
+    const view = turnDisplay({
+      players: players4,
+      active_player: 2,
+      derived: { turn: { owner: { type: "Team", data: [2, 3] } } },
+    });
+    expect(view).toMatchObject({ turn: "theirs", turnTone: "rose", turnIsTeammate: false });
+    expect([0, 1, 2, 3].map((seat) => seatTurnTone(view, seat))).toEqual([
+      null,
+      null,
+      "rose",
+      "rose",
+    ]);
+  });
+
+  it("names no seat on a turn with no active player, whatever active_player still says", () => {
+    // CR 800.4j: `active_player` still holds the departed seat's id.
+    const view = turnDisplay({
+      players: players4,
+      active_player: 2,
+      derived: { turn: { owner: null } },
+    });
+    expect(view).toMatchObject({
+      turn: "none",
+      turnTone: "neutral",
+      turnOwner: null,
+      turnSeats: [],
+    });
+    expect([0, 1, 2, 3].map((seat) => seatTurnTone(view, seat))).toEqual([null, null, null, null]);
+  });
+
+  it("reads the opening hands as before the game, not as a seat's turn", () => {
+    // The engine begins turn 1 when it assigns the starter, so turn_number is
+    // already 1 while mulligans run and `derived.turn` is absent.
+    const view = turnDisplay(
+      { players: players4, active_player: 1, turn_number: 1 },
+      { waitingFor: MULLIGAN_BOTH },
+    );
+    expect(view).toMatchObject({ turn: "beforeGame", turnTone: "neutral", turnSeats: [] });
+    expect(
+      turnDisplay({ players: players4, active_player: 1, turn_number: 0 }).turn,
+    ).toBe("beforeGame");
+  });
+
+  it("never marks a turn when a current engine omits the view for a begin-game prompt", () => {
+    // derived.pass_destination is always written by a current engine (null when
+    // withheld); a missing turn beside it is the engine's "no turn yet", CR 103.6.
+    const view = turnDisplay(
+      { players: players4, active_player: 1, turn_number: 1, derived: { pass_destination: null } },
+      { waitingFor: { type: "OptionalEffectChoice", data: { player: 1, source_id: 7 } } },
+    );
+    expect(view).toMatchObject({ turn: "beforeGame", turnSeats: [] });
+    expect([0, 1, 2, 3].map((seat) => seatTurnTone(view, seat))).toEqual([null, null, null, null]);
+  });
+
+  describe("a current engine (pass_destination present) that publishes a turn view still marks it", () => {
+    // Sol round 2: the marker alone must not suppress marks; only marker + absent turn does.
+    const marker = { pass_destination: null };
+    const tones = (view: ReturnType<typeof turnDisplay>) => [0, 1, 2, 3].map((seat) => seatTurnTone(view, seat));
+    const individual = {
+      players: players4,
+      active_player: 1,
+      turn_number: 3,
+      derived: { ...marker, turn: { owner: { type: "Individual", data: 1 } } },
+    } as never;
+    const team = {
+      players: players4,
+      active_player: 0,
+      turn_number: 3,
+      derived: { ...marker, turn: { owner: { type: "Team", data: [0, 1] } } },
+    } as never;
+    const ownerless = {
+      players: players4,
+      active_player: 1,
+      turn_number: 3,
+      derived: { ...marker, turn: { owner: null } },
+    } as never;
+
+    it("Individual owner: that seat only, from the owner's, an opponent's and a controlled seat's view", () => {
+      expect(tones(turnDisplay(individual, { perspective: 0 }))).toEqual([null, "rose", null, null]);
+      expect(tones(turnDisplay(individual, { perspective: 1 }))).toEqual([null, "emerald", null, null]);
+      // A controlled seat is just the rendered perspective (it takes the owner's place).
+      expect(tones(turnDisplay(individual, { perspective: 1, canActLocal: true }))).toEqual([null, "emerald", null, null]);
+    });
+
+    it("Team owner: both teammates, emerald for the viewer's side and rose for the other", () => {
+      expect(tones(turnDisplay(team, { perspective: 0 }))).toEqual(["emerald", "emerald", null, null]);
+      expect(tones(turnDisplay(team, { perspective: 1 }))).toEqual(["emerald", "emerald", null, null]);
+      expect(tones(turnDisplay(team, { perspective: 2 }))).toEqual(["rose", "rose", null, null]);
+    });
+
+    it("ownerless view: a live turn nobody owns marks nobody, with the marker present", () => {
+      const view = turnDisplay(ownerless, { perspective: 0 });
+      expect(view.turn).toBe("none");
+      expect(tones(view)).toEqual([null, null, null, null]);
+    });
+
+    it("spectators see the same marks: bottom seat emerald, others rose", () => {
+      expect(tones(turnDisplay(individual, { spectating: true, perspective: 1 }))).toEqual([null, "emerald", null, null]);
+      expect(tones(turnDisplay(individual, { spectating: true, perspective: 0 }))).toEqual([null, "rose", null, null]);
+      expect(tones(turnDisplay(team, { spectating: true, perspective: 0 }))).toEqual(["emerald", "rose", null, null]);
+    });
+  });
+
+  it("falls back to active_player when the wire carries no turn view", () => {
+    const view = turnDisplay({ players: players4, active_player: 1, derived: {} });
+    expect(view).toMatchObject({ turn: "theirs", turnSeats: [1], turnOwner: null });
+  });
+
+  it("keeps a spectator's bottom seat emerald and every other turn seat rose", () => {
+    const state = { players: players4, active_player: 2 };
+    const spectated = turnDisplay(state, { spectating: true, perspective: 2 });
+    expect(seatTurnTone(spectated, 2)).toBe("emerald");
+    const other = turnDisplay(state, { spectating: true, perspective: 0 });
+    expect(seatTurnTone(other, 2)).toBe("rose");
+    expect(seatTurnTone(other, 0)).toBeNull();
+  });
+
+  it("resolves a controlled seat's turn against the rendered perspective", () => {
+    // CR 723: the viewer controls seat 1's turn and renders seat 1 at the bottom.
+    const view = turnDisplay({ players: players4, active_player: 1 }, { perspective: 1 });
+    expect(view.turn).toBe("mine");
+    expect(seatTurnTone(view, 0)).toBeNull();
+  });
 });

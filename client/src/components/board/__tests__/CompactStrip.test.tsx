@@ -31,6 +31,25 @@ describe("CompactStrip", () => {
     expect(finite).not.toHaveAttribute("title");
   });
 
+  it("draws the bar under a name-and-number row, as one bar per finite seat", () => {
+    useGameStore.setState({
+      gameState: buildGameState({
+        players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 30 }]),
+        derived: { starting_life: { "0": 20, "1": 20 } },
+      }),
+    });
+
+    const { getByTestId } = render(<CompactStrip playerId={1} />);
+    const strip = getByTestId("compact-strip-1");
+    const bar = strip.querySelector("[data-life-bar]")!;
+    const number = within(strip).getByText("30");
+
+    expect(bar).not.toBeNull();
+    // The number shares the name's row; the bar is the row's next sibling.
+    expect(number.parentElement).toBe(strip.querySelector("[data-life-bar]")!.previousElementSibling);
+    expect(bar.querySelector(".life-bar-over")).toHaveStyle({ width: "50%" });
+  });
+
   it("renders a Horde seat's labeled deck count instead of its frozen life", () => {
     useGameStore.setState({
       gameState: buildGameState({

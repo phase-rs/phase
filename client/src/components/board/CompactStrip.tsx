@@ -10,6 +10,10 @@ import {
 } from "../../hooks/useDisplayedLife.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { partitionByType } from "../../viewmodel/battlefieldProps.ts";
+import { lifeBarModel, startingLifeForSeat } from "../../viewmodel/lifeBar.ts";
+import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
+import { LifeBarTrack } from "../controls/LifeBar.tsx";
 import { HordeClockReadout } from "../controls/HordeClockReadout.tsx";
 import { LandManaRail } from "../mana/LandManaRail.tsx";
 
@@ -19,10 +23,27 @@ interface CompactStripProps {
   isActive?: boolean;
 }
 
+const TURN_CHROME = {
+  rose: {
+    card: "border-red-400 bg-black/60 ring-2 ring-red-400/40 shadow-[0_0_12px_rgba(248,113,113,0.4)]",
+    dot: "bg-red-400",
+    name: "text-red-300 font-semibold",
+  },
+  emerald: {
+    card: "border-emerald-400 bg-black/60 ring-2 ring-emerald-400/40 shadow-[0_0_12px_rgba(52,211,153,0.4)]",
+    dot: "bg-emerald-400",
+    name: "text-emerald-300 font-semibold",
+  },
+};
+
 export function CompactStrip({ playerId, onClick, isActive }: CompactStripProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
-  const isTheirTurn = gameState?.active_player === playerId;
+  // CR 805.4a: every seat of a shared turn is marked, emerald for a teammate and
+  // rose (red here) for an opponent.
+  const stateDisplay = useStateDisplay();
+  const turnTone = seatTurnTone(stateDisplay, playerId);
+  const turnChrome = turnTone === null ? null : TURN_CHROME[turnTone];
 
   const { player, counts, landObjects } = useMemo(() => {
     const empty = {
@@ -64,29 +85,56 @@ export function CompactStrip({ playerId, onClick, isActive }: CompactStripProps)
   const isEliminated = player.is_eliminated ?? false;
   const isPhasedOut = player.status?.type === "PhasedOut";
   const handCount = player.hand.length;
-  const lifeColor = lifeTierClass(displayedLife);
+  const startingLife = startingLifeForSeat(gameState, playerId);
+  const barModel = lifeBarModel(displayedLife, startingLife);
+  const numberColor = barModel?.numberColorHex ?? null;
+  const lifeColor = lifeTierClass(displayedLife, startingLife);
   const lifeTitle = lifeReadoutTitle(t, displayedLife);
+  const lifeAriaLabel =
+    barModel && barModel.surplus > 0
+      ? t("lifeTotal.surplus", {
+          life: formatLifeReadout(displayedLife),
+          surplus: barModel.surplus,
+        })
+      : lifeTitle;
 
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`flex items-center gap-3 rounded-lg border-2 px-3 py-2 shadow-md transition-all duration-300 hover:border-gray-400 hover:bg-gray-800/80 ${isTheirTurn ? "border-red-400 bg-black/60 ring-2 ring-red-400/40 shadow-[0_0_12px_rgba(248,113,113,0.4)]" : isActive ? "border-amber-400 bg-gray-800/90 ring-2 ring-amber-400/40 shadow-amber-500/20" : "border-gray-500 bg-gray-900/80 shadow-black/30"} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
+      className={`flex items-center gap-3 rounded-lg border-2 px-3 py-2 shadow-md transition-all duration-300 hover:border-gray-400 hover:bg-gray-800/80 ${turnChrome ? turnChrome.card : isActive ? "border-amber-400 bg-gray-800/90 ring-2 ring-amber-400/40 shadow-amber-500/20" : "border-gray-500 bg-gray-900/80 shadow-black/30"} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
       data-testid={`compact-strip-${playerId}`}
     >
       {/* Player name and life (or the Horde defeat-clock for a seat with no
           life total — the frozen `life` field would read as a real total). */}
-      <div className="flex flex-col items-start">
-        <div className="flex items-center gap-1">
-          {isTheirTurn && <span className="h-1.5 w-1.5 rounded-full bg-red-400 animate-pulse" />}
-          <span className={`text-xs ${isTheirTurn ? "text-red-300 font-semibold" : "text-gray-400"}`}>{t("player.opponent", { seat: playerId + 1 })}</span>
-        </div>
+      <div className="flex min-w-0 flex-col items-start">
         {player.has_no_life_total ? (
-          <HordeClockReadout playerId={playerId} />
+          <>
+            <div className="flex items-center gap-1">
+              {turnChrome && <span className={`h-1.5 w-1.5 rounded-full animate-pulse ${turnChrome.dot}`} />}
+              <span className={`text-xs ${turnChrome ? turnChrome.name : "text-gray-400"}`}>{t("player.opponent", { seat: playerId + 1 })}</span>
+            </div>
+            <HordeClockReadout playerId={playerId} />
+          </>
         ) : (
-          <span title={lifeTitle} aria-label={lifeTitle} className={`text-lg font-bold tabular-nums ${lifeColor}`}>
-            {formatLifeReadout(displayedLife)}
-          </span>
+          <>
+            {/* Name and number share a row with the bar under it (mock-up life-bar.html). */}
+            <div className="flex items-baseline gap-2">
+              <div className="flex items-center gap-1">
+                {turnChrome && <span className={`h-1.5 w-1.5 rounded-full animate-pulse ${turnChrome.dot}`} />}
+                <span className={`text-xs ${turnChrome ? turnChrome.name : "text-gray-400"}`}>{t("player.opponent", { seat: playerId + 1 })}</span>
+              </div>
+              <span
+                title={lifeAriaLabel}
+                aria-label={lifeAriaLabel}
+                style={numberColor ? { color: numberColor } : undefined}
+                className={`text-lg font-bold tabular-nums ${numberColor ? "" : lifeColor}`}
+              >
+                {formatLifeReadout(displayedLife)}
+              </span>
+            </div>
+            {barModel ? <LifeBarTrack model={barModel} className="w-full" /> : null}
+          </>
         )}
       </div>
 
