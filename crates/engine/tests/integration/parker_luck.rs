@@ -12,8 +12,8 @@
 //!     `parse_object_mana_value_ref` combinator + `ObjectScope::OtherRevealedCard`
 //!     lower it to `LoseLife { ObjectManaValue { OtherRevealedCard } }`.
 //!   B (latent runtime distribution) — a two-target reveal did NOT fan out; the
-//!     `resolve_chain_body` reveal-all-then-fan-out branch (owner-keyed binding) +
-//!     `reveal_top` reveal-all make both players reveal and cross-lose correctly.
+//!     coordinated reveal binds each participant to their own reveal before the
+//!     later instructions read the result.
 //!
 //! The CROSS is the discriminator: P0 loses P1's card's MV and vice-versa. A
 //! same-player / Demonstrative bug yields the SWAPPED answer; a revert of Defect A
@@ -25,6 +25,7 @@ use engine::types::ability::{
     AbilityDefinition, Effect, ObjectScope, QuantityExpr, QuantityRef, TargetRef,
 };
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
@@ -167,7 +168,7 @@ fn setup(p0_mv: u32, p1_mv: u32) -> (GameRunner, ObjectId, ObjectId) {
 /// Advance to P0's end step and choose the two DISTINCT player targets in order
 /// (CR 601.2c: "two target players" are two distinct players), then resolve the
 /// trigger to stack-empty.
-fn fire_and_resolve(runner: &mut GameRunner) {
+fn fire_and_resolve(runner: &mut GameRunner) -> Vec<GameEvent> {
     runner.advance_to_end_step();
     assert!(
         matches!(
@@ -184,7 +185,19 @@ fn fire_and_resolve(runner: &mut GameRunner) {
             })
             .unwrap_or_else(|e| panic!("choose player target {pid:?}: {e:?}"));
     }
-    runner.advance_until_stack_empty();
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        events.extend(runner.pass_holding_team().unwrap());
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    events
 }
 
 /// §6.1 PRIMARY (the cross discriminator): P0's top MV 3, P1's top MV 5. P0 loses
@@ -197,7 +210,33 @@ fn parker_luck_cross_loss_is_symmetric() {
     let p0_before = runner.life(P0);
     let p1_before = runner.life(P1);
 
-    fire_and_resolve(&mut runner);
+    let events = fire_and_resolve(&mut runner);
+    let instructions = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CardsRevealed { .. }
+                    | GameEvent::LifeChanged { .. }
+                    | GameEvent::ZoneChanged {
+                        from: Some(Zone::Library),
+                        to: Zone::Hand,
+                        ..
+                    }
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(instructions.as_slice(), [
+        GameEvent::CardsRevealed { player: P0, .. },
+        GameEvent::CardsRevealed { player: P1, .. },
+        GameEvent::LifeChanged { player_id: P0, amount: -5, .. },
+        GameEvent::LifeChanged { player_id: P1, amount: -3, .. },
+        GameEvent::ZoneChanged { object_id: first, .. },
+        GameEvent::ZoneChanged { object_id: second, .. },
+    ] if *first == p0_top && *second == p1_top),
+        "{instructions:?}"
+    );
 
     // CR 119.3 + CR 108.3: each loses life equal to the OTHER revealer's card MV.
     assert_eq!(
@@ -234,62 +273,35 @@ fn parker_luck_equal_mana_values_still_resolve() {
     assert_eq!(runner.state().objects[&p1_top].zone, Zone::Hand);
 }
 
-/// §6.1b NEG (empty library → fail-closed): P1's library is empty; P0's top MV 4.
-/// P0 loses 0 (P1 revealed nothing → the by-exclusion read finds no "other" card),
-/// P1 loses 4 (P0's card), P0's card is put to hand, P1 puts nothing, no panic/OOB.
-/// Revert-red under the R1 positional binding: `last_revealed_ids[1]` would be
-/// out of bounds because the empty library contributes no entry (N2 skip).
+/// The empty library contributes no card, but its player still reads the other reveal.
 #[test]
 fn parker_luck_empty_library_fails_closed() {
-    // P0 top MV 4; P1 has an empty library (no `add_spell_to_library_top` for P1).
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PostCombatMain);
-    scenario.add_creature_from_oracle(P0, "Parker Luck", 1, 1, PARKER_LUCK_ORACLE);
-    let p0_top = scenario
-        .add_spell_to_library_top(P0, "P0 Top", false)
-        .with_mana_cost(ManaCost::generic(4))
-        .id();
-    // Clear P1's starting library so it reveals nothing.
-    let mut runner = scenario.build();
-    runner.state_mut().players[1].library.clear();
+    for (empty, revealer) in [(P0, P1), (P1, P0)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PostCombatMain);
+        scenario.add_creature_from_oracle(P0, "Parker Luck", 1, 1, PARKER_LUCK_ORACLE);
+        let top = scenario
+            .add_spell_to_library_top(revealer, "Populated Top", false)
+            .with_mana_cost(ManaCost::generic(4))
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().players[usize::from(empty.0)]
+            .library
+            .clear();
+        let before_empty = runner.life(empty);
+        let before_revealer = runner.life(revealer);
 
-    let p0_before = runner.life(P0);
-    let p1_before = runner.life(P1);
+        fire_and_resolve(&mut runner);
 
-    fire_and_resolve(&mut runner);
-
-    assert_eq!(
-        runner.life(P0) - p0_before,
-        0,
-        "P0 loses 0 — P1 revealed nothing, so there is no 'other' card (CR 608.2b fail-closed)"
-    );
-    assert_eq!(
-        runner.life(P1) - p1_before,
-        -4,
-        "P1 (empty library) still loses P0's card mana value (4)"
-    );
-    assert_eq!(
-        runner.state().objects[&p0_top].zone,
-        Zone::Hand,
-        "P0 still puts its own revealed card into hand"
-    );
-    assert!(
-        runner.state().players[1].hand.is_empty(),
-        "P1 revealed and put nothing (empty library)"
-    );
+        assert_eq!(runner.life(empty), before_empty - 4);
+        assert_eq!(runner.life(revealer), before_revealer);
+        assert_eq!(runner.state().objects[&top].zone, Zone::Hand);
+        assert!(runner.state().players[usize::from(empty.0)].hand.is_empty());
+    }
 }
 
-/// §6.1b NEG (illegal target on resolution → single-survivor fizzle, CR 608.2b):
-/// one of the two targeted players is eliminated before the trigger resolves.
-/// Upstream CR 608.2b target re-validation prunes the illegal target, so only the
-/// survivor reveals — the by-exclusion "card revealed by the other player" is
-/// genuinely absent, and the survivor loses 0 (fail-closed) while still putting
-/// its own revealed card into hand. Uses a 3-player game so eliminating P1 does
-/// not end the game. DISCRIMINATION: the survivor's own card is MV 6; if the B1
-/// by-exclusion arm resolved to the OWN card (i.e. `find(|id| id != own)` relaxed
-/// to return the own entry, the Demonstrative reading), the survivor would lose 6
-/// — so "loses 0" reverts to red on that mis-binding. The "card in hand" reach-
-/// guard proves the reveal + put actually ran (non-vacuous negative).
+/// CR 608.2b: an eliminated target is pruned. The survivor still reveals and
+/// moves its own card, with no counterpart mana value to read.
 #[test]
 fn parker_luck_eliminated_target_fails_closed() {
     let mut scenario = GameScenario::new_n_player(3, 7);
@@ -334,7 +346,7 @@ fn parker_luck_eliminated_target_fails_closed() {
         runner.life(P0) - p0_before,
         0,
         "the survivor loses 0 — the pruned target never revealed a card, so the \
-         by-exclusion other card is absent (CR 608.2b)"
+         other card is absent (CR 608.2b)"
     );
     assert_eq!(
         runner.state().objects[&p0_top].zone,

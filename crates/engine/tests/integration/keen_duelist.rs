@@ -397,3 +397,128 @@ fn keen_duelist_only_illegal_target_stops_the_trigger() {
             .is_empty());
     }
 }
+
+#[test]
+fn keen_duelist_waits_for_the_commander_replacement_before_either_move() {
+    use engine::types::format::FormatConfig;
+    use engine::types::game_state::{ReplacementChoiceKind, StackEntryKind};
+
+    let db = shared_card_db().expect("the committed integration card database");
+    for (index, destination) in [(0, Zone::Command), (1, Zone::Hand)] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 312);
+        scenario.at_phase(Phase::PostCombatMain);
+        let duelist = scenario.add_real_card(P0, "Keen Duelist", Zone::Battlefield, db);
+        let swamp = scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+        let baral = scenario
+            .add_creature_to_hand_from_oracle(
+                P1,
+                "Baral, Chief of Compliance",
+                1,
+                3,
+                "Instant and sorcery spells you cast cost {1} less to cast.\nWhenever a spell or ability you control counters a spell, you may draw a card. If you do, discard a card.",
+            )
+            .as_legendary()
+            .with_subtypes(vec!["Human", "Wizard"])
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{1}{U}"))
+            .id();
+        scenario.with_commander(baral);
+        let time_ebb = scenario.add_real_card(P1, "Time Ebb", Zone::Hand, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        runner.state_mut().active_player = P1;
+        runner.state_mut().priority_player = P1;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+        runner
+            .cast(baral)
+            .resolve()
+            .assert_zone(&[baral], Zone::Battlefield);
+        runner.cast(time_ebb).target_objects(&[baral]).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P1,
+                kind: ReplacementChoiceKind::OptionalBranch,
+                ..
+            }
+        ));
+        runner
+            .act(GameAction::ChooseReplacement { index: 1 })
+            .unwrap();
+        assert_eq!(runner.state().library_of(P1).front(), Some(&baral));
+
+        // Start from the end of P1's turn with Baral still on top. The phase
+        // driver enters P0's upkeep and dispatches the printed trigger.
+        runner.advance_to_phase_collecting_events(Phase::End);
+        runner.advance_to_phase_collecting_events(Phase::Upkeep);
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        assert_eq!(runner.state().active_player, P0);
+        let trigger = runner
+            .state()
+            .stack
+            .back()
+            .expect("upkeep trigger on the stack");
+        assert!(
+            matches!(
+                &trigger.kind,
+                StackEntryKind::TriggeredAbility { source_id, ability, .. }
+                    if *source_id == duelist && ability.targets == [TargetRef::Player(P1)]
+            ),
+            "the only opponent is automatically targeted: {:?}",
+            trigger.kind
+        );
+
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            events.extend(runner.pass_holding_team().unwrap());
+        }
+        // CR 608.2f + CR 903.9b: the opponent makes their replacement choice
+        // before either card leaves the library.
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P1,
+                kind: ReplacementChoiceKind::OptionalBranch,
+                ..
+            }
+        ));
+        assert_eq!(runner.state().library_of(P0).front(), Some(&swamp));
+        assert_eq!(runner.state().library_of(P1).front(), Some(&baral));
+
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index })
+                .unwrap()
+                .events,
+        );
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().players[0].hand.contains(&swamp));
+        assert_eq!(runner.state().objects[&baral].zone, destination);
+
+        for (object, expected) in [(swamp, Zone::Hand), (baral, destination)] {
+            let destinations = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Library),
+                        to,
+                        ..
+                    } if *object_id == object => Some(*to),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(destinations, [expected], "each revealed card moves once");
+        }
+    }
+}

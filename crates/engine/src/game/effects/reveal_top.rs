@@ -1,7 +1,6 @@
 use crate::types::ability::{
-    CostPaidObjectSnapshot, Effect, EffectError, EffectKind, ObjectScope, OtherRevealedCardResult,
-    ParentTargetMissingReason, PlayerFilter, QuantityExpr, QuantityRef, ResolvedAbility,
-    TargetFilter, TargetRef,
+    CostPaidObjectSnapshot, Effect, EffectError, EffectKind, ParentTargetMissingReason,
+    PlayerFilter, ResolvedAbility, RevealedCardsByPlayer, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -20,136 +19,141 @@ enum RevealSubjects {
     One(Option<PlayerId>),
 }
 
-pub(super) struct PairedRevealReaders<'a> {
-    scope: &'a PlayerFilter,
-    loss: &'a ResolvedAbility,
-    delivery: &'a ResolvedAbility,
-}
-
-/// CR 608.2c: Recognize the coordinated reveal and its two distributive readers.
-pub(super) fn paired_reveal_readers(ability: &ResolvedAbility) -> Option<PairedRevealReaders<'_>> {
-    let scope @ PlayerFilter::AnyOf { filters } = ability.player_scope.as_ref()? else {
+/// CR 608.2b + CR 101.4: bind the legal participants of a coordinated
+/// top-card reveal in APNAP order, independently of its continuation.
+pub(super) fn coordinated_participants(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Vec<PlayerId>> {
+    let Effect::RevealTop { player, count: 1 } = &ability.effect else {
         return None;
     };
-    if filters.as_slice() != [PlayerFilter::Controller, PlayerFilter::TargetPlayer]
-        || !matches!(&ability.effect, Effect::RevealTop { count: 1, .. })
-    {
-        return None;
+    let apnap = crate::game::players::apnap_order(state);
+    if let Some(scope @ PlayerFilter::AnyOf { filters }) = &ability.player_scope {
+        if matches!(
+            player,
+            TargetFilter::Controller | TargetFilter::ScopedPlayer
+        ) && filters.as_slice() == [PlayerFilter::Controller, PlayerFilter::TargetPlayer]
+        {
+            return Some(super::player_scope_members(state, scope, ability, apnap));
+        }
     }
-    let loss = ability.sub_ability.as_deref()?;
-    let delivery = loss.sub_ability.as_deref()?;
-    if loss.player_scope.as_ref() != Some(scope)
-        || delivery.player_scope.as_ref() != Some(scope)
-        || !matches!(
-            &loss.effect,
-            Effect::LoseLife {
-                amount: QuantityExpr::Ref {
-                    qty: QuantityRef::ObjectManaValue {
-                        scope: ObjectScope::OtherRevealedCard
-                    }
-                },
-                target: Some(TargetFilter::ScopedPlayer),
-            }
-        )
-        || !matches!(
-            &delivery.effect,
-            Effect::ChangeZone {
-                origin: Some(Zone::Library),
-                destination: Zone::Hand,
-                target: TargetFilter::ParentTarget,
-                ..
-            }
-        )
-    {
-        return None;
+    if matches!(player, TargetFilter::Player) && ability.multi_target.is_some() {
+        // Target revalidation can leave a single legal revealer.
+        return Some(
+            apnap
+                .into_iter()
+                .filter(|pid| ability.targets.contains(&TargetRef::Player(*pid)))
+                .collect(),
+        );
     }
-    Some(PairedRevealReaders {
-        scope,
-        loss,
-        delivery,
-    })
+    None
 }
 
-/// CR 608.2c: The pair completes each printed instruction for both players
-/// before starting the next one.
-pub(super) fn resolve_pair(
+/// CR 608.2c + CR 701.20b: publish the reveal and pin its result before
+/// resolving the distributed instructions in written order.
+pub(super) fn resolve_coordinated(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    readers: PairedRevealReaders<'_>,
+    participants: Vec<PlayerId>,
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<super::ResolutionProgress, EffectError> {
-    let PairedRevealReaders {
-        scope,
-        loss,
-        delivery,
-    } = readers;
-    let participants = super::player_scope_members(
-        state,
-        scope,
-        ability,
-        crate::game::players::apnap_order(state),
-    );
-    // CR 608.2b: the opponent is the only declared target of this pair.
-    let &[first, second] = participants.as_slice() else {
-        return Ok(super::ResolutionProgress::Complete);
-    };
-    let Some(selection) = revealed_cards(state, ability) else {
-        return Err(EffectError::MissingParam("RevealTop count".to_string()));
-    };
-    let (first_card, second_card) = crate::game::zones::within_instruction(
+    let selection = select_cards(state, RevealSubjects::EachTargeted(participants.clone()), 1);
+    let revealed = crate::game::zones::within_instruction(
         state,
         events,
         Some(crate::game::zones::InstructionNode::of(ability)),
         |state, events| {
-            // CR 701.20b + CR 608.2c: pin each participant's card from the
-            // selection being published, before either reader can change it.
-            let capture = |player| {
-                selection.first_revealed_by(player).and_then(|id| {
-                    state.objects.get(&id).map(|obj| {
-                        CostPaidObjectSnapshot::capture(obj, obj.snapshot_public_characteristics())
+            let revealed = RevealedCardsByPlayer {
+                cards: participants
+                    .into_iter()
+                    .map(|pid| {
+                        let card = selection.first_revealed_by(pid).and_then(|id| {
+                            state.objects.get(&id).map(|obj| {
+                                CostPaidObjectSnapshot::capture(
+                                    obj,
+                                    obj.snapshot_public_characteristics(),
+                                )
+                            })
+                        });
+                        (pid, card)
                     })
-                })
+                    .collect(),
             };
-            let captures = (capture(first), capture(second));
             publish_selection(state, ability, events, selection);
-            captures
+            revealed
         },
     );
 
-    let mut instructions = Vec::with_capacity(4);
-    for (pid, other_card) in [(first, &second_card), (second, &first_card)] {
-        let mut instruction = loss.clone();
+    let mut instructions = Vec::new();
+    let mut next = ability.sub_ability.as_deref();
+    while let Some(template) = next {
+        // Explicitly scoped followers distribute over the same population.
+        // A targeted reveal carries its implicit distributive readers unscoped.
+        if template.player_scope != ability.player_scope {
+            break;
+        }
+        next = template.sub_ability.as_deref();
+        let mut instruction = template.clone();
         instruction.sub_ability = None;
         instruction.player_scope = None;
-        instruction.scoped_player = Some(pid);
-        instruction.set_unpinned_targets(vec![TargetRef::Player(pid)]);
+        instruction.multi_target = None;
         super::apply_parent_chain_context(&mut instruction, ability, None, state);
-        instruction.context.other_revealed_card = Some(Box::new(OtherRevealedCardResult {
-            card: other_card.clone(),
-        }));
-        instructions.push(instruction);
-    }
-    for (pid, card) in [(first, first_card), (second, second_card)] {
-        let Some(card) = card else { continue };
-        let mut instruction = delivery.clone();
-        instruction.sub_ability = None;
-        instruction.player_scope = None;
-        instruction.scoped_player = Some(pid);
-        instruction.set_unpinned_targets(vec![TargetRef::Object(card.object_id)]);
-        instruction.set_target_incarnations_recursive(vec![ObjectIncarnationRef::of(
-            card.object_id,
-            card.incarnation,
-        )]);
-        super::apply_parent_chain_context(&mut instruction, ability, None, state);
-        instructions.push(instruction);
+        instruction.context.revealed_cards_by_player = Some(Box::new(revealed.clone()));
+
+        // CR 608.2f + CR 101.4: move the revealed population as one
+        // ChangeZone so the batch collects all replacements before delivery.
+        if is_revealed_card_move(&instruction.effect) {
+            let cards = revealed
+                .cards
+                .iter()
+                .filter_map(|(pid, card)| card.as_ref().map(|card| (*pid, card)))
+                .collect::<Vec<_>>();
+            if !cards.is_empty() {
+                if let [(pid, _)] = cards.as_slice() {
+                    instruction.scoped_player = Some(*pid);
+                }
+                instruction.set_unpinned_targets(
+                    cards
+                        .iter()
+                        .map(|(_, card)| TargetRef::Object(card.object_id))
+                        .collect(),
+                );
+                instruction.set_target_incarnations_recursive(
+                    cards
+                        .iter()
+                        .map(|(_, card)| ObjectIncarnationRef::of(card.object_id, card.incarnation))
+                        .collect(),
+                );
+                instructions.push(instruction);
+            }
+            continue;
+        }
+
+        for (pid, card) in &revealed.cards {
+            let mut instruction = instruction.clone();
+            instruction.scoped_player = Some(*pid);
+            let mut targets = vec![TargetRef::Player(*pid)];
+            if let Some(card) = card {
+                targets.push(TargetRef::Object(card.object_id));
+            }
+            instruction.set_unpinned_targets(targets);
+            if let Some(card) = card {
+                instruction.set_target_incarnations_recursive(vec![ObjectIncarnationRef::of(
+                    card.object_id,
+                    card.incarnation,
+                )]);
+            }
+            instructions.push(instruction);
+        }
     }
 
     let mut remaining = instructions.into_iter();
     while let Some(instruction) = remaining.next() {
         let progress = super::resolve_ability_chain_step(state, &instruction, events, depth + 1)?;
         if progress.is_pending() {
-            let mut tail = delivery.sub_ability.clone();
+            let mut tail = next.cloned().map(Box::new);
             for mut instruction in remaining.rev() {
                 instruction.sub_ability = tail;
                 tail = Some(Box::new(instruction));
@@ -158,54 +162,53 @@ pub(super) fn resolve_pair(
             return Ok(progress);
         }
     }
-    if let Some(tail) = delivery.sub_ability.as_deref() {
-        return super::resolve_ability_chain_step(state, tail, events, depth + 1);
+    if let Some(template) = next {
+        let mut tail = template.clone();
+        super::apply_parent_chain_context(&mut tail, ability, None, state);
+        return super::resolve_ability_chain_step(state, &tail, events, depth + 1);
     }
     Ok(super::ResolutionProgress::Complete)
 }
 
-/// CR 701.20 + CR 601.2c: "two target players each reveal the top card of their
-/// library" (Parker Luck). When the reveal is a true `Player`-target reveal with
-/// more than one chosen player, every targeted player reveals their own top card
-/// and the full ordered set lands in `last_revealed_ids`. Guarded on the targeted
-/// `Player` filter + `> 1` chosen players so single-target reveals and
-/// context-ref (`Controller`/`ScopedPlayer`) `player_scope` reveals (Duskmantle
-/// Seer) are byte-unchanged.
-///
-/// CR 115.1: Mirror Draw/Mill/Discard — context-ref filters (Controller,
-/// DefendingPlayer, etc.) must consult state slots, not `ability.targets`,
-/// so a chained "reveal top of your library" sub-ability does not inherit
-/// the parent's Player target and reveal from the wrong library.
+pub(super) fn is_revealed_card_move(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            origin: None | Some(Zone::Library),
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    )
+}
+
+/// CR 701.20a + CR 608.2b: a coordinated reveal names a group. A context
+/// reference names one library independently of any inherited player target.
 fn reveal_subjects(
     state: &GameState,
     ability: &ResolvedAbility,
     player_filter: &TargetFilter,
 ) -> RevealSubjects {
-    if let Some(readers) = paired_reveal_readers(ability) {
-        return RevealSubjects::EachTargeted(super::player_scope_members(
-            state,
-            readers.scope,
-            ability,
-            crate::game::players::apnap_order(state),
-        ));
+    if let Some(participants) = coordinated_participants(state, ability) {
+        return RevealSubjects::EachTargeted(participants);
     }
-    let targeted_players: Vec<PlayerId> = ability
-        .targets
-        .iter()
-        .filter_map(|t| match t {
-            TargetRef::Player(pid) => Some(*pid),
-            TargetRef::Object(_) => None,
-        })
-        .collect();
-    if matches!(player_filter, TargetFilter::Player) && targeted_players.len() > 1 {
-        RevealSubjects::EachTargeted(targeted_players)
-    } else {
-        RevealSubjects::One(super::resolve_player_for_context_ref(
-            state,
-            ability,
-            player_filter,
-        ))
+    if matches!(player_filter, TargetFilter::Player) {
+        let players = ability
+            .targets
+            .iter()
+            .filter_map(|target| match target {
+                TargetRef::Player(pid) => Some(*pid),
+                TargetRef::Object(_) => None,
+            })
+            .collect::<Vec<_>>();
+        if players.len() > 1 {
+            return RevealSubjects::EachTargeted(players);
+        }
     }
+    RevealSubjects::One(super::resolve_player_for_context_ref(
+        state,
+        ability,
+        player_filter,
+    ))
 }
 
 /// CR 608.2d + CR 701.20a: "you may reveal the top card of your library" is an
@@ -238,7 +241,7 @@ pub(crate) fn optional_reveal_is_infeasible(state: &GameState, ability: &Resolve
 /// The top cards a `RevealTop` reveals, in reveal order.
 pub(crate) enum RevealTopSelection {
     /// CR 701.20a + CR 601.2c: two or more target players each reveal their
-    /// own top cards, in target order. A player whose library is empty reveals
+    /// own top cards, in APNAP order. A player whose library is empty reveals
     /// nothing and has no entry.
     EachTargeted(Vec<(PlayerId, Vec<ObjectId>)>),
     /// CR 701.20a: one player's top cards — empty when that library is.
@@ -290,8 +293,15 @@ pub(crate) fn revealed_cards(
     let Effect::RevealTop { count, player } = &ability.effect else {
         return None;
     };
-    let count = *count as usize;
-    let selection = match reveal_subjects(state, ability, player) {
+    Some(select_cards(
+        state,
+        reveal_subjects(state, ability, player),
+        *count as usize,
+    ))
+}
+
+fn select_cards(state: &GameState, subjects: RevealSubjects, count: usize) -> RevealTopSelection {
+    match subjects {
         RevealSubjects::EachTargeted(targeted_players) => {
             let reveals = targeted_players
                 .into_iter()
@@ -320,8 +330,7 @@ pub(crate) fn revealed_cards(
                 .copied()
                 .collect(),
         },
-    };
-    Some(selection)
+    }
 }
 
 /// CR 701.20a: Reveal the top card(s) of a player's library.
@@ -370,8 +379,6 @@ fn publish_selection(
                 });
                 accumulated.extend(revealed_ids);
             }
-            // CR 108.3 + CR 608.2c: the full ordered set drives owner-keyed per-player
-            // binding and the OtherRevealedCard by-exclusion cross-loss.
             super::publish_reveal_result(state, accumulated);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Reveal,
@@ -452,6 +459,61 @@ mod tests {
             ObjectId(100),
             controller,
         )
+    }
+
+    #[test]
+    fn keen_duelist_pair_binding_can_feed_a_different_following_verb() {
+        use crate::types::ability::{ObjectScope, QuantityExpr, QuantityRef};
+
+        let mut state = GameState::new_two_player(42);
+        let first = PlayerId(0);
+        let second = PlayerId(1);
+        let scope = PlayerFilter::AnyOf {
+            filters: vec![PlayerFilter::Controller, PlayerFilter::TargetPlayer],
+        };
+        let own = library_card(&mut state, first, 1);
+        let other = library_card(&mut state, second, 2);
+        state.objects.get_mut(&own).unwrap().mana_cost = crate::types::mana::ManaCost::generic(3);
+        state.objects.get_mut(&other).unwrap().mana_cost = crate::types::mana::ManaCost::generic(5);
+        let mut reveal = make_reveal_top_ability(first, second, 1);
+        reveal.effect = Effect::RevealTop {
+            player: TargetFilter::Controller,
+            count: 1,
+        };
+        reveal.player_scope = Some(scope.clone());
+        let mut gain = ResolvedAbility::new(
+            Effect::GainLife {
+                player: TargetFilter::ScopedPlayer,
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectManaValue {
+                        scope: ObjectScope::OtherRevealedCard,
+                    },
+                },
+            },
+            Vec::new(),
+            reveal.source_id,
+            first,
+        );
+        gain.player_scope = Some(scope);
+        reveal.sub_ability = Some(Box::new(gain));
+
+        let mut events = Vec::new();
+        super::super::resolve_ability_chain(&mut state, &reveal, &mut events, 0).unwrap();
+        let reveals = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CardsRevealed {
+                    player, card_ids, ..
+                } => Some((*player, card_ids.as_slice())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reveals,
+            [(first, [own].as_slice()), (second, [other].as_slice())]
+        );
+        assert_eq!(state.players[0].life, 25);
+        assert_eq!(state.players[1].life, 23);
     }
 
     #[test]

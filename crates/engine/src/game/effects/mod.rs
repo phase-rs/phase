@@ -25,24 +25,24 @@ use crate::game::filter;
 use crate::game::speed::has_max_speed;
 use crate::types::ability::{
     condition_depends_on_effect_performed, condition_has_reveal_until_matched_guard,
-    effect_introduces_per_iteration_referent, effect_introduces_per_player_object_referent,
-    effect_parks_reveal_card_choice, filter_refs_parent_target, graveyard_destination_rider,
-    is_graveyard_exile_rider_subability, AbilityCondition, AbilityCost, AbilityDefinition,
-    AbilityKind, AbilityUseTally, AggregateFunction, AwaitedDamageRecipient, CardPlayMode,
-    CardTypeSetSource, CastFromZoneDriver, ChosenAttribute, ChosenTargetSlots, CommanderOwnership,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRetargetPermission,
-    CostPaidObjectSnapshot, CounterKindDomain, DamageInstructionResult, DetachedRemainder,
-    Duration, EachDamageRecipient, Effect, EffectError, EffectKind, EffectOutcomeSignal,
-    EffectResolutionResult, EffectScope, ExtraPhaseRecipient, FilterProp, ForEachCategoryAction,
-    ForwardedResultContext, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
-    ObjectProperty, ObjectScope, ObjectSelectionCardinality, OpponentMayScope, PlayerFilter,
-    PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtValue, QuantityExpr,
-    QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility,
-    RevealUntilDisposition, SacrificeCost, SacrificeRequirement, SearchSelectionConstraint,
-    SharedQuality, SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition,
-    SubAbilityLink, TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter,
-    TargetReadOrigin, TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter,
-    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneRef,
+    effect_introduces_per_iteration_referent, effect_parks_reveal_card_choice,
+    filter_refs_parent_target, graveyard_destination_rider, is_graveyard_exile_rider_subability,
+    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityUseTally,
+    AggregateFunction, AwaitedDamageRecipient, CardPlayMode, CardTypeSetSource, CastFromZoneDriver,
+    ChosenAttribute, ChosenTargetSlots, CommanderOwnership, ContinuousEffectOnset,
+    ContinuousModification, ControllerRef, CopyRetargetPermission, CostPaidObjectSnapshot,
+    CounterKindDomain, DamageInstructionResult, DetachedRemainder, Duration, EachDamageRecipient,
+    Effect, EffectError, EffectKind, EffectOutcomeSignal, EffectResolutionResult, EffectScope,
+    ExtraPhaseRecipient, FilterProp, ForEachCategoryAction, ForwardedResultContext,
+    LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet, ObjectProperty,
+    ObjectScope, ObjectSelectionCardinality, OpponentMayScope, PlayerFilter, PlayerRelation,
+    PlayerScope, PossessionAxis, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
+    ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility, RevealUntilDisposition,
+    SacrificeCost, SacrificeRequirement, SearchSelectionConstraint, SharedQuality,
+    SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition, SubAbilityLink,
+    TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter, TargetReadOrigin,
+    TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneRef,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
@@ -6801,8 +6801,8 @@ fn bind_parent_chain_context(
     // context wholesale, so preserve the node-local intent while inheriting
     // the remaining casting-time facts from its parent.
     let child_face_down_in_exile = child.context.face_down_in_exile;
-    // CR 608.2c: a queued crosswise reader keeps its own counterpart after a pause.
-    let child_other_revealed_card = child.context.other_revealed_card.take();
+    // CR 608.2c: a queued reveal reader retains its producer’s result across a pause.
+    let child_revealed_cards_by_player = child.context.revealed_cards_by_player.take();
     // CR 118.12: the discard cause is the node's own — a cost-paying delivery
     // node never makes a chained instruction's discard a cost.
     let child_discard_cause = child.context.discard_cause;
@@ -6839,7 +6839,7 @@ fn bind_parent_chain_context(
     };
     let child_resolving_controller = child.context.resolving_controller;
     child.context = parent.context.clone();
-    child.context.other_revealed_card = child_other_revealed_card;
+    child.context.revealed_cards_by_player = child_revealed_cards_by_player;
     // Unscoped handoffs can lead into an already-bound player iteration.
     child.context.resolving_controller =
         child_resolving_controller.or(child.context.resolving_controller);
@@ -15067,6 +15067,9 @@ pub(crate) fn published_revealed_ids(
         if player_filter_binding_diverges(scope, reader) || !owner_is_fixed {
             return None;
         }
+        if reveal_top::coordinated_participants(state, node).is_some() {
+            return reveal_top::revealed_cards(state, node).map(|selection| selection.into_cards());
+        }
         let apnap = crate::game::players::apnap_order(state);
         let mut revealed = Vec::new();
         for seat in player_scope_members(state, scope, node, apnap) {
@@ -15956,10 +15959,7 @@ fn quantity_ref_references_demonstrative(qty: &QuantityRef) -> bool {
         | QuantityRef::ManaSymbolsInManaCost { scope, .. } => scope,
         _ => return false,
     };
-    // CR 608.2c: `OtherRevealedCard` is a per-player object referent too — the
-    // cross-reader reads it by exclusion FROM `effect_context_object` (the
-    // iteration's own revealed card), so the lose clause is a per-player-referent
-    // consumer that must run inside the same fan-out iteration as the reveal.
+    // CR 608.2c: `OtherRevealedCard` also refers to an earlier reveal instruction.
     matches!(
         scope,
         ObjectScope::Demonstrative | ObjectScope::Anaphoric | ObjectScope::OtherRevealedCard
@@ -30335,124 +30335,8 @@ fn resolve_chain_body(
     // the body never hands back is logged when the guard drops.
     let mut head_payment_origin = HeadPaymentLatch::take(state, ability, depth);
 
-    // CR 608.2c + CR 701.20b + CR 603.3d: A multi-target reveal-all producer whose
-    // per-target referent (the revealed card) is consumed by later co-instructions
-    // ("each lose … the card revealed by the other player", "each put the card they
-    // revealed"). Instruction order (CR 608.2c) requires ALL reveals to complete
-    // before ANY consumer runs — the reveal is therefore NOT interleaved with the
-    // per-player consumer fan-out (unlike the whole-chain §5472 path below). Keys
-    // on either a bound controller/opponent pair (Keen Duelist) or a
-    // `multi_target` reveal with at least two player targets (Parker Luck).
-    // `RevealTop.target_filter()` is `Some(Player)` for the multi-target case,
-    // which the §5472 fan-out
-    // below also keys on — the safety here is ORDERING, not filter disjointness:
-    // this branch is placed BEFORE §5472 and returns early, so a multi_target
-    // RevealTop never double-dispatches through the whole-chain §5472 path.
-    let paired_readers = reveal_top::paired_reveal_readers(ability);
-    if paired_readers.is_some()
-        || (ability.multi_target.is_some()
-            && effect_introduces_per_player_object_referent(&ability.effect)
-            && ability
-                .targets
-                .iter()
-                .filter(|t| matches!(t, TargetRef::Player(_)))
-                .count()
-                >= 2)
-    {
-        if let Some(readers) = paired_readers {
-            return reveal_top::resolve_pair(state, ability, readers, events, depth);
-        }
-        // 1. Reveal-all: resolve ONLY the producer effect once with targets left
-        //    wide. `reveal_top::resolve` reveals every targeted player's top card
-        //    (§2.4a) and fills `state.last_revealed_ids` with the full set.
-        let step = resolve_effect_step(state, ability, events)?;
-        progress = step.progress;
-        if progress.is_pending() {
-            if let Some(tail) = ability.sub_ability.as_ref() {
-                state
-                    .insert_ability_continuation_parent_at_child_boundary(
-                        PendingContinuation::new(tail.clone(), state),
-                        child_stack_start,
-                    )
-                    .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
-            }
-            return Ok(progress);
-        }
-
-        // A bare "two target players each reveal" with no consumer is fully
-        // resolved by the reveal-all above.
-        let Some(sub_template) = ability.sub_ability.as_ref() else {
-            return Ok(progress);
-        };
-
-        // 2. Fan out the sub-chain per chosen player in APNAP order (CR 101.4).
-        let chosen_players: Vec<PlayerId> = ability
-            .targets
-            .iter()
-            .filter_map(|t| match t {
-                TargetRef::Player(pid) => Some(*pid),
-                TargetRef::Object(_) => None,
-            })
-            .collect();
-        let fanout_players: Vec<PlayerId> = crate::game::players::apnap_order(state)
-            .into_iter()
-            .filter(|pid| chosen_players.contains(pid))
-            .collect();
-
-        // Pre-build every player's narrowed sub-chain, binding each iteration's OWN
-        // revealed card OWNER-KEYED (CR 108.3: a top-of-library reveal is in its
-        // owner's library, so owner == revealer). `effect_context_object` drives
-        // the "put the card they revealed" (`ChangeZone { ParentTarget }`, via the
-        // inherited Object target) and is the by-exclusion anchor for the
-        // OtherRevealedCard cross-loss. Snapshotting up front freezes each own card
-        // before any lose/put mutates state (MV is zone-independent, CR 202.3).
-        let mut narrowed_subs: Vec<ResolvedAbility> = Vec::with_capacity(fanout_players.len());
-        for pid in &fanout_players {
-            let own_id: Option<ObjectId> = state
-                .last_revealed_ids
-                .iter()
-                .copied()
-                .find(|id| state.objects.get(id).map(|obj| obj.owner) == Some(*pid));
-            let own_snapshot = own_id.and_then(|id| {
-                state
-                    .objects
-                    .get(&id)
-                    .map(|obj| CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent()))
-            });
-            let mut sub = sub_template.as_ref().clone();
-            // The directed life loss reads the `Player` target; the put reads the
-            // inherited `Object` target. Absent an own card (empty library /
-            // illegal target, CR 608.2b) only the `Player` target is present — the
-            // put no-ops and the cross-loss fails closed to 0.
-            let mut targets = vec![TargetRef::Player(*pid)];
-            if let Some(id) = own_id {
-                targets.push(TargetRef::Object(id));
-            }
-            sub.set_unpinned_targets(targets);
-            sub.multi_target = None;
-            apply_parent_chain_context(&mut sub, ability, own_snapshot.as_ref(), state);
-            narrowed_subs.push(sub);
-        }
-
-        // Resolve in APNAP order. On an interactive pause (defensive — the lose/put
-        // pair does not itself pause), stash the untouched remainder as a
-        // continuation, mirroring the §5472 pending-continuation stash pattern.
-        for (i, sub) in narrowed_subs.iter().enumerate() {
-            progress = resolve_ability_chain_step(state, sub, events, depth + 1)?;
-            if progress.is_pending() {
-                let mut tail: Option<Box<ResolvedAbility>> = None;
-                for remaining in narrowed_subs[i + 1..].iter().rev() {
-                    let mut remaining = remaining.clone();
-                    if let Some(prev) = tail {
-                        super::ability_utils::append_to_sub_chain(&mut remaining, *prev);
-                    }
-                    tail = Some(Box::new(remaining));
-                }
-                append_to_pending_continuation(state, tail);
-                break;
-            }
-        }
-        return Ok(progress);
+    if let Some(participants) = reveal_top::coordinated_participants(state, ability) {
+        return reveal_top::resolve_coordinated(state, ability, participants, events, depth);
     }
 
     // CR 603.3d + CR 601.2c: Multi-target player-subject resolution fan-out.
