@@ -347,10 +347,15 @@ fn find_best_colors<'a>(
     pool: &[DraftCardInstance],
     card_db: Option<&CardDatabase>,
 ) -> Vec<&'a str> {
-    let mut color_scores: HashMap<&str, f64> = HashMap::new();
+    // Accumulate in fixed-point integers: f64 addition is not associative, so the
+    // same mathematical sum (e.g. 5.8) could differ in the last bit by pool order
+    // and bypass the color-key tie-break. Integer sums are order-independent, and
+    // the resulting key order is a genuine total order (unlike an epsilon compare).
+    const SCORE_SCALE: f64 = 1_000_000.0;
+    let mut color_scores: HashMap<&str, i64> = HashMap::new();
 
     for card in pool {
-        let card_score = score_card(card, card_db);
+        let card_score = (score_card(card, card_db) * SCORE_SCALE).round() as i64;
         for color in &card.colors {
             let key = match color.as_str() {
                 "W" => "W",
@@ -360,26 +365,14 @@ fn find_best_colors<'a>(
                 "G" => "G",
                 _ => continue,
             };
-            *color_scores.entry(key).or_insert(0.0) += card_score;
+            *color_scores.entry(key).or_insert(0) += card_score;
         }
     }
 
-    let mut sorted: Vec<(&&str, &f64)> = color_scores.iter().collect();
-    // Epsilon for comparing f64 color scores. Floating-point summation order can
-    // produce tiny differences (e.g., 5.800000000000001 vs 5.8) for the same
-    // mathematical sum. When scores are within epsilon, fall back to the
-    // alphabetical color-key tie-break so equal pools produce equal results.
-    const COLOR_SCORE_EPSILON: f64 = 1e-9;
-    sorted.sort_by(|a, b| {
-        let diff = b.1 - a.1;
-        if diff.abs() < COLOR_SCORE_EPSILON {
-            a.0.cmp(b.0)
-        } else {
-            diff.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
-        }
-    });
+    let mut sorted: Vec<(&str, i64)> = color_scores.into_iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
 
-    sorted.iter().take(2).map(|(color, _)| **color).collect()
+    sorted.into_iter().take(2).map(|(color, _)| color).collect()
 }
 
 /// The CR 903.3 designation's ordering key, most significant component first.
