@@ -796,9 +796,11 @@ mod tests {
 
     #[test]
     fn repeated_suggestions_break_equal_color_scores_by_color_key() {
-        // With no database, these common cards all receive the real rarity
-        // fallback score of zero. Rebuild each suggestion's randomized map,
-        // including different insertion orders, at the public suggestion seam.
+        // With no database, each of these commons scores the uniform fallback
+        // quality of 1.0 plus a common's zero rarity prior, so every colour
+        // totals exactly 1.0 and the tie resolves by colour key. Rebuild each
+        // suggestion's randomized map, including different insertion orders,
+        // at the public suggestion seam.
         for reversed in [false, true] {
             let mut pool = tied_color_pool();
             if reversed {
