@@ -1387,6 +1387,7 @@ fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -4290,8 +4291,10 @@ pub(crate) fn rebind_source_object_quantity_ref_to_recipient(qty: QuantityRef) -
     match qty {
         QuantityRef::Power {
             scope: ObjectScope::Source,
+            ..
         } => QuantityRef::Power {
             scope: ObjectScope::Recipient,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         QuantityRef::BasePower {
             scope: ObjectScope::Source,

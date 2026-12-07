@@ -7,10 +7,9 @@ import type {
 } from "../adapter/types";
 import { dispatchActionForGameSession } from "../game/dispatch";
 import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
-import { currentEngineClaim } from "../stores/engineRecoveryGate";
-import { useGameStore } from "../stores/gameStore";
+import { currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
+import { isAuthorityRemote, useGameStore } from "../stores/gameStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
-import { useUiStore } from "../stores/uiStore";
 
 type LastSent = {
   adapter: EngineAdapter;
@@ -48,12 +47,13 @@ function phaseStopsEqual(a: readonly PhaseStop[], b: readonly PhaseStop[]): bool
     );
 }
 
-function isCurrentSession(adapter: EngineAdapter, generation: number, claim: number): boolean {
+function isCurrentSession(adapter: EngineAdapter, generation: number, claim: number, rewind: number): boolean {
   const game = useGameStore.getState();
   return (
     game.adapter === adapter
     && game.gameSessionGeneration === generation
     && currentEngineClaim() === claim
+    && game.rewindCount === rewind
     && game.gameState !== null
   );
 }
@@ -80,9 +80,12 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         // recorded under the count from before that restore, and sent again.
         rewindCount: rewind,
         gameState,
+        gameMode,
+        pendingUndoId,
         viewerInteraction,
       } = useGameStore.getState();
-      if (!adapter || !gameState) continue;
+      if (!adapter || !gameState || isEngineRecovering(useGameStore.getState())) continue;
+      if (adapter.mutateLocal && !isAuthorityRemote(gameMode) && pendingUndoId !== null) continue;
       // The engine refuses preference changes while a shortcut offer is open; the commit that
       // closes it re-runs this sync.
       if (viewerInteraction?.waitingForKind.preferencesFrozen) continue;
@@ -112,19 +115,26 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         // that ends it notifies the sync again.
         if (!applied) continue;
 
-        const currentStops = usePreferencesStore.getState().phaseStops;
-        if (isCurrentSession(adapter, generation, claim) && phaseStopsEqual(currentStops, stops)) {
+        // The engine now holds `stops`, whatever the selection did while the
+        // send was in flight: record what was applied, then reconcile with the
+        // latest selection on the next pass. Skipping the record would let a
+        // selection that returned to the cached value look already sent.
+        if (isCurrentSession(adapter, generation, claim, rewind)) {
           lastSent = {
             ...successfulSendFor(adapter, generation, claim, rewind),
             stops: stops.slice(),
           };
+          if (!phaseStopsEqual(usePreferencesStore.getState().phaseStops, stops)) {
+            syncRequested = true;
+            continue;
+          }
         } else {
           syncRequested = true;
           continue;
         }
       }
 
-      if (!isCurrentSession(adapter, generation, claim)) {
+      if (!isCurrentSession(adapter, generation, claim, rewind)) {
         syncRequested = true;
         continue;
       }
@@ -150,13 +160,17 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         }
         if (!applied) continue;
 
-        if (
-          isCurrentSession(adapter, generation, claim)
-          && effectivePriorityPassingMode() === mode
-        ) {
+        // As for the stops: the engine applied `mode`, so record it for this
+        // session even when the selection has moved on, then reconcile.
+        if (isCurrentSession(adapter, generation, claim, rewind)) {
           lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode };
+          if (effectivePriorityPassingMode() !== mode) {
+            syncRequested = true;
+            continue;
+          }
         } else {
           syncRequested = true;
+          continue;
         }
       }
 
@@ -181,7 +195,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         if (!applied) continue;
 
         if (
-          isCurrentSession(adapter, generation, claim)
+          isCurrentSession(adapter, generation, claim, rewind)
           && usePreferencesStore.getState().unCardActionsEnabled === unCardActions
         ) {
           lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), unCardActions };
@@ -214,28 +228,18 @@ export function useGameplayPreferencesSync(): void {
         state.gameState !== null,
         state.engineCommitEpoch,
         state.rewindCount,
+        state.pendingUndoId,
+        state.engineRecoverySession,
+        state.engineRecoveryClaim,
       ] as const,
       sendGameplayPreferences,
       { fireImmediately: true },
     );
     const unsubPreferences = usePreferencesStore.subscribe(sendGameplayPreferences);
-    // Full Control lives in `uiStore` (a per-session toggle, not a persisted
-    // preference), so it needs its own subscription to reach the engine.
-    // `uiStore` is a plain zustand store with no `subscribeWithSelector`
-    // middleware, so the selector overload is unavailable — hence the explicit
-    // previous-value guard, which also keeps unrelated UI state changes from
-    // re-dispatching the preference.
-    let lastFullControl = useUiStore.getState().fullControl;
-    const unsubFullControl = useUiStore.subscribe((state) => {
-      if (state.fullControl === lastFullControl) return;
-      lastFullControl = state.fullControl;
-      sendGameplayPreferences();
-    });
 
     return () => {
       unsubGame();
       unsubPreferences();
-      unsubFullControl();
     };
   }, []);
 }

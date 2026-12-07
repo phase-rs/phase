@@ -42,6 +42,13 @@ fn witherbloom_db() -> &'static CardDatabase {
 }
 
 fn setup_shortcut(player_count: u8) -> (GameRunner, ObjectId, ObjectId) {
+    setup_shortcut_with(player_count, |_| {})
+}
+
+fn setup_shortcut_with(
+    player_count: u8,
+    extra: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new_n_player(player_count, 4_242);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_life(P1, 20);
@@ -59,6 +66,7 @@ fn setup_shortcut(player_count: u8) -> (GameRunner, ObjectId, ObjectId) {
         .from_oracle_text(CHAIN_OF_SMOG)
         .id();
     scenario.add_bolt_to_hand(P1);
+    extra(&mut scenario);
     (scenario.build(), chain, reserve_chain)
 }
 
@@ -709,6 +717,254 @@ fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
     runner
         .act(GameAction::PassPriority)
         .expect("the owner may pass after a meaningful divergence");
+}
+
+/// CR 732.2c + CR 117.4: the engine offers a pass only where the pass is legal.
+/// After a shortened shortcut the player who now has priority must make a
+/// different game choice, so no pass destination and no pass submission is
+/// published for them; a fresh offer appears with the next window where passing
+/// is allowed.
+#[test]
+fn a_shortened_shortcut_withholds_the_pass_offer_until_a_different_choice() {
+    use engine::game::derived_views::derive_filtered_views;
+    use engine::game::interaction::bind_interaction_authority;
+    use engine::types::interaction::InteractionSessionId;
+
+    let (mut runner, chain, _) = setup_shortcut(2);
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("shortened-shortcut".to_string()),
+    )
+    .expect("valid authority binding");
+    let offer_for_p1 = |runner: &GameRunner| {
+        let state = runner.state();
+        let filtered = filter_state_for_viewer(state, P1);
+        derive_filtered_views(state, &filtered, Some(P1))
+    };
+    let bolt = runner
+        .state()
+        .players
+        .iter()
+        .find(|player| player.id == P1)
+        .and_then(|player| player.hand.front().copied())
+        .expect("P1 has an alternate instant");
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    let breakpoint = match runner.state().waiting_for.clone() {
+        WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } => breakpoint_ids[0],
+        other => panic!("expected responder window, got {other:?}"),
+    };
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint,
+            },
+        })
+        .expect("shorten at the issued boundary");
+
+    // Reach guard: P1 holds priority and the engine's own legality rejects a pass.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    assert!(runner.act(GameAction::PassPriority).is_err());
+
+    let withheld = offer_for_p1(&runner);
+    assert_eq!(withheld.pass_destination, None, "no destination for P1");
+    assert_eq!(withheld.pass_submission, None, "no pass submission for P1");
+
+    // CR 732.2c + CR 733.1: a different choice that is started and then
+    // reversed is not made. Cancelling the Bolt at target selection leaves the
+    // requirement armed: still no offer, and a bare pass is still rejected.
+    let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 starts a different instant");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "reach guard: the different cast is unfinished, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::CancelCast)
+        .expect("P1 backs out of the Bolt");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    let after_cancel = offer_for_p1(&runner);
+    assert_eq!(
+        after_cancel.pass_destination, None,
+        "a cancelled cast makes no destination for P1"
+    );
+    assert_eq!(
+        after_cancel.pass_submission, None,
+        "a cancelled cast makes no pass submission for P1"
+    );
+    assert!(
+        runner.act(GameAction::PassPriority).is_err(),
+        "a bare pass is still rejected after the cancelled cast"
+    );
+
+    // A different, legal choice that is completed ends the restriction.
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a different instant is a meaningful divergence");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("complete the ordinary Bolt cast");
+    let offered = offer_for_p1(&runner);
+    assert!(
+        offered.pass_destination.is_some() && offered.pass_submission.is_some(),
+        "a fresh offer appears once passing is allowed: {:?} / {:?}",
+        offered.pass_destination,
+        offered.pass_submission
+    );
+}
+
+/// CR 732.2c + CR 702.37e + CR 733.1: turning a creature face up is a special
+/// action whose cost is chosen in a prompt. Starting it and backing out
+/// reverses the whole action, so it is not the different choice a shortened
+/// shortcut requires; paying the cost and turning the creature face up is.
+#[test]
+fn a_cancelled_turn_face_up_payment_leaves_the_shortened_shortcut_unpassable() {
+    use engine::game::derived_views::derive_filtered_views;
+    use engine::game::interaction::bind_interaction_authority;
+    use engine::types::game_state::PayCostKind;
+    use engine::types::interaction::InteractionSessionId;
+    use engine::types::mana::ManaColor;
+
+    let mut seer = None;
+    let mut islands = Vec::new();
+    let (mut runner, chain, _) = setup_shortcut_with(2, |scenario| {
+        islands.push(scenario.add_basic_land(P1, ManaColor::Blue));
+        islands.push(scenario.add_basic_land(P1, ManaColor::Blue));
+        seer = Some(
+            scenario
+                .add_creature(P1, "Fathom Seer", 1, 3)
+                .from_oracle_text(
+                    "Morph—Return two Islands you control to their owner's hand.\nWhen this creature is turned face up, draw two cards.",
+                )
+                .id(),
+        );
+    });
+    let seer = seer.unwrap();
+    {
+        // Save the face the engine restores when the permanent turns face up (CR 708.8).
+        let object = runner
+            .state_mut()
+            .objects
+            .get_mut(&seer)
+            .expect("the seer exists");
+        object.back_face = Some(engine::game::printed_cards::snapshot_object_face(object));
+        object.face_down = true;
+    }
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("shortened-face-up".to_string()),
+    )
+    .expect("valid authority binding");
+    let offer_for_p1 = |runner: &GameRunner| {
+        let state = runner.state();
+        let filtered = filter_state_for_viewer(state, P1);
+        derive_filtered_views(state, &filtered, Some(P1))
+    };
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    let breakpoint = match runner.state().waiting_for.clone() {
+        WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } => breakpoint_ids[0],
+        other => panic!("expected responder window, got {other:?}"),
+    };
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint,
+            },
+        })
+        .expect("shorten at the issued boundary");
+    assert!(runner.act(GameAction::PassPriority).is_err());
+
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: seer,
+            x: 0,
+        })
+        .expect("P1 starts turning the seer face up");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::ReturnToHand,
+                ..
+            }
+        ),
+        "reach guard: the payment is unfinished, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::CancelCast)
+        .expect("P1 backs out of the special action");
+    assert!(
+        runner.state().objects[&seer].face_down,
+        "reach guard: the cancel reversed the special action"
+    );
+    let after_cancel = offer_for_p1(&runner);
+    assert_eq!(after_cancel.pass_destination, None);
+    assert_eq!(after_cancel.pass_submission, None);
+    assert!(
+        runner.act(GameAction::PassPriority).is_err(),
+        "a cancelled special action does not make the different choice"
+    );
+
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: seer,
+            x: 0,
+        })
+        .expect("P1 turns the seer face up again");
+    runner
+        .act(GameAction::SelectCards {
+            cards: islands.clone(),
+        })
+        .expect("P1 pays the morph cost");
+    assert!(
+        !runner.state().objects[&seer].face_down,
+        "reach guard: the special action completed"
+    );
+    let offered = offer_for_p1(&runner);
+    assert!(
+        offered.pass_destination.is_some() && offered.pass_submission.is_some(),
+        "a completed special action is a different choice: {:?} / {:?}",
+        offered.pass_destination,
+        offered.pass_submission
+    );
 }
 
 /// Trusted codec restores rekey opaque capabilities; raw/public state cannot

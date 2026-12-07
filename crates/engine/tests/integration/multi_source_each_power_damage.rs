@@ -260,6 +260,7 @@ fn each_target_power_damage(sources_then_recipient: Vec<TargetRef>) -> ResolvedA
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             target: TargetFilter::Any,

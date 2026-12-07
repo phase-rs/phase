@@ -192,8 +192,10 @@ pub(crate) fn apply_precomputed_copy_values(
     // a subsequent copy must still not inherit the source P/T CDA.
     let cda_pruning = super::copy_exception::prune_copy_exception_overridden_cdas(
         &values.static_definitions,
+        &mut values.keywords,
         &additional_modifications,
     );
+    cda_pruning.restore_mana_cost_colors(&mut values.color, &values.mana_cost);
     values.static_definitions = std::sync::Arc::new(cda_pruning.definitions);
 
     // CR 707.9a + CR 707.9b: Ability grants and characteristic modifications
@@ -2395,12 +2397,11 @@ mod tests {
     }
 
     /// CR 707.9b + CR 707.9d: Machine God's Effigy's `SetCardTypes` copy
-    /// exception provides Artifact as the copied card-type set, so a donor's
-    /// type-defining Changeling CDA is not copied. A later Copy Artifact copy
-    /// must snapshot that pruned copiable-value set rather than restore the
-    /// donor's CDA or its creature subtypes.
+    /// exception provides Artifact as the copied card-type set. Changeling
+    /// defines creature subtypes, so its CDA survives in both copies.
+    /// CR 205.3d: Neither copy can gain creature subtypes without an eligible type.
     #[test]
-    fn machine_gods_effigy_type_replacement_prunes_changeling_cda_for_later_copies() {
+    fn machine_gods_effigy_type_replacement_keeps_changeling_cda_for_later_copies() {
         let mut state = GameState::new_two_player(42);
         state.all_creature_types = vec!["Dragon".to_string(), "Elf".to_string()];
 
@@ -2458,11 +2459,14 @@ mod tests {
             "the noncreature Artifact copy must not retain a creature subtype from the donor CDA"
         );
         assert!(
-            !copied_effigy
+            copied_effigy
                 .static_definitions
                 .iter_all()
-                .any(|definition| definition.characteristic_defining),
-            "CR 707.9d: the type-defining donor CDA must be absent from Effigy's copiable values"
+                .any(|definition| definition.characteristic_defining
+                    && definition
+                        .modifications
+                        .contains(&ContinuousModification::AddAllCreatureTypes)),
+            "Effigy's copiable values must keep the subtype-defining CDA"
         );
 
         let copy_artifact = create_creature(&mut state, 3, PlayerId(0), "Copy Artifact", 0, 0);
@@ -2508,11 +2512,14 @@ mod tests {
             "a later Copy Artifact copy must not regain the donor's creature subtype"
         );
         assert!(
-            !copied_artifact
+            copied_artifact
                 .static_definitions
                 .iter_all()
-                .any(|definition| definition.characteristic_defining),
-            "a later Copy Artifact copy must not regain the pruned donor CDA"
+                .any(|definition| definition.characteristic_defining
+                    && definition
+                        .modifications
+                        .contains(&ContinuousModification::AddAllCreatureTypes)),
+            "a later Copy Artifact copy must inherit the subtype-defining CDA"
         );
     }
 

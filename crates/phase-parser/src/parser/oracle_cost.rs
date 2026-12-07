@@ -2144,7 +2144,7 @@ pub(crate) fn parse_discard_cost_body(text: &str, body: &str) -> Option<AbilityC
     // leading count token ("a "/"two ") and the remainder is the typed noun
     // phrase. Ordered before the plain `parse_number` arm so "two creature
     // cards" is not swallowed as an untyped count.
-    let (count, after_count) = parse_count_expr(body)?;
+    let (count, after_count) = parse_count_expr(body).ok()??;
     let noun = after_count.trim_start();
     if let Some(filter) = parse_discard_card_filter(noun) {
         return Some(AbilityCost::Discard {
@@ -6931,7 +6931,8 @@ mod tests {
                 reduction.count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source
+                        scope: ObjectScope::Source,
+                        ..
                     }
                 }
             ),

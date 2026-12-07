@@ -351,6 +351,7 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -368,6 +369,7 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
             description: None,
             source_name: "Pinger".to_string(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -4047,6 +4049,7 @@ fn push_token_trigger(
             description: None,
             source_name: "Token".to_string(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -14261,6 +14264,7 @@ fn instruction_only_pass_completion_selects_the_after_final_part_pipeline() {
         &PendingDiscardBatchCompletion::DiscardChoice {
             chosen: vec![selected],
         },
+        source_id,
         discard_frame,
         &events,
     );

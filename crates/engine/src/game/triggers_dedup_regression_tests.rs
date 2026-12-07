@@ -3433,6 +3433,7 @@ fn order_triggers_distinct_event_context_still_prompt() {
             description: Some("Twin: draw a card.".to_string()),
             may_trigger_origin: None,
             subject_match_count: Some(count),
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -3494,6 +3495,7 @@ fn order_triggers_event_context_ability_still_prompts_on_distinct_events() {
             description: Some("Twin: tap the triggering source.".to_string()),
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -3546,6 +3548,7 @@ fn archenemy_hero_team_orders_triggers_from_multiple_heroes_together() {
             description: Some(description.to_string()),
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -3810,6 +3813,7 @@ fn queued_context_for(event: GameEvent) -> PendingTriggerContext {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     })
@@ -4222,6 +4226,7 @@ fn continuation_pending(
         description: Some(description.to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     }

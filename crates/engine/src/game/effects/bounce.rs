@@ -664,6 +664,7 @@ fn collect_scoped_bounce_choices(
                     ability: Box::new(template.clone()),
                     remaining_players: remaining,
                     selections,
+                    announced_discarders: Default::default(),
                 });
                 set_scoped_bounce_waiting_for(state, template, player, cards);
                 return PendingPlayerScopeBounceOutcome::WaitingForNextChoice;
@@ -1396,6 +1397,7 @@ mod tests {
                 description: None,
                 source_name: "Ability Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

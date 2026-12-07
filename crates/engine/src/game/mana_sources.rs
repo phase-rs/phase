@@ -1202,6 +1202,15 @@ pub(crate) fn preflight_tap_land_action(
         | WaitingFor::ManaPayment { player, .. }
         | WaitingFor::ManaAbilityManaPayment { player, .. }
         | WaitingFor::UnlessPayment { player, .. } => *player,
+        // CR 605.3a + CR 608.2d: mana abilities function while a spell or
+        // ability is resolving, so an optional "you may pay {cost}" offer
+        // admits them at its prompt — but only when the "may" actually pays
+        // mana (`optional_effect_pays_mana` is the single predicate).
+        WaitingFor::OptionalEffectChoice { player, .. }
+            if super::engine_payment_choices::optional_effect_pays_mana(state) =>
+        {
+            *player
+        }
         _ => {
             return Err(EngineError::ActionNotAllowed(
                 "Land mana can only be activated at priority or during a mana payment".to_string(),
@@ -1390,6 +1399,87 @@ pub(crate) fn activate_mana_source_option_with_output_and_settle(
         activate_mana_source_option_with_output(state, player, option, output, events, resume)?;
     super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
     Ok(waiting)
+}
+
+/// Whether the engine offers `player` an undo of their recorded manual mana
+/// tap of `object_id` right now: the tap is on record
+/// ([`record_undoable_mana_tap`]) and some of the mana it produced is still in
+/// their pool. This is the engine's undo policy, not a rules requirement.
+/// The single check behind both the `UntapLandForMana` reducer
+/// (`engine::handle_untap_land_for_mana`) and the published undo affordance
+/// ([`undoable_mana_taps`]), so the board never offers an undo the reducer
+/// refuses.
+pub(crate) fn check_mana_tap_undoable(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Result<(), EngineError> {
+    let tracked = state
+        .lands_tapped_for_mana
+        .get(&player)
+        .is_some_and(|ids| ids.contains(&object_id));
+    if !tracked {
+        return Err(EngineError::InvalidAction(
+            "Land was not manually tapped for mana".to_string(),
+        ));
+    }
+    let unspent = state
+        .players
+        .iter()
+        .find(|candidate| candidate.id == player)
+        .is_some_and(|data| {
+            data.mana_pool
+                .count_where(|shape| shape.source_id == object_id)
+                > 0
+        });
+    if !unspent {
+        return Err(EngineError::InvalidAction(
+            "Mana from this source was already spent".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// CR 605.3a + CR 605.3b: the prompts whose reducer arms accept
+/// `UntapLandForMana` for the prompt's payer — priority, a spell's or
+/// ability's mana payment, an unless payment, and an optional "you may pay
+/// {cost}" offer whose "may" pays mana
+/// (`engine_payment_choices::optional_effect_pays_mana`). A mana ability paused
+/// on its own question (`ChooseManaColor` and the like) accepts no undo.
+fn prompt_accepts_mana_tap_undo(state: &GameState) -> bool {
+    match &state.waiting_for {
+        WaitingFor::Priority { .. }
+        | WaitingFor::ManaPayment { .. }
+        | WaitingFor::UnlessPayment { .. } => true,
+        WaitingFor::OptionalEffectChoice { .. } => {
+            super::engine_payment_choices::optional_effect_pays_mana(state)
+        }
+        _ => false,
+    }
+}
+
+/// CR 605.3b: the recorded manual mana taps booked to seat `player` that can
+/// be undone at the live prompt, in tap order. The engine-published undo
+/// affordance (`DerivedViews::undoable_mana_taps`) gives each seat's list to
+/// that seat's authorized submitter
+/// (`interaction::undoable_mana_taps_for_submitter`, CR 723.5). Each passes
+/// [`check_mana_tap_undoable`], the reducer's own check, so a tap whose mana
+/// already paid for something (a Plains whose {W} paid Orzhov Signet's {1})
+/// is not offered.
+pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+    if !prompt_accepts_mana_tap_undo(state) {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    state
+        .lands_tapped_for_mana
+        .get(&player)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|object_id| seen.insert(*object_id))
+        .filter(|object_id| check_mana_tap_undoable(state, player, *object_id).is_ok())
+        .collect()
 }
 
 /// CR 605.3b: the single authority for offering an undo of a mana tap
@@ -3323,17 +3413,30 @@ fn usable_mana_ability_net(
     Some(gross.saturating_sub(activation_cost))
 }
 
+/// Which of the mana abilities auto-tap cannot activate a payment query counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManualManaAbilityScope {
+    /// Every one: a non-tap cost, a tap cost that chooses an object, or a
+    /// payer-decided resolution (reveal-then-mana, inline preamble).
+    AnyManual,
+    /// CR 107.1c + CR 701.20a: only a reveal-then-mana ability (Metalworker),
+    /// which reads hand cards without moving them.
+    HandReveal,
+}
+
 /// CR 117.1d + CR 601.2g: True when cost payment can involve a currently
 /// activatable mana ability that auto-tap cannot activate for the player: a
 /// non-tap ability (Treasure/Spawn/KCI-style sacrifice mana, unrestricted
 /// discard mana, pay-life mana abilities, etc.), or a `{T}` ability whose cost
 /// asks the player to choose an object (Phyrexian Tower's sacrifice, Holdout
-/// Settlement's tapped creature).
+/// Settlement's tapped creature). `scope` narrows the set to reveal-then-mana
+/// abilities (CR 107.1c), which read hand cards without moving them.
 pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
     state: &GameState,
     controller: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
+    scope: ManualManaAbilityScope,
 ) -> bool {
     state.battlefield.iter().any(|&object_id| {
         if Some(object_id) == exclude {
@@ -3349,25 +3452,31 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
             if ability.kind != AbilityKind::Activated || !mana_abilities::is_mana_ability(ability) {
                 return false;
             }
-            // Choice-free tap-cost and unambiguous self-sacrifice abilities
-            // (Sol Ring, Gold, Treasure) are already covered by
-            // `is_active_tap_mana_ability` on the auto-tap path; a tap cost that
-            // chooses an object (CR 605.3a) belongs here with the ambiguous
-            // non-tap costs (KCI's "Sacrifice an artifact", discard, pay-life).
-            // A reveal-then-mana ability (Metalworker) is never auto-tapped: its
-            // reveal is the payer's choice at resolution (CR 107.1c), so it stays
-            // here even though its cost is a plain {T}. An inline-preamble ability
-            // (Empowered Autogenerator) likewise resolves its counter and colour
-            // choice live, which auto-tap does not drive.
-            let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
-                || crate::types::ability::inline_mana_preamble(ability).is_some();
-            if !payer_chooses_at_resolution
-                && ((has_tap_component(&ability.cost)
-                    && !mana_abilities::cost_requires_object_choice(
-                        state, controller, object_id, ability,
-                    ))
-                    || has_unambiguous_self_sacrifice_component(&ability.cost))
-            {
+            let in_scope = match scope {
+                ManualManaAbilityScope::HandReveal => reveal_then_mana_shape(ability).is_some(),
+                ManualManaAbilityScope::AnyManual => {
+                    // Choice-free tap-cost and unambiguous self-sacrifice abilities
+                    // (Sol Ring, Gold, Treasure) are already covered by
+                    // `is_active_tap_mana_ability` on the auto-tap path; a tap cost
+                    // that chooses an object (CR 605.3a) belongs here with the
+                    // ambiguous non-tap costs (KCI's "Sacrifice an artifact",
+                    // discard, pay-life). A reveal-then-mana ability (Metalworker) is
+                    // never auto-tapped: its reveal is the payer's choice at
+                    // resolution (CR 107.1c), so it stays here even though its cost
+                    // is a plain {T}. An inline-preamble ability (Empowered
+                    // Autogenerator) likewise resolves its counter and colour choice
+                    // live, which auto-tap does not drive.
+                    let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
+                        || crate::types::ability::inline_mana_preamble(ability).is_some();
+                    payer_chooses_at_resolution
+                        || !((has_tap_component(&ability.cost)
+                            && !mana_abilities::cost_requires_object_choice(
+                                state, controller, object_id, ability,
+                            ))
+                            || has_unambiguous_self_sacrifice_component(&ability.cost))
+                }
+            };
+            if !in_scope {
                 return false;
             }
             if !mana_abilities::can_activate_mana_ability_now(

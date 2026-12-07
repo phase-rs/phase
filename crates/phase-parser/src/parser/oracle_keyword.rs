@@ -5595,7 +5595,8 @@ mod tests {
             &result[0],
             Keyword::Firebending(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    ..
                 }
             })
         ));

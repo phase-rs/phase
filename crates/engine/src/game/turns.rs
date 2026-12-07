@@ -26,6 +26,7 @@ use crate::types::statics::{HandSizeModification, StaticMode, StaticModeKind};
 use super::combat;
 use super::combat_damage;
 use super::day_night;
+use super::derived_views::PassDestination;
 use super::functioning_abilities::static_kind_present;
 use super::priority;
 use super::turn_control;
@@ -231,6 +232,129 @@ impl ScheduledSuccessor {
     }
 }
 
+/// CR 510.4: after first-strike damage the next damage step is still owed.
+pub(super) fn regular_damage_pending(state: &GameState) -> bool {
+    matches!(state.phase, Phase::CombatDamage)
+        && state
+            .combat
+            .as_ref()
+            .is_some_and(|c| !c.regular_damage_done)
+}
+
+/// CR 117.4: classify the next scheduled boundary, without performing a choice.
+pub(super) fn projected_pass_step(state: &GameState) -> PassDestination {
+    if regular_damage_pending(state) || state.phase == Phase::Cleanup {
+        // CR 514.3a: priority in cleanup is followed by another cleanup.
+        return PassDestination::Step(state.phase);
+    }
+    let mut leaving = state.phase;
+    loop {
+        let successor = ScheduledSuccessor::plan(state, leaving);
+        if successor.ends_turn() {
+            return PassDestination::NextTurn;
+        }
+        let (next, added) = match successor {
+            ScheduledSuccessor::Insert { index, .. } => {
+                (state.extra_phases[index].segment.first_step(), true)
+            }
+            ScheduledSuccessor::Natural { next, unwound } => {
+                (next, unwound < state.extra_phase_resume.len())
+            }
+        };
+        if leaving == Phase::EndCombat && state.combat.is_some() && (added || next.is_combat()) {
+            // The next combat unit observes the board *after* this one ends.
+            return projected_replaced_step(state);
+        }
+        let combat_skip = combat_step_skipped(state, next);
+        if !combat_skip && replacement::begin_phase_has_replacement(state, next) {
+            return projected_replaced_step(state);
+        }
+        if combat_skip
+            || step_skip_in_unit(state, next, added).is_some()
+            || (next == Phase::Draw && super::horde::is_horde_turn(state))
+        {
+            // An inserted or interrupted unit can change the resume stack.
+            // Only that exceptional case needs to consume the schedule.
+            if !state.extra_phases.is_empty() || !state.extra_phase_resume.is_empty() {
+                return projected_replaced_step(state);
+            }
+            leaving = next;
+            continue;
+        }
+        if next == Phase::Cleanup {
+            if added || !state.extra_phases.is_empty() || !state.extra_phase_resume.is_empty() {
+                return projected_replaced_step(state);
+            }
+            return cleanup_pass_destination(state);
+        }
+        return PassDestination::Step(next);
+    }
+}
+
+fn cleanup_pass_destination(state: &GameState) -> PassDestination {
+    if cleanup_discard_requirements(state).next().is_some() {
+        return PassDestination::Step(Phase::Cleanup);
+    }
+    // CR 514.3a: ending continuous effects can cause an SBA or trigger;
+    // a pending or delayed trigger may also require priority in cleanup.
+    // CR 500.5 + CR 106.4: unspent mana empties as the end step ends, unless
+    // an effect lets its player keep it (CR 101.1, e.g. Omnath, Locus of
+    // Mana). A player losing unspent mana can cause triggers that cleanup
+    // must put on the stack (Yurlok of Scorch Thrash with Exquisite Blood).
+    // Neither retention nor those observers is read here, so any unspent
+    // mana leaves the destination unknown.
+    if !state.transient_continuous_effects.is_empty()
+        || !state.delayed_triggers.is_empty()
+        || !state.deferred_triggers.is_empty()
+        || state
+            .players
+            .iter()
+            .any(|player| player.mana_pool.total() > 0)
+    {
+        PassDestination::Unknown
+    } else {
+        PassDestination::NextTurn
+    }
+}
+
+/// A replaced step can consume a one-shot skip or unwind a nested inserted
+/// phase. Walk those transitions with the real replacement and schedule state
+/// on an isolated copy. Never execute a step, draw a card or start a turn.
+fn projected_replaced_step(state: &GameState) -> PassDestination {
+    let mut cursor = state.clone();
+    let mut events = Vec::new();
+    loop {
+        let successor = ScheduledSuccessor::plan(&cursor, cursor.phase);
+        if successor.ends_turn() {
+            return PassDestination::NextTurn;
+        }
+        let (_, next) = leave_scheduled_step(&mut cursor, successor);
+        match propose_step_begin(&mut cursor, next, &mut events) {
+            ReplacementResult::Prevented => {
+                skip_past_prevented_step(&mut cursor, next);
+                continue;
+            }
+            ReplacementResult::NeedsChoice(_) => return PassDestination::Unknown,
+            ReplacementResult::Execute(_) => {}
+        }
+        cursor.phase = next;
+        if should_skip_step_now(&mut cursor, next)
+            || (next == Phase::Draw && super::horde::is_horde_turn(&cursor))
+        {
+            continue;
+        }
+        if next != Phase::Cleanup || in_added_unit(&cursor) {
+            return PassDestination::Step(next);
+        }
+        let cleanup = cleanup_pass_destination(&cursor);
+        if cleanup != PassDestination::NextTurn {
+            return cleanup;
+        }
+        // Natural cleanup normally names the turn boundary. An inserted unit
+        // after it still belongs to this turn; follow the scheduler to it.
+    }
+}
+
 /// CR 500.5: Advance through phase/step successors until one phase entry has
 /// been committed.
 pub fn advance_phase(state: &mut GameState, events: &mut Vec<GameEvent>) {
@@ -333,15 +457,7 @@ fn advance_phase_hop(state: &mut GameState, events: &mut Vec<GameEvent>) -> Phas
     // phase will occur first" per CR 500.8). Successor selection, including
     // CR 500.8 + CR 500.9 + CR 500.10 continuation after every inserted unit, is
     // `take_scheduled_successor`.
-    let (removed, next) = take_scheduled_successor(state, successor);
-
-    // CR 511.3: End Combat teardown happens when the step ends, after its
-    // priority window, not when the step begins. CR 614.10a: a skipped combat
-    // phase never began, so what waits for the end of a combat (Trench Behemoth's
-    // "next combat phase") waits past it.
-    if leaving == Phase::EndCombat && state.combat.is_some() {
-        complete_end_combat_teardown(state);
-    }
+    let (removed, next) = leave_scheduled_step(state, successor);
 
     // CR 500.5 + CR 101.4: the empty-pool events this transition raises belong
     // to the ENDING phase of the outgoing turn, and replacement-choice ordering
@@ -377,6 +493,19 @@ fn advance_phase_hop(state: &mut GameState, events: &mut Vec<GameEvent>) -> Phas
         events,
         apnap_anchor,
     )))
+}
+
+/// CR 511.3: the outgoing combat ends before replacements see the proposed
+/// new step. Use the same outgoing board for a projected and a committed hop.
+fn leave_scheduled_step(
+    state: &mut GameState,
+    successor: ScheduledSuccessor,
+) -> (Option<ExtraPhase>, Phase) {
+    let next = take_scheduled_successor(state, successor);
+    if state.phase == Phase::EndCombat && state.combat.is_some() {
+        complete_end_combat_teardown(state);
+    }
+    next
 }
 
 /// CR 614.1b + CR 614.10 + CR 500.11: Route phase/step starts through the
@@ -3772,8 +3901,10 @@ fn staged_cleanup_delivery(state: &GameState) -> bool {
     state.resolution_stack.staged_batch_owners().any(|owner| {
         owner.staged.as_ref().is_some_and(|batch| {
             batch.members.iter().any(|member| {
-                member.request.cause
-                    == crate::types::game_state::PendingBatchZoneChangeCause::CleanupDiscard
+                matches!(
+                    member.request.cause,
+                    PendingBatchZoneChangeCause::Discard { source: None, .. }
+                )
             })
         })
     })
@@ -3857,8 +3988,10 @@ pub(super) fn validate_cleanup_selection(
                     // those too, without requiring the old object to remain present.
                     !staged.members.is_empty()
                         && staged.members.iter().all(|member| {
-                            member.request.cause == PendingBatchZoneChangeCause::CleanupDiscard
-                                && member.operation == StagedMemberOperation::ZoneMove
+                            matches!(
+                                member.request.cause,
+                                PendingBatchZoneChangeCause::Discard { source: None, .. }
+                            ) && member.operation == StagedMemberOperation::ZoneMove
                                 && member.expected_origin == Some(crate::types::zones::Zone::Hand)
                                 && member.request.destination
                                     == crate::types::zones::Zone::Graveyard
@@ -3978,6 +4111,24 @@ pub(super) fn next_cleanup_prompt(
     } else {
         team_order_prompt(state, player, choices.iter().map(|(seat, _)| *seat))
     }
+}
+
+/// CR 805.6: the first unfinished APNAP group orders its eligible members.
+pub(super) fn apnap_team_order_prompt(
+    state: &GameState,
+    eligible: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = eligible.first()?;
+    if !super::topology::side_takes_shared_turn(state, first) {
+        return None;
+    }
+    let members = super::topology::team_members(state, first);
+    let candidates: Vec<_> = eligible
+        .iter()
+        .copied()
+        .filter(|seat| members.contains(seat))
+        .collect();
+    (candidates.len() > 1).then(|| team_order_prompt(state, first, candidates.into_iter()))
 }
 
 pub(super) fn team_order_prompt(
@@ -4837,7 +4988,7 @@ pub(super) fn deliver_cleanup_discards_before_sba(
         .selected
         .into_iter()
         .filter(|(seat, card)| super::players::is_alive(state, *seat) && card.is_current(state))
-        .map(|(_, card)| ZoneMoveRequest::cleanup_discard(card.object_id))
+        .map(|(_, card)| ZoneMoveRequest::discard(card.object_id, None))
         .collect();
     if !requests.is_empty() {
         state.waiting_for = active_player_priority(state);
@@ -4965,6 +5116,10 @@ enum StepSkip {
 /// CR 508.8 and CR 724.1d / CR 724.2d skip past a step without entering it.
 /// Pure: a pending one-shot skip is reported, not used up.
 fn step_skip(state: &GameState, step: Phase) -> Option<StepSkip> {
+    step_skip_in_unit(state, step, in_added_unit(state))
+}
+
+fn step_skip_in_unit(state: &GameState, step: Phase, added: bool) -> Option<StepSkip> {
     let first_draw = match step {
         // CR 103.8: The starting player skips their first-turn draw step only
         // in a two-player game (CR 103.8a) or Two-Headed Giant (CR 103.8b) —
@@ -4978,9 +5133,7 @@ fn step_skip(state: &GameState, step: Phase) -> Option<StepSkip> {
         // turn-1 starting plane).
         // CR 614.10a + CR 614.1b: the static and one-shot "skip your draw step"
         // checks below are intentionally NOT exempted — those skip every draw.
-        Phase::Draw => {
-            state.turn_number == 1 && first_player_skips_first_draw(state) && !in_added_unit(state)
-        }
+        Phase::Draw => state.turn_number == 1 && first_player_skips_first_draw(state) && !added,
         Phase::Untap | Phase::Upkeep => false,
         Phase::PreCombatMain
         | Phase::BeginCombat
@@ -5032,8 +5185,10 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     }
 }
 
-/// CR 714.3c: As the precombat main phase begins, put a lore counter on each Saga
-/// the active player controls. This is a turn-based action, not a triggered ability.
+/// CR 505.4 + CR 714.3c: As the precombat main phase begins, the active player puts a lore
+/// counter on each Saga they control with one or more chapter abilities. A Saga whose chapter
+/// abilities were removed (CR 305.7: Urza's Saga under Blood Moon; CR 613.1f: a Saga creature
+/// under Humility) gets none. This is a turn-based action, not a triggered ability.
 fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>) -> bool {
     let active = state.active_player;
     let saga_ids: Vec<_> = state
@@ -5041,13 +5196,13 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
         .iter()
         .copied()
         .filter(|id| {
+            // CR 714.3c + CR 714.2d: "with one or more chapter abilities" — the same authority
+            // CR 714.4's sacrifice reads, on the layer state settled by the phase's entry flush
+            // (hold_step_beginning_triggers).
             state
                 .objects
                 .get(id)
-                .map(|obj| {
-                    obj.controller == active && obj.card_types.subtypes.iter().any(|s| s == "Saga")
-                })
-                .unwrap_or(false)
+                .is_some_and(|obj| obj.controller == active && obj.final_chapter_number().is_some())
         })
         .collect();
 
@@ -5608,7 +5763,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                 hold_step_beginning_triggers(state, events);
             }
             // CR 714.3c: As the precombat main phase begins, add a lore counter
-            // to each Saga the active player controls (turn-based action).
+            // to each Saga with chapter abilities the active player controls (turn-based action).
             if state.phase == Phase::PreCombatMain {
                 match resume {
                     None => {
@@ -6517,6 +6672,137 @@ mod tests {
                 phase: Phase::Upkeep
             }
         )));
+    }
+
+    #[test]
+    fn pass_step_follows_skips_and_insertions_without_consuming_them() {
+        let mut state = setup();
+        state.phase = Phase::DeclareAttackers;
+        state.combat = Some(combat::CombatState::default());
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::EndCombat)
+        );
+        advance_phase(&mut state, &mut Vec::new());
+        assert_eq!(state.phase, Phase::EndCombat);
+        state.extra_phases.push(scheduled(
+            Phase::EndCombat,
+            TurnSegment::Phase(PhaseGroup::Combat),
+        ));
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::BeginCombat)
+        );
+        advance_phase(&mut state, &mut Vec::new());
+        assert_eq!(state.phase, Phase::BeginCombat);
+    }
+
+    #[test]
+    fn projected_pass_skips_a_replaced_combat_phase() {
+        let mut state = setup();
+        state.phase = Phase::PreCombatMain;
+        state.combat_phase_skip_next_turn[state.active_player.0 as usize].active = true;
+        let destination = projected_pass_step(&state);
+        assert_eq!(destination, PassDestination::Step(Phase::PostCombatMain));
+        advance_phase(&mut state, &mut Vec::new());
+        assert_eq!(PassDestination::Step(state.phase), destination);
+    }
+
+    #[test]
+    fn natural_cleanup_does_not_hide_a_phase_added_before_the_turn_boundary() {
+        let mut state = setup();
+        state.phase = Phase::End;
+        state.extra_phases.push(scheduled(
+            Phase::Cleanup,
+            TurnSegment::Phase(PhaseGroup::Beginning),
+        ));
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::Untap)
+        );
+    }
+
+    #[test]
+    fn projected_pass_distinguishes_a_skipped_draw_and_a_repeated_step() {
+        let mut state = setup();
+        state.phase = Phase::Upkeep;
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::PreCombatMain)
+        );
+        state.turn_number = 2;
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::Draw)
+        );
+        state.phase = Phase::CombatDamage;
+        state.combat = Some(combat::CombatState::default());
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::CombatDamage)
+        );
+        state.combat.as_mut().unwrap().regular_damage_done = true;
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::EndCombat)
+        );
+        state.phase = Phase::Cleanup;
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::Cleanup)
+        );
+    }
+
+    #[test]
+    fn turn_boundary_label_does_not_assume_the_next_seat_changes() {
+        let mut state = setup();
+        state.phase = Phase::End;
+        let active = state.active_player;
+        enqueue_extra_turn(&mut state, active, active, &mut Vec::new());
+        assert_eq!(projected_pass_step(&state), PassDestination::NextTurn);
+        state
+            .extra_phases
+            .push(scheduled(Phase::End, TurnSegment::Step(Phase::Upkeep)));
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::Upkeep)
+        );
+    }
+
+    /// CR 511.3 + CR 511.2: the end-of-combat teardown happens as the step is
+    /// left, in the committed pass, and the projection reads a copy so it never
+    /// performs it on the live state. The asserted values that differ between a
+    /// pass that tears down and one that does not: `combat` is `None` after the
+    /// committed pass, and still `Some` after the projection.
+    #[test]
+    fn end_combat_teardown_happens_on_the_committed_pass_not_the_projection() {
+        let mut state = setup();
+        state.turn_number = 2;
+        state.phase = Phase::EndCombat;
+        let mut finished = combat::CombatState::default();
+        finished.removed_attackers_this_combat.insert(ObjectId(7));
+        state.combat = Some(finished);
+        state.extra_phases.push(scheduled(
+            Phase::EndCombat,
+            TurnSegment::Phase(PhaseGroup::Combat),
+        ));
+
+        let destination = projected_pass_step(&state);
+        assert_eq!(destination, PassDestination::Step(Phase::BeginCombat));
+        assert!(
+            state.combat.is_some() && state.extra_phases.len() == 1,
+            "the projection reads a copy and consumes nothing"
+        );
+
+        advance_phase(&mut state, &mut Vec::new());
+        assert_eq!(state.phase, Phase::BeginCombat);
+        assert!(
+            state
+                .combat
+                .as_ref()
+                .is_none_or(|c| c.removed_attackers_this_combat.is_empty()),
+            "the finished combat's record is gone once the step is left"
+        );
     }
 
     #[test]

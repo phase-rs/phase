@@ -34,6 +34,20 @@ const imagoFixture = JSON.parse(readFileSync(new URL("../../crates/engine/tests/
     }> };
   };
 const imagoTrigger = imagoFixture.card.triggers[0].description;
+// Printed cards the engine casts in the browser: the committed exports carry their parsed abilities
+// (Fireball's divided X damage and its {1}-per-extra-target cost, Opt's Scry 1 then Draw).
+type CardExport = Record<string, unknown> & {
+  name: string; mana_cost: unknown; card_type: unknown; oracle_text: string | null; abilities: unknown[];
+  power: unknown; toughness: unknown; strive_cost?: unknown;
+};
+const cardExport = (key: string) => JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!).card as CardExport;
+const fireballExport = cardExport("fireball");
+const optExport = cardExport("opt");
+const mountainExport = cardExport("mountain");
+const islandExport = cardExport("island");
+// The game's own English and Japanese strings name the casting controls.
+const gameStrings = (language: "en" | "ja") => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as Record<string, Record<string, string>>;
 const landfallIds = [110, 111, 112];
 // Oracle text verified at https://api.scryfall.com/cards/named?exact=Cryptic%20Command.
 const crypticModes = [
@@ -53,6 +67,15 @@ const database = {
     card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Eldrazi", "Octopus"] },
     power: "5", toughness: "6", loyalty: null, defense: null, oracle_text: elderText,
   },
+  fireball: fireballExport,
+  mountain: mountainExport,
+  island: islandExport,
+  "grizzly bears": {
+    ...emptyDefinitions, name: "Grizzly Bears", mana_cost: cost(1, ["Green"]),
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+    power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: "",
+  },
+  opt: optExport,
   "snow-covered mountain": {
     ...emptyDefinitions, name: mountainName, mana_cost: { type: "NoCost" },
     card_type: { supertypes: ["Basic", "Snow"], core_types: ["Land"], subtypes: ["Mountain"] },
@@ -286,10 +309,12 @@ function imagoBoardState() {
 
 test.use({ hasTouch: true });
 
-async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5 }: {
+async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5, custom }: {
   language?: "en" | "ja"; dock?: "left" | "right"; dx?: number; dy?: number; withShock?: boolean; shockOnly?: boolean; logPanelLastChoice?: "open" | "closed";
   targetCount?: number; coveredShock?: boolean; modal?: { targetCount: 1 | 2; paid: boolean };
   landfall?: "hellkites" | "geopede" | "imagos"; scale?: number;
+  /** A pre-built native save and its stack-entry count, for boards the named options do not cover. */
+  custom?: { state: unknown; count: number };
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -316,44 +341,84 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
     observed.stackReviewMessages = [];
     observed.stackReviewCompletedMessages = [];
     observed.stackReviewPendingRequests = 0;
-    // Observe and forward real RPC, including restoreState (the undo path).
-    // Track replies so setup completes before the keyboard observation starts.
-    const workers = new WeakMap<Worker, Map<number, string>>();
-    const send = Worker.prototype.postMessage as (message: unknown, options?: Transferable[] | StructuredSerializeOptions) => void;
-    Worker.prototype.postMessage = function (message: unknown, options?: Transferable[] | StructuredSerializeOptions) {
-      const request = message as { id?: number; type?: string; action?: { type?: string } } | null;
-      if (request && typeof request.id === "number") {
-        let pending = workers.get(this);
-        if (!pending) {
-          pending = new Map();
-          workers.set(this, pending);
-          const requests = pending;
-          this.addEventListener("message", (event: MessageEvent) => {
-            const reply = event.data as { id?: number; type?: string } | null;
-            if (!reply || typeof reply.id !== "number" || !requests.has(reply.id)) return;
-            if (reply.type !== "result" && reply.type !== "error") return;
-            const action = requests.get(reply.id)!;
-            requests.delete(reply.id);
-            observed.stackReviewPendingRequests--;
-            if (reply.type === "result" && action) observed.stackReviewCompletedMessages.push(action);
-          });
-        }
-        const mutation = ["submitAction", "submitInteraction", "submitAiActionProposal", "restoreState"].includes(request.type ?? "");
-        const action = mutation ? request.action?.type ?? request.type! : "";
-        pending.set(request.id, action);
-        observed.stackReviewPendingRequests++;
-        if (mutation) observed.stackReviewMessages.push(action);
+    type ActionLabel = { type?: string };
+    type Request = {
+      id?: number;
+      type?: string;
+      action?: ActionLabel;
+      request?: { command?: { kind: string; action?: ActionLabel } };
+    };
+    type Position = { position?: string };
+    type Reply = {
+      id?: number;
+      type?: string;
+      data?: {
+        kind?: string;
+        outcome?: { status?: string };
+        after?: Position | null;
+        pair?: { kind?: string; snapshot?: { localPosition?: Position } };
+      };
+    };
+    const directMutations = new Set([
+      "submitAction", "submitInteraction", "submitAiActionProposal", "driveContest",
+      "restoreState", "undoToCheckpoint", "resumeLocalGame",
+    ]);
+    // Each Worker has its own request IDs. Reads and captures also drain through this map.
+    const workers = new WeakMap<Worker, Map<number, string | null>>();
+    type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
+    const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
+    Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
+      // The reply is asynchronous. A synchronous post failure never enters the observer.
+      send.apply(this, args);
+      const request = args[0] as Request | null;
+      if (typeof request?.id !== "number") return;
+
+      let pending = workers.get(this);
+      if (!pending) {
+        const requests = new Map<number, string | null>();
+        pending = requests;
+        workers.set(this, requests);
+        this.addEventListener("message", (event: MessageEvent) => {
+          const reply = event.data as Reply | null;
+          if (typeof reply?.id !== "number" || (reply.type !== "result" && reply.type !== "error")) return;
+          const typedAction = requests.get(reply.id);
+          if (typedAction === undefined) return;
+          requests.delete(reply.id);
+          observed.stackReviewPendingRequests--;
+
+          const data = reply.data;
+          const afterPosition = data?.after?.position;
+          if (reply.type === "result" && typedAction && data?.kind === "completed"
+            && data.outcome?.status === "applied" && data.pair?.kind === "read"
+            && typeof afterPosition === "string" && data.pair.snapshot?.localPosition?.position === afterPosition) {
+            observed.stackReviewCompletedMessages.push(typedAction);
+          }
+        });
       }
-      send.call(this, message, options);
+
+      const command = request.type === "mutateLocal" ? request.request?.command : undefined;
+      const typedAction = command?.kind === "action" ? command.action?.type : undefined;
+      if (!pending.has(request.id)) {
+        pending.set(request.id, typedAction ?? null);
+        observed.stackReviewPendingRequests++;
+      }
+      // The no-send checks include all real mutation requests, even refused ones.
+      if (request.type === "mutateLocal") {
+        observed.stackReviewMessages.push(typedAction ?? `mutateLocal:${command?.kind ?? "unknown"}`);
+      } else if (request.type && directMutations.has(request.type)) {
+        observed.stackReviewMessages.push(request.action?.type ?? request.type);
+      }
     };
   }, { language, dock, dx, dy, logPanelLastChoice, scale });
   await page.goto("/");
   await page.getByRole("button", { name: language === "ja" ? "ゲーム状態を読み込む" : "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(shockOnly ? shockBoardState() : landfall === "imagos" ? imagoBoardState() : landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
+  await page.getByRole("textbox").fill(JSON.stringify(custom ? custom.state : shockOnly ? shockBoardState() : landfall === "imagos" ? imagoBoardState() : landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
   await page.getByRole("button", { name: language === "ja" ? "読み込む" : "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  await expect(page.locator("[data-stack-entry]")).toHaveCount(shockOnly ? 1 : landfall ? landfall === "hellkites" ? 3 : landfall === "imagos" ? 2 : 1 : modal ? 4 : withShock ? 3 : 2);
-  if (shockOnly) {
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(custom ? custom.count : shockOnly ? 1 : landfall ? landfall === "hellkites" ? 3 : landfall === "imagos" ? 2 : 1 : modal ? 4 : withShock ? 3 : 2);
+  if (custom) {
+    // The caller names the entries it cares about.
+  } else if (shockOnly) {
     await expect(page.locator('[data-stack-entry="2"]')).toHaveAccessibleName("Shock");
   } else {
     await expect(page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`)).toContainText(
@@ -367,12 +432,9 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
         observation.stackReviewCompletedMessages.includes(action));
   })).toBe(true);
   await page.mouse.move(0, 0);
-  // Wait for the shipped entrance spring before recording baseline geometry.
-  await expect.poll(() => page.getByTestId("stack-panel").evaluate((panel) => {
-    const style = getComputedStyle(panel.parentElement!);
-    const transform = new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform);
-    return Math.abs(transform.e) < 0.05 && Number(style.opacity) > 0.999;
-  })).toBe(true);
+  // A pre-cast board has no stack yet; its caster waits for the panel after casting.
+  if (custom?.count === 0) return;
+  await waitForStackPanel(page);
   // Mobile session setup deliberately ignores the saved open preference.
   // Exercise the shipped menu instead of mistaking storage for live UI state.
   if (logPanelLastChoice !== undefined) {
@@ -390,6 +452,15 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
     await waitForStill(page.getByTestId("stack-panel"));
     await page.mouse.move(0, 0);
   }
+}
+
+// Wait for the shipped entrance spring before recording baseline geometry.
+async function waitForStackPanel(page: Page) {
+  await expect.poll(() => page.getByTestId("stack-panel").evaluate((panel) => {
+    const style = getComputedStyle(panel.parentElement!);
+    const transform = new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform);
+    return Math.abs(transform.e) < 0.05 && Number(style.opacity) > 0.999;
+  })).toBe(true);
 }
 
 function gameLog(page: Page, language: "en" | "ja" = "en") {
@@ -453,6 +524,78 @@ async function tabTo(page: Page, control: Locator) {
     await page.keyboard.press("Tab");
   }
   await expect(control).toBeFocused();
+}
+
+/** How far a control reaches outside its pile scroller's visible area (0 when wholly inside). */
+async function clippedByPile(control: Locator) {
+  return control.evaluate((element) => {
+    const scroller = element.closest("[data-stack-pile-scroller]");
+    if (!scroller) throw new Error("The control is not in the stack pile scroller");
+    // The scroller's client area: inside its borders, clear of its scrollbars.
+    const port = scroller.getBoundingClientRect();
+    const top = port.top + scroller.clientTop;
+    const bottom = top + scroller.clientHeight;
+    const left = port.left + scroller.clientLeft;
+    const right = left + scroller.clientWidth;
+    const rect = element.getBoundingClientRect();
+    return Math.max(0, top - rect.top, rect.bottom - bottom, left - rect.left, rect.right - right);
+  });
+}
+
+/** A control the pile scroller holds outside its visible area is still reachable:
+ *  by Tab (the browser scrolls the focused control into view) and by the
+ *  mouse wheel from the clipped start, after which a tap at its centre reaches
+ *  it. `clippedAtStart` states the case's premise, asserted either way; a
+ *  control that starts wholly in view must take the tap there. The panel's top
+ *  and header stay on screen meanwhile. */
+async function expectReachableInPile(page: Page, control: Locator, { clippedAtStart }: { clippedAtStart: boolean }) {
+  const panel = page.getByTestId("stack-panel");
+  const scroller = control.locator("xpath=ancestor::*[@data-stack-pile-scroller][1]");
+  const onScreen = async () => {
+    const frame = await rectangle(panel);
+    const viewport = page.viewportSize()!;
+    expect(frame.y).toBeGreaterThanOrEqual(0);
+    // The whole 44 px panel header (PANEL_HEADER_HEIGHT) stays on screen.
+    expect(frame.y + 44).toBeLessThanOrEqual(viewport.height);
+  };
+  await onScreen();
+  await expect(scroller).toHaveCSS("overflow-y", "auto");
+  // The pile overflows its scroller (scrollEnd > 0), with no pixel metric assumed.
+  expect(await scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  const start = await scroller.evaluate((element) => element.scrollTop);
+  if (clippedAtStart) {
+    expect(await clippedByPile(control), "premise: the pile starts with the control clipped").toBeGreaterThan(0);
+  } else {
+    expect(await clippedByPile(control), "premise: the control starts wholly in the pile").toBe(0);
+  }
+
+  await tabTo(page, control);
+  await expect(control).toBeFocused();
+  await expect(control).toBeInViewport();
+  await waitForStill(control);
+  expect(await clippedByPile(control), "Tab brings the control wholly into the pile").toBe(0);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+
+  // Back to the clipped start, then scroll as a pointer user does.
+  await scroller.evaluate((element, start) => { element.scrollTop = start; }, start);
+  await waitForStill(control);
+  expect(await clippedByPile(control) > 0).toBe(clippedAtStart);
+  const port = await rectangle(scroller);
+  await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
+  const above = await control.evaluate((element) =>
+    element.getBoundingClientRect().top < element.closest("[data-stack-pile-scroller]")!.getBoundingClientRect().top);
+  for (let step = 0; step < 40 && await clippedByPile(control) > 0; step++) {
+    await page.mouse.wheel(0, above ? -40 : 40);
+    await page.waitForTimeout(30);
+  }
+  await waitForStill(control);
+  expect(await clippedByPile(control), "the wheel brings the control wholly into the pile").toBe(0);
+  const target = await rectangle(control);
+  expect(await control.evaluate((element, point) => {
+    const hit = document.elementFromPoint(point.x, point.y);
+    return hit !== null && (hit === element || element.contains(hit));
+  }, { x: target.x + target.width / 2, y: target.y + target.height / 2 }), "a tap at its centre reaches the control").toBe(true);
+  await onScreen();
 }
 
 test("F1: compact Japanese trigger controls have separate touch hit areas", async ({ page }) => {
@@ -629,10 +772,13 @@ for (const key of ["Enter", "Space"]) {
     expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
     // Positive reach guard: Space outside the panel really crosses the live
     // engine RPC boundary. A fallback/no-op observer cannot satisfy this.
+    // CR 117.4: the pass answers the engine's pass offer, so it is sent as the
+    // bound interaction mutation the engine issued (`mutateLocal:interaction`), not as a
+    // bare PassPriority.
     await page.mouse.click(2, 2);
     await expect(collapse).not.toBeFocused();
     await page.keyboard.press("Space");
-    await expect.poll(() => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toContain("PassPriority");
+    await expect.poll(() => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toContain("mutateLocal:interaction");
   });
 }
 
@@ -776,17 +922,339 @@ test("review F4: covered Shock exposes a full 44px controller trigger without st
   await expect(tag).toBeFocused();
   expect(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)))
     .toBeGreaterThan(await next.evaluate((element) => Number(getComputedStyle(element).zIndex)));
-  // Player-target labels come from WASM, not the controller-name helper's
-  // viewer-relative "You". Verify the projected label before opening its dialog.
-  await expect(shock.getByText("→ Player 0", { exact: true })).toHaveCount(1);
+  // A player target is named the way the controller pill names that player: the WASM engine has
+  // no lobby names and labels players "Player N", so the viewer reads "You". Verify it before opening the dialog.
+  await expect(shock.getByTestId("stack-targets-chip")).toHaveText("→ You");
+  await expect(shock.getByText(/Player \d/)).toHaveCount(0);
   const targets = shock.getByRole("button", { name: "All targets", exact: true });
   const targetBox = await rectangle(targets);
   expect(box.y + box.height).toBeLessThanOrEqual(targetBox.y);
   await hitTest(targets);
   await hitTest(page.getByRole("button", { name: "Collapse stack panel", exact: true }));
   await tap(page, targets);
-  await expect(page.getByRole("dialog", { name: "All targets", exact: true }).locator("li")).toHaveText(["→ Player 0"]);
+  await expect(page.getByRole("dialog", { name: "All targets", exact: true }).locator("li")).toHaveText(["→ You"]);
   expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+});
+
+// Second and third review boards, before any spell is cast: player 0's main phase, empty stack,
+// printed cards in hand and untapped basic lands. The engine casts the spells through the game's
+// own controls (castFireball, castOptPair), so the stack and its paid facts are the engine's.
+function preCastBoardState(hand: Array<[number, CardExport]>, lands: Array<[number, CardExport]>, creatures: Array<[number, number, CardExport]>) {
+  const template = boardState(false, 0, false).objects[10];
+  // Mountain and Island have no colored mana symbols in their mana costs, so they are colorless (CR 202.2b);
+  // these spells' and creatures' colors are their color identities.
+  const colors = (card: CardExport) => (card.card_type as { core_types: string[] }).core_types.includes("Land") ? []
+    : card.color_identity as string[];
+  const object = (id: number, owner: number, zone: "Hand" | "Battlefield", card: CardExport) => {
+    const fixed = (value: unknown) => (value as { value?: number } | null)?.value ?? null;
+    return {
+      ...template, id, card_id: id, owner, controller: owner, name: card.name, zone, timestamp: id,
+      entered_battlefield_turn: zone === "Battlefield" ? 0 : null,
+      card_types: card.card_type, mana_cost: card.mana_cost, abilities: card.abilities,
+      power: fixed(card.power), base_power: fixed(card.power), toughness: fixed(card.toughness), base_toughness: fixed(card.toughness),
+      color: colors(card), base_color: colors(card),
+      ...(card.strive_cost ? { strive_cost: card.strive_cost } : {}),
+    };
+  };
+  const objects = [
+    ...hand.map(([id, card]) => object(id, 0, "Hand", card)),
+    ...lands.map(([id, card]) => object(id, 0, "Battlefield", card)),
+    ...creatures.map(([id, owner, card]) => object(id, owner, "Battlefield", card)),
+  ];
+  const state = boardState(false, 0, false);
+  return {
+    ...state,
+    log_player_names: ["Howard", "Chandra"],
+    players: state.players.map((player) => player.id === 0 ? { ...player, hand: hand.map(([id]) => id) } : player),
+    objects: Object.fromEntries(objects.map((entry) => [entry.id, entry])),
+    battlefield: [...lands, ...creatures].map(([id]) => id),
+    next_object_id: 101, next_timestamp: 101,
+    stack: [],
+  };
+}
+
+const optIds = [40, 41];
+// loadBoard's display options, plus the viewport the test reads the stack at.
+type CastOptions = Omit<Parameters<typeof loadBoard>[1] & object, "custom"> & { viewport?: { width: number; height: number } };
+
+// Fireball is cast the way a player could: printed cost {X}{R}, X=4, four legal targets (both
+// players and a Grizzly Bears on each side, CR 115.4), so {1} more for each target beyond the first
+// makes 4 + 1 + 3 = 8 mana from eight Mountains. It is a sorcery, so it is alone on the stack.
+async function castFireball(page: Page, options: CastOptions = {}) {
+  const bears = cardExport("grizzly bears");
+  const mountains = Array.from({ length: 8 }, (_, index): [number, CardExport] => [50 + index, mountainExport]);
+  await castOnBoard(page, options, preCastBoardState([[2, fireballExport]], mountains, [[30, 0, bears], [31, 1, bears]]), async (language) => {
+    const game = gameStrings(language);
+    await playFromHand(page, 2);
+    // CR 601.2b: X is announced first, through the game's X chooser.
+    await page.getByRole("spinbutton", { name: game.mana.chooseXInputAria, exact: true })
+      .or(page.getByRole("textbox", { name: game.mana.chooseXInputAria, exact: true })).fill("4");
+    await page.getByRole("button", { name: game.mana.confirmX.replace("{{value}}", "4"), exact: true }).click();
+    // CR 601.2c: then the four targets: both players, then a Grizzly Bears on each side.
+    const choosePlayer = (name: string) => new RegExp(`^${game.targeting.choosePlayerTarget.replace("{{name}}", name)}$`);
+    const choices = page.locator("[data-board-choice-actions]");
+    const you = choices.getByRole("button", { name: choosePlayer(game.player.you) });
+    await you.click();
+    // A chosen player leaves the list, so the remaining player button is the opponent's.
+    await expect(you).toHaveCount(0);
+    await choices.getByRole("button", { name: choosePlayer(".+") }).click();
+    await page.locator('[data-permanent-card="30"]').click();
+    await page.locator('[data-permanent-card="31"]').click();
+    // The engine then asks for a division, though Fireball's damage is divided evenly as it resolves
+    // with no choice (its 2017-11-17 ruling). With X=4 among four targets 1 each is that even split.
+    const division = page.getByRole("dialog").filter({ has: page.getByRole("button", { name: game.choiceOverlay.confirm, exact: true }) });
+    const increments = division.getByRole("button", { name: "+", exact: true });
+    await expect(increments).toHaveCount(4);
+    for (let index = 0; index < 4; index++) await increments.nth(index).click();
+    await division.getByRole("button", { name: game.choiceOverlay.confirm, exact: true }).click();
+  });
+  return page.locator("[data-stack-entry]").first();
+}
+
+// In a two-player game player 0 retains priority (CR 117.3c, Full Control) and casts two printed
+// Opts for {U} each from two Islands. The two identical spells share one ×2 row.
+async function castOptPair(page: Page, options: CastOptions = {}) {
+  const islands: Array<[number, CardExport]> = [[50, islandExport], [51, islandExport]];
+  await castOnBoard(page, options, preCastBoardState(optIds.map((id) => [id, optExport]), islands, []), async () => {
+    const stack = page.locator("[data-stack-entry]");
+    // Each Opt has one way to pay {U}: the engine taps an Island for it.
+    await playFromHand(page, optIds[0]);
+    await expect(stack).toHaveCount(1);
+    await expect(page.locator(`[data-hand-card][data-object-id="${optIds[0]}"]`)).toHaveCount(0);
+    // Still holding priority, cast the second.
+    await playFromHand(page, optIds[1]);
+    await expect(page.locator(`[data-hand-card][data-object-id="${optIds[1]}"]`)).toHaveCount(0);
+    await expect(stack.first().getByTestId("stack-group-count")).toHaveText("×2");
+  });
+  return page.locator("[data-stack-entry]").first();
+}
+
+async function castOnBoard(page: Page, { viewport, ...options }: CastOptions, state: unknown, cast: (language: "en" | "ja") => Promise<void>) {
+  // Cast at a desktop size where the hand fan and every target stay clear of even a 2x stack card,
+  // then show the stack at the test's size.
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { ...options, custom: { state, count: 0 } });
+  await cast(options.language ?? "en");
+  // Leave no hovered card inspected: at a phone size an inspected card opens as a modal preview.
+  const preview = page.locator("[data-card-preview]");
+  await page.mouse.move(0, 0);
+  await expect(preview).toHaveCount(0);
+  if (viewport) await page.setViewportSize(viewport);
+  await expect(preview).toHaveCount(0);
+  await waitForStackPanel(page);
+  await waitForStill(page.locator("[data-stack-entry]").first());
+}
+
+async function playFromHand(page: Page, objectId: number) {
+  const card = page.locator(`[data-hand-card][data-object-id="${objectId}"]`);
+  await expect(card).toBeVisible();
+  // A desktop click selects a hand card; a double click plays it.
+  await card.dblclick();
+}
+
+// Shock cast in response to a landfall Imago trigger: the spell row follows an ability row.
+function shockAfterImagoState() {
+  const base = imagoBoardState();
+  const shock = boardState(true, 0, false);
+  return {
+    ...base,
+    objects: { ...base.objects, 2: shock.objects[2] },
+    stack: [...base.stack, shock.stack.find((entry) => entry.id === 2)!],
+  };
+}
+
+async function outlineOf(control: Locator) {
+  return control.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) };
+  });
+}
+
+type Rect = { left: number; right: number; top: number; bottom: number };
+const asRect = (box: { x: number; y: number; width: number; height: number }): Rect =>
+  ({ left: box.x, right: box.x + box.width, top: box.y, bottom: box.y + box.height });
+const apart = (a: Rect, b: Rect) => a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top;
+
+// Card sizes: 156px high at the smallest (compact desktop scale 0.5), 335px at desktop scale 1, 670px at scale 2.
+for (const { label, viewport, scale, xText } of [
+  { label: "smallest card", viewport: { width: 390, height: 740 }, scale: 0.5, xText: "X=4" },
+  { label: "desktop scale 1", viewport: { width: 1440, height: 900 }, scale: 1, xText: "X=4 \u00B7 8 mana" },
+  { label: "desktop scale 2", viewport: { width: 1440, height: 1400 }, scale: 2, xText: "X=4 \u00B7 8 mana" },
+]) {
+  test(`third review F1/F3: Fireball X=4 keeps the whole cost, X=4, the name pill and Next apart, ${label}`, async ({ page }) => {
+    const fireball = await castFireball(page, { scale, viewport });
+    const badge = fireball.getByTestId("stack-x-badge");
+    await expect(badge).toHaveText(xText);
+    // The name is never squeezed by the wider chip.
+    const name = fireball.getByTestId("stack-controller-name-pill");
+    expect(await name.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    // Two rows at most: the targets chip sits right under the name row, inside the card.
+    const targetsChip = asRect(await rectangle(fireball.getByTestId("stack-targets-chip")));
+    const nameRow = asRect(await rectangle(name));
+    expect(targetsChip.top).toBeGreaterThanOrEqual(nameRow.bottom);
+    expect(targetsChip.top - nameRow.bottom).toBeLessThanOrEqual(8);
+    await expect(fireball.getByText(/^\d+ mana$/)).toHaveCount(0);
+    // The pip box: the backdrop plus its symbols, measured from the rendered elements.
+    const pips = await fireball.locator("[data-mana-cost-backdrop]").first().evaluate((backdrop) => {
+      const symbols = Array.from(backdrop.parentElement!.children).filter((node) => node !== backdrop);
+      const rects = [backdrop, ...symbols].map((node) => node.getBoundingClientRect());
+      return {
+        count: symbols.length,
+        left: Math.min(...rects.map((rect) => rect.left)), right: Math.max(...rects.map((rect) => rect.right)),
+        top: Math.min(...rects.map((rect) => rect.top)), bottom: Math.max(...rects.map((rect) => rect.bottom)),
+      };
+    });
+    // Printed cost {X}{R}: exactly two symbols.
+    expect(pips.count).toBe(2);
+    const badgeRect = asRect(await rectangle(badge));
+    const pillRect = asRect(await rectangle(fireball.getByTestId("stack-controller-name-pill")));
+    // Lined up with the pill: left of it, same top and height, inside the card, below the title line.
+    const cardRect = asRect(await rectangle(fireball));
+    expect(badgeRect.right).toBeLessThanOrEqual(pillRect.left);
+    // The printed title bar ends at 11% to 12% of the card's height: the row starts below it, so the card's name is never covered.
+    expect(pillRect.top - cardRect.top).toBeGreaterThanOrEqual(cardRect.bottom - cardRect.top - (cardRect.bottom - cardRect.top) * 0.88 - 1);
+    expect(Math.abs(badgeRect.top - pillRect.top)).toBeLessThan(0.75);
+    expect(Math.abs(badgeRect.bottom - pillRect.bottom)).toBeLessThan(0.75);
+    expect(badgeRect.left).toBeGreaterThanOrEqual(cardRect.left);
+    expect(badgeRect.right).toBeLessThanOrEqual(cardRect.right);
+    const next = fireball.getByTestId("stack-next-badge");
+    await expect(next).toHaveText("Next");
+    // All six pairs of the whole cost, the X chip, the name pill and Next are clear of each other.
+    const parts: Array<[string, Rect]> = [
+      ["cost", pips], ["X chip", badgeRect], ["name pill", pillRect], ["Next", asRect(await rectangle(next))],
+    ];
+    const touching = parts.flatMap(([a, ra], i) => parts.slice(i + 1)
+      .filter(([, rb]) => !apart(ra, rb)).map(([b]) => `${a} / ${b}`));
+    expect(touching).toEqual([]);
+    // Next keeps `main`'s place, 8px above the card: raising it further would push it out of a
+    // phone's stack panel, which clips above its first card.
+    expect(Math.abs(parts[3][1].top - (cardRect.top - 8))).toBeLessThan(0.75);
+  });
+}
+
+// Premise of the Fireball tests: the stack entry the engine made is a legal completed X=4 cast with
+// four targets, paid with 8 mana, and its printed cost still shows two pips.
+test("third review F3 premise: the engine-cast Fireball is X=4 for 8 mana among both players and two Bears", async ({ page }) => {
+  const fireball = await castFireball(page, { scale: 1, viewport: { width: 1440, height: 900 } });
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+  await expect(fireball).toHaveAccessibleName("Fireball");
+  await expect(fireball.getByTestId("stack-x-badge")).toHaveText("X=4 · 8 mana");
+  // Printed cost {X}{R}: two symbols beside the backdrop, not the 8 mana paid.
+  expect(await fireball.locator("[data-mana-cost-backdrop]").first().evaluate((backdrop) => backdrop.parentElement!.children.length - 1)).toBe(2);
+  await fireball.getByRole("button", { name: "+2 more", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "All targets", exact: true }).locator("li"))
+    .toHaveText(["→ You", /^→ (?!You$).+$/, "→ Grizzly Bears", "→ Grizzly Bears"]);
+});
+
+// The X chip reads through the game's templates (stack.paidXValue, stack.paidManaSpent and the joint
+// stack.paidXValueWithMana), so it follows the viewer's language on compact and wide cards.
+for (const { label, viewport, scale, xText } of [
+  { label: "smallest card", viewport: { width: 390, height: 740 }, scale: 0.5, xText: "X=4" },
+  { label: "desktop scale 1", viewport: { width: 1440, height: 900 }, scale: 1, xText: "X=4 · 8マナ" },
+]) {
+  test(`third review F6: the X chip and its tooltip use the localized templates in Japanese, ${label}`, async ({ page }) => {
+    const fireball = await castFireball(page, { language: "ja", scale, viewport });
+    const badge = fireball.getByTestId("stack-x-badge");
+    await expect(badge).toHaveText(xText);
+    await expect(badge).toHaveAttribute("title", xText);
+  });
+}
+
+test("second review F2/F3: the targets chip shows its whole count and both buttons keep a focus outline in forced-colors mode", async ({ page }) => {
+  const fireball = await castFireball(page, { viewport: { width: 390, height: 740 } });
+  const more = fireball.getByRole("button", { name: "+2 more", exact: true });
+  const chip = more.getByTestId("stack-targets-chip");
+  // "→ You, <opponent> +2": the names may truncate, the count never does.
+  await expect(chip).toHaveText(/^→ You, .+ \+2$/);
+  const count = chip.getByTestId("stack-targets-count");
+  await expect(count).toHaveText("+2");
+  expect(await count.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  const countRect = asRect(await rectangle(count));
+  const cardRect = asRect(await rectangle(fireball));
+  expect(countRect.right).toBeLessThanOrEqual(cardRect.right);
+  const tag = fireball.getByTestId("stack-controller-name");
+  const pill = tag.getByTestId("stack-controller-name-pill");
+  for (const colors of ["none", "active"] as const) {
+    await page.emulateMedia({ forcedColors: colors, reducedMotion: "reduce" });
+    for (const [button, indicator] of [[more, chip], [tag, pill]] as const) {
+      await tabTo(page, button);
+      await expect(button).toBeFocused();
+      const outline = await outlineOf(indicator);
+      expect(outline.style).not.toBe("none");
+      expect(outline.width).toBeGreaterThan(0);
+    }
+  }
+});
+
+// 156px cards: a 1280x900 desktop at stack scale 0.5. 167px cards (120 wide, Imago covers Shock's first 23px):
+// a 768x1024 tablet at stack scale 1; 165px and 170px cards: the same tablet at stack scale 0.988 and 1.02.
+for (const { label, viewport, scale, cardHeight } of [
+  { label: "156px cards", viewport: { width: 1280, height: 900 }, scale: 0.5, cardHeight: 156 },
+  { label: "165px cards", viewport: { width: 768, height: 1024 }, scale: 0.988, cardHeight: 165 },
+  { label: "167px cards", viewport: { width: 768, height: 1024 }, scale: 1, cardHeight: 167 },
+  // 170px: the overlap reaches the 26px cap while the pill's usual top is 25px.
+  { label: "170px cards", viewport: { width: 768, height: 1024 }, scale: 1.02, cardHeight: 170 },
+]) {
+  test(`second and third review F4/F2: the whole target of Shock is hittable under a focused Imago row, ${label}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await loadBoard(page, { scale, custom: { state: shockAfterImagoState(), count: 3 } });
+    const imago = page.locator('[data-stack-entry="201"]');
+    const shock = page.locator('[data-stack-entry="2"]');
+    await imago.focus();
+    expect(await imago.evaluate((element) => Number(getComputedStyle(element).zIndex)))
+      .toBeGreaterThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
+    // Premise: the raised Imago card reaches into Shock's row by (card height - 144)px.
+    const imagoBox = await rectangle(imago);
+    const shockBox = await rectangle(shock);
+    expect(Math.round(imagoBox.height)).toBe(cardHeight);
+    expect(Math.round(imagoBox.y + imagoBox.height - shockBox.y)).toBe(cardHeight - 144);
+    const tag = shock.getByTestId("stack-controller-name");
+    const box = await rectangle(tag);
+    expect(box.height).toBeGreaterThanOrEqual(43.99);
+    await hitTest(tag);
+    // The whole button starts below the raised Imago card, and every pixel row of it, at its
+    // left edge, middle and right edge, reaches the button.
+    expect(box.y).toBeGreaterThanOrEqual(imagoBox.y + imagoBox.height - 0.01);
+    expect(await tag.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const misses: string[] = [];
+      for (let y = 0.5; y < rect.height; y += 1) {
+        for (const x of [1, rect.width / 2, rect.width - 1]) {
+          const hit = document.elementFromPoint(rect.x + x, rect.y + y);
+          if (hit === null || !(hit === element || element.contains(hit))) misses.push(`${Math.round(x)},${y}`);
+        }
+      }
+      return misses;
+    })).toEqual([]);
+  });
+}
+
+test("third review F4: a tap in the top-left corner of a x2 row's name button reaches the button", async ({ page }) => {
+  const row = await castOptPair(page, { viewport: { width: 390, height: 740 } });
+  // Both engine-cast Opts are in this one row.
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+  const badge = row.getByTestId("stack-group-count");
+  await expect(badge).toHaveText("\u00D72");
+  const tag = row.getByTestId("stack-controller-name");
+  // The action rail's priority-mode control leaves the panel shorter than this
+  // row, so the pile scroller shows the pile's end (#11119) and the button can
+  // sit above the scroller's visible area: bring it into view first, as a
+  // player scrolling the pile would.
+  await expectReachableInPile(page, tag, { clippedAtStart: true });
+  const tagBox = await rectangle(tag);
+  const badgeRect = asRect(await rectangle(badge));
+  // Premise: the badge really covers part of the button's top-left corner.
+  expect(apart(badgeRect, asRect(tagBox))).toBe(false);
+  const point = { x: Math.max(tagBox.x, badgeRect.left) + 2, y: tagBox.y + 2 };
+  expect(point.x).toBeLessThan(badgeRect.right);
+  expect(point.y).toBeLessThan(badgeRect.bottom);
+  const controller = await tag.getAttribute("aria-label");
+  expect(controller).toBeTruthy();
+  await expect(row.getByRole("tooltip")).toHaveCount(0);
+  // A real touch tap at that corner, through the badge, reaches the button.
+  await page.touchscreen.tap(point.x, point.y);
+  await expect(tag).toBeFocused();
+  await expect(row.getByRole("tooltip")).toHaveText(controller!);
 });
 
 for (const targetCount of [1, 2] as const) {
@@ -802,9 +1270,10 @@ for (const targetCount of [1, 2] as const) {
       const expectedModes = [crypticModes[0], crypticModes[targetCount === 2 ? 1 : 3]];
       const expectedTargets = targetCount === 2 ? ["Shock", mountainName] : ["Shock"];
       await expect(modes.locator("li")).toHaveText(expectedModes);
-      const chipLabels = [...expectedTargets.map((label) => `→ ${label}`), ...(paid ? ["4 mana", "1 colors"] : [])];
-      for (const label of chipLabels) {
-        const chip = entry.getByText(label, { exact: true });
+      // One targets chip names every target here (two at most, so no count); paid facts keep their chips.
+      await expect(entry.getByTestId("stack-targets-chip")).toHaveText(`→ ${expectedTargets.join(", ")}`);
+      const chips = [entry.getByTestId("stack-targets-chip"), ...(paid ? ["4 mana", "1 colors"] : []).map((label) => entry.getByText(label, { exact: true }))];
+      for (const chip of chips) {
         await expect(chip).toHaveCount(1);
         // A nonintersecting but clipped chip is not readable either.
         await chip.scrollIntoViewIfNeeded();
@@ -902,7 +1371,14 @@ for (const { dock, scale, width } of [
       await page.setViewportSize({ width, height: 1000 });
       await loadBoard(page, { language: "ja", dock, scale, landfall: "hellkites", logPanelLastChoice });
       const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
-      const labels = ["Player 0", "Player 1", "Akoum Hellkite"];
+      // Player targets are named like the controller pill, in Japanese here: "あなた" (you), then the
+      // opponent's lobby name, never the engine's "Player N".
+      const labels: (string | RegExp)[] = ["あなた", /^(?!Player \d)\S.*$/, "Akoum Hellkite"];
+      // The chip and dialog text for entry `index`: exact for a known name, a pattern for the opponent's.
+      const arrowLabel = (index: number): string | RegExp => {
+        const label = labels[index];
+        return typeof label === "string" ? `→ ${label}` : new RegExp(`^→ ${label.source.slice(1)}`);
+      };
       const controls = entries.map((entry) => [
         entry.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true }),
         entry.getByRole("button", { name: "すべての対象", exact: true }),
@@ -912,7 +1388,9 @@ for (const { dock, scale, width } of [
       // Reach: separate WASM-authored groups, not three fabricated display rows.
       for (const [index, entry] of entries.entries()) {
         await expect(entry).toContainText(hellkiteTrigger);
-        await expect(entry.getByText(`→ ${labels[index]}`, { exact: true })).toHaveCount(1);
+        const expected = arrowLabel(index);
+        const chip = typeof expected === "string" ? entry.getByText(expected, { exact: true }) : entry.getByText(expected);
+        await expect(chip).toHaveCount(1);
       }
       if (scale === 0.5) for (const entry of entries) await expectCompactEntry(entry);
       await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
@@ -948,7 +1426,7 @@ for (const { dock, scale, width } of [
             if (slot === 0) {
               await expect(page.getByRole("dialog")).toContainText(hellkiteJapanese);
             } else if (slot === 1) {
-              await expect(page.getByRole("dialog").locator("li")).toHaveText([`→ ${labels[entryIndex]}`]);
+              await expect(page.getByRole("dialog").locator("li")).toHaveText([arrowLabel(entryIndex)]);
             } else if (slot === 2) {
               await expect(page.getByRole("menu", { name: "この誘発を自動パス", exact: true })).toBeVisible();
               await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -1073,7 +1551,11 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    await waitForStill(nextController);
+    // With the priority-mode control in the action rail the panel has less room,
+    // so the pile scroller shows the pile's end (#11119). Docked right, the rail
+    // takes the room and this controller starts clipped: scroll it into view as
+    // a player would. Docked left, it starts wholly in view.
+    await expectReachableInPile(page, nextController, { clippedAtStart: dock === "right" });
     await tap(page, nextController);
     await expect(entries[1].getByRole("tooltip")).toHaveText(await nextController.getAttribute("aria-label") ?? "");
     // Make the board smaller than the two compact entries. The log stays open
@@ -1159,7 +1641,6 @@ for (const dock of ["left", "right"] as const) {
         });
 }
 
-
 for (const dock of ["left", "right"] as const) {
     const scale = 0.5;
     test(`fourth review: mixed spell and ability controls remain separate, ${dock}, ${scale}x`, async ({ page }) => {
@@ -1214,7 +1695,7 @@ for (const dock of ["left", "right"] as const) {
             await expect(control).toHaveAttribute("aria-expanded", "true");
             if (surface === "targets") {
               await expect(page.getByRole("dialog").locator("li")).toHaveText(
-                row === shock ? ["→ Player 0"] : targetIds.map(() => `→ ${mountainName}`),
+                row === shock ? ["→ You"] : targetIds.map(() => `→ ${mountainName}`),
               );
             }
             if (surface === "yield") await expect(page.getByRole("menu", { name: "Auto-pass this trigger", exact: true })).toBeVisible();

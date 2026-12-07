@@ -1767,6 +1767,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         None => crate::game::payment_transaction::project_without_viewer(state),
     };
     filtered.play_trace = None;
+    filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
     // CR 707.13 + CR 400.11: an object created outside the game (Garth One-Eye's copy)
     // is staged in exile for the casting pipeline while its "you may cast" prompt is
@@ -1869,6 +1870,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.interaction_generation = 0;
     filtered.next_interaction_serial = "1".to_string();
     filtered.active_interaction_slots.clear();
+    // In-process projection hygiene, not a serde redaction (the field is `serde(skip)`): the
+    // viewer clone carries no window count outside `derived.priority_window_identity`, which
+    // `derive_filtered_views` reads from the authoritative state.
+    filtered.priority_windows_opened = 0;
     // Resolve All consent's frozen authority and priority restoration snapshot
     // are server-private. The public WaitingFor state is sufficient to render
     // the current consent or ready status.
@@ -1910,6 +1915,21 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // viewer — a later chooser above all — receives them. The projected
     // prompt is the complete viewer-facing surface.
     if let Some(choice) = filtered.pending_player_scope_choice.as_mut() {
+        if choice.ability.optional
+            && matches!(
+                choice.ability.effect,
+                crate::types::ability::Effect::Discard { .. }
+            )
+        {
+            // CR 101.4b: announce who chose to discard without exposing their card.
+            choice.announced_discarders = crate::types::display_only::DisplayOnly::new(Some(
+                choice
+                    .selections
+                    .iter()
+                    .map(|(chooser, _)| *chooser)
+                    .collect(),
+            ));
+        }
         choice.selections.clear();
     }
     // CR 101.4a + CR 101.4b: a choose-all-then-act unless poll's answers are
@@ -3295,6 +3315,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    let can_view_scoped_search_private = |searcher: PlayerId| {
+        state.active_library_searches.get(&searcher).map_or_else(
+            || can_view_private_for_player(searcher),
+            |search| viewer.is_some_and(|viewer| search.learned_audience().contains(&viewer)),
+        )
+    };
     if let WaitingFor::SearchChoice {
         player,
         library_owner,
@@ -3308,12 +3334,32 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ordering_hint,
     } = state.waiting_for
     {
-        if !can_view_private_for_player(player) {
+        let scoped = state
+            .pending_scoped_library_search
+            .as_ref()
+            .is_some_and(|pending| {
+                matches!(
+                    pending.phase,
+                    crate::types::game_state::ScopedLibrarySearchPhase::CollectSelections {
+                        current_player: Some(searcher), ..
+                    } if searcher == player
+                )
+            });
+        let can_view = if scoped {
+            can_view_scoped_search_private(player)
+        } else {
+            can_view_private_for_player(player)
+        };
+        if !can_view {
             filtered.waiting_for = WaitingFor::SearchChoice {
                 player,
                 library_owner,
-                cards: cards.iter().map(|_| ObjectId(0)).collect(),
-                count,
+                cards: if scoped {
+                    Vec::new()
+                } else {
+                    cards.iter().map(|_| ObjectId(0)).collect()
+                },
+                count: if scoped { 0 } else { count },
                 reveal,
                 up_to,
                 allows_partial_find,
@@ -3346,18 +3392,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
-    // CR 101.4a + CR 701.23i: A simultaneous multi-player library search keeps
-    // each prior searcher's found cards private while later players decide.
-    // `SearchChoice` above hides the current candidate list, but the protocol's
-    // pending state also retains prior selections for deferred batch delivery;
-    // redact those ids per selector so an observer cannot recover library
-    // identities from `pending_scoped_library_search`.
-    let can_view_scoped_search_private = |searcher: PlayerId| {
-        state.active_library_searches.get(&searcher).map_or_else(
-            || can_view_private_for_player(searcher),
-            |search| viewer.is_some_and(|viewer| search.learned_audience().contains(&viewer)),
-        )
-    };
+    // CR 401.2 + CR 701.23b: Keep exact candidate and selection counts private
+    // until the simultaneous search batch delivers. Retain progress markers
+    // so the projected continuation still satisfies its wire invariants.
     if let Some(pending) = filtered.pending_scoped_library_search.as_mut() {
         if let crate::types::game_state::ScopedLibrarySearchPhase::CollectSelections {
             prepared_choices,
@@ -3369,28 +3406,22 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         {
             for choice in prepared_choices {
                 if !can_view_scoped_search_private(choice.player) {
-                    for identity in &mut choice.candidates {
-                        identity.object_id = ObjectId(0);
+                    choice.candidates.clear();
+                    if let Some(offered_count) = &mut choice.offered_count {
+                        *offered_count = 0;
                     }
                     if let Some(announced) = &mut choice.announced_selection {
-                        for identity in announced {
-                            identity.object_id = ObjectId(0);
-                        }
+                        announced.clear();
                     }
                 }
             }
-            for (selector, selected) in selections.iter_mut().chain(pending_reveals.iter_mut()) {
+            for (selector, selected) in selections {
                 if !can_view_scoped_search_private(*selector) {
-                    for identity in selected {
-                        identity.object_id = ObjectId(0);
-                    }
+                    selected.clear();
                 }
             }
-            for frozen in frozen_dispositions {
-                if !can_view_scoped_search_private(frozen.searcher) {
-                    frozen.identity.object_id = ObjectId(0);
-                }
-            }
+            pending_reveals.retain(|(selector, _)| can_view_scoped_search_private(*selector));
+            frozen_dispositions.retain(|entry| can_view_scoped_search_private(entry.searcher));
         } else if let crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
             placement: Some(placement),
             ..
@@ -3998,6 +4029,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .priority_passing_modes
         .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
+    // The interruption latch is private to the actor it interrupted.
+    filtered
+        .priority_passing_interrupted
+        .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
     filtered
         .replacement_auto_choices
         .retain(|record| viewer == Some(record.key.player));
@@ -4121,6 +4156,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     );
                 }
             }
+        } else if let Some(record) = pool
+            .printings
+            .get()
+            .as_ref()
+            .filter(|record| record.has_private_positions())
+        {
+            let mut display_record = (**record).clone();
+            display_record.clear_private_positions();
+            pool.printings = DisplayOnly::new(Some(Arc::new(display_record)));
         }
         // CR 400.2: library and hand are hidden zones. The estimate is computed from the
         // seat's complete submitted deck, so it reveals that deck's strength to anyone but
@@ -5432,6 +5476,10 @@ fn redact_mana_ability_resume_payment(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
+        // CR 608.2d: the parked optional-effect prompt carries only its
+        // display fields — the resolution authority stays in the parked
+        // `OptionalEffectFrame` on the resolution stack.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
     }
@@ -6311,6 +6359,7 @@ fn redact_face_down_identity_from_observer(obj: &mut crate::game::game_object::G
 /// "opponent is ordering N triggers" indicator.
 fn redact_pending_trigger_for_observer(pending: &mut crate::game::triggers::PendingTrigger) {
     pending.trigger_event = None;
+    pending.damage_total = None;
     pending.modal = None;
     pending.distribute = None;
     pending.mode_abilities.clear();
@@ -6647,6 +6696,19 @@ mod tests {
         }
     }
 
+    /// In-process projection hygiene (not serialization: the counter is `serde(skip)`): a viewer
+    /// clone carries no priority-window count, and the authoritative state keeps it.
+    #[test]
+    fn viewer_projections_zero_the_priority_window_count() {
+        let mut state = GameState::new_two_player(42);
+        state.priority_windows_opened = 12;
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let filtered = filter_state_for_viewer(&state, viewer);
+            assert_eq!(filtered.priority_windows_opened, 0, "{viewer:?}");
+        }
+        assert_eq!(state.priority_windows_opened, 12);
+    }
+
     /// CR 400.2 + CR 401.2: the trigger-limit ledgers are keyed by stable ObjectIds — a
     /// hidden library card's position handle among them — so every viewer projection
     /// clears the whole family, for a hidden and a public source alike, and the
@@ -6800,6 +6862,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7237,6 +7300,7 @@ mod tests {
                 description: None,
                 source_name: "Paid Permanent".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7477,6 +7541,7 @@ mod tests {
                     description: None,
                     source_name: "Paid Permanent".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -9125,6 +9190,7 @@ mod tests {
                         ability: effect(),
                         remaining_players: Vec::new(),
                         selections: Vec::new(),
+                        announced_discarders: Default::default(),
                     });
                 }),
             ),
@@ -9811,6 +9877,27 @@ mod tests {
             p0.priority_passing_mode(PlayerId(1)),
             PriorityPassingMode::Standard
         );
+    }
+
+    #[test]
+    fn interrupted_auto_pass_window_is_visible_only_to_its_owner() {
+        use crate::types::game_state::PriorityPassingMode;
+
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        for player in [PlayerId(0), PlayerId(1)] {
+            state
+                .priority_passing_modes
+                .insert(player, PriorityPassingMode::AutoPass);
+            state.priority_passing_interrupted.insert(player);
+        }
+
+        let p0 = filter_state_for_viewer(&state, PlayerId(0));
+        assert_eq!(
+            p0.priority_passing_interrupted,
+            std::collections::BTreeSet::from([PlayerId(0)])
+        );
+        let spectator = filter_state_for_unseated_viewer(&state);
+        assert!(spectator.priority_passing_interrupted.is_empty());
     }
 
     fn dummy_pending_cast(
@@ -10718,6 +10805,7 @@ mod tests {
                     description: None,
                     source_name: "Birgi, God of Storytelling".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11618,7 +11706,7 @@ mod tests {
         assert_eq!(selections[0].1[0].object_id, p0_selected);
         assert!(matches!(
             p0_view.waiting_for,
-            WaitingFor::SearchChoice { cards, .. } if cards == vec![ObjectId(0)]
+            WaitingFor::SearchChoice { cards, count: 0, .. } if cards.is_empty()
         ));
 
         let p1_view = filter_state_for_viewer(&state, p1);
@@ -11632,7 +11720,7 @@ mod tests {
         else {
             panic!("expected CollectSelections")
         };
-        assert_eq!(selections[0].1[0].object_id, ObjectId(0));
+        assert!(selections[0].1.is_empty());
         assert!(matches!(
             p1_view.waiting_for,
             WaitingFor::SearchChoice { cards, .. } if cards == vec![p1_candidate]
@@ -11649,10 +11737,10 @@ mod tests {
         else {
             panic!("expected CollectSelections")
         };
-        assert_eq!(selections[0].1[0].object_id, ObjectId(0));
+        assert!(selections[0].1.is_empty());
         assert!(matches!(
             p2_view.waiting_for,
-            WaitingFor::SearchChoice { cards, .. } if cards == vec![ObjectId(0)]
+            WaitingFor::SearchChoice { cards, count: 0, .. } if cards.is_empty()
         ));
     }
 
@@ -11858,25 +11946,25 @@ mod tests {
                 .iter()
                 .find(|choice| choice.player == p0)
                 .unwrap();
-            let expected = if can_see_p0_search {
-                p0_hidden
+            if can_see_p0_search {
+                assert_eq!(prepared.candidates[0].object_id, p0_hidden);
+                assert_eq!(prepared.offered_count, Some(1));
+                assert_eq!(
+                    prepared.announced_selection.as_ref().unwrap()[0].object_id,
+                    p0_hidden,
+                );
+                assert_eq!(selections[0].1[0].object_id, p0_hidden);
+                assert_eq!(frozen_dispositions[0].identity.object_id, p0_hidden);
             } else {
-                ObjectId(0)
-            };
-            assert_eq!(
-                prepared.candidates[0].object_id, expected,
-                "viewer {viewer:?}"
-            );
-            assert_eq!(
-                prepared.announced_selection.as_ref().unwrap()[0].object_id,
-                expected,
-                "viewer {viewer:?}",
-            );
-            assert_eq!(selections[0].1[0].object_id, expected, "viewer {viewer:?}");
-            assert_eq!(
-                frozen_dispositions[0].identity.object_id, expected,
-                "viewer {viewer:?}",
-            );
+                assert!(prepared.candidates.is_empty());
+                assert_eq!(prepared.offered_count, Some(0));
+                assert!(prepared
+                    .announced_selection
+                    .as_ref()
+                    .is_some_and(Vec::is_empty));
+                assert!(selections[0].1.is_empty());
+                assert!(frozen_dispositions.is_empty());
+            }
         }
     }
 
@@ -14705,8 +14793,10 @@ mod tests {
                         trigger_event: None,
                         trigger_events: Vec::new(),
                         trigger_match_count: None,
+                        damage_total: None,
                         return_result_occurrence: None,
                         replacement_action: None,
+                        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                     }),
                     selected: vec![ObjectIncarnationRef::from_object(&state.objects[&hidden])],
                 },
@@ -17458,6 +17548,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -17496,6 +17587,7 @@ mod tests {
                         description: None,
                         source_name: String::new(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },

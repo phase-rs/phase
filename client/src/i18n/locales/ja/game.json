@@ -493,16 +493,6 @@
     "targetTotal_one": "攻撃クリーチャー{{count}}体 · {{damage}}点",
     "targetTotal_other": "攻撃クリーチャー{{count}}体 · {{damage}}点"
   },
-  "fullControl": {
-    "label": "コントロール",
-    "on": "フルコントロール オン",
-    "off": "フルコントロール オフ",
-    "tooltip": "通常は自動パスする場面でも優先権を保持します。ショートカット: F。"
-  },
-  "passButton": {
-    "resolve": "解決",
-    "done": "完了"
-  },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "sharedTeam": "共有チームライフ",
@@ -938,6 +928,7 @@
     "revealedCards": "公開中: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}}マナ",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}}色",
     "paidKicked": "キック済み",
     "paidKickedTimes": "キック{{count}}回",
@@ -1462,7 +1453,8 @@
     "toasts": {
       "connectionFailed": "接続に失敗しました。再試行するか、設定でサーバーを変更してください。",
       "eliminatedSpectating": "あなたは敗北しました。観戦に移行します。",
-      "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした"
+      "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした",
+      "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {
       "appUpdated": "アプリが更新され、保存したゲームは新しいバージョンと互換性がありません。",
@@ -2795,7 +2787,8 @@
   "advance": {
     "resolve": "解決",
     "passPriority": "優先権をパス",
-    "toPhase": "{{phase}}へ"
+    "toPhase": "{{phase}}へ",
+    "toNextTurn": "次のターンへ"
   },
   "outsideGame": {
     "fromExile": "追放領域から",
@@ -2888,6 +2881,7 @@
     "heroCount": "英雄{{count}}人"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "この保存地点は現在のゲームのものではありません。",
     "aiDecisionVisibility": "AIの判断を表示",
     "aiDecisionUnavailable": "このゲームではAI判断の診断情報を利用できません。"
   },
@@ -3186,5 +3180,19 @@
   },
   "triggerTag": {
     "more": "他に{{n}}件"
+  },
+  "priorityControl": {
+    "info": "各優先権モードの説明",
+    "label": "優先権の設定",
+    "FullControl": "フル操作",
+    "Standard": "通常",
+    "SkipLowUseWindows": "停止を減らす",
+    "AutoPass": "自動パス",
+    "description": {
+      "FullControl": "優先権を得るたびに停止します。",
+      "Standard": "行動できるときと、指定したステップで停止します。",
+      "SkipLowUseWindows": "スタックが空なら、自分のアップキープ、ドロー、終了ステップでもパスします。指定した停止位置は有効です。",
+      "AutoPass": "対戦相手が呪文や能力をスタックに置くか、あなたが選択するか、この設定を解除するまでパスします。"
+    }
   }
 }

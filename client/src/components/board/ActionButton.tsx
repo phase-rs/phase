@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next";
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { usePlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
-import { usePhaseInfo } from "../../hooks/usePhaseInfo.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
@@ -49,6 +49,7 @@ export function ActionButton() {
   const resolveAllTooltipId = useId();
   const passToEndTooltipId = useId();
   const playerId = usePlayerId();
+  const stateDisplay = useStateDisplay();
   const canActForWaitingState = useCanActForWaitingState();
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
@@ -88,7 +89,16 @@ export function ActionButton() {
     (s) => s.endContinuousEffectOffers,
   );
 
-  const { advanceLabel } = usePhaseInfo();
+  // CR 117.4: the engine names where this pass leads; the client only formats
+  // it. Absent or `Unknown` reads as a plain pass, and an explicit null (the
+  // engine withholding the pass) disables the control.
+  const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
+  const passLabel =
+    destination?.type === "Step"
+      ? t("advance.toPhase", { phase: t(`phaseName.${destination.data}`) })
+      : destination?.type === "NextTurn"
+        ? t("advance.toNextTurn")
+        : t("advance.passPriority");
 
   const mode = getActionButtonMode(waitingFor, stackLength, canActForWaitingState);
   const attentionClass = usePriorityAttentionClass(canActForWaitingState);
@@ -269,14 +279,12 @@ export function ActionButton() {
     setCombatMode("blockers");
   }
 
-  // Read auto-pass state from engine
-  const autoPass = gameState?.auto_pass?.[playerId];
-  const isEndingTurn = autoPass?.type === "UntilTurnBoundary";
-  // A committed human authorization is visible and revocable. AI recheck
-  // sessions use the same engine mechanism, but are an internal decision
-  // policy rather than a human-owned UI state.
-  const isResolvingStack = autoPass?.type === "UntilStackEmpty" &&
-    (autoPass.policy === "Committed" || autoPass.policy === undefined);
+  // The one displayed decision model classifies the armed auto-pass. A
+  // committed human authorization is visible and revocable; the AI's internal
+  // recheck session is a decision policy, not a human-owned UI state, and
+  // reads as no auto-pass.
+  const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
+  const isResolvingStack = stateDisplay.autoPass === "stackResolving";
   const canActDuringAutoPass =
     mode === "combat-attackers" || mode === "combat-blockers";
 
@@ -399,11 +407,14 @@ export function ActionButton() {
                 </span>
               </button>
             ))}
+            {/* CR 117.4: Resolve is the stack-window pass, so it follows the same
+                engine offer as the empty-stack button: a withheld offer
+                (`pass_destination: null`) leaves nothing to send. */}
             <button
-              disabled={actionBlocked}
+              disabled={actionBlocked || destination === null}
               onClick={() => dispatchAction({ type: "PassPriority" })}
               aria-describedby={resolveTooltipId}
-              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked, className: `${primaryButtonClass} group relative ${attentionClass}` })}
+              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} group relative ${attentionClass}` })}
             >
               {t("actionButton.resolve")}
               <GameplayTooltip id={resolveTooltipId}>
@@ -468,17 +479,17 @@ export function ActionButton() {
                 when the local player actually has the priority window. */}
             {!idle && (
               <button
-                disabled={blocked}
+                disabled={blocked || destination === null}
                 onClick={() => dispatchAction({ type: "PassPriority" })}
                 aria-describedby={priorityTooltipId}
                 className={gameButtonClass({
                   tone: "emerald",
                   size: "md",
-                  disabled: blocked,
+                  disabled: blocked || destination === null,
                   className: `${primaryButtonClass} group relative ${attentionClass}`,
                 })}
               >
-                {advanceLabel}
+                {passLabel}
                 <GameplayTooltip id={priorityTooltipId}>
                   {t("actionButton.priorityTooltip")}
                 </GameplayTooltip>

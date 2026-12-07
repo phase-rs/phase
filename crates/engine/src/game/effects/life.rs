@@ -1370,9 +1370,7 @@ pub fn resolve_lose(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let (amount, target_filter) = match &ability.effect {
-        Effect::LoseLife { amount, target } => {
-            (loss_amount(state, ability, amount), target.as_ref())
-        }
+        Effect::LoseLife { amount, target } => (amount, target.as_ref()),
         _ => return Err(EffectError::MissingParam("LoseLife amount".to_string())),
     };
 
@@ -1386,6 +1384,7 @@ pub fn resolve_lose(
         return Ok(());
     }
 
+    let amount = loss_amount(state, ability, amount, target_filter, target_player_id);
     if apply_life_loss(state, target_player_id, amount, events).is_err() {
         return Ok(());
     }
@@ -1399,7 +1398,21 @@ pub fn resolve_lose(
     Ok(())
 }
 
-fn loss_amount(state: &GameState, ability: &ResolvedAbility, amount: &QuantityExpr) -> u32 {
+fn loss_amount(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    amount: &QuantityExpr,
+    target: Option<&TargetFilter>,
+    recipient: PlayerId,
+) -> u32 {
+    // CR 508.5 + CR 608.2h: a local possessive in the defending player's
+    // loss amount reads that same player. Keep the ability controller so
+    // explicit "you" reads still name the source controller.
+    if matches!(target, Some(TargetFilter::DefendingPlayer { .. })) {
+        let mut scoped = ability.clone();
+        scoped.scoped_player = Some(recipient);
+        return resolve_quantity_with_targets(state, amount, &scoped).max(0) as u32;
+    }
     resolve_quantity_with_targets(state, amount, ability).max(0) as u32
 }
 
@@ -1483,7 +1496,7 @@ pub(super) fn optional_loss_is_infeasible(
     // A pending trigger cannot use a quantity supplied only at resolution to
     // establish that a locked player's loss would be zero.
     (pending.is_some() && !matches!(amount, QuantityExpr::Fixed { .. }))
-        || loss_amount(state, ability, amount) > 0
+        || loss_amount(state, ability, amount, Some(filter), player) > 0
 }
 
 pub(crate) fn resolve_life_loss_target(

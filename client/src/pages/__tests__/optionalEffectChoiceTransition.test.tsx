@@ -71,7 +71,7 @@ function baseState(waitingFor: WaitingFor, stack: GameState["stack"]): GameState
     active_player: 0,
     phase: "PreCombatMain",
     players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }]),
-    priority_player: 0,
+    priority_player: waitingFor.type === "Priority" ? waitingFor.data.player : 0,
     objects: buildObjectMap(
       buildGameObjectWithCoreTypes(["Creature"], {
         id: OB_NIXILIS_ID,
@@ -221,15 +221,25 @@ describe("issue #459 — optional + targeted landfall trigger prompt sequence", 
   it("delivers both seats' PassPriority across the intervening priority round", async () => {
     render(<GameDialogHarness />);
 
-    // The human passes priority (actor 0), then — before the engine has
-    // settled — the AI controller passes priority for its own seat (actor 1).
-    // Both are textually `{ type: "PassPriority" }`; the de-dup must not
-    // collapse them because they are different seats' decisions.
+    // React to seat 1's committed prompt synchronously. Seat 0 still holds
+    // the dispatch mutex inside commitEngineSnapshot, so the identical pass
+    // must survive de-duplication and queue drain, not just two serial calls.
     await act(async () => {
-      await Promise.all([
-        dispatchAction({ type: "PassPriority" } as GameAction, 0),
-        dispatchAction({ type: "PassPriority" } as GameAction, 1),
-      ]);
+      let secondPass: Promise<void> | undefined;
+      const unsubscribe = useGameStore.subscribe(
+        (store) => store.waitingFor,
+        (prompt) => {
+          if (prompt?.type === "Priority" && prompt.data.player === 1) {
+            secondPass = dispatchAction({ type: "PassPriority" }, 1);
+          }
+        },
+      );
+      try {
+        await dispatchAction({ type: "PassPriority" }, 0);
+        await secondPass;
+      } finally {
+        unsubscribe();
+      }
     });
 
     // Discriminating precondition: BOTH passes must reach the engine. On the

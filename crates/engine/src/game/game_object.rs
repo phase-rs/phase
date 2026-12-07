@@ -3339,6 +3339,7 @@ impl GameObject {
                 printed_ref: self.printed_ref.clone(),
                 printing: self.printing.clone(),
                 is_token: self.is_token,
+                created_outside_game: self.created_outside_game,
                 face_down: self.face_down,
                 mana_cost: self.mana_cost.clone(),
                 transformed: self.transformed,
@@ -3865,6 +3866,7 @@ impl GameObject {
         self.pair_controller = context.pair_controller;
         // Object status and as-cast / as-entered facts.
         self.is_token = context.is_token;
+        self.created_outside_game = context.created_outside_game;
         self.face_down = context.face_down;
         self.mana_cost = context.mana_cost.clone();
         self.transformed = context.transformed;

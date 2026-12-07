@@ -7,11 +7,12 @@
 use engine::ai_support::candidate_actions;
 use engine::game::combat::AttackTarget;
 use engine::game::derived_views::{derive_views, ClientGameStateRef};
-use engine::game::engine::apply;
+use engine::game::engine::{apply, EngineError};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CombatDamageAssignmentMode, CombatDamageSplit, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -130,6 +131,23 @@ fn wire(runner: &GameRunner, viewer: PlayerId) -> serde_json::Value {
         .expect("serialize viewer snapshot")
 }
 
+/// The combat damage packets `attacker` dealt in `events`.
+fn combat_packets(events: &[GameEvent], attacker: ObjectId) -> Vec<(TargetRef, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: true,
+                ..
+            } if *source_id == attacker => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn submit(
     runner: &mut GameRunner,
     player: PlayerId,
@@ -174,20 +192,7 @@ fn submit(
         runner.state().waiting_for,
         WaitingFor::AssignCombatDamage { .. }
     ));
-    let damage = result
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            GameEvent::DamageDealt {
-                source_id,
-                target,
-                amount,
-                is_combat: true,
-                ..
-            } if *source_id == attacker => Some((target.clone(), *amount)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+    let damage = combat_packets(&result.events, attacker);
     assert_eq!(
         damage.len(),
         expected_damage.len(),
@@ -623,4 +628,235 @@ fn suggestion_is_absent_outside_damage_assignment() {
     assert!(wire(&runner, P1)["derived"]
         .get("combat_damage_suggestion")
         .is_none());
+}
+
+// Rows 13–21: trample over planeswalkers with no blocking creature (CR 702.19c/d/e/f, #11644).
+
+/// Thrasta attacks Jace Beleren (loyalty 3); P1 has no creature that could block it.
+fn unblocked_thrasta_at_jace() -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = scenario(2);
+    let thrasta = permanent(&mut scenario, P0, THRASTA);
+    let jace = permanent(&mut scenario, P1, "Jace Beleren");
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(thrasta, AttackTarget::Planeswalker(jace))]);
+    (runner, thrasta, jace)
+}
+
+/// CR 702.19c: the open prompt is the no-blocker split of `total` damage over a live loyalty
+/// threshold of `loyalty`, and the AI's one candidate is loyalty first, then the controller.
+fn assert_no_blocker_split_prompt(runner: &GameRunner, total: u32, loyalty: u32) {
+    let WaitingFor::AssignCombatDamage {
+        total_damage,
+        blockers,
+        pw_loyalty,
+        pw_controller,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected an assignment prompt");
+    };
+    assert_eq!(*total_damage, total);
+    assert!(blockers.is_empty(), "no blocking creature: {blockers:?}");
+    assert_eq!(*pw_loyalty, Some(loyalty));
+    assert_eq!(*pw_controller, Some(P1));
+    assert_eq!(
+        candidates(runner),
+        vec![damage_action(vec![], loyalty, total - loyalty)]
+    );
+}
+
+/// Drives combat damage on a board with one legal assignment and returns the attacker's
+/// combat damage packets, which prove the damage was dealt rather than skipped.
+fn deal_without_prompt(runner: &mut GameRunner, attacker: ObjectId) -> Vec<(TargetRef, u32)> {
+    let outcome = runner.combat_damage();
+    assert!(
+        !matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::AssignCombatDamage { .. }
+        ),
+        "a single legal assignment must not prompt"
+    );
+    combat_packets(outcome.events(), attacker)
+}
+
+// Row 13. CR 702.19c + CR 510.1b: unblocked Thrasta (7) at Jace (3) may send the 4 excess to P1.
+#[test]
+fn unblocked_trample_over_planeswalkers_offers_the_controller_split() {
+    let (mut runner, thrasta, jace) = unblocked_thrasta_at_jace();
+    assert_eq!(chooser(&mut runner, thrasta), P0);
+    assert_no_blocker_split_prompt(&runner, 7, 3);
+    submit(
+        &mut runner,
+        P0,
+        thrasta,
+        damage_action(vec![], 3, 4),
+        &[(TargetRef::Object(jace), 3), (TargetRef::Player(P1), 4)],
+    );
+    assert_eq!(runner.state().objects[&jace].zone, Zone::Graveyard);
+}
+
+// Row 14. CR 702.19c: excess "may" go to the controller, so keeping all of it on the
+// planeswalker is legal, while spilling before its loyalty is covered is not.
+#[test]
+fn unblocked_trample_over_planeswalkers_may_keep_all_damage_on_the_planeswalker() {
+    let (mut runner, thrasta, jace) = unblocked_thrasta_at_jace();
+    assert_eq!(chooser(&mut runner, thrasta), P0);
+    assert!(matches!(
+        apply(runner.state_mut(), P0, damage_action(vec![], 2, 5)),
+        Err(EngineError::InvalidAction(_))
+    ));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::AssignCombatDamage { .. }
+    ));
+    let result = apply(runner.state_mut(), P0, damage_action(vec![], 7, 0))
+        .expect("all damage to the planeswalker is legal");
+    assert_eq!(
+        combat_packets(&result.events, thrasta),
+        vec![(TargetRef::Object(jace), 7)]
+    );
+    assert_eq!(runner.life(P1), 20);
+}
+
+// Row 15. Thrasta ruling (2021-06-18): Bear Cub's damage to the same planeswalker counts toward
+// its loyalty, so 5 goes to Kiora and 2 to its controller.
+// CR 510.1e (partial): Bear Cub is declared first so its damage is committed before Thrasta's
+// prompt; tracked by Command Zone #285.
+#[test]
+fn damage_already_assigned_to_the_planeswalker_lowers_the_loyalty_threshold() {
+    let mut scenario = scenario(2);
+    let bear_cub = permanent(&mut scenario, P0, "Bear Cub");
+    let thrasta = permanent(&mut scenario, P0, THRASTA);
+    let kiora = permanent(&mut scenario, P1, "Kiora, Behemoth Beckoner");
+    let mut runner = scenario.build();
+    let target = AttackTarget::Planeswalker(kiora);
+    attack(&mut runner, &[(bear_cub, target), (thrasta, target)]);
+    assert_eq!(chooser(&mut runner, thrasta), P0);
+    assert_no_blocker_split_prompt(&runner, 7, 5);
+    submit(
+        &mut runner,
+        P0,
+        thrasta,
+        damage_action(vec![], 5, 2),
+        &[(TargetRef::Object(kiora), 5), (TargetRef::Player(P1), 2)],
+    );
+    assert_eq!(runner.state().objects[&kiora].zone, Zone::Graveyard);
+}
+
+// Row 16. CR 702.19c: power equal to loyalty leaves no excess, so there is no choice.
+#[test]
+fn trample_over_planeswalkers_without_excess_assigns_automatically() {
+    let mut scenario = scenario(2);
+    let thrasta = permanent(&mut scenario, P0, THRASTA);
+    let kiora = permanent(&mut scenario, P1, "Kiora, Behemoth Beckoner");
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(thrasta, AttackTarget::Planeswalker(kiora))]);
+    assert_eq!(
+        deal_without_prompt(&mut runner, thrasta),
+        vec![(TargetRef::Object(kiora), 7)]
+    );
+    assert_eq!(runner.life(P1), 20);
+}
+
+// Row 17. CR 702.19f: ordinary trample never sends damage to the planeswalker's controller.
+#[test]
+fn ordinary_trample_unblocked_at_a_planeswalker_stays_on_it() {
+    let mut scenario = scenario(2);
+    let dreadmaw = permanent(&mut scenario, P0, "Colossal Dreadmaw");
+    let jace = permanent(&mut scenario, P1, "Jace Beleren");
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(dreadmaw, AttackTarget::Planeswalker(jace))]);
+    assert_eq!(
+        deal_without_prompt(&mut runner, dreadmaw),
+        vec![(TargetRef::Object(jace), 6)]
+    );
+    assert_eq!(runner.life(P1), 20);
+    assert_eq!(runner.state().objects[&jace].zone, Zone::Graveyard);
+}
+
+// Row 18. CR 702.19e + CR 506.4: the planeswalker left combat, so all damage goes to the
+// defending player with no choice.
+#[test]
+fn unblocked_trample_over_departed_planeswalker_hits_the_defending_player() {
+    let mut scenario = scenario(2);
+    let thrasta = permanent(&mut scenario, P0, THRASTA);
+    let jace = permanent(&mut scenario, P1, "Jace Beleren");
+    permanent(&mut scenario, P0, "Mountain");
+    let bolt = card(&mut scenario, P0, "Lightning Bolt", Zone::Hand);
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(thrasta, AttackTarget::Planeswalker(jace))]);
+    cast_removal(&mut runner, bolt, jace);
+    assert_eq!(
+        deal_without_prompt(&mut runner, thrasta),
+        vec![(TargetRef::Player(P1), 7)]
+    );
+    assert_eq!(runner.life(P1), 13);
+}
+
+// Row 19. CR 510.1b: attacking a player, there is no planeswalker loyalty to split around.
+#[test]
+fn unblocked_trample_over_planeswalkers_attacking_a_player_has_no_choice() {
+    let mut scenario = scenario(2);
+    let thrasta = permanent(&mut scenario, P0, THRASTA);
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(thrasta, AttackTarget::Player(P1))]);
+    assert_eq!(
+        deal_without_prompt(&mut runner, thrasta),
+        vec![(TargetRef::Player(P1), 7)]
+    );
+    assert_eq!(runner.life(P1), 13);
+}
+
+// Row 20. CR 702.19d + CR 702.19c: blocked with its only blocker gone, Thrasta assigns as though
+// the blocker had been assigned lethal damage, so the same split is offered.
+#[test]
+fn blocked_trample_over_planeswalkers_with_no_blockers_left_offers_the_split() {
+    let mut scenario = scenario(2);
+    let thrasta = permanent(&mut scenario, P0, THRASTA);
+    let bears = permanent(&mut scenario, P1, "Grizzly Bears");
+    let jace = permanent(&mut scenario, P1, "Jace Beleren");
+    permanent(&mut scenario, P0, "Mountain");
+    let bolt = card(&mut scenario, P0, "Lightning Bolt", Zone::Hand);
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(thrasta, AttackTarget::Planeswalker(jace))]);
+    block(&mut runner, &[(bears, thrasta)]);
+    cast_removal(&mut runner, bolt, bears);
+    assert_eq!(chooser(&mut runner, thrasta), P0);
+    assert_no_blocker_split_prompt(&runner, 7, 3);
+    submit(
+        &mut runner,
+        P0,
+        thrasta,
+        damage_action(vec![], 3, 4),
+        &[(TargetRef::Object(jace), 3), (TargetRef::Player(P1), 4)],
+    );
+}
+
+// Row 21. Thrasta ruling (2021-06-18): a planeswalker that is also a creature uses its loyalty,
+// not its toughness. Mycosynth Lattice + March of the Machines make Karn Liberated a 7/7
+// artifact creature with loyalty 6, so only a loyalty threshold leaves Thrasta (7) any excess.
+// No lands: they would be 0/0 artifact creatures.
+#[test]
+fn creature_planeswalker_threshold_is_its_loyalty_not_its_toughness() {
+    let mut scenario = scenario(2);
+    let thrasta = permanent(&mut scenario, P0, THRASTA);
+    permanent(&mut scenario, P0, "Mycosynth Lattice");
+    permanent(&mut scenario, P0, "March of the Machines");
+    let karn = permanent(&mut scenario, P1, "Karn Liberated");
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(thrasta, AttackTarget::Planeswalker(karn))]);
+    let walker = &runner.state().objects[&karn];
+    assert!(walker.card_types.core_types.contains(&CoreType::Creature));
+    assert_eq!((walker.toughness, walker.loyalty), (Some(7), Some(6)));
+    block(&mut runner, &[]);
+    assert_eq!(chooser(&mut runner, thrasta), P0);
+    assert_no_blocker_split_prompt(&runner, 7, 6);
+    submit(
+        &mut runner,
+        P0,
+        thrasta,
+        damage_action(vec![], 6, 1),
+        &[(TargetRef::Object(karn), 6), (TargetRef::Player(P1), 1)],
+    );
+    assert_eq!(runner.state().objects[&karn].zone, Zone::Graveyard);
 }

@@ -6,6 +6,7 @@ import type {
   CastingVariant,
   CastingVariantFace,
   GameAction,
+  TopOfLibraryCastLatch,
   WaitingFor,
 } from "../../adapter/types.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
@@ -123,6 +124,15 @@ function CastingVariantContent({
                 )}
               </span>
             )}
+            {option.library_permission && (
+              <span className="mt-1 block text-xs text-slate-300">
+                {describeLibraryPermission(
+                  option.library_permission,
+                  objects?.[option.library_permission.source]?.name,
+                  t,
+                )}
+              </span>
+            )}
           </button>;
         })}
       </div>
@@ -177,6 +187,24 @@ function describeAuthority(
         : t("castingVariant.slotChooseType"),
     );
   } else if (authority.frequency === "OncePerTurn") {
+    parts.push(t("castingVariant.slotOncePerTurn"));
+  }
+  return parts.join(" \u00b7 ");
+}
+
+/**
+ * CR 601.2a + CR 601.2b: the top-of-library permission an option is announced
+ * under, from the engine's latch. Its cost terms are already in the option's
+ * mana and additional cost.
+ */
+function describeLibraryPermission(
+  permission: TopOfLibraryCastLatch,
+  sourceName: string | undefined,
+  t: TFunction<"game">,
+): string {
+  const parts: string[] = [];
+  if (sourceName) parts.push(t("castingVariant.viaSource", { name: sourceName }));
+  if (permission.frequency === "OncePerTurn") {
     parts.push(t("castingVariant.slotOncePerTurn"));
   }
   return parts.join(" \u00b7 ");

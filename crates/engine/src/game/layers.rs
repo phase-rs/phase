@@ -336,6 +336,51 @@ fn subtype_set_of(subtype: &str) -> SubtypeSet {
     noncreature_subtype_set(subtype).unwrap_or(SubtypeSet::Creature)
 }
 
+/// CR 205.3d + CR 205.3m: Creature and Kindred own the creature subtype set.
+pub(super) fn can_have_creature_subtypes(card_types: &CardType) -> bool {
+    card_types
+        .core_types
+        .iter()
+        .any(|core_type| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature))
+}
+
+/// CR 702.73a: The self-defining static behind Changeling or an equivalent CDA.
+pub(super) fn has_creature_subtype_cda(obj: &GameObject) -> bool {
+    obj.static_definitions.iter_all().any(|def| {
+        def.characteristic_defining
+            && matches!(def.affected, Some(TargetFilter::SelfRef))
+            && def
+                .modifications
+                .contains(&ContinuousModification::AddAllCreatureTypes)
+            && super::functioning_abilities::static_functions_in_zone(obj, def)
+    })
+}
+
+/// CR 613.3 + CR 205.3d: The CDA applies first in layer 4. A later type
+/// change can animate its recipient or set a different subtype. Keep the
+/// ordered subtype values through those effects, then remove creature types
+/// from recipients that still lack a corresponding card type.
+pub(super) fn finish_creature_subtype_cda(obj: &mut GameObject, all_creature_types: &[String]) {
+    if !can_have_creature_subtypes(&obj.card_types) && has_creature_subtype_cda(obj) {
+        remove_subtype_set(
+            &mut obj.card_types.subtypes,
+            SubtypeSet::Creature,
+            all_creature_types,
+        );
+    }
+}
+
+fn finish_type_layer_creature_subtypes(
+    state: &mut GameState,
+    ids: impl IntoIterator<Item = ObjectId>,
+) {
+    for id in ids {
+        if let Some(obj) = state.objects.get_mut(&id) {
+            finish_creature_subtype_cda(obj, &state.all_creature_types);
+        }
+    }
+}
+
 /// CR 702.73a + CR 613.3: A Changeling CDA has already applied in layer 4.
 /// Expand keyword-only grants, but don't undo a type replacement after a CDA.
 fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<Item = ObjectId>) {
@@ -347,15 +392,8 @@ fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<
         let needs_fixup = state.objects.get(&id).is_some_and(|obj| {
             // CR 205.3d + CR 205.3m: The derived types must still own the creature set.
             obj.has_keyword(&Keyword::Changeling)
-                && obj.card_types.core_types.iter().any(|core_type| {
-                    core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
-                })
-                && !obj.static_definitions.iter_all().any(|def| {
-                    def.characteristic_defining
-                        && def
-                            .modifications
-                            .contains(&ContinuousModification::AddAllCreatureTypes)
-                })
+                && can_have_creature_subtypes(&obj.card_types)
+                && !has_creature_subtype_cda(obj)
         });
         if needs_fixup {
             let obj = state.objects.get_mut(&id).expect("Changeling still exists");
@@ -4266,6 +4304,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
 
         if *layer == Layer::Type {
             // A pass step before layer 6; `LateGrantPassSteps` counts its writes.
+            finish_type_layer_creature_subtypes(state, bf_ids.iter().copied());
             apply_prototype_characteristics(state, bf_ids.iter().copied());
             apply_intrinsic_basic_land_mana_abilities(state, &bf_ids);
         }
@@ -4772,6 +4811,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | PlayerFilter::PerformedActionThisWay { .. }
             | PlayerFilter::OwnersOfCardsExiledBySource
             | PlayerFilter::TriggeringPlayer
+            | PlayerFilter::TriggeringSourceController
             | PlayerFilter::OpponentOtherThanTriggering
             | PlayerFilter::OpponentOfTriggeringPlayer
             | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -5333,7 +5373,11 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         }
 
         // Boxed single-`TargetFilter` variants (deref coercion → &TargetFilter).
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
             target_filter_reads_life_total(filter)
         }
@@ -5513,6 +5557,7 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -5572,6 +5617,7 @@ fn filter_prop_reads_life(prop: &FilterProp) -> bool {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -7952,6 +7998,7 @@ fn apply_layers_incremental(
         }
         if *layer == Layer::Type {
             // A pass step before layer 6; `LateGrantPassSteps` counts its writes.
+            finish_type_layer_creature_subtypes(state, recipient_ids.iter().copied());
             apply_prototype_characteristics(state, recipient_ids.iter().copied());
             apply_intrinsic_basic_land_mana_abilities(state, &recipient_vec);
         }
@@ -20735,6 +20782,7 @@ mod tests {
                         lhs: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Recipient,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                         comparator: crate::types::ability::Comparator::LE,

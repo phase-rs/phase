@@ -508,13 +508,13 @@ mod tests {
     use super::*;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        ControllerRef, FilterProp, SpellStackToGraveyardReplacement, ThisWayCause, TypeFilter,
-        TypedFilter,
+        CastPermissionConstraint, Comparator, ControllerRef, FilterProp, QuantityExpr,
+        SpellStackToGraveyardReplacement, ThisWayCause, TypeFilter, TypedFilter,
     };
     use crate::types::card::LayoutKind;
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::CardId;
-    use crate::types::mana::ManaCost;
+    use crate::types::mana::{ManaCost, ManaCostShard};
 
     fn instant_sorcery_filter() -> TargetFilter {
         TargetFilter::Or {
@@ -596,6 +596,970 @@ mod tests {
                 ..Default::default()
             });
         id
+    }
+
+    #[test]
+    fn capped_resolution_window_trials_only_when_announcement_can_matter() {
+        use crate::game::scenario::{GameScenario, P0};
+
+        let mut scenario = GameScenario::new();
+        let deduce = scenario
+            .add_spell_to_exile(P0, "Deduce", true)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Blue],
+            })
+            .from_oracle_text("Draw a card. Investigate. (Create a Clue token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")")
+            .id();
+        let stroke = scenario
+            .add_spell_to_exile(P0, "Stroke of Genius", true)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 2,
+                shards: vec![ManaCostShard::X, ManaCostShard::Blue],
+            })
+            .from_oracle_text("Target player draws X cards.")
+            .id();
+        let runner = scenario.build();
+        let policy = crate::types::ability::ResolutionCastFacePolicy::new(
+            instant_sorcery_filter(),
+            ObjectId(900),
+            P0,
+            Some(CastPermissionConstraint::ManaValue {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            }),
+        );
+
+        // CR 107.3b: Stroke of Genius needs an announcement trial with X = 0.
+        for (spell, trials) in [(deduce, 0), (stroke, 1)] {
+            crate::game::casting::reset_resolution_cast_projection_measurements();
+            assert_eq!(
+                test_eligible_candidates(
+                    runner.state(),
+                    &[Zone::Exile],
+                    None,
+                    &[spell],
+                    policy.clone()
+                ),
+                vec![spell]
+            );
+            assert_eq!(
+                crate::game::casting::resolution_cast_projection_measurements().trial_casts,
+                trials
+            );
+        }
+    }
+
+    fn dragonstorm_scapegoat_scenario(
+        red_mana: usize,
+        cadet_count: usize,
+    ) -> (
+        crate::game::scenario::GameScenario,
+        ObjectId,
+        ObjectId,
+        ObjectId,
+        ObjectId,
+    ) {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..red_mana)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let sacrifice = scenario.add_creature(P0, "Eager Cadet", 1, 1).id();
+        for _ in 1..cadet_count {
+            scenario.add_creature(P0, "Eager Cadet", 1, 1);
+        }
+        let target = scenario.add_creature_from_oracle(
+            P0,
+            "Killian, Ink Duelist",
+            2,
+            2,
+            "Lifelink\nMenace (This creature can't be blocked except by two or more creatures.)\nSpells you cast that target a creature cost {2} less to cast.",
+        ).id();
+        let hit = scenario
+            .add_spell_to_library_top(P0, "Scapegoat", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .from_oracle_text(
+                "As an additional cost to cast this spell, sacrifice a creature.\nReturn any number of target creatures you control to their owner's hand.",
+            )
+            .id();
+        let storm = add_breaching_dragonstorm(&mut scenario);
+
+        (scenario, storm, hit, target, sacrifice)
+    }
+
+    fn add_breaching_dragonstorm(scenario: &mut crate::game::scenario::GameScenario) -> ObjectId {
+        use crate::game::scenario::P0;
+
+        scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Breaching Dragonstorm",
+                false,
+                "When this enchantment enters, exile cards from the top of your library until you exile a nonland card. You may cast it without paying its mana cost if that spell's mana value is 8 or less. If you don't, put that card into your hand.\nWhen a Dragon you control enters, return this enchantment to its owner's hand.",
+            )
+            .as_enchantment()
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 4,
+            })
+            .id()
+    }
+
+    fn add_terror_of_the_peaks(
+        scenario: &mut crate::game::scenario::GameScenario,
+        controller: PlayerId,
+    ) -> ObjectId {
+        scenario.add_creature_from_oracle(
+            controller,
+            "Terror of the Peaks",
+            5,
+            4,
+            "Flying\nSpells your opponents cast that target this creature cost an additional 3 life to cast.\nWhenever another creature you control enters, this creature deals damage equal to that creature's power to any target.",
+        ).id()
+    }
+
+    fn dragonstorm_terror_trial_scenario() -> (crate::game::scenario::GameScenario, ObjectId) {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain).with_life(P0, 2);
+        scenario.with_mana_pool(
+            P0,
+            (0..5)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let fodder = scenario
+            .add_creature(P0, "Nimble Mongoose", 1, 1)
+            .from_oracle_text_with_keywords(
+                &["Shroud"],
+                "Shroud (This creature can't be the target of spells or abilities.)\nThreshold — This creature gets +2/+2 as long as there are seven or more cards in your graveyard.",
+            )
+            .id();
+        (scenario, fodder)
+    }
+
+    #[test]
+    fn dragonstorm_bone_splinters_keeps_untaxed_target_after_terror() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+
+        let (mut scenario, fodder) = dragonstorm_terror_trial_scenario();
+        let terror = add_terror_of_the_peaks(&mut scenario, P1);
+        let cadet = scenario.add_creature(P1, "Eager Cadet", 1, 1).id();
+        let hit = scenario
+            .add_spell_to_library_top(P0, "Bone Splinters", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 0,
+            })
+            .from_oracle_text(
+                "As an additional cost to cast this spell, sacrifice a creature.\nDestroy target creature.",
+            )
+            .id();
+        let storm = add_breaching_dragonstorm(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        // CR 119.4 + CR 601.2f: the first target's life cost is unaffordable.
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        let measurements = resolution_cast_projection_measurements();
+        assert_eq!(measurements.trial_target_assignments, 2, "{measurements:?}");
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        let WaitingFor::TargetSelection {
+            player: P0,
+            target_slots,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected Bone Splinters target selection");
+        };
+        assert_eq!(
+            target_slots[0].legal_targets,
+            [TargetRef::Object(terror), TargetRef::Object(cadet)]
+        );
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(cadet)),
+            })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![fodder],
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&terror].zone, Zone::Battlefield);
+        for object in [cadet, fodder, hit] {
+            assert_eq!(state.objects[&object].zone, Zone::Graveyard);
+        }
+        assert_eq!(runner.life(P0), 2);
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    }
+
+    fn add_ruthless_disposal(scenario: &mut crate::game::scenario::GameScenario) -> ObjectId {
+        use crate::game::scenario::P0;
+
+        scenario
+            .add_spell_to_library_top(P0, "Ruthless Disposal", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 4,
+            })
+            .from_oracle_text(
+                "As an additional cost to cast this spell, discard a card and sacrifice a creature.\nTwo target creatures each get -13/-13 until end of turn.",
+            )
+            .id()
+    }
+
+    #[test]
+    fn dragonstorm_ruthless_disposal_visits_each_unpayable_pair_once() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+
+        let (mut scenario, _) = dragonstorm_terror_trial_scenario();
+        let discard = scenario.add_creature_to_hand(P0, "Eager Cadet", 1, 1).id();
+        for _ in 0..8 {
+            add_terror_of_the_peaks(&mut scenario, P1);
+        }
+        let hit = add_ruthless_disposal(&mut scenario);
+        let storm = add_breaching_dragonstorm(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(runner.battlefield_count(P1), 8);
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&discard].zone, Zone::Hand);
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert_eq!(runner.life(P0), 2);
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        // Discard prevents sharing. Its fixed count does not read either
+        // target, so replay one trial per unordered pair of Terrors.
+        assert_eq!(
+            measurements.visited_target_assignments, 28,
+            "{measurements:?}"
+        );
+        assert_eq!(
+            measurements.trial_target_assignments, 28,
+            "{measurements:?}"
+        );
+    }
+
+    #[test]
+    fn dragonstorm_ruthless_disposal_finds_and_resolves_the_only_payable_pair() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::PayCostKind;
+
+        let (mut scenario, fodder) = dragonstorm_terror_trial_scenario();
+        let discard = scenario.add_creature_to_hand(P0, "Eager Cadet", 1, 1).id();
+        let terrors: Vec<_> = (0..8)
+            .map(|_| add_terror_of_the_peaks(&mut scenario, P1))
+            .collect();
+        let targets = [
+            scenario.add_creature(P1, "Eager Cadet", 1, 1).id(),
+            scenario.add_creature(P1, "Eager Cadet", 1, 1).id(),
+        ];
+        let hit = add_ruthless_disposal(&mut scenario);
+        let storm = add_breaching_dragonstorm(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        let measurements = resolution_cast_projection_measurements();
+        // CR 119.4: the caster cannot pay the life tax for any of the 44
+        // pairs containing a Terror. The untaxed pair is visited last.
+        assert_eq!(
+            measurements.visited_target_assignments, 45,
+            "{measurements:?}"
+        );
+        assert_eq!(
+            measurements.trial_target_assignments, 45,
+            "{measurements:?}"
+        );
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        for target in targets {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+                .unwrap();
+        }
+        // CR 701.9b: the Cadet is the whole hand, so the discard is paid
+        // without a selection prompt; only the sacrifice asks.
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::PayCost { player: P0, kind: PayCostKind::Sacrifice, choices, count: 1, .. }
+                    if choices.contains(&fodder)
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![fodder],
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(runner.life(P0), 2);
+        for terror in terrors {
+            assert_eq!(state.objects[&terror].zone, Zone::Battlefield);
+        }
+        for object in targets.into_iter().chain([discard, fodder, hit]) {
+            assert_eq!(state.objects[&object].zone, Zone::Graveyard);
+        }
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    }
+
+    #[test]
+    fn dragonstorm_scapegoat_blocked_by_angel_before_target_trials() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+
+        let (mut scenario, storm, hit, _, _) = dragonstorm_scapegoat_scenario(5, 19);
+        add_terror_of_the_peaks(&mut scenario, crate::game::scenario::P1);
+        scenario.add_creature_from_oracle(
+            P1,
+            "Angel of Jubilation",
+            3,
+            3,
+            "Flying\nOther nonblack creatures you control get +1/+1.\nPlayers can't pay life or sacrifice creatures to cast spells or activate abilities.",
+        );
+        let mut runner = scenario.build();
+        assert_eq!(runner.battlefield_count(P0), 20);
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        assert_eq!(
+            measurements.visited_target_assignments, 0,
+            "{measurements:?}"
+        );
+    }
+
+    #[test]
+    fn dragonstorm_scapegoat_offer_visits_only_zero_targets() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::P0;
+        use crate::types::actions::GameAction;
+
+        let (mut scenario, storm, hit, target, sacrifice) = dragonstorm_scapegoat_scenario(5, 19);
+        add_terror_of_the_peaks(&mut scenario, crate::game::scenario::P1);
+        let mut runner = scenario.build();
+        assert_eq!(runner.battlefield_count(P0), 20);
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+        assert!(runner.state().players[0].mana_pool.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        let measurements = resolution_cast_projection_measurements();
+        assert_eq!(
+            measurements.visited_target_assignments, 1,
+            "{measurements:?}"
+        );
+        assert_eq!(measurements.trial_target_assignments, 1, "{measurements:?}");
+
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::SelectTargets { targets: vec![] })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![sacrifice],
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&sacrifice].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+
+    #[test]
+    fn dragonstorm_rejects_unpayable_scapegoat_without_visiting_target_assignments() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::P0;
+
+        let (mut scenario, storm, hit, _, _) = dragonstorm_scapegoat_scenario(5, 19);
+        let trinisphere = scenario
+            .add_artifact_from_oracle(
+                P0,
+                "Trinisphere",
+                "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)",
+            )
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert!(!state.objects[&trinisphere].tapped);
+        assert!(state.players[0].mana_pool.is_empty());
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        assert!(measurements.trial_casts > 0, "{measurements:?}");
+        assert_eq!(measurements.trial_target_assignments, 0, "{measurements:?}");
+    }
+
+    #[test]
+    fn dragonstorm_bounds_unpayable_water_whip_with_twenty_targets() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..5)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        for _ in 0..20 {
+            scenario.add_creature(P1, "Eager Cadet", 1, 1);
+        }
+        // Kasmina keeps the mana obligation target-sensitive so the test
+        // exercises the walk even when the stable-cost precheck is available.
+        scenario.add_planeswalker_from_oracle(
+            P1,
+            "Kasmina, Enigmatic Mentor",
+            "Kasmina",
+            5,
+            "Spells your opponents cast that target a creature or planeswalker you control cost {2} more to cast.\n[−2]: Create a 2/2 blue Wizard creature token. Draw a card, then discard a card.",
+        );
+        let whip = scenario
+            .add_spell_to_library_top(P0, "Water Whip", false)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue; 2],
+            })
+            .from_oracle_text("As an additional cost to cast this spell, waterbend {5}. (While paying a waterbend cost, you can tap your artifacts and creatures to help. Each one pays for {1}.)\nReturn up to two target creatures to their owners' hands. Draw two cards.")
+            .id();
+        let storm = add_breaching_dragonstorm(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(runner.battlefield_count(P1), 21);
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&whip].zone, Zone::Hand);
+        assert!(state.players[0].mana_pool.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        assert!(measurements.trial_casts > 0, "{measurements:?}");
+        assert!(
+            (1..=3).contains(&measurements.visited_target_assignments),
+            "{measurements:?}"
+        );
+        assert!(
+            (1..=2).contains(&measurements.trial_target_assignments),
+            "{measurements:?}"
+        );
+    }
+
+    #[test]
+    fn dragonstorm_groups_scapegoat_targets_with_terror_and_trinisphere() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::functioning_abilities::static_kind_present;
+        use crate::game::scenario::P1;
+        use crate::types::statics::StaticModeKind;
+
+        let (mut scenario, storm, hit, _, _) = dragonstorm_scapegoat_scenario(5, 19);
+        add_terror_of_the_peaks(&mut scenario, P1);
+        scenario.add_artifact_from_oracle(
+            P1,
+            "Trinisphere",
+            "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)",
+        );
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert!(static_kind_present(
+            state,
+            StaticModeKind::ImposeAdditionalCost
+        ));
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        // The 20 eligible creatures have one signature. Scapegoat can't
+        // target the opponent's Terror of the Peaks.
+        assert!(
+            (1..=21).contains(&measurements.visited_target_assignments),
+            "{measurements:?}"
+        );
+    }
+
+    #[test]
+    fn dragonstorm_scapegoat_groups_terrors_that_cannot_tax_the_caster() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::functioning_abilities::static_kind_present;
+        use crate::game::scenario::{P0, P1};
+        use crate::types::statics::StaticModeKind;
+
+        let (mut scenario, storm, hit, _, _) = dragonstorm_scapegoat_scenario(5, 1);
+        for _ in 0..4 {
+            add_terror_of_the_peaks(&mut scenario, P0);
+        }
+        scenario.add_artifact_from_oracle(
+            P1,
+            "Trinisphere",
+            "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)",
+        );
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert!(static_kind_present(
+            state,
+            StaticModeKind::ImposeAdditionalCost
+        ));
+        assert_eq!(state.players[0].mana_pool.total(), 0);
+        assert_eq!(runner.battlefield_count(P0), 7);
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        assert!(
+            (1..=7).contains(&measurements.visited_target_assignments),
+            "{measurements:?}"
+        );
+    }
+
+    #[test]
+    fn dragonstorm_bounds_scapegoat_cost_after_sphere_taxes_and_killian_discount() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+
+        for remaining_mana in [0, 1] {
+            let (mut scenario, storm, hit, target, sacrifice) =
+                dragonstorm_scapegoat_scenario(8 + remaining_mana, 19);
+            for _ in 0..3 {
+                scenario.add_artifact_from_oracle(
+                    P1,
+                    "Sphere of Resistance",
+                    "Spells cost {1} more to cast.",
+                );
+            }
+
+            let mut runner = scenario.build();
+            runner.cast(storm).commit();
+            reset_resolution_cast_projection_measurements();
+            runner.advance_until_stack_empty();
+
+            assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+            assert_eq!(runner.state().players[0].mana_pool.total(), remaining_mana);
+            let measurements = resolution_cast_projection_measurements();
+            assert!(measurements.trial_casts > 0, "{measurements:?}");
+            if remaining_mana == 0 {
+                assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { .. }
+                ));
+                assert_eq!(measurements.trial_target_assignments, 0, "{measurements:?}");
+                continue;
+            }
+
+            assert_eq!(measurements.trial_target_assignments, 2, "{measurements:?}");
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("accept the Dragonstorm offer");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::SelectTargets {
+                    targets: vec![TargetRef::Object(target)],
+                })
+                .expect("target Killian with Scapegoat");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayCost { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![sacrifice],
+                })
+                .expect("sacrifice another creature");
+            if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay the remaining generic mana from the pool");
+            }
+            assert_eq!(runner.state().objects[&sacrifice].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+            assert!(runner.state().players[0].mana_pool.is_empty());
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&target].zone, Zone::Hand);
+        }
+    }
+
+    #[test]
+    fn dragonstorm_offers_fumarole_only_if_kasminas_target_tax_is_payable() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+        use crate::types::mana::{ManaColor, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        for remaining_mana in [0, 2] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
+            scenario.with_mana_pool(
+                P0,
+                (0..5 + remaining_mana)
+                    .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+            scenario.add_planeswalker_from_oracle(
+                P1,
+                "Kasmina, Enigmatic Mentor",
+                "Kasmina",
+                5,
+                "Spells your opponents cast that target a creature or planeswalker you control cost {2} more to cast.\n[−2]: Create a 2/2 blue Wizard creature token. Draw a card, then discard a card.",
+            );
+            let wizards: Vec<_> = (0..2)
+                .map(|_| {
+                    scenario
+                        .add_creature(P1, "Wizard", 2, 2)
+                        .with_subtypes(vec!["Wizard"])
+                        .with_color(vec![ManaColor::Blue])
+                        .id()
+                })
+                .collect();
+            let lands: Vec<_> = (0..33)
+                .map(|_| scenario.add_basic_land(P1, ManaColor::Blue))
+                .collect();
+            let hit = scenario
+                .add_spell_to_library_top(P0, "Fumarole", false)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                    generic: 3,
+                })
+                .from_oracle_text("As an additional cost to cast this spell, pay 3 life.\nDestroy target creature and target land.")
+                .id();
+            let storm = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Breaching Dragonstorm",
+                    false,
+                    "When this enchantment enters, exile cards from the top of your library until you exile a nonland card. You may cast it without paying its mana cost if that spell's mana value is 8 or less. If you don't, put that card into your hand.\nWhen a Dragon you control enters, return this enchantment to its owner's hand.",
+                )
+                .as_enchantment()
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 4,
+                })
+                .id();
+            let mut runner = scenario.build();
+            for wizard in &wizards {
+                runner.state_mut().objects.get_mut(wizard).unwrap().is_token = true;
+            }
+            runner.cast(storm).commit();
+            reset_resolution_cast_projection_measurements();
+            runner.advance_until_stack_empty();
+
+            assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+            assert_eq!(runner.state().players[0].mana_pool.total(), remaining_mana);
+            let measurements = resolution_cast_projection_measurements();
+            assert!(measurements.trial_casts > 0, "{measurements:?}");
+            assert_eq!(measurements.trial_target_assignments, 1, "{measurements:?}");
+            if remaining_mana == 0 {
+                assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { .. }
+                ));
+                assert_eq!(runner.life(P0), 20);
+                continue;
+            }
+
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("accept the Dragonstorm offer");
+            for target in [wizards[0], lands[0]] {
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::TargetSelection { player: P0, .. }
+                ));
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    })
+                    .expect("announce a Fumarole target");
+            }
+            if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay Kasmina's tax from the mana pool");
+            }
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+            assert_eq!(runner.life(P0), 17);
+            assert!(runner.state().players[0].mana_pool.is_empty());
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&lands[0]].zone, Zone::Graveyard);
+            assert_ne!(
+                runner
+                    .state()
+                    .objects
+                    .get(&wizards[0])
+                    .map(|wizard| wizard.zone),
+                Some(Zone::Battlefield)
+            );
+            assert_eq!(runner.state().objects[&wizards[1]].zone, Zone::Battlefield);
+        }
+    }
+
+    #[test]
+    fn discover_fumarole_can_use_an_untaxed_target_after_a_taxed_one() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::{CastChoice, GameAction};
+        use crate::types::game_state::CastOfferKind;
+        use crate::types::mana::{ManaColor, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
+        scenario.with_mana_pool(
+            P0,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        // Kasmina has already used her loyalty ability to create the Wizard.
+        scenario.add_planeswalker_from_oracle(
+            P1,
+            "Kasmina, Enigmatic Mentor",
+            "Kasmina",
+            3,
+            "Spells your opponents cast that target a creature or planeswalker you control cost {2} more to cast.\n[−2]: Create a 2/2 blue Wizard creature token. Draw a card, then discard a card.",
+        );
+        let wizard = scenario
+            .add_creature(P1, "Wizard", 2, 2)
+            .with_subtypes(vec!["Wizard"])
+            .with_color(vec![ManaColor::Blue])
+            .id();
+        let land = scenario.add_basic_land(P1, ManaColor::Blue);
+        let carnosaur = scenario
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Trumpeting Carnosaur",
+                7,
+                6,
+                "Trample\nWhen this creature enters, discover 5.\n{2}{R}, Discard this card: It deals 3 damage to target creature or planeswalker.",
+            )
+            .with_subtypes(vec!["Dinosaur"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red; 2],
+                generic: 4,
+            })
+            .id();
+        let hit = scenario
+            .add_spell_to_library_top(P0, "Fumarole", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                generic: 3,
+            })
+            .from_oracle_text("As an additional cost to cast this spell, pay 3 life.\nDestroy target creature and target land.")
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&wizard)
+            .unwrap()
+            .is_token = true;
+        runner.cast(carnosaur).commit();
+        runner.advance_until_stack_empty();
+
+        assert!(runner.state().players[0].mana_pool.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::Discover { hit_card, source_id, discover_value: 5, .. },
+            } if hit_card == hit && source_id == carnosaur
+        ));
+        runner
+            .act(GameAction::DiscoverChoice {
+                choice: CastChoice::Cast,
+            })
+            .unwrap();
+
+        let WaitingFor::TargetSelection {
+            player: P0,
+            target_slots,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "Discover must let Fumarole announce targets: {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(
+            target_slots[0].legal_targets,
+            [TargetRef::Object(wizard), TargetRef::Object(carnosaur)],
+        );
+        for target in [carnosaur, land] {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+                .unwrap();
+        }
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        assert_eq!(runner.life(P0), 17);
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&carnosaur].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&land].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&wizard].zone, Zone::Battlefield);
+        assert!(runner.state().players[0].mana_pool.is_empty());
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
     }
 
     fn add_targeted_aura_card(state: &mut GameState, zone: Zone) -> ObjectId {
@@ -750,7 +1714,7 @@ mod tests {
                 assert_eq!(measurements.baseline_clones, 1);
                 assert_eq!(measurements.baseline_flushes, 1);
                 assert_eq!(measurements.candidate_clones, candidate_count);
-                assert_eq!(measurements.face_clones, candidate_count * face_count);
+                assert_eq!(measurements.face_clones, candidate_count * (face_count - 1));
                 assert_eq!(
                     measurements.projected_target_checks,
                     candidate_count * face_count

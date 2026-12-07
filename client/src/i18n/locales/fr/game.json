@@ -457,16 +457,6 @@
     "targetTotal_one": "{{count}} attaquant · {{damage}} blessures",
     "targetTotal_other": "{{count}} attaquants · {{damage}} blessures"
   },
-  "fullControl": {
-    "label": "Contrôle",
-    "on": "Contrôle total activé",
-    "off": "Contrôle total désactivé",
-    "tooltip": "Conservez les fenêtres de priorité au lieu de laisser les moments calmes passer automatiquement. Raccourci : F."
-  },
-  "passButton": {
-    "resolve": "Résoudre",
-    "done": "Terminé"
-  },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "sharedTeam": "Vie d'équipe partagée",
@@ -902,6 +892,7 @@
     "revealedCards": "Révélée : {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} couleurs",
     "paidKicked": "kické",
     "paidKickedTimes": "kické ×{{count}}",
@@ -1421,7 +1412,8 @@
     "toasts": {
       "connectionFailed": "Échec de la connexion. Réessayez ou changez de serveur dans les paramètres.",
       "eliminatedSpectating": "Vous avez été éliminé. Vous êtes désormais spectateur.",
-      "retainedTerminalUnreadable": "Impossible de lire la livraison conservée du résultat final"
+      "retainedTerminalUnreadable": "Impossible de lire la livraison conservée du résultat final",
+      "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
     "resumeReset": {
       "appUpdated": "L'application a été mise à jour et votre partie enregistrée est incompatible avec la nouvelle version.",
@@ -2774,7 +2766,8 @@
   "advance": {
     "resolve": "Résoudre",
     "passPriority": "Passer la priorité",
-    "toPhase": "Vers {{phase}}"
+    "toPhase": "Vers {{phase}}",
+    "toNextTurn": "Vers le tour suivant"
   },
   "outsideGame": {
     "fromExile": "Depuis l'exil",
@@ -2908,6 +2901,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Ce point de restauration n’appartient pas à la partie en cours.",
     "aiDecisionVisibility": "Afficher les décisions de l’IA",
     "aiDecisionUnavailable": "Les diagnostics de décision de l’IA ne sont pas disponibles pour cette partie."
   },
@@ -3186,5 +3180,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} de plus"
+  },
+  "priorityControl": {
+    "info": "Rôle des modes de priorité",
+    "label": "Gestion de la priorité",
+    "FullControl": "Contrôle total",
+    "Standard": "Normal",
+    "SkipLowUseWindows": "Moins d’arrêts",
+    "AutoPass": "Passe auto",
+    "description": {
+      "FullControl": "S’arrête chaque fois que vous recevez la priorité.",
+      "Standard": "S’arrête quand vous pouvez agir et aux étapes que vous avez choisies.",
+      "SkipLowUseWindows": "Passe aussi l’entretien, la pioche et l’étape de fin de votre tour si la pile est vide. Vos arrêts restent actifs.",
+      "AutoPass": "Passe jusqu’à ce qu’un adversaire ajoute un sort ou une capacité à la pile, que vous deviez choisir ou que vous désactiviez ce mode."
+    }
   }
 }

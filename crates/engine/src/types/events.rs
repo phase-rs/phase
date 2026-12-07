@@ -962,6 +962,7 @@ impl EventObjectSnapshot {
             // follow-up (option a): snapshot prepared onto EventObjectSnapshot.
             | FilterProp::Prepared
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             // CR 108.2 + CR 108.2b: event snapshots retain token status but not whether
             // a nontoken object is a copy, so card representation cannot be reconstructed.
@@ -1806,9 +1807,11 @@ pub enum GameEvent {
         /// happened *to*, frozen at the instruction that caused it.
         ///
         /// `None` for ordinary completions, whose observers do not interrogate a subject.
-        /// `Some` for Connive (CR 701.50a), where the conniver may leave the battlefield —
-        /// or return as a new incarnation at the same `source_id` — before the completion
-        /// event's triggers are matched. Boxed to keep `GameEvent`'s size down.
+        /// `Some` for Connive (CR 701.50a), Attach, RevealUntil and GiveControl. For Connive
+        /// the conniver may leave the battlefield — or return as a new incarnation at the
+        /// same `source_id` — before the completion event's triggers are matched.
+        /// `targeting::extract_source_from_event` treats the subject as the event's named
+        /// object (CR 608.2k). Boxed to keep `GameEvent`'s size down.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<Box<EventObjectSnapshot>>,
     },

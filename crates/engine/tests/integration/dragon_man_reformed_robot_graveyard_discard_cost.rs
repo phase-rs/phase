@@ -6,9 +6,9 @@
 //!
 //! The permission keeps the spell's printed mana cost (CR 601.2f: an ADDITIONAL
 //! cost, not an alternative one) and requires discarding a card on top. Unlike
-//! Festival of Embers' pay-life cost, the discard is INTERACTIVE — the discarded
-//! card must be declared via `.pay_cost_with(..)` (a bare `.resolve()` submits an
-//! empty selection, which the engine rejects). These tests drive the real cast
+//! Festival of Embers' pay-life cost, the discard is INTERACTIVE when the hand
+//! offers a choice — the discarded card must be declared via `.pay_cost_with(..)`
+//! (a bare `.resolve()` submits an empty selection, which the engine rejects). These tests drive the real cast
 //! pipeline and prove (a) the discard is actually paid, (b) the cast is illegal
 //! with no discardable card, and (c) the discard is mandatory.
 //!
@@ -17,7 +17,10 @@
 //! Oracle text drives the parser as it would in production.
 
 use engine::game::casting::can_cast_object_now;
+use engine::game::engine::EngineError;
 use engine::game::scenario::{GameScenario, P0};
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -76,7 +79,7 @@ fn dragon_man_graveyard_cast_requires_discard() {
     scenario.with_mana_pool(P0, full_pool());
     let mut runner = scenario.build();
 
-    // The discard is interactive — declare which card pays it (CR 601.2b).
+    // CR 701.9b + CR 400.2: the Forest is the whole hand, so the discard is paid without a prompt.
     let outcome = runner
         .cast(dragon_man_id)
         .pay_cost_with(&[hand_card])
@@ -117,30 +120,59 @@ fn dragon_man_graveyard_cast_blocked_without_discardable_card() {
     );
 }
 
-/// CR 601.2f: the additional discard is MANDATORY. A card IS available to discard
-/// (so the cost is payable), but the caster declines to declare one — the driver
-/// then submits an empty discard selection. Discarding nothing cannot satisfy the
-/// count-1 cost, so the engine rejects the cast. This proves the `min_count: 0`
-/// lower bound on the `PayCost` window does not permit paying nothing on this
-/// path (enforcement is in `handle_discard_for_cost`, which requires
-/// `chosen.len() == count`). DISCRIMINATING: reverting the parser removes the
-/// discard window entirely, so the cast succeeds and `is_err()` fails.
+/// CR 601.2f: the additional discard is MANDATORY. Cards ARE available to discard
+/// (so the cost is payable), but the caster declines to declare one. CR 701.9b +
+/// CR 400.2: two cards keep the discard a choice; a lone hand card would be paid
+/// without a prompt. The test casts with `CastSpell`, asserts the one-card
+/// `PayCost { Discard }` prompt over both cards, then submits an empty selection,
+/// which `handle_discard_for_cost` rejects ("Must discard exactly 1 card(s), got
+/// 0"). DISCRIMINATING: reverting the parser removes the discard prompt, so the
+/// reach guard fails.
 #[test]
 fn dragon_man_graveyard_discard_is_mandatory() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
     let dragon_man_id = stage_dragon_man(&mut scenario);
-    // A discardable card exists, so the cost is payable — but we do NOT declare it.
-    let _hand_card = scenario.add_card_to_hand(P0, "Forest");
+    // Discardable cards exist, so the cost is payable — but we do NOT declare one.
+    let forest = scenario.add_card_to_hand(P0, "Forest");
+    let island = scenario.add_card_to_hand(P0, "Island");
     scenario.with_mana_pool(P0, full_pool());
     let mut runner = scenario.build();
 
-    // No `.pay_cost_with(..)` — the driver submits an empty discard selection.
-    let result = runner.cast(dragon_man_id).try_resolve();
+    let card_id = runner.state().objects[&dragon_man_id].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: dragon_man_id,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the graveyard cast is announced");
 
+    // Reach guard: the cast stops at the one-card discard prompt over both cards.
+    let WaitingFor::PayCost {
+        player: P0,
+        kind: PayCostKind::Discard,
+        choices,
+        count: 1,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the one-card discard prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(choices.contains(&forest) && choices.contains(&island));
+
+    let result = runner.act(GameAction::SelectCards { cards: vec![] });
     assert!(
-        result.is_err(),
+        matches!(
+            &result,
+            Err(EngineError::InvalidAction(message))
+                if message == "Must discard exactly 1 card(s), got 0"
+        ),
         "casting Dragon Man from the graveyard without discarding a card must be \
-         rejected — the additional discard cost is mandatory"
+         rejected — the additional discard cost is mandatory, got {result:?}"
     );
 }

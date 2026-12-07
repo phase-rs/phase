@@ -164,7 +164,11 @@ fn load_f4() -> GameState {
 /// `Commander` here. Piping the raw member straight through does not merely miss the digest; it
 /// yields a fixture `PersistedGameState` cannot deserialize, so `load_dump`'s
 /// `.expect("gameState deserializes through the production decoder")` aborts — a red test on a
-/// green engine. MODE2 below was captured the same day and needs the same migration.
+/// green engine. The pre-0.129 `QuantityRef` tag must also be renamed
+/// (`"type":"SpellsCastThisTurn"` → `"type":"SpellsCast"`), which the decoder no longer accepts
+/// (the removed `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4` shim in `docs/LEGACY-COMPAT.md`); that
+/// rename was applied in place after the digest above was recorded. MODE2 below was captured the
+/// same day and needs the same migration.
 ///
 /// Its distinguishing field is `may_trigger_auto_choices`: it carries the user's stored
 /// "always take" for Sue's CR 603.5 `may`, so guard (b) withholds that pin slot and gate (6)
@@ -178,8 +182,8 @@ fn load_mode1() -> GameState {
 /// **MODE2** — the user's own 2026-08-03 capture of the board where the offer DID fire, the
 /// declaration WAS accepted, and the drive then committed **nothing** and re-offered
 /// (`f4-offer-fires-no-ff.zip`, `game-state-turn-5-…19-56-54-597Z.json`), derived by the same
-/// `jq -c '{gameState}' … | gzip -9 -n` plus the same U5 `deck_size` migration MODE1
-/// documents, plus the #6373 `AdditionalPhase.after` anchor migration (in place, scratch
+/// `jq -c '{gameState}' … | gzip -9 -n` plus the same U5 `deck_size` migration and legacy-tag
+/// rename MODE1 documents, plus the #6373 `AdditionalPhase.after` anchor migration (in place, scratch
 /// migrator) (968,153 B, sha256
 /// `b93dfb178565ee61f316e6bbbb62028b0dd0c7dfc3ba40cd7f697f8cd0aa8663`).
 ///

@@ -602,14 +602,15 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         replacement_action,
         ..
     } = frame.pending;
-    let (trigger_event, trigger_events, trigger_match_count) = match trigger_context {
+    let (trigger_event, trigger_events, trigger_match_count, damage_total) = match trigger_context {
         Some(ResolvingTriggerContext {
             event,
             events,
             match_count,
+            damage_total,
             die_result: _,
-        }) => (event, events, match_count),
-        None => (None, Vec::new(), None),
+        }) => (event, events, match_count, damage_total),
+        None => (None, Vec::new(), None, None),
     };
     effects::restore_continuation_trigger_firing(state, trigger_firing);
     state
@@ -621,9 +622,11 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         trigger_event,
         trigger_events,
         trigger_match_count,
+        damage_total,
         return_result_occurrence,
         replacement_action,
         parked_poll: None,
+        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
 
     // CR 608.2n + CR 117.5: the ordinary boundary still owns finalization
@@ -1236,6 +1239,7 @@ pub(crate) fn settle_player_choice_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     };
     if !choice_type.chooses_player()
+        || (source.is_none() && effects::scoped_library_search::awaits_team_order(state))
         || source.as_ref().is_some_and(|source| {
             source.binding == crate::types::game_state::NamedChoiceSourceBinding::PendingEntry
         })
@@ -1290,6 +1294,9 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    // CR 800.4f + CR 605.3a + CR 605.4a: an offer whose payer left while a mana
+    // ability they activated at it was unfinished returns to that payer first.
+    super::engine_payment_choices::return_departed_payer_to_optional_offer(state);
     let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
         return Ok(DepartureSettlement::NotSettled);
     };
@@ -7855,6 +7862,7 @@ pub(super) fn handle_resolution_choice(
             // optional-effect frame trigger-context round-trip.
             let prev_trigger_event = state.current_trigger_event.clone();
             let prev_trigger_match_count = state.current_trigger_match_count;
+            let prev_damage_total = state.current_trigger_damage_total;
             let prev_die_result = state.die_result_this_resolution;
             if let Some(ctx) = state
                 .active_ability_continuation_frame_mut()
@@ -7862,12 +7870,14 @@ pub(super) fn handle_resolution_choice(
             {
                 state.current_trigger_event = ctx.event;
                 state.current_trigger_match_count = ctx.match_count;
+                state.current_trigger_damage_total = ctx.damage_total;
                 state.die_result_this_resolution = ctx.die_result;
             }
             super::engine::resume_pending_continuation_if_priority(state, events)
                 .expect("a settled zone choice must resume its continuation");
             state.current_trigger_event = prev_trigger_event;
             state.current_trigger_match_count = prev_trigger_match_count;
+            state.current_trigger_damage_total = prev_damage_total;
             state.die_result_this_resolution = prev_die_result;
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
@@ -8261,6 +8271,7 @@ pub(super) fn handle_resolution_choice(
             effects::finalize_discard_choice_completion(
                 state,
                 &completion,
+                source_id,
                 discard_frame,
                 &events[events_before_effect..],
             );
@@ -10339,12 +10350,13 @@ pub(super) fn handle_resolution_choice(
                 ..
             },
             GameAction::ChooseOption { choice },
-        ) if state.pending_cleanup_discards.is_some()
-            && (state
+        ) if effects::scoped_discard::awaits_team_order(state)
+            || effects::scoped_library_search::awaits_team_order(state)
+            || state
                 .pending_cleanup_discards
                 .as_ref()
                 .is_some_and(|batch| !batch.choices.is_empty())
-                || zone_pipeline::cleanup_replacement_order_pending(state)) =>
+            || zone_pipeline::staged_discard_replacement_order_pending(state) =>
         {
             let seat = choice
                 .parse::<u8>()
@@ -10356,10 +10368,26 @@ pub(super) fn handle_resolution_choice(
                         "Choose a player with an outstanding decision".into(),
                     )
                 })?;
+            if effects::scoped_discard::awaits_team_order(state) {
+                effects::scoped_discard::choose_team_order(state, seat)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    state.waiting_for.clone(),
+                ));
+            }
+            if effects::scoped_library_search::awaits_team_order(state) {
+                effects::scoped_library_search::choose_team_order(state, seat)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    state.waiting_for.clone(),
+                ));
+            }
             let next = turns::choose_cleanup_discarder(state, seat)
-                .or_else(|| zone_pipeline::choose_cleanup_replacement_player(state, seat, events))
+                .or_else(|| {
+                    zone_pipeline::choose_staged_discard_replacement_player(state, seat, events)
+                })
                 .ok_or_else(|| {
-                    EngineError::InvalidAction("No cleanup decision for that player".into())
+                    EngineError::InvalidAction("No discard decision for that player".into())
                 })?;
             public_state::sync_waiting_for(state, &next);
             ResolutionChoiceOutcome::WaitingFor(next)
@@ -13951,6 +13979,7 @@ mod tests {
                             event: Some(event.clone()),
                             events: vec![event],
                             match_count: Some(1),
+                            damage_total: None,
                             die_result: None,
                         });
                     }
@@ -14027,6 +14056,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 }
@@ -18735,6 +18765,7 @@ mod random_result_resolution_context_tests {
             event: None,
             events: vec![],
             match_count: None,
+            damage_total: None,
             die_result: None,
         }
     }
@@ -18846,12 +18877,14 @@ mod random_result_resolution_context_tests {
             event: Some(departure.clone()),
             events: vec![departure],
             match_count: Some(3),
+            damage_total: None,
             die_result: None,
         };
         let ambient = ResolvingTriggerContext {
             event: Some(foreign.clone()),
             events: vec![foreign],
             match_count: Some(17),
+            damage_total: None,
             die_result: Some(79),
         };
         let mut carrier = ResolvedAbility::new(Effect::NoOp, vec![], source, P0);
@@ -18868,6 +18901,7 @@ mod random_result_resolution_context_tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -19192,6 +19226,7 @@ mod random_result_resolution_context_tests {
                 }
                 let ambient = ResolvingTriggerContext {
                     match_count: Some(53),
+                    damage_total: None,
                     die_result: Some(79),
                     ..foreign
                 };
