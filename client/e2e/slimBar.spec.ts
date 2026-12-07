@@ -17,7 +17,7 @@ const forest = {
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 };
 
-function stateWithHand(cards: number) {
+function stateWithHand(cards: number, seats = 2) {
   const ids = Array.from({ length: cards }, (_, index) => index + 1);
   const objects = Object.fromEntries(ids.map((id) => [id, {
     id, card_id: id, owner: 0, controller: 0, zone: "Hand", tapped: false, face_down: false,
@@ -31,14 +31,16 @@ function stateWithHand(cards: number) {
   return {
     ...native,
     objects, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: cards + 1,
-    players: native.players.map((player, seat) => ({ ...player, hand: seat === 0 ? ids : [], library: [], graveyard: [] })),
+    players: Array.from({ length: seats }, (_, seat) => ({ ...native.players[0], id: seat, hand: seat === 0 ? ids : [], library: [], graveyard: [] })),
+    seat_order: Array.from({ length: seats }, (_, seat) => seat),
+    format_config: seats === 2 ? native.format_config : { ...(native.format_config as object), format: "FreeForAll", min_players: 2, max_players: seats },
     phase: "PreCombatMain", active_player: 0, priority_player: 0,
     waiting_for: { type: "Priority", data: { player: 0 } },
   };
 }
 
 
-async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7) {
+async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2) {
   await page.setViewportSize({ width, height });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
@@ -57,7 +59,7 @@ async function load(page: Page, width: number, height: number, log: "open" | "cl
   }, log);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 }
@@ -140,19 +142,63 @@ test("the hand and the bar keep clear of an action rail that Flex Layout scales 
 
 // The buttons beside the bar sit outside it; the action panel must not take
 // their clicks. Sizes where the bar fills its slot, with each log setting.
-for (const [width, height, log] of [[1024, 768, "closed"], [1024, 768, "open"], [1366, 1024, "open"]] as const) {
-  test(`the buttons beside the bar stay clickable at ${width}x${height} with the log ${log}`, async ({ page }) => {
-    await load(page, width, height, log);
-    const button = page.locator("[data-player-hud-side-controls] button").first();
-    await expect.poll(() => button.evaluate((node) => {
+for (const [width, height, log, seats] of [
+  [1024, 768, "closed", 2],
+  [1024, 768, "open", 2],
+  [1366, 1024, "closed", 2],
+  [1366, 1024, "open", 2],
+  [1024, 768, "open", 4],
+] as const) {
+  test(`the buttons beside the bar stay clickable at ${width}x${height} with the log ${log} and ${seats} players`, async ({ page }) => {
+    await load(page, width, height, log, 7, seats);
+    const buttons = page.locator("[data-player-hud-side-controls] button");
+    const clickable = () => buttons.evaluateAll((nodes) => nodes.map((node) => {
       const box = node.getBoundingClientRect();
-      return [0.2, 0.5, 0.8].map((at) => node.contains(document.elementFromPoint(box.left + box.width * at, box.top + box.height / 2)));
-    })).toEqual([true, true, true]);
+      return [0.2, 0.5, 0.8].every((at) => node.contains(document.elementFromPoint(box.left + box.width * at, box.top + box.height / 2)));
+    }));
+    await expect.poll(clickable).toEqual([true]);
+    // Passing priority once is undoable, which brings up the second button.
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
+    await expect(buttons).toHaveCount(2);
+    await expect.poll(clickable).toEqual([true, true]);
     // Nor may making room for them squeeze the bar: a tight table gives up the
     // centring first.
     expect((await page.locator("[data-player-bar-layout]").boundingBox())!.width).toBeGreaterThan(220);
   });
 }
+
+test.describe("on a touch tablet", () => {
+  test.use({ hasTouch: true });
+  for (const [width, height] of [[1024, 768], [768, 1024], [1366, 1024]] as const) {
+    test(`the panel's targets are at least 44px tall at ${width}x${height}`, async ({ page }) => {
+      await load(page, width, height, "closed");
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      const rail = page.locator('[data-flex-zone="actionRail"]');
+      // The height that actually takes a tap, which a button may extend past
+      // what it draws.
+      const tapHeights = (nodes: Element[]) => nodes.map((node) => {
+        const box = node.getBoundingClientRect();
+        let height = 0;
+        for (let y = Math.floor(box.top) - 20; y <= box.bottom + 20; y += 1) {
+          if (node.contains(document.elementFromPoint(box.left + box.width / 2, y + 0.5))) height += 1;
+        }
+        return `${node.textContent?.trim() || node.getAttribute("aria-label")}: ${height >= 44 ? "ok" : `${height}px`}`;
+      });
+      const targets = {
+        actions: rail.getByRole("button", { name: /^(To Begin Combat|Pass)/ }),
+        modes: rail.getByTestId("priority-control").getByRole("group").getByRole("button"),
+        hand: rail.getByRole("button", { name: /hand/i }),
+      };
+      await expect(targets.actions).toHaveCount(2);
+      await expect(targets.modes).toHaveCount(4);
+      await expect(targets.hand).toHaveCount(1);
+      for (const [name, locator] of Object.entries(targets)) {
+        const short = (await locator.evaluateAll(tapHeights)).filter((read) => !read.endsWith(": ok"));
+        expect(short, name).toEqual([]);
+      }
+    });
+  }
+});
 
 test("a card dragged from the lifted hand is drawn over the bar", async ({ page }) => {
   await load(page, 1280, 800, "closed");
