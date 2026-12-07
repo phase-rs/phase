@@ -18487,13 +18487,25 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 603.2h + CR 601.2i: capture the elected resolution cast's "Do this only once
     // each turn" limit BEFORE the stack move, whose zone-exit cleanup drops the
     // `ExileWithAltCost` permission carrying it. Spent below, once the spell is cast.
+    let resolution_cast_cleanup = super::casting::selected_resolution_cast_cleanup(
+        state,
+        object_id,
+        player,
+        casting_permission_index,
+    );
     let resolution_cast_indicated_action =
-        super::casting::selected_resolution_cast_indicated_action(
-            state,
-            object_id,
-            player,
-            casting_permission_index,
-        );
+        resolution_cast_cleanup.and_then(|cleanup| cleanup.indicated_action.clone());
+    // CR 608.2g + CR 601.2i: Only the elected permission identifies the open
+    // cast window. Publish only after cast commit.
+    let resolution_cast_window_source = casting_permission_index
+        .and(resolution_cast_cleanup)
+        .filter(|cleanup| {
+            matches!(
+                cleanup.success_action,
+                crate::types::ability::ResolutionCastSuccessAction::FreeCastOfferRemaining { .. }
+            )
+        })
+        .map(|cleanup| cleanup.source_id);
     // CR 601.2a + CR 601.2i: The spell was announced onto the stack earlier,
     // but the object's `zone` field stayed at its origin through cost payment
     // so continuous effects that granted castability ("cards in your graveyard
@@ -18976,6 +18988,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     let occurrence = super::ledger::record_spell_cast(state, player, record)
         .map_err(finalized_spell_cast_ledger_error)?;
     stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, cast_card)?;
+    if let Some(source) = resolution_cast_window_source {
+        super::effects::publish_resolution_cast_spell(state, source, object_id);
+    }
     let spell = state
         .objects
         .get(&object_id)

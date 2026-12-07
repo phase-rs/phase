@@ -515,6 +515,7 @@ mod wheel_of_misfortune_secret_numbers;
 mod where_x_coverage_runtime;
 mod where_x_its_characteristic_trigger_object;
 mod where_x_quantity_channel_binds;
+mod where_x_target_player;
 mod where_x_totality_guard;
 mod whisperwood_elemental_face_up_grant;
 mod white_suns_twilight;

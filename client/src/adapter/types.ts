@@ -4919,6 +4919,13 @@ export interface DerivedViews {
   scry_prompt_id?: InteractionId;
   /** Opaque engine-issued identity of this viewer's prompt, excluding display-only data. */
   waiting_for_identity?: string;
+  /**
+   * The engine's count of priority windows opened, the same for every viewer:
+   * it advances at every applied action boundary that opens a new ordinary
+   * priority window and stays through display-only actions. Absent outside an
+   * ordinary priority window. Compare only for equality.
+   */
+  priority_window_identity?: number;
   /** Authoritative transition count; compare only for equality, including decreases. */
   state_revision?: number;
   /** Viewer-visible object ids in each player's exile pile, keyed by PlayerId. */

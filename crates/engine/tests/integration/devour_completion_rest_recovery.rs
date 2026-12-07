@@ -148,6 +148,62 @@ fn captured_devour_rest_shape_recovers_before_a_stale_pass_can_start_the_next_tu
     assert_eq!(result.waiting_for, state.waiting_for);
 }
 
+/// CR 117.3d: the repaired stale pass applied nothing, so it opens no new priority window: the
+/// window counter holds although `waiting_for` moved to the active player and the revision bumped
+/// (intentionally silent to the opponent). A later real pass is an applied action and advances it.
+#[test]
+fn a_repaired_stale_pass_opens_no_priority_window_but_the_next_real_pass_does() {
+    let mut state = GameState::new(FormatConfig::free_for_all(), 4, 0xB152_FCBF);
+    state.phase = Phase::Cleanup;
+    state.active_player = P3;
+    state.priority_player = P2;
+    state.waiting_for = WaitingFor::Priority { player: P2 };
+    state.priority_pass_count = 3;
+    state.priority_passes.extend([P0, P1, P3]);
+    state.resolving_stack_entry = Some(StackEntry {
+        id: ObjectId(347),
+        source_id: ObjectId(347),
+        controller: P3,
+        kind: StackEntryKind::Spell {
+            card_id: CardId(347),
+            ability: None,
+            casting_variant: CastingVariant::Normal,
+            actual_mana_spent: 4,
+        },
+    });
+    state
+        .resolution_stack
+        .push_post_replacement(PostReplacementDrainStack::default());
+    state.push_devour_change_zone_snapshot([ObjectId(27), ObjectId(31)].into_iter().collect());
+    state.priority_windows_opened = 4;
+    let revision = state.state_revision;
+
+    apply(&mut state, P2, GameAction::PassPriority)
+        .expect("the stale captured pass repairs the ownerless rest state");
+
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P3 },
+        "reach: the repair moved priority to the active player"
+    );
+    assert!(
+        state.state_revision > revision,
+        "the repair bumped the revision"
+    );
+    assert_eq!(
+        state.priority_windows_opened, 4,
+        "CR 117.3d: a repaired stale pass applied nothing, so no window opens"
+    );
+
+    apply(&mut state, P3, GameAction::PassPriority).expect("a real pass is applied");
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "reach: the real pass ended at ordinary Priority, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.priority_windows_opened, 5);
+}
+
 /// An actor unauthorized in the captured window cannot consume the recovery
 /// no-op, even though the impossible persisted state is repaired.
 #[test]

@@ -100,7 +100,8 @@ beforeEach(() => {
   idb.reads = 0;
   useGameStore.getState().reset();
   usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [] });
-  useUiStore.setState({ fullControl: false, showTurnBanner: false });
+  useUiStore.setState({ showTurnBanner: false });
+  usePreferencesStore.setState({ priorityPassingMode: "Standard" });
 });
 
 afterEach(() => {
@@ -185,7 +186,7 @@ describe("a recovery that lost the engine writes nothing to the game that replac
 describe("recovery installs the mode the engine must hold", () => {
   it("tells the engine Full Control before a restored Resolve All session resumes", async () => {
     save("full", board(3));
-    useUiStore.setState({ fullControl: true });
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
     const order: string[] = [];
     const adapter = buildEngineAdapterMock(board(3), {
       submitAction: vi.fn(async (action: GameAction) => {

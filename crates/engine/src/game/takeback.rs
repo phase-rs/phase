@@ -576,14 +576,24 @@ impl TakebackLedger {
         // and advance it, so the restored snapshot and every later one carry revisions not used
         // by the discarded branch.
         let replaced_revision = state.state_revision;
+        // The priority-window counter is runtime-only (serde-skipped), so the target
+        // snapshot holds 0 or a stale value; carry the replaced branch's count forward and open a
+        // new window, so a restored Priority window never repeats a value the discarded branch
+        // published.
+        let replaced_window = state.priority_windows_opened;
+        // The spoken-payment allocator counter must also survive the restore so a retired
+        // payment ID is never re-minted, which would allow a delayed observation from the
+        // old payment to be accepted against the new one.
         let replaced_next_say_payment_id = state.un_actions.next_say_payment_id;
         *state = pending.target_state;
         state.state_revision = replaced_revision;
+        state.priority_windows_opened = replaced_window;
         state.un_actions.next_say_payment_id = state
             .un_actions
             .next_say_payment_id
             .max(replaced_next_say_payment_id);
         crate::game::public_state::bump_state_revision(state);
+        crate::game::public_state::advance_priority_window(state);
         crate::game::rekey_after_trusted_restore(state);
         // The rolled-back state is the new baseline. Snapshots *after* the
         // restored one belong to the branch the table just discarded, and
@@ -1009,6 +1019,29 @@ mod tests {
         assert_eq!(table.respond(P1, true), Ok(APPROVED));
         assert_eq!(table.state.waiting_for, before_pass.waiting_for);
         assert_eq!(table.state.state_revision, replaced_revision + 1);
+    }
+
+    /// The priority-window counter is runtime-only, so the restored snapshot holds a
+    /// stale value; the rollback continues the replaced branch's count and opens a new window, so
+    /// a restored Priority window never repeats a value the discarded branch published.
+    #[test]
+    fn an_approved_rollback_continues_the_replaced_priority_window_count() {
+        let (mut table, before_pass, _) = bolt_3h(20);
+        // Real play already advanced the counter; the branch about to be discarded is further on
+        // than the snapshot the rollback restores.
+        table.state.priority_windows_opened = before_pass.priority_windows_opened + 40;
+        let replaced_window = table.state.priority_windows_opened;
+        assert!(
+            replaced_window > before_pass.priority_windows_opened,
+            "the snapshot is stale"
+        );
+        assert_eq!(table.request(P0), Ok(TakebackOutcome::Pending));
+        assert_eq!(table.respond(P1, true), Ok(APPROVED));
+        assert!(
+            matches!(table.state.waiting_for, WaitingFor::Priority { .. }),
+            "reach guard: the restored wait is ordinary Priority"
+        );
+        assert_eq!(table.state.priority_windows_opened, replaced_window + 1);
     }
 
     /// L2. Target branch: no other human is in the game now, so the humans in

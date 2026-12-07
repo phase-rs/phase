@@ -2725,7 +2725,7 @@ fn bind_main_deck_copies<'a>(
     addable_cards: &DeckAddableCards,
     main_deck: &[String],
     selection: &[Option<String>],
-) -> Result<Vec<&'a DraftCardInstance>, DraftError> {
+) -> Result<Vec<Option<&'a DraftCardInstance>>, DraftError> {
     let invalid = |reason: &str| DraftError::InvalidConfiguration {
         reason: reason.to_owned(),
     };
@@ -2738,7 +2738,7 @@ fn bind_main_deck_copies<'a>(
         .iter()
         .map(|card| (card.instance_id.as_str(), card))
         .collect();
-    let mut copies = Vec::new();
+    let mut copies = Vec::with_capacity(selection.len());
     for (name, slot) in main_deck.iter().zip(selection) {
         match slot {
             Some(id) => {
@@ -2748,13 +2748,23 @@ fn bind_main_deck_copies<'a>(
                 if card.name != *name {
                     return Err(invalid("selected copy does not match its main-deck name"));
                 }
-                copies.push(card);
+                copies.push(Some(card));
             }
-            None if addable_cards.is_addable(name) => {}
+            None if addable_cards.is_addable(name) => copies.push(None),
             None => return Err(invalid("virtual copy is not an addable card")),
         }
     }
     Ok(copies)
+}
+
+impl From<&DraftCardInstance> for AcceptedPhysicalCopy {
+    fn from(card: &DraftCardInstance) -> Self {
+        Self {
+            instance_id: card.instance_id.clone(),
+            name: card.name.clone(),
+            printing: card.printing.clone(),
+        }
+    }
 }
 
 fn apply_submit_deck(
@@ -2807,17 +2817,24 @@ fn apply_submit_deck(
         })
         .transpose()?;
 
-    // CR 100.4b + CR 702.139a: an explicitly bound main deck leaves the
-    // remaining physical pool copies available for companion designation.
-    let unowned_companion = companion.as_deref().filter(|&name| !match &copies {
-        Some(copies) => {
-            let used: HashSet<_> = copies
-                .iter()
-                .map(|card| card.instance_id.as_str())
-                .collect();
-            pool.iter()
-                .any(|card| card.name == name && !used.contains(card.instance_id.as_str()))
-        }
+    // CR 100.4b + CR 702.139a: copies outside the bound main deck form the
+    // sideboard and supply the physical companion designation.
+    let sideboard = copies.as_ref().map(|slots| {
+        let used: HashSet<_> = slots
+            .iter()
+            .flatten()
+            .map(|card| &card.instance_id)
+            .collect();
+        pool.iter()
+            .filter(|card| !used.contains(&card.instance_id))
+            .collect::<Vec<_>>()
+    });
+    let companion_index = companion
+        .as_deref()
+        .zip(sideboard.as_ref())
+        .and_then(|(name, cards)| cards.iter().position(|card| card.name == name));
+    let unowned_companion = companion.as_deref().filter(|&name| !match &sideboard {
+        Some(_) => companion_index.is_some(),
         None => companion_has_drafted_copy_outside_deck(&pool_names, &main_deck, name),
     });
 
@@ -2853,7 +2870,9 @@ fn apply_submit_deck(
         row.printing.finish = None;
     }
 
-    let main_printings = copies.map(project_main_printings);
+    let main_printings = copies
+        .as_ref()
+        .map(|slots| project_main_printings(slots.iter().flatten().copied()));
     if let Some(canonical) = &main_printings {
         let mut remaining = HashMap::<&str, u32>::new();
         for name in &main_deck {
@@ -2875,6 +2894,20 @@ fn apply_submit_deck(
         });
     }
 
+    let accepted_copy_partition =
+        copies
+            .zip(sideboard)
+            .map(|(slots, sideboard)| AcceptedCopyPartition {
+                main_slots: slots
+                    .into_iter()
+                    .map(|slot| slot.map(AcceptedPhysicalCopy::from))
+                    .collect(),
+                sideboard: sideboard
+                    .into_iter()
+                    .map(AcceptedPhysicalCopy::from)
+                    .collect(),
+                companion_index,
+            });
     session.submitted_decks.insert(
         player_id,
         DraftDeckSubmission {
@@ -2887,6 +2920,7 @@ fn apply_submit_deck(
             // Replace names and owner choices together, including empty clearing.
             printings,
             main_printings,
+            accepted_copy_partition,
         },
     );
 
@@ -3038,6 +3072,7 @@ mod tests {
                     companion: None,
                     printings,
                     main_printings: None,
+                    accepted_copy_partition: None,
                 },
                 "accepted resubmission replaces names and printings, including empty clearing"
             );

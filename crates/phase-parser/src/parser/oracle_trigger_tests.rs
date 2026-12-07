@@ -51991,6 +51991,42 @@ fn intervening_kicker_etb_payment_grammar() {
 }
 
 #[test]
+fn opponent_upkeep_shortfall_counts_the_phase_players_hand() {
+    let trigger = parse_trigger_line(
+        "At the beginning of each opponent's upkeep, that player loses 1 life for each card fewer than three in their hand.",
+        "Stabwhisker the Odious",
+    );
+    let body = trigger.execute.expect("upkeep trigger body");
+    assert_eq!(
+        body.effect.as_ref(),
+        &Effect::LoseLife {
+            amount: QuantityExpr::ClampMin {
+                inner: Box::new(QuantityExpr::Offset {
+                    inner: Box::new(QuantityExpr::Multiply {
+                        factor: -1,
+                        inner: Box::new(QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectCount {
+                                filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                                    FilterProp::Owned {
+                                        controller: ControllerRef::ScopedPlayer,
+                                    },
+                                    FilterProp::InZone {
+                                        zone: crate::types::zones::Zone::Hand
+                                    },
+                                ])),
+                            },
+                        }),
+                    }),
+                    offset: 3,
+                }),
+                minimum: 0,
+            },
+            target: Some(TargetFilter::ScopedPlayer),
+        }
+    );
+}
+
+#[test]
 fn damage_received_grouping_follows_the_event_subject() {
     use DamageReceivedGrouping::{PerEvent, PerRecipient, WholeBatch};
 

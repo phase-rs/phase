@@ -457,16 +457,6 @@
     "targetTotal_one": "{{count}} atacante · {{damage}} de dano",
     "targetTotal_other": "{{count}} atacantes · {{damage}} de dano"
   },
-  "fullControl": {
-    "label": "Controle",
-    "on": "Controle Total Ativado",
-    "off": "Controle Total Desativado",
-    "tooltip": "Mantenha as janelas de prioridade em vez de deixar pontos tranquilos passarem automaticamente. Atalho: F."
-  },
-  "passButton": {
-    "resolve": "Resolver",
-    "done": "Concluído"
-  },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "sharedTeam": "Vida compartilhada da equipe",
@@ -3193,5 +3183,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} mais"
+  },
+  "priorityControl": {
+    "info": "O que cada modo de prioridade faz",
+    "label": "Controle de prioridade",
+    "FullControl": "Controle total",
+    "Standard": "Normal",
+    "SkipLowUseWindows": "Menos paradas",
+    "AutoPass": "Passe automático",
+    "description": {
+      "FullControl": "Para sempre que você recebe prioridade.",
+      "Standard": "Para quando você pode agir e nas paradas que marcou.",
+      "SkipLowUseWindows": "Também passa na sua manutenção, compra e etapa final se a pilha estiver vazia. Suas paradas continuam valendo.",
+      "AutoPass": "Passa até um oponente colocar uma mágica ou habilidade na pilha, você precisar fazer uma escolha ou você desativar este modo."
+    }
   }
 }

@@ -358,7 +358,7 @@ test("Otherworldly Gaze drag reverses after a delayed import save and a rejected
   // the game before the autosave assertion observes this choice's outcome.
   await page.keyboard.press("f");
   await expect(page.getByRole("button", {
-    name: "Full Control On", exact: true, includeHidden: true,
+    name: "Full control", exact: true, includeHidden: true,
   }).first()).toHaveAttribute("aria-pressed", "true");
   await expect(forest.getByRole("button", { name: "Graveyard", exact: true })).toBeVisible();
   await expect(mountain.getByRole("button", {
@@ -545,7 +545,7 @@ test.describe("immovable library cards on touch screens", () => {
     }
     await page.keyboard.press("f");
     await expect(page.getByRole("button", {
-      name: "Full Control On", exact: true, includeHidden: true,
+      name: "Full control", exact: true, includeHidden: true,
     }).first()).toHaveAttribute("aria-pressed", "true");
     await page.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeHidden();

@@ -3837,10 +3837,9 @@ fn parse_for_each_clause_with_they_controller(
         return Some(qty);
     }
 
-    if let Ok((rest, qty)) = nom_quantity::parse_for_each_clause_ref_with_context(
-        clause,
-        &for_each_anaphor_context(ctx, &antecedents),
-    ) {
+    if let Ok((rest, qty)) =
+        nom_quantity::parse_for_each_clause_ref_with_antecedents(clause, ctx, &antecedents)
+    {
         if rest.is_empty() {
             return Some(qty);
         }
