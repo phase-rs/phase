@@ -13638,6 +13638,9 @@ mod tests {
                 )
             })
             .collect();
+        // Use distinct incarnation values so the test detects a firing that
+        // accidentally reuses the first assignment's stamp.
+        state.objects.get_mut(&ids[1]).unwrap().incarnation = 1;
         let trigger = make_trigger(TriggerMode::Blocks);
         let context = test_trigger_source_context(&state, ids[0]);
         let mut all_blockers = trigger.clone();
@@ -13676,6 +13679,18 @@ mod tests {
                 expected
             );
         }
+
+        let unstamped_event = GameEvent::BlockersDeclared {
+            assignments: vec![(ids[0], ids[2])],
+            blocker_incarnations: Vec::new(),
+        };
+        assert_eq!(
+            matching_block_events(&unstamped_event, &all_blockers, &context, &state),
+            vec![GameEvent::BlockersDeclared {
+                assignments: vec![(ids[0], ids[2])],
+                blocker_incarnations: Vec::new(),
+            }]
+        );
     }
 
     #[test]
