@@ -17,6 +17,7 @@ use engine::game::interaction::{
     submit_interaction,
 };
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
@@ -28,6 +29,7 @@ use engine::types::interaction::{
 };
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
+use engine::types::zones::Zone;
 use engine::types::PlayerId;
 
 const P0: PlayerId = PlayerId(0);
@@ -1012,6 +1014,74 @@ fn a_real_upkeep_or_draw_trigger_is_not_skipped_and_the_window_after_it_is() {
     pass(&mut runner, P1);
     assert_eq!(runner.state().players[0].life, life - 1);
     assert_empty_window_passes(&mut runner, Phase::Draw);
+}
+
+/// CR 723.5 + CR 805.8: a controlled team turn reached by public actions. P2
+/// casts Worst Fears at P0, so on Team A's next turn P2 makes both teammates'
+/// decisions. The End window with a payable Bolt follows P2's mode, not P0's,
+/// and no auto-pass refusal is published.
+#[test]
+fn a_worst_fears_team_turn_reads_the_controllers_fewer_stops() {
+    let db = crate::support::shared_card_db().expect("the committed integration card fixture");
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    sc.at_phase(Phase::PreCombatMain);
+    for seat in [P0, P1, P2, P3] {
+        sc.with_library_top(seat, &["Swamp", "Swamp", "Swamp"]);
+    }
+    for _ in 0..8 {
+        sc.add_real_card(P2, "Swamp", Zone::Battlefield, db);
+    }
+    let fears = sc.add_real_card(P2, "Worst Fears", Zone::Hand, db);
+    give_bolt(&mut sc, P0);
+    let mut runner = sc.build();
+    let drive = |runner: &mut GameRunner, active: PlayerId, phase: Phase| {
+        for _ in 0..200 {
+            let state = runner.state();
+            if state.active_player == active
+                && state.phase == phase
+                && state.stack.is_empty()
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                return;
+            }
+            let action = match state.waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                ref other => panic!("unexpected prompt on the way: {other:?}"),
+            };
+            runner.act(action).expect("advance the turn");
+        }
+        panic!("never reached {active:?} {phase:?}");
+    };
+    drive(&mut runner, P2, Phase::PreCombatMain);
+    runner.cast(fears).target_player(P0).resolve();
+    drive(&mut runner, P0, Phase::End);
+    assert_eq!(runner.state().turn_decision_controller, Some(P2));
+    assert_offers_pass_and_bolt(&runner, P2);
+
+    set_mode(
+        &mut runner,
+        P0,
+        Some(PriorityPassingMode::SkipLowUseWindows),
+    );
+    assert!(
+        !recommended(&runner, P2),
+        "the controlled seat's own mode is not read"
+    );
+    set_mode(
+        &mut runner,
+        P2,
+        Some(PriorityPassingMode::SkipLowUseWindows),
+    );
+    assert!(recommended(&runner, P2));
+    assert!(published(&runner, P2).auto_pass_recommended);
+    assert_eq!(
+        engine::game::derived_views::derive_views(runner.state(), Some(P2)).auto_pass_refusal,
+        None
+    );
 }
 
 /// CR 904.2 + CR 805.4: Archenemy. The heroes pass the archenemy's windows and

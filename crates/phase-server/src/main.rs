@@ -33560,7 +33560,9 @@ mod auto_pass_refusal_wire_tests {
                 .join("../../data/mtgjson/test_fixture.json"),
         )
         .expect("fixture with Witherbloom Apprentice");
-        let smog = "Target player discards two cards. That player may copy this spell and may choose a new target for that copy.";
+        // Printed costs, paid from lands: Chain of Smog {1}{B}, Lightning Bolt {R}.
+        let cards = engine::database::card_db::CardDatabase::from_integration_fixture()
+            .expect("the committed integration card fixture");
         let mut scenario = GameScenario::new_n_player(2, 4_242);
         scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
         scenario.add_real_card(
@@ -33569,13 +33571,22 @@ mod auto_pass_refusal_wire_tests {
             engine::types::zones::Zone::Battlefield,
             &db,
         );
-        let chain = scenario
-            .add_spell_to_hand_from_oracle(P0, "Chain of Smog", false, smog)
-            .id();
-        scenario
-            .add_spell_to_library_top(P0, "Chain of Smog", false)
-            .from_oracle_text(smog);
-        scenario.add_bolt_to_hand(P1);
+        let chain = scenario.add_real_card(
+            P0,
+            "Chain of Smog",
+            engine::types::zones::Zone::Hand,
+            &cards,
+        );
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
+        }
+        scenario.add_real_card(
+            P1,
+            "Lightning Bolt",
+            engine::types::zones::Zone::Hand,
+            &cards,
+        );
+        scenario.add_basic_land(P1, engine::types::mana::ManaColor::Red);
         let mut runner = scenario.build();
 
         let card_id = runner.state().objects[&chain].card_id;
