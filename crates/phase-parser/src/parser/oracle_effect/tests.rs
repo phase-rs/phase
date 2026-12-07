@@ -6410,14 +6410,17 @@ fn shared_where_x_binds_draws_and_loses_life_siblings() {
         Effect::Draw { count, .. } => count.clone(),
         other => panic!("expected Effect::Draw as first sibling, got {other:?}"),
     };
+    let group = chain
+        .declares_chosen_group
+        .expect("Draw declares the player");
     assert!(
-        !matches!(
+        matches!(
             &draw_count,
-            QuantityExpr::Ref {
-                qty: QuantityRef::Variable { name },
-            } if name == "X"
+            QuantityExpr::Ref { qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(filter) } }
+                if filter.controller == Some(ControllerRef::DeclaredPlayer { group })
+                    && filter.properties.contains(&FilterProp::IsChosenCreatureType)
         ),
-        "draw count must be rewritten from bare X to the where-X binding, got {draw_count:?}"
+        "{draw_count:?}"
     );
     // Second sibling: LoseLife with the SAME QuantityExpr.
     let sub = chain
@@ -6432,6 +6435,96 @@ fn shared_where_x_binds_draws_and_loses_life_siblings() {
         lose_amount, draw_count,
         "draw count and lose-life amount must share the same where-X binding"
     );
+}
+
+#[test]
+fn where_x_player_aggregate_reads_its_subject_declaration() {
+    let clause = parse_effect_chain(
+        "Target player gains X life, where X is the greatest power among creatures they control.",
+        AbilityKind::Spell,
+    );
+    let group = clause
+        .declares_chosen_group
+        .expect("life gain declares the player");
+    let Effect::GainLife {
+        amount:
+            QuantityExpr::Ref {
+                qty: QuantityRef::PropertyAggregate(aggregate),
+            },
+        ..
+    } = &*clause.effect
+    else {
+        panic!("expected a property aggregate, got {:?}", clause.effect);
+    };
+    assert_eq!(aggregate.function(), AggregateFunction::Max);
+    assert_eq!(aggregate.property(), ObjectProperty::Power);
+    let CardTypeSetSource::Objects {
+        filter: TargetFilter::Typed(filter),
+    } = aggregate.source()
+    else {
+        panic!("expected a typed object population, got {aggregate:?}");
+    };
+    assert_eq!(
+        filter.controller,
+        Some(ControllerRef::DeclaredPlayer { group })
+    );
+}
+
+#[test]
+fn where_x_filtered_zone_reads_the_prior_players_owned_cards() {
+    let clause = parse_effect_chain(
+        "Target player mills three cards. Then amass Orcs X, where X is the number of instant and sorcery cards in that player's graveyard.",
+        AbilityKind::Database,
+    );
+    let group = clause
+        .declares_chosen_group
+        .expect("Mill declares the player");
+    let amass = clause.sub_ability.expect("amass follows mill");
+    let Effect::Amass {
+        count:
+            QuantityExpr::Ref {
+                qty:
+                    QuantityRef::ObjectCount {
+                        filter: TargetFilter::Or { filters },
+                    },
+            },
+        player: TargetFilter::Controller,
+        ..
+    } = &*amass.effect
+    else {
+        panic!(
+            "expected Amass with a disjunction for its count, got {:?}",
+            amass.effect
+        );
+    };
+    assert_eq!(filters.len(), 2);
+    for (filter, card_type) in filters
+        .iter()
+        .zip([TypeFilter::Instant, TypeFilter::Sorcery])
+    {
+        let TargetFilter::Typed(filter) = filter else {
+            panic!("expected typed population, got {filter:?}");
+        };
+        assert_eq!(filter.type_filters, [card_type]);
+        assert!(filter.properties.contains(&FilterProp::Owned {
+            controller: ControllerRef::DeclaredPlayer { group },
+        }));
+        assert!(filter.properties.contains(&FilterProp::InZone {
+            zone: Zone::Graveyard
+        }));
+    }
+}
+
+#[test]
+fn where_x_player_population_without_antecedent_fails_closed() {
+    for text in [
+        "Gain X life, where X is the greatest power among creatures they control.",
+        "Draw X cards, where X is the number of creatures they control of the chosen type.",
+        "Amass Orcs X, where X is the number of instant and sorcery cards in that player's graveyard.",
+    ] {
+        let clause = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(matches!(*clause.effect, Effect::Unimplemented { .. }), "{text}: {:?}", clause.effect);
+    }
 }
 
 /// CR 121.1 + CR 119.3 + CR 608.2c: Rankle class — the elided second
@@ -84418,6 +84511,7 @@ fn shared_leading_count_counter_disjunction_measured_baseline() {
     // (2) Positive control — the instrument fires: a disjunct that carries its
     // OWN count parses, leaving the counter noun as the remainder.
     let (count, rest) = parse_count_expr("two charge counters")
+        .unwrap()
         .expect("control: a self-counted disjunct must parse its own count");
     assert_eq!(count, QuantityExpr::Fixed { value: 2 });
     assert_eq!(rest.trim_start(), "charge counters");
@@ -84429,7 +84523,7 @@ fn shared_leading_count_counter_disjunction_measured_baseline() {
     // This is exactly why Dismantle's clause was dropped before the shared
     // leading count was recognized.
     assert_eq!(
-        parse_count_expr("+1/+1 counters"),
+        parse_count_expr("+1/+1 counters").unwrap(),
         None,
         "a counter noun with no leading count must not partially consume '+1'"
     );
@@ -105102,6 +105196,21 @@ fn count_slot_effects(text: &str) -> Vec<Effect> {
         .collect()
 }
 
+#[test]
+fn monstrosity_rejects_an_unbound_where_x_population() {
+    // Maester Seymour is the closest printed analogue. Its Monstrosity count
+    // reads counters among creatures you control, which supplies the controller.
+    let effects =
+        count_slot_effects("Monstrosity X, where X is the number of creatures they control.");
+    assert!(effects.iter().any(is_gap), "{effects:?}");
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Monstrosity { .. })),
+        "{effects:?}"
+    );
+}
+
 fn is_gap(effect: &Effect) -> bool {
     matches!(effect, Effect::Unimplemented { .. })
 }
@@ -108052,25 +108161,53 @@ fn you_may_exile_a_card_from_each_graveyard_decides_per_graveyard() {
     );
 }
 
-/// CR 608.2c: "each player who <unmodelled clause> …" (Kefka, Dancing Mad:
-/// "each player who owns a spell you cast this way loses life equal to its
-/// mana value") is an `unbound_subject` gap, never "each player". The
-/// relative clauses the parser does read keep their scopes (Kwain, Itinerant
-/// Meddler; Thornbow Archer), and a bare "each player" stays every player.
+#[test]
+fn cast_window_owner_life_loss_repeats_over_spells() {
+    let effect = parse_effect_chain(
+        "You may cast any number of spells from among cards exiled this way without paying their mana costs. Then each player who owns a spell you cast this way loses life equal to its mana value.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        &*effect.effect,
+        Effect::CastFromZone {
+            driver: CastFromZoneDriver::ResolutionWindow { .. },
+            ..
+        }
+    ));
+    let tail = effect.sub_ability.expect("the window has a life-loss tail");
+    assert_eq!(tail.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(tail.player_scope, None);
+    assert!(matches!(
+        &*tail.effect,
+        Effect::LoseLife {
+            target: Some(TargetFilter::ParentTargetOwner),
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::Target
+                }
+            }
+        }
+    ));
+    assert_eq!(
+        tail.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::StackSpell
+            },
+        })
+    );
+}
+
 #[test]
 fn an_unmodelled_player_relative_clause_is_an_unbound_subject() {
-    let kefka = parse_effect_chain(
+    let unbound = parse_effect_chain(
         "Each player who owns a spell you cast this way loses life equal to its mana value.",
         AbilityKind::Spell,
     );
     assert!(
-        matches!(
-            &*kefka.effect,
-            Effect::Unimplemented { name, description: Some(text) }
-                if name == "unbound_subject" && text.contains("who owns a spell")
-        ),
+        matches!(&*unbound.effect, Effect::Unimplemented { name, .. } if name == "unbound_subject"),
         "{:?}",
-        kefka.effect
+        unbound.effect
     );
     // Grim Reminder: "each opponent who cast a spell this turn with the same
     // name as that card loses 6 life".

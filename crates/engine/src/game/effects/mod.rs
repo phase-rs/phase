@@ -6886,9 +6886,8 @@ fn bind_parent_chain_context(
         child.context.unperformed_compound_instruction = None;
     }
     bind_forwarded_result_targets_for_legacy_effect(child);
-    // CR 701.20e + CR 608.2c: Look-result membership is owned by precisely
-    // one immediate looping child. Ordinary hand-offs must not let it leak to
-    // a later grandchild with a different instruction scope.
+    // CR 608.2c: A published iteration population belongs to its immediate
+    // looping child. Clear it before the next instruction's hand-off.
     child.context.parent_target_iteration_members = None;
     // CR 608.2c: A completed effect result is a one-hop input. Clear the
     // inherited copy first, then stamp it only onto the same-source immediate
@@ -29406,6 +29405,30 @@ fn record_tail_installs_on_paid_offer(
     }
 }
 
+fn iterates_over_resolution_cast_spells(tail: &ResolvedAbility) -> bool {
+    repeat_for_object_filter(tail) == Some(&TargetFilter::StackSpell)
+        && ability_iterates_over_parent_target(tail)
+}
+
+/// CR 601.2i + CR 608.2g: Add the committed spell to the window's parked
+/// consumer. Its own member list survives re-offers and ends with that tail.
+pub(crate) fn publish_resolution_cast_spell(
+    state: &mut GameState,
+    source: ObjectId,
+    spell: ObjectId,
+) {
+    let Some(frame) = state.active_ability_continuation_frame_mut() else {
+        return;
+    };
+    let tail = &mut frame.pending.chain;
+    if tail.source_id != source || !iterates_over_resolution_cast_spells(tail) {
+        return;
+    }
+    if let Some(members) = &mut tail.context.parent_target_iteration_members {
+        members.push(spell);
+    }
+}
+
 fn tail_family_has_runtime_evidence(effect: &Effect) -> bool {
     matches!(
         effect,
@@ -32541,7 +32564,9 @@ fn resolve_chain_body(
             let iterates_published_population = ability
                 .repeat_for
                 .as_ref()
-                .is_some_and(QuantityExpr::iterates_published_population);
+                .is_some_and(QuantityExpr::iterates_published_population)
+                || (effective.context.parent_target_iteration_members.is_some()
+                    && iterates_over_resolution_cast_spells(effective));
             let repeated_full_chain = !per_member_copy_counts
                 && ability.repeat_for.is_some()
                 && (effective.sub_ability.as_deref().is_some_and(|sub| {
@@ -33822,6 +33847,26 @@ fn resolve_chain_body(
         // deferral predicate and the co-entry / attach checks read the instruction that
         // actually runs next, with the cast parent as the completed instruction.
         settle_entries_before_instruction(state, events, sub, Some(ability));
+        // CR 608.2g + CR 608.2h: A cast-window result starts empty even
+        // when every candidate is unavailable. The parked tail owns its
+        // member snapshot, and only commit appends to it.
+        if matches!(
+            ability.effect,
+            Effect::CastFromZone {
+                driver: crate::types::ability::CastFromZoneDriver::ResolutionWindow { .. },
+                ..
+            }
+        ) && iterates_over_resolution_cast_spells(sub)
+        {
+            let mut tail = sub.as_ref().clone();
+            apply_parent_chain_context(&mut tail, ability, effect_context_object.as_ref(), state);
+            tail.context.parent_target_iteration_members = Some(Vec::new());
+            if progress.is_pending() {
+                state.park_ability_continuation(PendingContinuation::new(Box::new(tail), state));
+                return Ok(progress);
+            }
+            return resolve_ability_chain_step(state, &tail, events, depth + 1);
+        }
         // CR 614.1a + CR 608.2c: CastFromZone consumes the Torrential/Kylox
         // graveyard-redirect rider by stamping the granted casting permission. Do
         // not also execute the parser's structural rider (`ChangeZone` /

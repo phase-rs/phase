@@ -1,7 +1,6 @@
 import { getPlayerId } from "../../hooks/usePlayerId";
 import { useGameStore } from "../../stores/gameStore";
-import { usePreferencesStore } from "../../stores/preferencesStore";
-import { useUiStore } from "../../stores/uiStore";
+import { holdsFullControl, usePreferencesStore } from "../../stores/preferencesStore";
 import { pressureMultiplier } from "../../utils/stackPressure";
 import { effectiveStackPressure } from "../../utils/stackThroughput";
 import { currentPass, needsBoundPass } from "../../viewmodel/passAdmission";
@@ -96,7 +95,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     ) {
       return null;
     }
-    const { fullControl } = useUiStore.getState();
+    const fullControl = holdsFullControl(usePreferencesStore.getState());
     if (!shouldAutoPass(gameState, waitingFor, fullControl, store.autoPassRecommended)) {
       return null;
     }

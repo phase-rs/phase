@@ -2700,6 +2700,25 @@ fn declared_player(
     crate::game::targeting::resolve_live_declared_player(state, ability?, group)
 }
 
+/// CR 608.2b + CR 608.2c: a population's direct controller reference names
+/// the same declared group when its quantity resumes from parked targets.
+fn declared_member_player(
+    state: &GameState,
+    ability: Option<&ResolvedAbility>,
+    parked: Option<ParkedTargets<'_>>,
+    group: crate::types::ability::ChosenGroupId,
+) -> Option<PlayerId> {
+    if ability.is_some() {
+        return declared_player(state, ability, group);
+    }
+    parked?
+        .declared_capture?
+        .declared_players
+        .iter()
+        .find_map(|&(declared, player)| (declared == group).then_some(player))
+        .filter(|&player| super::players::is_alive(state, player))
+}
+
 /// CR 115.1 + CR 608.2b: what an ability's first declared player target names
 /// as the ability resolves.
 ///
@@ -8364,7 +8383,7 @@ fn filter_inner_for_object(
                     // CR 608.2c + CR 608.2b: "that player controls" after a declared
                     // player; no one when that target is illegal.
                     ControllerRef::DeclaredPlayer { group } => {
-                        match declared_player(state, ability, *group) {
+                        match declared_member_player(state, ability, ability_targets, *group) {
                             Some(pid) if pid == obj_ctrl => {}
                             _ => return false,
                         }
@@ -9343,7 +9362,7 @@ fn zone_change_filter_inner(
                     }
                     // CR 608.2c + CR 608.2b: the announced player, or no one once gone.
                     ControllerRef::DeclaredPlayer { group } => {
-                        match declared_player(state, ability, *group) {
+                        match declared_member_player(state, ability, ctx.ability_targets, *group) {
                             Some(pid) if pid == obj_ctrl => {}
                             _ => return false,
                         }

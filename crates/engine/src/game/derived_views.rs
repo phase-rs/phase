@@ -817,6 +817,23 @@ pub struct DerivedViews {
     /// Serialization failure omits this field, selecting the client's legacy fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_identity: Option<CanonicalDigest>,
+    /// Identity of the current ordinary Priority window: one increment per applied boundary that
+    /// opens a new ordinary Priority decision (a private write such as SetAutoPass counts only
+    /// through the pass it causes; a fresh game state starts at 0; an auto-pass boundary that
+    /// crosses several windows increments once), published only while
+    /// `waiting_for` is ordinary Priority, identical for every viewer and spectator. Discloses
+    /// only that a new Priority window opened, which every seat observes; never an interaction
+    /// id, session, serial, action kind or actor, and nothing about prompts that are not
+    /// Priority (a hidden-information prompt advances nothing; the window that follows it
+    /// counts once). Unlike `state_revision` (which also bumps on preference writes) it stays
+    /// put for display preferences and for boundaries that applied nothing, so a client can key
+    /// its priority pause on it. Runtime-only: restarts at 0 for a restored game; clients key
+    /// it with their session generation. Accepted disclosure: arming Auto-pass from the holder's
+    /// own window (its pass moves the decision), a Priority-time TouchObject and a Debug action
+    /// are observable as "a window opened"; a teammate's Auto-pass write while the holder keeps
+    /// the window (Full Control) stays private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority_window_identity: Option<u64>,
     /// Existing authoritative transition count, for equality comparisons only.
     /// Includes accepted state-changing actions and internal repairs, disclosing their
     /// occurrence/count, never contents. Fresh-engine restores may lower the value.
@@ -2792,6 +2809,11 @@ pub fn derive_filtered_views(
     }
     views.waiting_for_identity = delivered_prompt_identity(filtered_state).ok();
     views.state_revision = Some(authoritative_state.state_revision);
+    // Presentation identity: read from the authoritative state (never `filtered_state`, whose
+    // in-process clone zeroes the count); the same value for every viewer and spectator.
+    views.priority_window_identity =
+        matches!(authoritative_state.waiting_for, WaitingFor::Priority { .. })
+            .then_some(authoritative_state.priority_windows_opened);
     views.debug_library_cards = debug_library_cards(authoritative_state, viewer);
     views.visible_exile_object_ids = visible_exile_object_ids(filtered_state);
     // CR 509.1g: blocking relationships are public information. Preserve this
@@ -4718,6 +4740,48 @@ mod tests {
                 wire["derived"]["waiting_for_identity"],
                 "ae290362dc64d95b65ecb96ab3bd73cb33c820ddf926c06d687a9631c217bd1d"
             );
+        }
+    }
+
+    /// The priority-window identity is optional in base views, published only on
+    /// filtered delivery, only at ordinary Priority, and identical for every viewer.
+    #[test]
+    fn priority_window_identity_is_filtered_only_priority_only_and_viewer_independent() {
+        let mut state = GameState::new_two_player(0);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(0)
+            }
+        );
+        for base in [
+            DerivedViews::default(),
+            derive_views(&state, Some(PlayerId(0))),
+        ] {
+            let wire = serde_json::to_value(base).unwrap();
+            assert!(wire.get("priority_window_identity").is_none());
+        }
+        let legacy: DerivedViews = serde_json::from_str("{}").unwrap();
+        assert!(legacy.priority_window_identity.is_none());
+
+        // The first Priority window of a game publishes Some(0), not an omission.
+        for viewer in [Some(PlayerId(0)), Some(PlayerId(1)), None] {
+            let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+            assert_eq!(wire["derived"]["priority_window_identity"], 0);
+        }
+
+        state.priority_windows_opened = 5;
+        for viewer in [Some(PlayerId(0)), Some(PlayerId(1)), None] {
+            let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+            assert_eq!(wire["derived"]["priority_window_identity"], 5, "{viewer:?}");
+        }
+
+        // Not at ordinary Priority: omitted (reach guard: the counter is still non-zero).
+        state.waiting_for = WaitingFor::GameOver { winner: None };
+        assert_eq!(state.priority_windows_opened, 5);
+        for viewer in [Some(PlayerId(0)), None] {
+            let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+            assert!(wire["derived"].get("priority_window_identity").is_none());
         }
     }
 
