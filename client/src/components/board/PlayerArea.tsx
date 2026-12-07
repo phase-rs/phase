@@ -629,6 +629,7 @@ export function PlayerArea({
       <div
         className={middleRowClass}
         data-debug-label="Middle Row"
+        data-tap-through={mode === "full" ? "" : undefined}
         // A split pane's opponent rows have no rows viewport: the hint keeps clear
         // of the cards in this row (the focused viewport is protected whole).
         data-opponent-cards={isMirrored && !constrainOpponentRows ? "" : undefined}
@@ -642,6 +643,7 @@ export function PlayerArea({
               style={cell.style}
               data-debug-label={cell.debugLabel}
               data-flex-zone={cell.flexZone}
+              data-tap-through={mode === "full" ? "" : undefined}
             >
               {cell.content}
             </div>
@@ -698,10 +700,14 @@ export function PlayerArea({
         isEliminated ? "opacity-40 grayscale" : isPhasedOut ? "opacity-70" : ""
       }`}
       data-testid={`player-area-${playerId}`}
+      // The viewer's board box reaches over the top of the hand: its empty
+      // layout boxes let taps through to the cards.
+      data-tap-through={mode === "full" ? "" : undefined}
       data-phased-out={isPhasedOut ? "true" : undefined}
     >
       <div
         ref={seatContentRef}
+        data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-w-0 flex-1 flex-col px-1 ${constrainOpponentRows ? "min-h-0 " : ""}${areaGap} ${verticalPlacement}`}
       >
         {isMirrored ? (
@@ -746,7 +752,7 @@ export function PlayerArea({
                 side="left"
               />
             </div>
-            <div className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
+            <div data-tap-through={mode === "full" ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {middleRow}
               {hudBand}
             </div>

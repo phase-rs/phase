@@ -227,7 +227,7 @@ export const GameBoard = memo(function GameBoard({
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div data-tap-through className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {/* The table wash shows who the game is waiting on. It is decoration
             only, and an ordinary priority window waits for the shared pause. */}
         <div aria-hidden className="pointer-events-none absolute inset-0 z-0 overflow-hidden">

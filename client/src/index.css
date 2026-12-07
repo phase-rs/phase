@@ -177,6 +177,19 @@ html {
   color-scheme: dark;
 }
 
+/* A layout box that paints nothing must not take taps from what shows through it
+   (the hand under the action rail). Its children take them as usual; a child's
+   own pointer-events utility still wins. */
+@layer components {
+  [data-tap-through] {
+    pointer-events: none;
+  }
+
+  [data-tap-through] > :where(:not([data-tap-through])) {
+    pointer-events: auto;
+  }
+}
+
 @utility draft-card-area-drop-active {
   isolation: isolate;
   background-color: rgb(255 255 255 / 0.08);
