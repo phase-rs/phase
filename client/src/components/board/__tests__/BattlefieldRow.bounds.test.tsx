@@ -86,7 +86,8 @@ describe("BattlefieldRow responsive ceiling", () => {
 });
 
 describe("creature row attack room", () => {
-  // A 116px lane with the 52px gutter facing the middle of the table.
+  // A 116px lane with the 52px gutter facing the middle of the table. A split
+  // pane's lane has no gutter, as `PlayerArea` lays it out.
   function renderRow({ opponent = false, splitOverview = false, laneHeight = 116 } = {}) {
     vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
     size(1440, 900);
@@ -96,7 +97,7 @@ describe("creature row attack room", () => {
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", tapRotation: "mtga" });
     const groups = buildPlayerBattlefieldView(state, 0, false).creatures;
     const { container } = render(
-      <div style={opponent ? { paddingBottom: 52 } : { paddingTop: 52 }}>
+      <div style={splitOverview ? undefined : opponent ? { paddingBottom: 52 } : { paddingTop: 52 }}>
         <BattlefieldRow groups={groups} rowType="creatures" opponentCards={opponent} splitOverview={splitOverview} />
       </div>,
     );
