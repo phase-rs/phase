@@ -152,6 +152,9 @@ describe("dispatchPassTurn on Fewer stops", () => {
       return held(action, actor);
     });
 
+    // The press and the board after the write carry the same window, so only a
+    // check made after the queued action can see the new one.
+    useGameStore.setState({ gameState: { ...clicked, derived: { priority_window_identity: 0 } } });
     const sent = dispatchPassTurn();
     await flush();
     const ahead = dispatchAction({ type: "SetPhaseStops", data: { stops: [] } });

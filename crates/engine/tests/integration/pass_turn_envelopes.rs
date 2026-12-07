@@ -320,6 +320,25 @@ fn envelope_of_a_window_the_loop_guard_hands_back() {
         .expect("P1 chooses to pass");
     hands_back(&mut runner);
 
+    // Once every trigger of the loop has spent its rounds the record stops
+    // changing, so the loop's states can still compare equal (CR 104.4b).
+    for _ in 0..8 {
+        runner.act(GameAction::PassPriority).expect("pass the lap");
+    }
+    let settled = runner.state().pass_turn_shortcuts[&P1]
+        .passed_triggers
+        .clone();
+    for _ in 0..8 {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass another lap");
+    }
+    assert_eq!(
+        runner.state().pass_turn_shortcuts[&P1].passed_triggers,
+        settled,
+        "a spent record no longer changes"
+    );
+
     // Stop passing gives P1 that window: no request, no automatic pass.
     runner
         .act(GameAction::CancelAutoPass)
