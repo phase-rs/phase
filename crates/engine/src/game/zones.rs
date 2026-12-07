@@ -3420,6 +3420,34 @@ fn observe_departure_copy(state: &GameState, object: &GameObject) -> DepartureCo
     DepartureCopyObservation { source }
 }
 
+fn snapshot_departure_member(
+    state: &GameState,
+    object: &GameObject,
+    departure_copy: Option<DepartureCopyObservation>,
+) -> DepartureCombatSnapshot {
+    DepartureCombatSnapshot {
+        identity: ObjectIncarnationRef::from_object(object),
+        status: capture_combat_status(state, object.id),
+        block_pairs: super::combat::live_block_pairs_of(state, object.id),
+        departure_copy,
+    }
+}
+
+/// CR 608.2h + CR 730.2a: serial component delivery splits the permanent
+/// before allocating its child group. Capture an attachment donor while
+/// the exact battlefield incarnation still has its merge's copiable values.
+pub(super) fn observe_serial_merged_departure(
+    state: &GameState,
+    identity: ObjectIncarnationRef,
+) -> Option<DepartureCombatSnapshot> {
+    let object = state.objects.get(&identity.object_id).filter(|object| {
+        object.zone == Zone::Battlefield && ObjectIncarnationRef::from_object(object) == identity
+    })?;
+    let observation = observe_departure_copy(state, object);
+    observation.source.as_ref()?;
+    Some(snapshot_departure_member(state, object, Some(observation)))
+}
+
 fn record_departure_copy(state: &GameState, object: &GameObject, record: &mut ZoneChangeRecord) {
     if record.from_zone != Some(Zone::Battlefield) || record.to_zone == Zone::Battlefield {
         return;
@@ -3477,12 +3505,7 @@ pub(crate) fn capture_batch_departures(
                     if state.combat.is_none() && departure_copy.is_none() {
                         return None;
                     }
-                    Some(DepartureCombatSnapshot {
-                        identity: member.identity,
-                        status: capture_combat_status(state, object.id),
-                        block_pairs: super::combat::live_block_pairs_of(state, object.id),
-                        departure_copy,
-                    })
+                    Some(snapshot_departure_member(state, object, departure_copy))
                 }),
         );
 }

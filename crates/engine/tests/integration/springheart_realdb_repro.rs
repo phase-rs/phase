@@ -1233,6 +1233,83 @@ fn restore_delver_save(
 }
 
 #[test]
+fn mirror_mockery_copies_merged_donor_after_murder() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let octopus = scenario.add_real_card(P0, "Sea-Dasher Octopus", Zone::Hand, db);
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mirror = add_mirror_mockery(&mut scenario, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // CR 702.140a + CR 730.2a: cast for mutate and put Octopus on top.
+    fund(&mut runner, P0, &[ManaType::Colorless, ManaType::Blue]);
+    let mutate = runner
+        .cast(octopus)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(bears)
+        .resolve();
+    assert!(matches!(
+        mutate.final_waiting_for(),
+        WaitingFor::MutateMergeChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: engine::game::merge::MergeSide::Top,
+        })
+        .expect("mutate Sea-Dasher Octopus over Grizzly Bears");
+    let host = current_ref(&runner, bears);
+    let permanent = &runner.state().objects[&bears];
+    assert_eq!(permanent.name, "Sea-Dasher Octopus");
+    assert_eq!(permanent.merged_components, [octopus, bears]);
+
+    let mirror = cast_mirror_mockery(&mut runner, mirror, bears);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+        .expect("the enchanted merged permanent attacks");
+    let events = resolve_response(
+        &mut runner,
+        mirror,
+        murder,
+        bears,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    let observed = departure(&events, host, Zone::Graveyard);
+    assert!(observed
+        .attachments
+        .iter()
+        .any(|aura| aura.identity == Some(mirror)));
+    for card in [bears, octopus, mirror.object_id] {
+        assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
+    }
+
+    // CR 608.2h + CR 707.2 + CR 730.2a: use the merged permanent's
+    // copiable values before it split into separate graveyard cards.
+    answer_mirror_copy(&mut runner, mirror, true);
+    let token = only_battlefield_token(&runner);
+    assert_eq!(
+        token.name, "Sea-Dasher Octopus",
+        "copy uses the merged permanent's battlefield values"
+    );
+    assert!(token.keywords.contains(&engine::types::Keyword::Flash));
+    assert!(token.trigger_definitions.iter_all().any(|entry| {
+        let trigger = entry.definition();
+        trigger.mode == engine::types::TriggerMode::DamageDone
+            && trigger
+                .execute
+                .as_ref()
+                .is_some_and(|ability| matches!(ability.effect.as_ref(), Effect::Draw { .. }))
+    }));
+    assert!(token.merged_components.is_empty());
+    let token = token.id;
+    assert_exile_at_end_combat(&mut runner, mirror, token);
+}
+
+#[test]
 fn mirror_mockery_copies_simultaneous_donor_before_any_departure() {
     for aura_first in [false, true] {
         let db = shared_card_db().expect("integration card database");
