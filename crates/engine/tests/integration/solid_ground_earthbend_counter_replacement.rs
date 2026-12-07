@@ -65,13 +65,6 @@ fn mana_pool() -> Vec<ManaUnit> {
     mana
 }
 
-fn destroy_target_creature() -> ManaCost {
-    ManaCost::Cost {
-        generic: 1,
-        shards: vec![ManaCostShard::Black, ManaCostShard::Black],
-    }
-}
-
 struct Board {
     runner: GameRunner,
     ground: ObjectId,
@@ -80,14 +73,13 @@ struct Board {
     /// P0's second land, so the earthbend target prompt has a real choice and
     /// the offered set is observable.
     other_land: ObjectId,
-    /// An extra P0 instant staged in hand, used to remove the animated land.
-    removal: Option<ObjectId>,
     events: Vec<GameEvent>,
 }
 
-/// P0 to act in the precombat main with Solid Ground in hand and one land each,
-/// so the earthbend's "land you control" scope has a friendly and a hostile
-/// candidate to choose between.
+/// P0 to act in the precombat main with Solid Ground in hand and two lands
+/// (Forest, Swamp) against P1's Island, so the earthbend's "land you control"
+/// scope has a real choice among P0's lands and a hostile candidate it must not
+/// offer.
 fn board() -> Board {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -108,7 +100,6 @@ fn board() -> Board {
         forest,
         their_island,
         other_land,
-        removal: None,
         events: Vec::new(),
     }
 }
@@ -341,10 +332,7 @@ fn solid_ground_earthbend_places_three_counters_when_an_opponent_holds_the_repla
             shards: vec![ManaCostShard::Green],
         })
         .id();
-    let murder = scenario
-        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
-        .with_mana_cost(destroy_target_creature())
-        .id();
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
     let seizing = scenario.add_real_card(P1, "Word of Seizing", Zone::Hand, db);
     let forest = scenario.add_land(P0, "Forest").id();
     let other_land = scenario.add_land(P0, "Swamp").id();
@@ -355,7 +343,6 @@ fn solid_ground_earthbend_places_three_counters_when_an_opponent_holds_the_repla
         forest,
         their_island,
         other_land,
-        removal: Some(murder),
         events: Vec::new(),
     };
 
@@ -383,7 +370,6 @@ fn solid_ground_earthbend_places_three_counters_when_an_opponent_holds_the_repla
     // ... and the earthbend itself stayed P0's (CR 109.5).
     board.assert_earthbend_event(P0);
 
-    let murder = board.removal.expect("Murder is in hand");
     board.cast(murder, vec![board.forest]);
     board.settle();
 
@@ -429,10 +415,7 @@ fn solid_ground_earthbend_returns_the_land_under_the_earthbenders_control() {
             shards: vec![ManaCostShard::Green],
         })
         .id();
-    let murder = scenario
-        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
-        .with_mana_cost(destroy_target_creature())
-        .id();
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
     let confiscate = scenario.add_real_card(P0, "Confiscate", Zone::Hand, db);
     let seizing = scenario.add_real_card(P1, "Word of Seizing", Zone::Hand, db);
     let forest = scenario.add_land(P0, "Forest").id();
@@ -444,7 +427,6 @@ fn solid_ground_earthbend_returns_the_land_under_the_earthbenders_control() {
         forest,
         their_island,
         other_land,
-        removal: Some(murder),
         events: Vec::new(),
     };
 
@@ -495,7 +477,6 @@ fn solid_ground_earthbend_returns_the_land_under_the_earthbenders_control() {
     );
     board.assert_earthbend_event(P0);
 
-    let murder = board.removal.expect("Murder is in hand");
     board.cast(murder, vec![board.their_island]);
     board.settle();
 
