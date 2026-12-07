@@ -17249,6 +17249,14 @@ pub(crate) fn finish_accepted_triggered_mana_action(
     })
 }
 
+/// CR 605.4a + CR 605.3b / CR 601.2h: while an accepted triggered mana ability
+/// is paused, the tap or payment it interrupted belongs to its carrier, which
+/// resumes it exactly once when the occurrence finishes. Every payment-resume
+/// stage a nested answer can reach defers while this holds.
+pub(crate) fn triggered_mana_carrier_owns_interrupted_payment(state: &GameState) -> bool {
+    state.pending_triggered_mana_resume.is_some()
+}
+
 /// What one sidecar-aware handler's readiness hook concluded.
 pub(crate) enum TriggeredManaReadiness {
     /// No carrier, the carrier is still live after this action, or the game has

@@ -24800,12 +24800,6 @@ fn the_player_damage_recipient_leaves_attacked_player_or_planeswalker() {
 /// `TriggeringPlayer`, which has no binding in a spell.
 #[test]
 fn the_player_damage_recipient_is_not_rebound_outside_a_trigger() {
-    fn damage_target(def: &crate::types::ability::AbilityDefinition) -> Option<&TargetFilter> {
-        match &*def.effect {
-            Effect::DealDamage { target, .. } => Some(target),
-            _ => def.sub_ability.as_deref().and_then(damage_target),
-        }
-    }
     let parsed = parse_oracle_text(
         "Cast this spell only during an opponent's turn.\nTap target creature that player controls. That creature deals damage equal to its power to the player. Prevent all combat damage that would be dealt to and dealt by the creature this turn.",
         "Delirium",
@@ -24816,7 +24810,11 @@ fn the_player_damage_recipient_is_not_rebound_outside_a_trigger() {
     let target = parsed
         .abilities
         .iter()
-        .find_map(damage_target)
+        .flat_map(collect_definitions)
+        .find_map(|def| match &*def.effect {
+            Effect::DealDamage { target, .. } => Some(target),
+            _ => None,
+        })
         .expect("Delirium must parse a DealDamage link");
     assert_ne!(target, &TargetFilter::TriggeringPlayer);
 }
