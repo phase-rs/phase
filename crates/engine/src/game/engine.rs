@@ -20127,6 +20127,17 @@ pub(crate) fn validate_retarget_submission(
                 .unwrap_or(false)
         })
     };
+    // CR 115.7a + CR 601.2c: the announced group restriction ("controlled by
+    // the same player") binds the final target set too.
+    if positions_changed.iter().any(|changed| *changed)
+        && !crate::game::ability_utils::retarget_final_targets_satisfy_constraints(
+            state, &mutated, &written,
+        )
+    {
+        return Err(EngineError::InvalidAction(
+            "Retarget: targets do not satisfy the declaration's target restriction".into(),
+        ));
+    }
     if !crate::game::ability_utils::changed_target_runs_satisfy_shared_qualities(
         state, &mutated, &derived, &changed,
     ) {

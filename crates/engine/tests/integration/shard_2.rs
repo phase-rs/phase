@@ -226,6 +226,7 @@ mod call_damage_control_modal_return;
 mod call_forth_tempest_and_rootha;
 mod call_to_the_kindred;
 mod canker_abomination_enters_with_counters;
+mod cannibalize_the_other;
 mod cant_be_countered_this_turn;
 mod cant_draw_blocks_draw_replacement;
 mod capped_free_cast_during_resolution;
