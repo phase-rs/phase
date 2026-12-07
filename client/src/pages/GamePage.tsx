@@ -2008,9 +2008,9 @@ function GamePageContent({
         )}
         <div
           data-mobile-action-right
-          // Beside the slim bar nothing in the column may widen it (a one-time
-          // tip would, on your turn only): the bar is placed from this width.
-          className={`flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-[21.5rem] [&>*]:max-w-full" : ""} tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full`}
+          // Beside the slim bar the column's width is fixed, since the bar is
+          // placed from it: a wider one-time tip overhangs to the left instead.
+          className={`flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-[21.5rem] [&>[data-rail-nudge]]:w-max" : ""} tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full`}
         >
           {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
