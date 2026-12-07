@@ -660,3 +660,34 @@ impl CastingVariant {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state written before `ObjectControllers` existed carries the unit tag
+    /// `DifferentObjectControllers`; it decodes as the `DoesNotShare` relation,
+    /// and both relations round-trip under the new tag.
+    #[test]
+    fn object_controllers_decodes_legacy_tag_and_round_trips() {
+        let legacy: TargetSelectionConstraint =
+            serde_json::from_str(r#"{"type":"DifferentObjectControllers"}"#)
+                .expect("legacy tag decodes");
+        assert_eq!(
+            legacy,
+            TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }
+        );
+        for relation in [
+            SharedQualityRelation::Shares,
+            SharedQualityRelation::DoesNotShare,
+        ] {
+            let constraint = TargetSelectionConstraint::ObjectControllers { relation };
+            let json = serde_json::to_value(&constraint).expect("encodes");
+            assert_eq!(json["type"], "ObjectControllers");
+            let decoded: TargetSelectionConstraint = serde_json::from_value(json).expect("decodes");
+            assert_eq!(decoded, constraint);
+        }
+    }
+}
