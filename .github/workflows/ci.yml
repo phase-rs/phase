@@ -1336,8 +1336,9 @@ jobs:
     name: Browser tests (real WASM)
     runs-on: ubuntu-latest
     # The wasm-dev build is most of this job, as in draft-match-wasm-proof; the
-    # client build and the browser run add a few minutes on top.
-    timeout-minutes: 50
+    # client build and the browser run add a few minutes on top. The job also
+    # builds a debug phase-server for the native draft spec.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1376,6 +1377,28 @@ jobs:
           test -s client/src/wasm/engine_wasm.js
           test -s client/src/wasm/engine_wasm_bg.wasm
 
+      - name: Start the draft server build
+        # The native draft spec runs last, against a debug phase-server it starts
+        # itself. Build that server in the background, at the lowest priority on two
+        # jobs, while the client builds and the other specs run; the spec waits for
+        # the status file. A separate target directory leaves the rust-wasm cache
+        # as it is.
+        run: |
+          {
+            echo "PHASE_SERVER_BIN=$RUNNER_TEMP/phase-server-target/debug/phase-server"
+            echo "PHASE_SERVER_BUILD_STATUS=$RUNNER_TEMP/phase-server-build.status"
+            echo "PHASE_SERVER_BUILD_LOG=$RUNNER_TEMP/phase-server-build.log"
+          } >> "$GITHUB_ENV"
+          nohup bash -c '
+            started=$(date +%s)
+            CARGO_TARGET_DIR="$RUNNER_TEMP/phase-server-target" CARGO_BUILD_JOBS=2 \
+              nice -n 19 cargo build -p phase-server --bin phase-server
+            status=$?
+            echo "phase-server build exited $status after $(( $(date +%s) - started )) s"
+            echo "$status" > "$RUNNER_TEMP/phase-server-build.status.partial"
+            mv "$RUNNER_TEMP/phase-server-build.status.partial" "$RUNNER_TEMP/phase-server-build.status"
+          ' > "$RUNNER_TEMP/phase-server-build.log" 2>&1 &
+
       - name: Build the client
         run: cd client && pnpm build
 
@@ -1388,6 +1411,11 @@ jobs:
       - name: Run browser tests
         run: pnpm test:e2e
         working-directory: client
+
+      - name: Report the draft server build
+        # The build's own time, and its errors when it failed.
+        if: always()
+        run: tail -n 40 "$RUNNER_TEMP/phase-server-build.log" || true
 
       - name: Upload browser test traces
         if: failure()

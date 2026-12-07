@@ -29,7 +29,17 @@ export default defineConfig({
     serviceWorkers: "block",
     trace: "retain-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] }, testIgnore: /nativeDraft\.spec\.ts$/ },
+    {
+      // Runs last, against a debug phase-server the spec starts itself.
+      name: "native-draft",
+      use: { ...devices["Desktop Chrome"], actionTimeout: 15_000 },
+      testMatch: /nativeDraft\.spec\.ts$/,
+      dependencies: ["chromium"],
+      timeout: 180_000,
+    },
+  ],
   webServer: [
     {
       command: "pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort",
