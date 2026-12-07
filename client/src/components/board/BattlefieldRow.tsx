@@ -191,11 +191,9 @@ export function BattlefieldRow({
     0,
   );
 
-  if (rowType === "creatures" && fixedSize) {
-    // Inherit card size from the parent's CSS vars; wrap top-down and let the
-    // parent scroll. No rowStyle override.
-    creatureWrap = true;
-  } else if (rowType === "creatures" && !splitOverview && !isCompactHeight && containerSize && containerSize.height > 0) {
+  /** The row with room for turned and attacking creatures, or null where the lane
+   *  is too short to give that room up. */
+  const fitWithAttackRoom = (size: { width: number; height: number; gutter: number }) => {
     const ar = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
     const angle = permanentTapAngle(false, tapRotation) * Math.PI / 180;
     const advance = attackSlidePx(false);
@@ -219,28 +217,45 @@ export function BattlefieldRow({
     // A sparse opponent row never needs a minimum; 44px and 32px are the
     // smallest faces a crowded row shrinks to before it wraps past the lane.
     const floor = Math.min(MAX_CARD_H, opponentCards ? (totalVisibleCardSlots === 1 ? 0 : 32) : 44);
-    const { width, height, gutter } = containerSize;
+    const { width, height, gutter } = size;
     const fit = fitBattlefieldLines(units, width, height + gutter, MAX_CARD_H, floor, 8, 12);
-    const cardH = fit?.height ?? floor;
-    creatureWrap = fit == null || fit.ends.length > 1;
-    const gutterUsed = fit ? Math.min(gutter, Math.max(advance, fit.paintedHeight - height)) : 0;
-    rowStyle = {
-      "--art-crop-w": `${cardH * ART_CROP_AR}px`,
-      "--art-crop-h": `${cardH}px`,
-      "--card-w": `${cardH * FULL_CARD_AR}px`,
-      "--card-h": `${cardH}px`,
-      marginTop: opponentCards ? undefined : -gutterUsed,
-      marginBottom: opponentCards ? -gutterUsed : undefined,
-    } as React.CSSProperties;
-    unitStyles = units.map(({ dx, dy }) => ({
-      paddingInline: cardH * dx,
-      paddingTop: cardH * dy + (opponentCards ? 0 : advance),
-      paddingBottom: cardH * dy + (opponentCards ? advance : 0),
-    }));
+    if (!fit) return null;
+    const cardH = fit.height;
+    const gutterUsed = Math.min(gutter, Math.max(advance, fit.paintedHeight - height));
+    return {
+      wrap: fit.ends.length > 1,
+      rowStyle: {
+        "--art-crop-w": `${cardH * ART_CROP_AR}px`,
+        "--art-crop-h": `${cardH}px`,
+        "--card-w": `${cardH * FULL_CARD_AR}px`,
+        "--card-h": `${cardH}px`,
+        marginTop: opponentCards ? undefined : -gutterUsed,
+        marginBottom: opponentCards ? -gutterUsed : undefined,
+      } as React.CSSProperties,
+      unitStyles: units.map(({ dx, dy }) => ({
+        paddingInline: cardH * dx,
+        paddingTop: cardH * dy + (opponentCards ? 0 : advance),
+        paddingBottom: cardH * dy + (opponentCards ? advance : 0),
+      })),
+    };
+  };
+  const reserved = rowType === "creatures" && !fixedSize && !splitOverview && !isCompactHeight
+    && containerSize && containerSize.height > 0
+    ? fitWithAttackRoom(containerSize)
+    : null;
+
+  if (rowType === "creatures" && fixedSize) {
+    // Inherit card size from the parent's CSS vars; wrap top-down and let the
+    // parent scroll. No rowStyle override.
+    creatureWrap = true;
+  } else if (reserved) {
+    ({ rowStyle, unitStyles } = reserved);
+    creatureWrap = reserved.wrap;
   } else if (rowType === "creatures") {
-    if (containerSize && containerSize.height > 0) {
+    if (containerSize && containerSize.height + containerSize.gutter > 0) {
       // Measure-based sizing: fill available space
-      const { width: cw, height: ch } = containerSize;
+      const { width: cw, gutter } = containerSize;
+      const ch = containerSize.height + gutter;
       const gap = 8; // gap-2
       const n = totalVisibleCardSlots;
       const activeAr = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
@@ -303,6 +318,11 @@ export function BattlefieldRow({
         "--card-h": `calc(var(--card-base) * var(--card-size-scale) * var(--card-viewport-scale) * ${creatureScale} * 1.4)`,
       } as React.CSSProperties;
     }
+  }
+
+  // A lane that kept its gutter but could not afford it hands it back to the row.
+  if (rowType === "creatures" && !reserved && containerSize?.gutter) {
+    rowStyle = { ...rowStyle, [opponentCards ? "marginBottom" : "marginTop"]: -containerSize.gutter };
   }
 
   const creatureClass = fixedSize

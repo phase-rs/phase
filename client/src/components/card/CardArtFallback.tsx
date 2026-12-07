@@ -109,6 +109,12 @@ export function CardArtFallback({
 }: CardArtFallbackProps) {
   const { t } = useTranslation("game");
   const classes = tileClassesByVariant[variant];
+  // A caller that sizes the name to its own card has scaled it already: only the
+  // rules text, which keeps a fixed size, still follows the screen.
+  const bodyClass = nameFontPx ? classes.body.replace("game-scaled-chrome", "") : classes.body;
+  const rulesClass = nameFontPx && classes.body.includes("game-scaled-chrome")
+    ? `game-scaled-chrome ${classes.rules}`
+    : classes.rules;
 
   return (
     <div
@@ -116,7 +122,7 @@ export function CardArtFallback({
       style={style}
       data-testid="card-art-fallback"
     >
-      <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${classes.body}`}>
+      <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${bodyClass}`}>
         {/* The image role sits on the name alone: an `img` hides whatever it
             contains from assistive tech, so the rules text and the reload
             button stay outside it, readable as text and reachable. */}
@@ -124,7 +130,7 @@ export function CardArtFallback({
           {name}
         </div>
         {classes.rules && oracleText && (
-          <div className={classes.rules}>
+          <div className={rulesClass ?? undefined}>
             <RichLabel text={oracleText} size={classes.rulesSymbolSize} />
           </div>
         )}

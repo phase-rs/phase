@@ -710,24 +710,22 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         >
           {targetsPopover && <div className="shrink-0">{targetsPopover}</div>}
           <div data-testid="stack-spell-details" className="min-h-0 flex-1 overflow-y-auto">
-          <div className="game-scaled-chrome">
-            {metadata}
-            {selectedModeLabels.length > 0 && (
-              <section
-                aria-label={t("stack.selectedModes")}
-                className="mt-1 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
-              >
-                <span className="block break-words text-[10px] font-semibold uppercase tracking-wide text-purple-300">
-                  {t("stack.selectedModes")}
-                </span>
-                <ul className="mt-0.5 list-inside list-disc break-words text-[10px] leading-tight text-gray-300">
-                  {selectedModeLabels.map((label, index) => (
-                    <li key={`${index}-${label}`}>{renderDescription(label, sourceName)}</li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            </div>
+          {metadata}
+          {selectedModeLabels.length > 0 && (
+            <section
+              aria-label={t("stack.selectedModes")}
+              className="game-scaled-chrome mt-1 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
+            >
+              <span className="block break-words text-[10px] font-semibold uppercase tracking-wide text-purple-300">
+                {t("stack.selectedModes")}
+              </span>
+              <ul className="mt-0.5 list-inside list-disc break-words text-[10px] leading-tight text-gray-300">
+                {selectedModeLabels.map((label, index) => (
+                  <li key={`${index}-${label}`}>{renderDescription(label, sourceName)}</li>
+                ))}
+              </ul>
+            </section>
+          )}
           </div>
         </div>
       )}

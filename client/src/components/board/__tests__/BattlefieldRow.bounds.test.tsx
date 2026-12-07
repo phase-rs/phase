@@ -87,7 +87,7 @@ describe("BattlefieldRow responsive ceiling", () => {
 
 describe("creature row attack room", () => {
   // A 116px lane with the 52px gutter facing the middle of the table.
-  function renderRow({ opponent = false, splitOverview = false } = {}) {
+  function renderRow({ opponent = false, splitOverview = false, laneHeight = 116 } = {}) {
     vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
     size(1440, 900);
     const bear = gameObjectFactory.creature(2, 2).named("Grizzly Bears").onBattlefield().ownedBy(0).withId(101).build();
@@ -102,7 +102,7 @@ describe("creature row attack room", () => {
     );
     const lane = container.firstElementChild as HTMLElement;
     const row = lane.firstElementChild as HTMLElement;
-    act(() => observers.find((candidate) => candidate.targets.has(lane))!.deliver(lane, 1200, 116));
+    act(() => observers.find((candidate) => candidate.targets.has(lane))!.deliver(lane, 1200, laneHeight));
     const unit = row.querySelector<HTMLElement>('[data-object-id="101"]')!.closest<HTMLElement>('[data-row-unit="101"]')!;
     return { row, unit, cardH: parseFloat(row.style.getPropertyValue("--card-h")) };
   }
@@ -115,6 +115,14 @@ describe("creature row attack room", () => {
     const rest = opponent ? unit.style.paddingTop : unit.style.paddingBottom;
     expect(parseFloat(step) - parseFloat(rest)).toBeCloseTo(30, 1);
     expect(parseFloat(opponent ? row.style.marginBottom : row.style.marginTop)).toBeCloseTo(-52, 0);
+  });
+
+  it("gives the room back where the lane cannot afford it", () => {
+    // 16px inside the gutter: even the smallest face would not fit with its attack room.
+    const { row, unit, cardH } = renderRow({ laneHeight: 16 });
+    expect(cardH).toBe(80);
+    expect(unit.getAttribute("style")).toBeNull();
+    expect(row.style.marginTop).toBe("-52px");
   });
 
   it("leaves a split pane's row as it was", () => {
