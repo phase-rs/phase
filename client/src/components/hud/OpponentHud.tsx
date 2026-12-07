@@ -70,6 +70,30 @@ function reserveTabHeight(tabs: HTMLDivElement | null) {
   };
 }
 
+// The step chip yields to the player's name: it shows only while the name still
+// reads in full beside it. The step is also named on the shown board's strip.
+function yieldStepChipToName(chip: HTMLSpanElement | null) {
+  const tab = chip?.closest("button");
+  const name = tab?.querySelector<HTMLElement>("[data-opponent-tab-name]");
+  if (!chip || !tab || !name) return;
+  const measure = () => {
+    chip.style.display = "";
+    if (name.scrollWidth > name.clientWidth) chip.style.display = "none";
+  };
+  measure();
+  const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+  resizeObserver?.observe(tab);
+  resizeObserver?.observe(name);
+  // Badges mounting or the name changing can crowd the row without resizing it.
+  // Style writes are not watched, so `measure` cannot retrigger itself.
+  const contentObserver = new MutationObserver(measure);
+  contentObserver.observe(tab, { childList: true, characterData: true, subtree: true });
+  return () => {
+    resizeObserver?.disconnect();
+    contentObserver.disconnect();
+  };
+}
+
 interface OpponentHudProps {
   opponentName?: string | null;
   splitOverview?: boolean;
@@ -820,6 +844,7 @@ function OpponentTab({
   const nameSpan = (
     <span className="flex min-w-0 flex-1 items-center justify-center gap-1">
       <span
+        data-opponent-tab-name=""
         className={`min-w-0 truncate text-center text-[9px] font-semibold uppercase tracking-[0.1em] @min-[11rem]:text-[10px] @min-[11rem]:tracking-[0.18em] ${showTurnFill ? "font-bold @min-[11rem]:text-[11px]" : ""}`}
         style={{ color: showTurnFill ? "#f8fafc" : seatColor }}
       >
@@ -831,10 +856,12 @@ function OpponentTab({
   const statusCluster = (
     <div className="flex shrink-0 items-center gap-1">
       {/* Tabbed layout: the active player's tab names the step. A narrow tab
-          drops it (the mock-up hides the chip on narrow panes too); the strip
-          on the shown board still names it. */}
+          drops it (the mock-up hides the chip on narrow panes too), as does one
+          where it would shorten the name; the strip on the shown board still
+          names it. */}
       {isTheirTurn && phase ? (
         <span
+          ref={yieldStepChipToName}
           data-testid={`opponent-tab-step-${playerId}`}
           className="hidden shrink-0 whitespace-nowrap rounded-sm border border-rose-300/40 bg-slate-950/80 px-1 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] text-rose-100 @min-[10rem]:inline-flex"
         >
