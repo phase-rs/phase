@@ -1,15 +1,19 @@
 //! Regression for Nadu's granted MaxTimesPerTurn trigger through Lavaspur Boots.
 //!
 //! Nadu grants the targeting trigger to each creature separately, and each
-//! recipient's ability owns its own "twice each turn" limit. Each Equip
-//! activation below uses the production targeting and trigger-collection pipeline.
+//! recipient's ability owns its own "twice each turn" limit. The limit comes from
+//! parsing Nadu's printed Oracle text (issue #9694). Each Equip activation below
+//! uses the production targeting and trigger-collection pipeline.
 
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameScenario, P0};
-use engine::types::ability::{ContinuousModification, TriggerConstraint};
+use engine::types::ability::TriggerConstraint;
+use engine::types::card_type::CoreType;
+use engine::types::game_state::GameState;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
-use std::sync::Arc;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 const NADU_ORACLE: &str = "Flying\nCreatures you control have \"Whenever this creature becomes the target of a spell or ability, reveal the top card of your library. If it's a land card, put it onto the battlefield. Otherwise, put it into your hand. This ability triggers only twice each turn.\"";
 const LAVASPUR_BOOTS_ORACLE: &str =
@@ -32,17 +36,14 @@ fn nadu_granted_trigger_has_independent_max_times_caps_per_target() {
             })
             .collect(),
     );
-    scenario.with_library_top(
-        P0,
-        &[
-            "Forest", "Island", "Mountain", "Plains", "Swamp", "Forest", "Island", "Mountain",
-            "Plains",
-        ],
-    );
+    // Placed bottom-first so the library top reads Forest, Island, ... Plains.
+    for name in [
+        "Plains", "Mountain", "Island", "Forest", "Swamp", "Plains", "Mountain", "Island", "Forest",
+    ] {
+        scenario.add_land_to_library_top(P0, name);
+    }
 
-    let nadu = scenario
-        .add_creature_from_oracle(P0, "Nadu, Winged Wisdom", 3, 4, NADU_ORACLE)
-        .id();
+    scenario.add_creature_from_oracle(P0, "Nadu, Winged Wisdom", 3, 4, NADU_ORACLE);
     let first_target = scenario.add_vanilla(P0, 1, 1);
     let second_target = scenario.add_vanilla(P0, 1, 1);
     let third_target = scenario.add_vanilla(P0, 1, 1);
@@ -54,17 +55,6 @@ fn nadu_granted_trigger_has_independent_max_times_caps_per_target() {
         .id();
 
     let mut runner = scenario.build();
-    {
-        let nadu_object = runner.state_mut().objects.get_mut(&nadu).unwrap();
-        for static_definition in Arc::make_mut(&mut nadu_object.base_static_definitions) {
-            for modification in &mut static_definition.modifications {
-                if let ContinuousModification::GrantTrigger { trigger } = modification {
-                    trigger.constraint = Some(TriggerConstraint::MaxTimesPerTurn { max: 2 });
-                }
-            }
-        }
-        nadu_object.static_definitions = (*nadu_object.base_static_definitions).clone().into();
-    }
     evaluate_layers(runner.state_mut());
     assert_eq!(
         runner.state().objects[&boots].abilities.len(),
@@ -113,4 +103,23 @@ fn nadu_granted_trigger_has_independent_max_times_caps_per_target() {
         counts.values().all(|count| *count == 2),
         "each recipient's granted trigger must retain two uses"
     );
+    // Reach-guard: each of the six firings resolved its body, revealing a land
+    // from the library top and putting it onto the battlefield.
+    assert_eq!(
+        battlefield_land_count(runner.state(), P0),
+        6,
+        "each resolved Nadu trigger must put the revealed land onto the battlefield"
+    );
+}
+
+fn battlefield_land_count(state: &GameState, player: PlayerId) -> usize {
+    state
+        .objects
+        .values()
+        .filter(|object| {
+            object.zone == Zone::Battlefield
+                && object.controller == player
+                && object.card_types.core_types.contains(&CoreType::Land)
+        })
+        .count()
 }
