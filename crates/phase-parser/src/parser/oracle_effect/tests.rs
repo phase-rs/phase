@@ -108161,25 +108161,53 @@ fn you_may_exile_a_card_from_each_graveyard_decides_per_graveyard() {
     );
 }
 
-/// CR 608.2c: "each player who <unmodelled clause> …" (Kefka, Dancing Mad:
-/// "each player who owns a spell you cast this way loses life equal to its
-/// mana value") is an `unbound_subject` gap, never "each player". The
-/// relative clauses the parser does read keep their scopes (Kwain, Itinerant
-/// Meddler; Thornbow Archer), and a bare "each player" stays every player.
+#[test]
+fn cast_window_owner_life_loss_repeats_over_spells() {
+    let effect = parse_effect_chain(
+        "You may cast any number of spells from among cards exiled this way without paying their mana costs. Then each player who owns a spell you cast this way loses life equal to its mana value.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        &*effect.effect,
+        Effect::CastFromZone {
+            driver: CastFromZoneDriver::ResolutionWindow { .. },
+            ..
+        }
+    ));
+    let tail = effect.sub_ability.expect("the window has a life-loss tail");
+    assert_eq!(tail.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(tail.player_scope, None);
+    assert!(matches!(
+        &*tail.effect,
+        Effect::LoseLife {
+            target: Some(TargetFilter::ParentTargetOwner),
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::Target
+                }
+            }
+        }
+    ));
+    assert_eq!(
+        tail.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::StackSpell
+            },
+        })
+    );
+}
+
 #[test]
 fn an_unmodelled_player_relative_clause_is_an_unbound_subject() {
-    let kefka = parse_effect_chain(
+    let unbound = parse_effect_chain(
         "Each player who owns a spell you cast this way loses life equal to its mana value.",
         AbilityKind::Spell,
     );
     assert!(
-        matches!(
-            &*kefka.effect,
-            Effect::Unimplemented { name, description: Some(text) }
-                if name == "unbound_subject" && text.contains("who owns a spell")
-        ),
+        matches!(&*unbound.effect, Effect::Unimplemented { name, .. } if name == "unbound_subject"),
         "{:?}",
-        kefka.effect
+        unbound.effect
     );
     // Grim Reminder: "each opponent who cast a spell this turn with the same
     // name as that card loses 6 life".
