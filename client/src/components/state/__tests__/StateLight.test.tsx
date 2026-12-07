@@ -86,8 +86,9 @@ describe("StateLight", () => {
     expect(emerald.get("background")).toContain("var(--state-who) 30%");
     expect(emerald.get("background")).toContain("rgb(2 20 14 / 0.3) 45%");
     const edge = declarations('.state-light[data-state-tone="emerald"]::after');
-    expect(edge.get("background")).toBe("rgb(52 211 153 / 0.5)");
-    expect(edge.get("box-shadow")).toContain("rgb(52 211 153 / 0.3)");
+    // A feathered edge: the same green, fading out at both ends.
+    expect(edge.get("background")).toContain("transparent, rgb(52 211 153 / 0.5) 25%");
+    expect(edge.get("filter")).toBe("blur(1.5px)");
     expect(
       declarations('.state-light[data-state-tone="emerald"][data-state-lit="true"]')
         .get("animation"),
