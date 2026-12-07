@@ -12532,6 +12532,32 @@ pub(crate) fn trigger_source_display_name(
     description.unwrap_or_default().to_string()
 }
 
+/// The display name for a prompt raised while a triggered ability resolves.
+///
+/// Prefer the name the stack entry latched when the trigger fired. The live
+/// object can have changed since (turned face down, merged, or left the zone),
+/// but the prompt still belongs to the card the trigger observed (CR 603.10a).
+/// Non-trigger prompts fall back to the shared live/captured authority.
+pub(crate) fn prompt_source_display_name(
+    state: &GameState,
+    source_id: ObjectId,
+    ability: &ResolvedAbility,
+    description: Option<&str>,
+) -> String {
+    if let Some(entry) = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == source_id)
+    {
+        if let StackEntryKind::TriggeredAbility { source_name, .. } = &entry.kind {
+            if !source_name.is_empty() {
+                return source_name.clone();
+            }
+        }
+    }
+    trigger_source_display_name(state, source_id, ability, description)
+}
+
 fn build_next_order_triggers_prompt(
     state: &GameState,
 ) -> Option<crate::types::game_state::WaitingFor> {
@@ -29186,7 +29212,7 @@ pub mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: controller,
             source_id,
-            source_display_name: None,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -35060,7 +35086,7 @@ pub mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
             source_id,
-            source_display_name: None,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -56391,7 +56417,7 @@ pub mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: ObjectId(1),
-                source_display_name: None,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -57746,7 +57772,7 @@ pub mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: observer,
-                source_display_name: None,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: Some("paused".to_string()),
                 may_trigger_key: None,
@@ -68827,7 +68853,7 @@ pub mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: ObjectId(1),
-                source_display_name: None,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -68837,7 +68863,7 @@ pub mod tests {
                 player: PlayerId(1),
                 decision_subject_id: None,
                 source_id: ObjectId(1),
-                source_display_name: None,
+                source_display_name: Default::default(),
                 description: None,
                 remaining: Vec::new(),
             },

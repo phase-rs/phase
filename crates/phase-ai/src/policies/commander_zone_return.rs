@@ -117,7 +117,7 @@ mod tests {
             waiting_for: WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: engine::types::identifiers::ObjectId(1),
-                source_display_name: None,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: Some("adjacent optional effect".to_string()),
                 may_trigger_key: None,

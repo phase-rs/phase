@@ -8750,7 +8750,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id,
-            source_display_name: None,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8809,7 +8809,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id,
-            source_display_name: None,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8834,7 +8834,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id,
-            source_display_name: None,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8859,7 +8859,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id,
-            source_display_name: None,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8895,7 +8895,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id,
-            source_display_name: None,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,

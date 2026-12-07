@@ -2142,7 +2142,7 @@ fn optional_effect_choice_accept_preserves_nested_effect_zone_choice_continuatio
         player: PlayerId(0),
         decision_subject_id: None,
         source_id,
-        source_display_name: None,
+        source_display_name: Default::default(),
         description: None,
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
@@ -2202,7 +2202,7 @@ fn opponent_may_choice_accept_preserves_nested_effect_zone_choice_continuation()
         decision_subject_id: None,
         remaining: vec![],
         source_id,
-        source_display_name: None,
+        source_display_name: Default::default(),
         description: None,
     };
 

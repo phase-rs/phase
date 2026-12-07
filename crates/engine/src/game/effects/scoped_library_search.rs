@@ -501,11 +501,13 @@ fn advance_acceptance(
     *current_player = Some(player);
     let source_id = pending.ability.source_id;
     let description = pending.ability.description.clone();
-    let source_display_name = Some(crate::game::triggers::trigger_source_display_name(
-        state,
-        source_id,
-        &pending.ability,
-        description.as_deref(),
+    let source_display_name = crate::types::display_only::DisplayOnly::new(Some(
+        crate::game::triggers::prompt_source_display_name(
+            state,
+            source_id,
+            &pending.ability,
+            description.as_deref(),
+        ),
     ));
     state.pending_scoped_library_search = Some(pending);
     state.waiting_for = WaitingFor::OptionalEffectChoice {

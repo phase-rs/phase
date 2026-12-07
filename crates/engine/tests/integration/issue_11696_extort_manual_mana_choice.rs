@@ -129,10 +129,19 @@ fn offered_tap(runner: &GameRunner, land: ObjectId) -> Option<GameAction> {
 
 fn assert_extort_offer(runner: &GameRunner, blind_obedience: ObjectId) {
     match &runner.state().waiting_for {
-        WaitingFor::OptionalEffectChoice { source_id, .. } => {
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => {
             assert_eq!(
                 *source_id, blind_obedience,
                 "the offer is Blind Obedience's extort"
+            );
+            assert_eq!(
+                source_display_name.get().as_deref(),
+                Some("Blind Obedience"),
+                "the restored offer keeps the captured source name"
             );
         }
         other => panic!("extort offer expected, got {other:?}"),

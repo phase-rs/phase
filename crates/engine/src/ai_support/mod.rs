@@ -4821,7 +4821,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: ObjectId(9_001),
-            source_display_name: None,
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,

@@ -211,7 +211,7 @@ fn direct_choice_install_rejects_a_second_optional_owner_atomically() {
     let first_prompt = WaitingFor::OptionalEffectChoice {
         player: PlayerId(0),
         source_id: ObjectId(100),
-        source_display_name: None,
+        source_display_name: Default::default(),
         decision_subject_id: None,
         description: None,
         may_trigger_key: None,
@@ -231,7 +231,7 @@ fn direct_choice_install_rejects_a_second_optional_owner_atomically() {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(1),
                 source_id: ObjectId(101),
-                source_display_name: None,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -475,7 +475,7 @@ fn parking_beneath_a_live_prompt_journals_its_operand_and_replays_to_the_same_st
     state.waiting_for = WaitingFor::OpponentMayChoice {
         player: PlayerId(1),
         source_id: ObjectId(7),
-        source_display_name: None,
+        source_display_name: Default::default(),
         decision_subject_id: None,
         description: None,
         remaining: Vec::new(),
@@ -544,7 +544,7 @@ fn parking_beneath_a_live_prompt_journals_its_operand_and_replays_to_the_same_st
     replayed.waiting_for = WaitingFor::OpponentMayChoice {
         player: PlayerId(1),
         source_id: ObjectId(7),
-        source_display_name: None,
+        source_display_name: Default::default(),
         decision_subject_id: None,
         description: None,
         remaining: Vec::new(),

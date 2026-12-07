@@ -676,7 +676,7 @@ fn exile_return_occurs_before_a_pending_resolution_choice() {
         player: PlayerId(0),
         decision_subject_id: None,
         source_id,
-        source_display_name: None,
+        source_display_name: Default::default(),
         description: Some("Search your library for a land card".to_string()),
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
