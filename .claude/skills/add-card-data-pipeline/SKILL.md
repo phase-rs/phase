@@ -236,7 +236,7 @@ When a keyword or ability implies game mechanics that Oracle text doesn't make e
 
 When a parser change affects the structure of `ParsedAbilities`:
 
-- [ ] **Update all three loading paths** — `from_mtgjson`, `from_export`, and `from_json_str` all need to understand the serialized `CardFace` shape. If you add/rename fields, verify both raw-MTGJSON loading and flattened export loading.
+- [ ] **Update every loading path** — `from_mtgjson`, `from_export`, `from_json_str` and `from_export_bytes` (the production WASM loader, which validates each record as `CardExportEntry` at load and types each face on first read) all need to understand the serialized `CardFace` shape. If you add/rename fields, verify both raw-MTGJSON loading and flattened export loading.
 
 - [ ] **Audit serialized consumers** — If the parser output shape changes an enum or serialized ability field, verify WASM JSON loading, server `from_export`, coverage-report loading, and any AI/community scenario fixtures that store the changed enum. Add serde defaults, fixture migrations, or compatibility only when deliberately needed.
 
@@ -277,7 +277,7 @@ Understanding how card data reaches the browser:
 | Changing field types without regenerating card-data.json | Runtime deserialization panic | Always regenerate after type changes |
 | Adding synthesis but not calling from `build_oracle_face()` | Synthesis exists but never runs — abilities missing from export | Add the call |
 | Not updating TypeScript types | Frontend can't access new fields, or gets wrong types | Update `adapter/types.ts` |
-| Modifying `CardFace` but only testing `from_mtgjson` path | `from_export` and `from_json_str` may fail differently | Test all three paths |
+| Modifying `CardFace` but only testing `from_mtgjson` path | `from_export`, `from_json_str` and `from_export_bytes` may fail differently | Test every loading path |
 | Parser accepts a full sentence but drops a semantic rider | Coverage claims support while the engine enforces incomplete rules | Preserve an explicit Unimplemented/Unknown/strict-failure marker or implement the whole rules-bearing clause |
 | Parser enum shape changes but AI/community fixtures are stale | Serialized scenario loading fails even though parser/card-data checks pass | Migrate fixtures or provide an intentional compatibility path |
 | Coverage looks wrong after parser improvement | Manifest filtering or benign-keyword stripping hides real result | Check `coverage_report.rs` filtering logic |
