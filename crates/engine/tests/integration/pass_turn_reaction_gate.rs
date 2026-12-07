@@ -17,7 +17,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::turns::start_next_turn;
 use engine::game::visibility::filter_state_for_viewer;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{
@@ -1645,14 +1645,16 @@ fn pass_turn_survives_a_triggered_mana_ability_choice() {
         "reach guard: held for the response"
     );
 
-    let tap = engine::ai_support::legal_actions(runner.state())
-        .into_iter()
-        .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection }
-            | GameAction::ActivateManaSource { selection }
-            if selection.source.object_id == chamber)
-        })
-        .expect("the Chamber can tap for mana");
+    let ability_index = runner.state().objects[&chamber]
+        .abilities
+        .iter()
+        .position(|def| matches!(*def.effect, Effect::Mana { .. }))
+        .expect("the Chamber has a mana ability");
+    let tap = GameAction::ActivateAbility {
+        source_id: chamber,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    };
     runner.act(tap).expect("the tap applies");
     assert!(
         matches!(
