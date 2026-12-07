@@ -4,17 +4,23 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 
-import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
-
 const MENU_GAP_PX = 4;
 const MENU_VIEWPORT_PADDING_PX = 8;
 const OPEN_UP_THRESHOLD_PX = 200;
+
+/** Stops Enter/Space from reaching the global game shortcuts. */
+function keepActivationKeys(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+    event.stopPropagation();
+  }
+}
 
 interface PopoverMenuStyle {
   top: number | "auto";
@@ -189,7 +195,7 @@ export function PopoverMenu({
           aria-expanded={open}
           aria-label={ariaLabel}
           onClick={toggle}
-          onKeyDown={ownsActivationKeys ? keepActivationKeysLocal : undefined}
+          onKeyDown={ownsActivationKeys ? keepActivationKeys : undefined}
           className={
             triggerClassName ??
             "flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/35 text-gray-400 transition-colors hover:bg-white/15 hover:text-white"
@@ -222,11 +228,7 @@ export function PopoverMenu({
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
               if (event.key === "Escape") close();
-            } : ownsActivationKeys ? (event) => {
-              if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
-                event.stopPropagation();
-              }
-            } : undefined}
+            } : ownsActivationKeys ? keepActivationKeys : undefined}
             style={{
               top: style.top,
               bottom: style.bottom,

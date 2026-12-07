@@ -65,7 +65,7 @@ for (const cards of [24, 40]) {
         const row = document.querySelector<HTMLElement>('[data-flex-zone="playerHandRow"]')!;
         const box = row.getBoundingClientRect();
         const style = getComputedStyle(row);
-        const faces = [...document.querySelectorAll<HTMLElement>("[data-hand-card]")];
+        const faces = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
         const rects = faces.map((face) => face.getBoundingClientRect());
         return {
           logWidth: getComputedStyle(row).getPropertyValue("--game-log-width").trim(),
