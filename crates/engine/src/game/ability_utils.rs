@@ -13473,18 +13473,13 @@ pub(crate) fn retarget_final_targets_satisfy_constraints(
     state: &GameState,
     ability: &ResolvedAbility,
     written: &[RetargetSlotAddress],
-    changed: &[bool],
+    _changed: &[bool],
 ) -> bool {
     let targets: Vec<TargetRef> = written
         .iter()
         .enumerate()
-        .filter_map(|(position, address)| {
+        .filter_map(|(_position, address)| {
             let node = node_at(ability, &address.path)?;
-            let kept_illegal = !changed.get(position).copied().unwrap_or(false)
-                && !target_is_current_at(node, address.slot, state);
-            if kept_illegal {
-                return None;
-            }
             node.targets.get(address.slot).cloned()
         })
         .collect();
@@ -13541,13 +13536,10 @@ fn validate_target_constraints(
                     let TargetRef::Object(object_id) = target else {
                         continue;
                     };
-                    let controller = state
-                        .objects
-                        .get(object_id)
+                    let controller = last_known_permanent_controller(state, *object_id)
                         .ok_or_else(|| {
                             EngineError::InvalidAction("Selected object target is missing".into())
-                        })?
-                        .controller;
+                        })?;
                     if !controllers.insert(controller) {
                         return Err(EngineError::InvalidAction(
                             "Selected object targets must be controlled by different players"
@@ -13567,13 +13559,10 @@ fn validate_target_constraints(
                     let TargetRef::Object(object_id) = target else {
                         continue;
                     };
-                    let controller = state
-                        .objects
-                        .get(object_id)
+                    let controller = last_known_permanent_controller(state, *object_id)
                         .ok_or_else(|| {
                             EngineError::InvalidAction("Selected object target is missing".into())
-                        })?
-                        .controller;
+                        })?;
                     controllers.insert(controller);
                 }
                 if controllers.len() > 1 {
