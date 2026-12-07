@@ -319,6 +319,39 @@ export function ActionButton() {
   const primaryButtonClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px]";
   const secondaryButtonClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px]";
 
+  const passTurnButton = (
+    <button
+      disabled={blocked}
+      onClick={() => void dispatchPassTurn()}
+      aria-describedby={passToEndTooltipId}
+      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked, className: secondaryButtonClass })}`}
+    >
+      <span className="flex items-center gap-1">
+        {t("actionButton.pass")}
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+          <path fillRule="evenodd" d="M2 10a.75.75 0 0 1 .75-.75h12.59l-2.1-1.95a.75.75 0 1 1 1.02-1.1l3.5 3.25a.75.75 0 0 1 0 1.1l-3.5 3.25a.75.75 0 1 1-1.02-1.1l2.1-1.95H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
+        </svg>
+      </span>
+      <GameplayTooltip id={passToEndTooltipId} className="w-56">
+        {t("actionButton.passToEndTooltip")}
+      </GameplayTooltip>
+    </button>
+  );
+  // While a Pass turn is held for a response the row stays an ordinary priority
+  // window; this cancels the armed request (Enter does the same).
+  const stopPassingButton = (
+    <button
+      disabled={actionBlocked}
+      onClick={() => dispatchAction({ type: "CancelAutoPass" })}
+      className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: secondaryButtonClass })}
+    >
+      {t("actionButton.stopPassing")}
+    </button>
+  );
+  const stackTurnControl = heldForResponse
+    ? (cancelSeatCount ?? 0) > 0 ? stopPassingButton : null
+    : isEndingTurn || turnCancelOffered ? null : passTurnButton;
+
   return (
     <>
       <div className={panelClassName} data-action-button-panel>
@@ -429,6 +462,22 @@ export function ActionButton() {
                 </span>
               </button>
             ))}
+            <div className="flex w-full gap-1.5 max-lg:portrait:flex-col max-lg:portrait:gap-1">
+              {stackTurnControl}
+              <button
+                disabled={actionBlocked}
+                onClick={() => {
+                  void dispatchResolveAll(playerId);
+                }}
+                aria-describedby={resolveAllTooltipId}
+                className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} flex-1 group relative` })}
+              >
+                {t("actionButton.resolveAll")}
+                <GameplayTooltip id={resolveAllTooltipId}>
+                  {t("actionButton.resolveAllTooltip")}
+                </GameplayTooltip>
+              </button>
+            </div>
             {/* CR 117.4: Resolve is the stack-window pass, so it follows the same
                 engine offer as the empty-stack button: a withheld offer
                 (`pass_destination: null`) leaves nothing to send. */}
@@ -436,24 +485,11 @@ export function ActionButton() {
               disabled={actionBlocked || destination === null}
               onClick={() => dispatchAction({ type: "PassPriority" })}
               aria-describedby={resolveTooltipId}
-              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} group relative ${attentionClass}` })}
+              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} w-full group relative ${attentionClass}` })}
             >
               {t("actionButton.resolve")}
               <GameplayTooltip id={resolveTooltipId}>
                 {t("actionButton.resolveTooltip")}
-              </GameplayTooltip>
-            </button>
-            <button
-              disabled={actionBlocked}
-              onClick={() => {
-                void dispatchResolveAll(playerId);
-              }}
-              aria-describedby={resolveAllTooltipId}
-              className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} group relative` })}
-            >
-              {t("actionButton.resolveAll")}
-              <GameplayTooltip id={resolveAllTooltipId}>
-                {t("actionButton.resolveAllTooltip")}
               </GameplayTooltip>
             </button>
           </>
@@ -517,22 +553,7 @@ export function ActionButton() {
                 </GameplayTooltip>
               </button>
             )}
-            <button
-              disabled={blocked}
-              onClick={() => void dispatchPassTurn()}
-              aria-describedby={passToEndTooltipId}
-              className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked, className: secondaryButtonClass })}`}
-            >
-              <span className="flex items-center gap-1">
-                {t("actionButton.pass")}
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-                  <path fillRule="evenodd" d="M2 10a.75.75 0 0 1 .75-.75h12.59l-2.1-1.95a.75.75 0 1 1 1.02-1.1l3.5 3.25a.75.75 0 0 1 0 1.1l-3.5 3.25a.75.75 0 1 1-1.02-1.1l2.1-1.95H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
-                </svg>
-              </span>
-              <GameplayTooltip id={passToEndTooltipId} className="w-56">
-                {t("actionButton.passToEndTooltip")}
-              </GameplayTooltip>
-            </button>
+            {passTurnButton}
           </>
         )}
 

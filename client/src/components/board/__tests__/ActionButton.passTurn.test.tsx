@@ -78,7 +78,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     seatLocalPlayer(0, priorityState(0));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
 
     // Fewer stops sends the seat's mode first: the engine reads its own copy,
     // which a press can outrun.
@@ -93,7 +93,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     seatLocalPlayer(2, priorityState(2));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
 
     await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
       [MODE_FIRST],
@@ -138,14 +138,38 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     expect(Object.keys(envelopeAutoPass(heldOwnSeat))).toEqual([String(heldOwnSeat.viewer)]);
   });
 
-  it("draws the real priority row and no cancel button when the engine publishes passTurnResponseTo", () => {
+  it("draws the real priority row with Stop passing when the engine publishes passTurnResponseTo", () => {
     mountEnvelope(heldOwnSeat);
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolve All" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Pass turn" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
     expect(screen.queryByText(/Responding/)).not.toBeInTheDocument();
+  });
+
+  it("Stop passing cancels the held Pass turn", () => {
+    mountEnvelope(heldOwnSeat);
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop passing" }));
+
+    expect(vi.mocked(dispatchAction).mock.calls).toEqual([[{ type: "CancelAutoPass" }]]);
+  });
+
+  it("offers Pass turn beside Resolve All while a spell is on the stack and nothing is armed", () => {
+    mountEnvelope(plainOwnRequest, { auto_pass: {} });
+    useGameStore.setState({ viewerInteraction: null });
+    render(<ActionButton />);
+
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+
+    expect(vi.mocked(dispatchAction).mock.calls).toEqual([
+      [{ type: "SetAutoPass", data: { mode: BASE_MODE } }],
+    ]);
   });
 
   it("the primary button dispatches PassPriority, never CancelAutoPass", () => {

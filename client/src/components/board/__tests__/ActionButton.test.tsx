@@ -572,7 +572,7 @@ describe("ActionButton", () => {
       }
       render(<ActionButton />);
       const primary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve" : "To Begin Combat" });
-      const secondary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve All" : "Pass" });
+      const secondary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve All" : "Pass turn" });
       expect(primary).not.toHaveClass("priority-attention-glow");
 
       act(() => usePriorityAttentionStore.getState().publish({ cue: "announced", chimeCount: 1 }));
