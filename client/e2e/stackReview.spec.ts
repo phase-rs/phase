@@ -2306,6 +2306,39 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }])
   }
 }
 
+// CI saw the board scrolled 16px sideways (it hides its overflow, but focus can scroll it). The
+// bubble's containing block is the board, so it moves with that scroll: its place must count it,
+// or the bubble is drawn over the panel and the top card's bolt box.
+for (const dock of ["left", "right"] as const) {
+  test(`bolt tab: the bubble stays beside the panel on a scrolled board, docked ${dock}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+    const panel = page.getByTestId("stack-panel");
+    await waitForStill(panel);
+    const callout = page.locator("[data-stack-callout]");
+    await expect(callout).toHaveCount(1);
+    // Scroll the board as CI found it; room to scroll is made if it has none.
+    const scrolled = await panel.evaluate((element) => {
+      const board = element.closest<HTMLElement>(".contain-paint")!;
+      if (board.scrollWidth <= board.clientWidth + 16) {
+        const room = document.createElement("div");
+        room.style.cssText = "position:absolute;left:0;top:0;width:calc(100% + 64px);height:1px;pointer-events:none";
+        board.appendChild(room);
+      }
+      board.scrollLeft = 16;
+      return board.scrollLeft;
+    });
+    // Reach guard: the board really is scrolled.
+    expect(scrolled).toBe(16);
+    await expect.poll(async () => {
+      const [bubble, box] = [await rectangle(callout), await rectangle(panel)];
+      return dock === "left" ? bubble.x - (box.x + box.width) : box.x - (bubble.x + bubble.width);
+    }).toBeGreaterThanOrEqual(10 - 0.5);
+    const top = page.locator('[data-stack-entry="202"]');
+    expect((await boltReach(top.getByTestId("stack-callout-toggle"), 202)).misses).toEqual([]);
+  });
+}
+
 // The room rule is for touch screens up to an iPad's width only. A mouse, at a width the touch
 // screens share, keeps main's layout; a touch screen 1px past 1366 does too.
 test.describe("with a mouse", () => {
