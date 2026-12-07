@@ -2153,6 +2153,17 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, 
       expect(reach.height).toBeGreaterThanOrEqual(44);
       expect(reach.misses).toEqual([]);
       expect(overlaps(targetsBox, await rectangle(bolt))).toBe(false);
+      // However long its chip, the targets button never reaches the bolt's box: the row it sits
+      // in ends short of it (docked left) or starts past it (docked right).
+      const row = await targets.evaluate((element) => {
+        const wrapper = element.parentElement!;
+        const box = wrapper.getBoundingClientRect();
+        const style = getComputedStyle(wrapper);
+        return { left: box.left + Number.parseFloat(style.paddingLeft), right: box.right - Number.parseFloat(style.paddingRight) };
+      });
+      const boltEdge = await rectangle(bolt);
+      if (dock === "left") expect(row.right).toBeLessThanOrEqual(boltEdge.x - 2 + 0.5);
+      else expect(row.left).toBeGreaterThanOrEqual(boltEdge.x + boltEdge.width + 2 - 0.5);
       // The bolt's corner nearest the targets button works the bolt.
       const before = await bolt.getAttribute("aria-expanded");
       const boltBox = await rectangle(bolt);

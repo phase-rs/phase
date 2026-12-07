@@ -159,16 +159,16 @@ export const STACK_NAME_TAG_LEFT_PX = 7;
 /** Room between a bolt's touch target and the name tag beside it. */
 const TOGGLE_HIT_GUTTER_PX = 2;
 
-/** Screens where a bolt gets its full 44px touch target, so the name tag moves in to make
- *  room for it: touch screens up to an iPad's width. A mouse, or a wider screen, keeps the
- *  name tag where it was (Howard, 2026-12-07). */
+/** Screens where a bolt gets its full 44px touch target, and the controls beside it make room
+ *  for it: touch screens up to an iPad's width. A mouse, or a wider screen, keeps the drawn tab
+ *  as the bolt's target and everything where it was (Howard, 2026-12-07). */
 export const STACK_TOGGLE_ROOM_QUERY = "(pointer: coarse) and (max-width: 1366px)";
 
-/** A bolt's pressable box, relative to its card, around its drawn tab (`stackCalloutToggleBox`).
- *  It is 44px tall, centred on the tab. On the panel's board side it reaches from the tab's
- *  outer edge 44px into the card, so its name tag moves in (`stackNameTagLeftPx`), but only
- *  where `roomy` (`STACK_TOGGLE_ROOM_QUERY`); elsewhere it stops short of the name tag. On the
- *  other side it is 44px wide everywhere, as nothing else is there. */
+/** A bolt's pressable box, relative to its card. Where `roomy` (`STACK_TOGGLE_ROOM_QUERY`) it is
+ *  44x44, centred on the drawn tab (`stackCalloutToggleBox`) and reaching from the tab's outer
+ *  edge into the card; the controls beside it keep clear of it (`stackNameTagLeftPx`,
+ *  `stackToggleClearRightPx`, `stackSpellTargetsLeftPx`, `stackSpellTargetsRightInsetPx`).
+ *  Elsewhere it is the drawn tab itself. */
 export function stackCalloutToggleHitBox(
   cardSize: { width: number; height: number },
   isTop: boolean,
@@ -176,16 +176,41 @@ export function stackCalloutToggleHitBox(
   roomy: boolean,
 ): { x: number; y: number; width: number; height: number } {
   const tab = stackCalloutToggleBox(cardSize, isTop, side);
+  if (!roomy) return tab;
+  // On the left, 2px past the tab: to the pile's edge.
   const outer = side === "left" ? tab.x - 2 : tab.x + tab.width;
-  const width = side === "left" && !roomy
-    ? STACK_NAME_TAG_LEFT_PX - TOGGLE_HIT_GUTTER_PX - outer
-    : STACK_CALLOUT_TOGGLE_HIT_PX;
   return {
-    x: side === "left" ? outer : outer - width,
+    x: side === "left" ? outer : outer - STACK_CALLOUT_TOGGLE_HIT_PX,
     y: tab.y + tab.height / 2 - STACK_CALLOUT_TOGGLE_HIT_PX / 2,
-    width,
+    width: STACK_CALLOUT_TOGGLE_HIT_PX,
     height: STACK_CALLOUT_TOGGLE_HIT_PX,
   };
+}
+
+/** How far the name tag's row keeps from its card's right edge: clear of the bolt's touch
+ *  target on an ability's card when the bolt is on the right and needs room, else 7px. */
+export function stackToggleClearRightPx(
+  cardSize: { width: number; height: number },
+  isTop: boolean,
+  side: "left" | "right",
+  roomy: boolean,
+  hasToggle: boolean,
+): number {
+  if (!hasToggle || side !== "right" || !roomy) return STACK_NAME_TAG_LEFT_PX;
+  return cardSize.width - stackCalloutToggleHitBox(cardSize, isTop, side, roomy).x + TOGGLE_HIT_GUTTER_PX;
+}
+
+/** How far a spell's targets button keeps from its card's right edge: where the bolt is on the
+ *  right and needs room, clear of the touch target of the bolt on the card drawn just after it
+ *  (which sits at least as far right), so a raised spell's button and that bolt each keep a
+ *  44px box of their own. Elsewhere 0: the button may take the card's width. */
+export function stackSpellTargetsRightInsetPx(
+  cardSize: { width: number; height: number },
+  side: "left" | "right",
+  roomy: boolean,
+): number {
+  if (side !== "right" || !roomy) return 0;
+  return cardSize.width - stackCalloutToggleHitBox(cardSize, false, side, roomy).x + TOGGLE_HIT_GUTTER_PX;
 }
 
 /** The widest step between cards in the pile, left to right (narrow screens and deep piles step less). */

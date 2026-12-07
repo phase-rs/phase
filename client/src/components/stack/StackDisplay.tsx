@@ -739,7 +739,8 @@ export function StackDisplay({
       })
       : [];
     // ...and takes the presses for their bolts' touch targets where it covers them.
-    const coveredToggles = raised
+    // Only where the bolts have their full touch target; elsewhere the holes are the targets.
+    const coveredToggles = raised && toggleRoom
       ? displayStack.flatMap((other, otherIndex) => {
         if (otherIndex <= index || other.kind.type === "Spell") return [];
         const box = stackCalloutToggleHitBox(cardSize, otherIndex === displayStack.length - 1, calloutSide, toggleRoom);

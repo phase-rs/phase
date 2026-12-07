@@ -213,6 +213,40 @@ describe("stack target overflow", () => {
 
 });
 
+// Matt's third review F1, Howard 2026-12-07: on touch screens up to an iPad's width the bolt has a
+// 44x44 box. Docked left (the bolt on the card's right edge), the name tag's row, X chip and all,
+// ends clear of it, however long the name.
+describe("an ability's bolt box beside an X chip and a long name", () => {
+  // Helix Pinnacle: "{X}: Put X tower counters on Helix Pinnacle."
+  const ability = buildStackEntry({
+    id: 60, source_id: 1060, controller: 0,
+    kind: { type: "ActivatedAbility", data: { source_id: 1060, ability: { targets: [] } } },
+  } as Parameters<typeof buildStackEntry>[0]);
+  const abilityDetails = {
+    source_name: "Helix Pinnacle", kind_label: "Ability", controller: 1, targets: [],
+    paid: [{ type: "XValue", data: { value: 4 } }],
+  } as unknown as StackEntryDisplay;
+  const mount = (toggleRoom: boolean) => {
+    setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.withStack(ability).build() });
+    useMultiplayerStore.setState({ playerNames: new Map([[1, "Asmoranomardicadaistinaculdacar"]]) });
+    render(<StackEntry entry={ability} index={0} isTop={false} cardSize={cardSize} calloutSide="right" toggleRoom={toggleRoom} details={abilityDetails} />);
+    const bolt = screen.getByTestId("stack-callout-toggle");
+    const row = screen.getByTestId("stack-x-badge").parentElement!;
+    const inset = Number(/^calc\(100% - (\d+(?:\.\d+)?)px\)$/.exec(row.style.maxWidth)?.[1]);
+    return { boltLeft: Number.parseFloat(bolt.style.left), boltWidth: Number.parseFloat(bolt.style.width), rowRight: cardSize.width - inset + Number.parseFloat(row.style.left) };
+  };
+  it("ends the row 2px short of the bolt's 44x44 box on a touch screen", () => {
+    const { boltLeft, boltWidth, rowRight } = mount(true);
+    expect(boltWidth).toBe(44);
+    expect(rowRight).toBe(boltLeft - 2);
+  });
+  it("keeps the row as it was, 7px from the edge, with a mouse", () => {
+    const { boltWidth, rowRight } = mount(false);
+    expect(boltWidth).toBe(18);
+    expect(rowRight).toBe(cardSize.width - 7);
+  });
+});
+
 describe("stack X chip", () => {
   const xDetails: StackEntryDisplay = {
     ...details,

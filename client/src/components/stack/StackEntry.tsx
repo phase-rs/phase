@@ -35,7 +35,7 @@ import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
   stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeTopPx, stackCornerBadgeLineHeightPx,
-  stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, STACK_NAME_TAG_LEFT_PX,
+  stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -735,13 +735,17 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // The bolt's pressable box around its tab: 44px tall, and 44px wide where there is room.
   const toggleHitBox = stackCalloutToggleHitBox(cardSize, isTop, calloutSide, toggleRoom);
   const nameTagLeft = stackNameTagLeftPx(cardSize, isTop, calloutSide, toggleRoom, !isSpell);
+  // The name tag's row ends clear of the bolt's touch target when that is on the right.
+  const nameRowClearRight = stackToggleClearRightPx(cardSize, isTop, calloutSide, toggleRoom, !isSpell);
+  const nameRowMaxWidth = `calc(100% - ${nameTagLeft + nameRowClearRight}px)`;
   // While raised over cards drawn after it: stand-ins for their bolts' touch targets where this
   // card covers them, each pressing that card's bolt. They are not controls of their own: the
   // bolt itself stays the one button, for the keyboard and screen readers alike. `originX` and
   // `originY` are where the stand-ins' container sits on the card. A spell draws them in its
   // column, after its details, so they take the column's empty space but stay under its targets
-  // button (z-30 there). On touch screens the two never meet (stackSpellTargetsLeftPx); with a
-  // mouse the button keeps its clicks where they do.
+  // button (z-30 there), which keeps clear of them (stackSpellTargetsLeftPx and RightInsetPx).
+  // Only touch screens get them (StackDisplay); a stand-in is the bolt's box, so a drag that
+  // starts on it does not scroll the spell's details, as on any control.
   const coveredToggleStandIns = (originX: number, originY: number) => coveredToggles.map((box) => (
     <div
       key={box.id}
@@ -822,7 +826,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         ...(inRow ? {} : {
           left: nameTagLeft,
           top: stackNameTagHitTopPx(cardSize.height),
-          maxWidth: `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%)`,
+          maxWidth: nameRowClearRight === STACK_NAME_TAG_LEFT_PX
+            ? `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%)`
+            : `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%, ${nameRowMaxWidth})`,
         }),
         height: stackNameTagHitHeightPx(cardSize.height),
         minWidth: stackNameTagHitHeightPx(cardSize.height),
@@ -1094,8 +1100,15 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           style={{ left: STACK_NAME_TAG_LEFT_PX, top: stackFanStepPx(cardSize.height) }}
         >
           {targetsPopover && (
-            // Moved in on touch screens docked right, clear of the next row's bolt (stackSpellTargetsLeftPx).
-            <div className="shrink-0" style={{ paddingLeft: stackSpellTargetsLeftPx(cardSize, calloutSide, toggleRoom) - STACK_NAME_TAG_LEFT_PX }}>
+            // On touch screens, clear of the next row's bolt: moved in when that is on the left,
+            // kept short of it when on the right (the column already stops 4px from the edge).
+            <div
+              className="shrink-0"
+              style={{
+                paddingLeft: stackSpellTargetsLeftPx(cardSize, calloutSide, toggleRoom) - STACK_NAME_TAG_LEFT_PX,
+                paddingRight: Math.max(0, stackSpellTargetsRightInsetPx(cardSize, calloutSide, toggleRoom) - 4),
+              }}
+            >
               {targetsPopover}
             </div>
           )}
@@ -1134,7 +1147,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             top: stackNameTagHitTopPx(cardSize.height),
             height: stackNameTagHitHeightPx(cardSize.height),
             // The X chip never shrinks; the name truncates only past the card's width less both margins.
-            maxWidth: `calc(100% - ${nameTagLeft + 7}px)`,
+            maxWidth: nameRowMaxWidth,
           }}
         >
           <span
