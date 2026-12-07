@@ -4218,7 +4218,7 @@ fn abandon_source_bound_resolution_prompt(
     let abandon = selecting_resolution_sacrifice
         || parked_resolution_sacrifice
         || match &state.waiting_for {
-            // CR 514.1 + CR 805.6 + CR 800.4a: cleanup's team-order prompt
+            // CR 514.1 + CR 805.6 + CR 800.4a: a discard team-order prompt
             // belongs to its collection or staged batch, not to an ability of
             // the departing chooser. Those owners prune and reoffer surviving
             // choices after the departure sweep; terminal retirement owns a
@@ -4230,10 +4230,8 @@ fn abandon_source_bound_resolution_prompt(
             } if state
                 .pending_cleanup_discards
                 .as_ref()
-                .is_some_and(|batch| {
-                    !batch.choices.is_empty()
-                        || super::zone_pipeline::cleanup_replacement_order_pending(state)
-                }) =>
+                .is_some_and(|batch| !batch.choices.is_empty())
+                || super::zone_pipeline::staged_discard_replacement_order_pending(state) =>
             {
                 false
             }
@@ -7186,6 +7184,7 @@ mod tests {
                     player_id: PlayerId(2),
                     object_id: discarded,
                     source_id: None,
+                    source_controller: None,
                     caused_by_effect: false,
                     discard_frame: None,
                     applied: HashSet::new(),
