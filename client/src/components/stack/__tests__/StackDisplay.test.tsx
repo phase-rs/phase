@@ -322,6 +322,52 @@ describe("StackDisplay real grouped surfaces", () => {
     expect(expanded()).toEqual([shut]);
   });
 
+  // Review, 2026-12-06: a group card drawn for several stack entries is shut when any of them is,
+  // and shutting it shuts all of them, so folding or unfolding owner printings opens nothing unasked.
+  it.each(["shut a member, then fold", "shut the folded group, then unfold"] as const)(
+    "opens no bubble unasked when owner printings %s", (order) => {
+      seed({ sourceKind: "emblem" });
+      render(
+        <>
+          <button type="button">Elsewhere</button>
+          <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+        </>,
+      );
+      const expanded = () => renderedIds().filter((id) =>
+        row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+      const shutDefault = () => {
+        const [open] = expanded();
+        // Reach guard: a default bubble is open before it is shut.
+        expect(open).toBeDefined();
+        act(() => row(open).focus());
+        fireEvent.keyDown(row(open), { key: "Escape" });
+        act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+        expect(expanded()).toEqual([]);
+        return open;
+      };
+      const fold = (on: boolean) => act(() => usePreferencesStore.getState().setShowOwnerPrintings(on));
+
+      if (order === "shut a member, then fold") {
+        expect(renderedIds()).toEqual([10, 11, 12]);
+        expect(shutDefault()).not.toBe(10);
+        fold(false);
+        expect(renderedIds()).toEqual([10]);
+        expect(expanded()).toEqual([]);
+        fold(true);
+        expect(expanded()).toEqual([]);
+      } else {
+        fold(false);
+        expect(renderedIds()).toEqual([10]);
+        expect(shutDefault()).toBe(10);
+        fold(true);
+        expect(renderedIds()).toEqual([10, 11, 12]);
+        expect(expanded()).toEqual([]);
+        // Asked for again, a member opens.
+        act(() => row(12).focus());
+        expect(expanded()).toEqual([12]);
+      }
+    });
+
   it.each([
     ["equal captured pairs", [printingA, { ...printingA }], [10]],
     ["absent captured pairs", [null, undefined], [10]],

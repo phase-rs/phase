@@ -310,12 +310,22 @@ export function StackDisplay({
   // The entries whose bubbles Escape or the bolt tab shut. Each stays shut, also as the default
   // bubble, until that entry itself is asked for again (hovered, clicked or tapped, or focus
   // arriving at it); focus or hover leaving, or another entry asked for or shut, does not reopen it.
+  // A card drawn for a folded group stands for all its members: shutting or asking for it shuts or
+  // asks for each of them, and it is shut while any of them is.
   const [dismissedCalloutEntryIds, setDismissedCalloutEntryIds] = useState<ReadonlySet<ObjectId>>(() => new Set());
-  const clearCalloutDismissal = useCallback((entryId: ObjectId) => {
+  const clearCalloutDismissal = useCallback((memberIds: readonly ObjectId[]) => {
     setDismissedCalloutEntryIds((current) => {
-      if (!current.has(entryId)) return current;
+      if (!memberIds.some((id) => current.has(id))) return current;
       const next = new Set(current);
-      next.delete(entryId);
+      for (const id of memberIds) next.delete(id);
+      return next;
+    });
+  }, []);
+  const dismissCallout = useCallback((memberIds: readonly ObjectId[]) => {
+    setDismissedCalloutEntryIds((current) => {
+      if (memberIds.every((id) => current.has(id))) return current;
+      const next = new Set(current);
+      for (const id of memberIds) next.add(id);
       return next;
     });
   }, []);
@@ -424,7 +434,7 @@ export function StackDisplay({
   // The entry focus is in now, kept beside the state so a focus event can tell arriving
   // focus (from outside the entry and its bubble) from focus moving inside them.
   const focusedEntryRef = useRef<ObjectId | null>(null);
-  const handleStackEntryFocus = useCallback((entryId: ObjectId, focused: boolean) => {
+  const handleStackEntryFocus = useCallback((entryId: ObjectId, memberIds: readonly ObjectId[], focused: boolean) => {
     // Focus reaching a card that has left the stack (it is inert, so only by script) changes
     // nothing; focus leaving one still clears it.
     if (focused && !liveEntryIds.current.has(entryId)) return;
@@ -438,7 +448,7 @@ export function StackDisplay({
     // Any focus in an entry, arriving or moving within it (Tab back into keyboard use), takes
     // the selection back from another entry's bolt-tab claim.
     if (focused) releaseClaimFor(entryId);
-    if (arriving) clearCalloutDismissal(entryId);
+    if (arriving) clearCalloutDismissal(memberIds);
   }, [clearCalloutDismissal, releaseClaimFor]);
 
   useEffect(() => {
@@ -542,7 +552,10 @@ export function StackDisplay({
   const calloutRepresentative = calloutEntry === undefined
     ? null
     : stackEntryRepresentatives.get(calloutEntry) ?? calloutEntry;
-  const calloutEntryId = calloutRepresentative !== null && dismissedCalloutEntryIds.has(calloutRepresentative)
+  const calloutMemberIds = calloutRepresentative === null
+    ? []
+    : groupedStack.find(({ entry }) => entry.id === calloutRepresentative)?.groupedObjectIds ?? [calloutRepresentative];
+  const calloutEntryId = calloutMemberIds.some((id) => dismissedCalloutEntryIds.has(id))
     ? null
     : calloutRepresentative;
   const widthScale =
@@ -892,6 +905,7 @@ export function StackDisplay({
                     );
                     return groupedStack.map(({ entry, choiceObjectId, groupedObjectIds, groupCount }, index) => {
                       const calloutOpen = !isCollapsed && entry.kind.type !== "Spell" && entry.id === calloutEntryId;
+                      const memberIds = groupedObjectIds ?? [entry.id];
                       return (
                       <StackEntry
                         key={entry.id}
@@ -905,20 +919,20 @@ export function StackDisplay({
                         isPending={stackEntryDetails[String(entry.id)]?.is_pending}
                         cardSize={cardSize}
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen, entry.id === drawnOnTopId)}
-                        onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
+                        onFocusChange={(focused) => handleStackEntryFocus(entry.id, memberIds, focused)}
                         onTap={() => {
                           if (!isLiveEntry(entry.id)) return;
                           setPinnedStackEntryId(entry.id);
                           releaseClaimFor(entry.id);
                         }}
-                        onAskCallout={() => clearCalloutDismissal(entry.id)}
+                        onAskCallout={() => clearCalloutDismissal(memberIds)}
                         onClaimCallout={() => {
                           if (!isLiveEntry(entry.id)) return;
-                          clearCalloutDismissal(entry.id);
+                          clearCalloutDismissal(memberIds);
                           setClaimedStackEntryId(entry.id);
                         }}
                         onDismissCallout={() => {
-                          setDismissedCalloutEntryIds((current) => current.has(entry.id) ? current : new Set(current).add(entry.id));
+                          dismissCallout(memberIds);
                           setPinnedStackEntryId((current) => current === entry.id ? null : current);
                           setClaimedStackEntryId((current) => current === entry.id ? null : current);
                         }}
