@@ -1546,6 +1546,13 @@ fn a_shortened_route_on_a_controlled_turn_refuses_only_the_player_who_shortened(
             scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
         }
         let fears = scenario.add_real_card(P1, "Worst Fears", Zone::Hand, db);
+        // Each possible shortener holds a payable instant (CR 732.2b): a real
+        // Lightning Bolt and a Mountain, added after the Swamps that pay for
+        // Worst Fears.
+        let bolts = [P1, P2].map(|seat| {
+            scenario.add_basic_land(seat, engine::types::mana::ManaColor::Red);
+            scenario.add_real_card(seat, "Lightning Bolt", Zone::Hand, db)
+        });
         let mut runner = scenario.build();
         pass_until(&mut runner, |state| main_phase_of(state, P1));
         runner.cast(fears).target_player(P0).resolve();
@@ -1581,6 +1588,16 @@ fn a_shortened_route_on_a_controlled_turn_refuses_only_the_player_who_shortened(
         assert_eq!(
             runner.state().waiting_for,
             WaitingFor::Priority { player: shortener }
+        );
+
+        let (actions, _, _) =
+            engine::ai_support::legal_actions_for_viewer(runner.state(), shortener);
+        let bolt = bolts[usize::from(shortener == P2)];
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bolt)
+            ),
+            "{shortener:?} is offered the Bolt after shortening: {actions:?}"
         );
 
         for viewer in [P0, P1, P2] {
