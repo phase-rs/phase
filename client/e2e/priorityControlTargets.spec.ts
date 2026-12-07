@@ -192,26 +192,28 @@ for (const layout of LAYOUTS) {
 
 // Every iPad portrait size, the 1024-wide iPad Pro included, shows each mode as
 // its glyph; landscape and desktop keep their text. Either way each tile keeps
-// its name and tooltip, and a tap target at least 44px each way.
+// its name and tooltip, and a tap target at least 44px each way. The tablet
+// sizes run on a touch screen (`pointer: coarse`), the desktop sizes on a mouse.
 const FORMS = [
-  { name: "iPad mini portrait", viewport: { width: 744, height: 1133 }, glyphs: true },
-  { name: "iPad Air portrait", viewport: { width: 820, height: 1180 }, glyphs: true },
-  { name: "iPad Pro portrait", viewport: { width: 1024, height: 1366 }, glyphs: true },
-  { name: "iPad Pro landscape", viewport: { width: 1366, height: 1024 }, glyphs: false },
-  { name: "iPad Air landscape", viewport: { width: 1180, height: 820 }, glyphs: false },
-  { name: "1024x768", viewport: { width: 1024, height: 768 }, glyphs: false },
-  { name: "desktop", viewport: { width: 1440, height: 900 }, glyphs: false },
-  { name: "1920x1080", viewport: { width: 1920, height: 1080 }, glyphs: false },
-  { name: "2560x1440", viewport: { width: 2560, height: 1440 }, glyphs: false },
-  { name: "3840x2160", viewport: { width: 3840, height: 2160 }, glyphs: false },
+  { name: "iPad mini portrait", viewport: { width: 744, height: 1133 }, glyphs: true, touch: true },
+  { name: "iPad Air portrait", viewport: { width: 820, height: 1180 }, glyphs: true, touch: true },
+  { name: "iPad Pro portrait", viewport: { width: 1024, height: 1366 }, glyphs: true, touch: true },
+  { name: "iPad Pro landscape", viewport: { width: 1366, height: 1024 }, glyphs: false, touch: true },
+  { name: "iPad Air landscape", viewport: { width: 1180, height: 820 }, glyphs: false, touch: true },
+  { name: "1024x768", viewport: { width: 1024, height: 768 }, glyphs: false, touch: true },
+  { name: "desktop", viewport: { width: 1440, height: 900 }, glyphs: false, touch: false },
+  { name: "1920x1080", viewport: { width: 1920, height: 1080 }, glyphs: false, touch: false },
+  { name: "2560x1440", viewport: { width: 2560, height: 1440 }, glyphs: false, touch: false },
+  { name: "3840x2160", viewport: { width: 3840, height: 2160 }, glyphs: false, touch: false },
 ];
 
 const MODE_NAMES = ["Full control", "Normal", "Fewer stops", "Auto-pass"];
 
-for (const form of FORMS) {
+for (const form of FORMS) test.describe(form.name, () => {
+  test.use({ viewport: form.viewport, hasTouch: form.touch });
   for (const seats of [2, 3, 4]) {
     test(`the mode tiles show ${form.glyphs ? "glyphs" : "text"}: ${form.name}, ${seats} seats`, async ({ page }) => {
-      await page.setViewportSize(form.viewport);
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(form.touch);
       const control = await loadControl(page, seats);
       const tiles = control.getByRole("group").getByRole("button");
       await expect(tiles).toHaveCount(4);
@@ -228,19 +230,21 @@ for (const form of FORMS) {
       expect(shown).toEqual(MODE_NAMES.map((name) => (
         { name, tooltip: name, glyph: form.glyphs, text: !form.glyphs }
       )));
-      // The tap target is the tile plus its ::after hit area: walking down the
-      // tile's centre line, presses land on that tile for at least 44px.
+      // The tap target is the tile plus its ::after hit area: walking across and
+      // down the tile's centre lines, presses land on that tile for at least 44px.
       const reach = await tiles.evaluateAll((buttons) => buttons.map((button) => {
         const box = button.getBoundingClientRect();
-        const cx = box.left + box.width / 2;
-        let tall = 0;
-        for (let y = Math.floor(box.top) - 30; y <= Math.ceil(box.bottom) + 30; y += 1) {
-          const hit = document.elementFromPoint(cx, y);
-          if (hit && (hit === button || button.contains(hit))) tall += 1;
-        }
-        return { wide: box.width >= 44, tall: tall >= 44 };
+        const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+        const lands = (x: number, y: number) => {
+          const hit = document.elementFromPoint(x, y);
+          return !!hit && (hit === button || button.contains(hit));
+        };
+        let wide = 0, tall = 0;
+        for (let x = Math.floor(box.left) - 30; x <= Math.ceil(box.right) + 30; x += 1) if (lands(x, cy)) wide += 1;
+        for (let y = Math.floor(box.top) - 30; y <= Math.ceil(box.bottom) + 30; y += 1) if (lands(cx, y)) tall += 1;
+        return { wide: wide >= 44, tall: tall >= 44 };
       }));
       expect(reach).toEqual(MODE_NAMES.map(() => ({ wide: true, tall: true })));
     });
   }
-}
+});
