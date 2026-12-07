@@ -15,11 +15,8 @@ fail-fast = false
 # .github/workflows/ci.yml). This profile adds two CI-appropriate behaviors:
 #   - fail-fast = false: a shard reports every failure, not just the first one.
 #   - slow-timeout: warn on any test running past 60s and hard-kill it after
-#     6 periods (360s) as a runaway/hang guard. The heavy deterministic
-#     simulations in `mandatory_loop_draws` take ~2 minutes on a developer
-#     machine and can exceed 240s on a 4-vCPU CI runner sharing the shard with
-#     three other CPU-bound tests, so 4 periods was too close to legitimate
-#     runtimes and flaked the shard.
+#     4 periods (240s) as a runaway/hang guard. Every legitimate test
+#     finishes well inside that.
 [profile.ci]
 fail-fast = false
-slow-timeout = { period = "60s", terminate-after = 6 }
+slow-timeout = { period = "60s", terminate-after = 4 }
