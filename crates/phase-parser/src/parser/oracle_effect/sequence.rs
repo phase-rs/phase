@@ -16,6 +16,7 @@ use super::super::oracle_nom::duration::parse_duration;
 use super::super::oracle_nom::enters_under::{
     bind_control_clause, fold_control_clauses, name_entry_control_antecedent,
 };
+use super::super::oracle_nom::filter::parse_not_chosen_this_way;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::primitives::parse_keyword_name;
 use super::super::oracle_nom::target::controller_phrase_among;
@@ -3171,7 +3172,10 @@ fn starts_with_damage_amount_continuation(trimmed_lower: &str) -> bool {
     {
         return rest.is_empty() || rest.starts_with([' ', ',', '.']);
     }
-    let Some((_amount, rest)) = crate::parser::oracle_util::parse_count_expr(trimmed_lower) else {
+    let Some((_amount, rest)) = crate::parser::oracle_util::parse_count_expr(trimmed_lower)
+        .ok()
+        .flatten()
+    else {
         return false;
     };
     tag::<_, _, OracleError<'_>>("damage").parse(rest).is_ok()
@@ -4856,6 +4860,7 @@ fn mana_spent_amount_conjunct_prepend(before_and: &str, remainder_trimmed: &str)
     let amount_matches = match noun {
         ElidedHeadNoun::Damage => starts_with_damage_amount_continuation(remainder_sentence),
         ElidedHeadNoun::Life => parse_count_expr(remainder_sentence)
+            .ok()?
             .is_some_and(|(_, rest)| tag::<_, _, OracleError<'_>>("life").parse(rest).is_ok()),
     };
     if !amount_matches {
@@ -6732,6 +6737,9 @@ pub(super) fn apply_clause_continuation(
                 },
             ));
         }
+        ContinuationAst::DigFromAmongFilterUnreadable { fragment } => {
+            append_unreadable_dig_filter(defs, kind, fragment);
+        }
         ContinuationAst::DigFromAmong {
             quantity,
             filter: card_filter,
@@ -8587,7 +8595,8 @@ pub(super) fn continuation_absorbs_current(
         // lowering appends the placement under it (or fails closed).
         ContinuationAst::PutCountersOnLastCreated { .. } => true,
         ContinuationAst::TokenSourcePowerToughness { .. } => true,
-        ContinuationAst::DigFromAmong { .. } => true,
+        ContinuationAst::DigFromAmong { .. }
+        | ContinuationAst::DigFromAmongFilterUnreadable { .. } => true,
         ContinuationAst::FaceDownProfileSpec { .. } => true,
         // CR 303.4f: recognition was gated on a preceding battlefield
         // `ChangeZoneAll`; lowering patches it or fails closed.
@@ -8739,17 +8748,42 @@ pub(super) fn parse_intrinsic_continuation_ast(
 /// CR 608.2c + CR 608.2k: Parse a Dig continuation's reveal/put filter with
 /// the enclosing context, so anaphoric references bind to a triggering subject
 /// when one exists.
-fn parse_dig_from_among_filter(filter_text: &str, ctx: &mut ParseContext) -> TargetFilter {
-    if filter_text.is_empty()
-        || filter_text == "card"
-        || filter_text == "cards"
-        || filter_text == "of them"
+fn parse_dig_from_among_filter<'a>(
+    filter_text: &'a str,
+    ctx: &mut ParseContext,
+) -> (TargetFilter, &'a str) {
+    // Preserve the unfiltered form for a bare card noun or no noun.
+    if let Ok((rest, _)) = all_consuming(alt((
+        tag::<_, _, OracleError<'_>>("cards"),
+        tag("card"),
+        tag("of them"),
+        eof,
+    )))
+    .parse(filter_text)
     {
-        TargetFilter::Any
+        (TargetFilter::Any, rest)
     } else {
-        let (filter, _) = parse_target_with_ctx(filter_text, ctx);
-        filter
+        parse_target_with_ctx(filter_text, ctx)
     }
+}
+
+pub(super) const UNREADABLE_DIG_FILTER: &str = "dig_from_among_filter";
+
+pub(super) fn unreadable_dig_filter(fragment: String) -> Effect {
+    Effect::unimplemented(UNREADABLE_DIG_FILTER, fragment)
+}
+
+// Keep the ability and effect temporaries off the shared continuation frame.
+#[inline(never)]
+fn append_unreadable_dig_filter(
+    defs: &mut Vec<AbilityDefinition>,
+    kind: AbilityKind,
+    fragment: String,
+) {
+    defs.push(AbilityDefinition::new(
+        kind,
+        unreadable_dig_filter(fragment),
+    ));
 }
 
 /// CR 701.20e + CR 608.2c: Parse "put/return up to N [filter] from among
@@ -8819,11 +8853,8 @@ pub(super) fn parse_dig_from_among(
     // is the same tracked-set continuation as "from among the milled cards",
     // but its filter appears before the "milled this way" marker rather than
     // before "from among".
-    if let Ok((_, before_milled)) = alt((
-        take_until::<_, _, OracleError<'_>>("that was milled this way"),
-        take_until("milled this way"),
-    ))
-    .parse(lower)
+    if let Ok((_, before_milled)) =
+        take_until::<_, _, OracleError<'_>>("milled this way").parse(lower)
     {
         let before_milled = before_milled.trim();
         // CR 701.20a vs 701.20e: capture whether the stripped verb is "reveal"
@@ -8879,7 +8910,7 @@ pub(super) fn parse_dig_from_among(
                 },
                 rest,
             )
-        } else if let Some((expr, remainder)) = parse_count_expr(after_put) {
+        } else if let Some((expr, remainder)) = parse_count_expr(after_put).ok()? {
             // CR 701.20e: literal → `Fixed` (identical lowering); "X" → `Variable`
             // → dynamic keep carried through `Dig.keep_count_expr`.
             (
@@ -8901,7 +8932,21 @@ pub(super) fn parse_dig_from_among(
             )
         };
 
-        let filter = parse_dig_from_among_filter(filter_text, ctx);
+        let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
+        if all_consuming(terminated(
+            opt(alt((
+                tag::<_, _, OracleError<'_>>("from among the cards"),
+                tag("that was"),
+            ))),
+            multispace0,
+        ))
+        .parse(rest.trim())
+        .is_err()
+        {
+            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                fragment: original.to_owned(),
+            });
+        }
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
         let filter =
             apply_where_x_to_filter(filter, WhereXBinding::bare(where_x_expression.as_deref()))?;
@@ -8945,7 +8990,9 @@ pub(super) fn parse_dig_from_among(
     // cards …" — the more specific grammar; try before the bare "put N of them"
     // idiom so "any number of Equipment cards from among them" never falls into
     // the count-only arm.
-    if let Ok((_, before_from)) = take_until::<_, _, OracleError<'_>>("from among").parse(lower) {
+    if let Ok((source_tail, before_from)) =
+        take_until::<_, _, OracleError<'_>>("from among ").parse(lower)
+    {
         let before_from = before_from.trim();
 
         // Strip leading "put " or "you may reveal " using nom combinators.
@@ -8990,7 +9037,7 @@ pub(super) fn parse_dig_from_among(
         } else if let Ok((rest, _)) = nom_primitives::parse_article.parse(after_put) {
             // "a creature card" / "an artifact card" — up_to 1 (player may choose none)
             (PutCount::up(1), rest)
-        } else if let Some((expr, remainder)) = parse_count_expr(after_put) {
+        } else if let Some((expr, remainder)) = parse_count_expr(after_put).ok()? {
             // CR 701.20e: explicit count — literal ("two creature cards" → exactly
             // 2, `Fixed`, identical lowering) or dynamic ("X cards from among them"
             // → `Variable`, carried through `Dig.keep_count_expr`; Stargaze).
@@ -9000,7 +9047,16 @@ pub(super) fn parse_dig_from_among(
         };
 
         // Parse the filter from the remaining text (e.g., "creature cards with mana value 3 or less").
-        let filter = parse_dig_from_among_filter(filter_text, ctx);
+        let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
+        if !rest
+            .trim_end_matches(|ch: char| ch.is_whitespace() || ch == '.')
+            .is_empty()
+            || parse_dig_from_among_source(source_tail).is_err()
+        {
+            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                fragment: original.to_owned(),
+            });
+        }
         // CR 202.3 + CR 107.3i: Bind the literal `X` in the filter's `Cmc` bound
         // with the stripped "where X is <expression>" defining clause.
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
@@ -9091,7 +9147,7 @@ pub(super) fn parse_dig_from_among(
                 nom_primitives::parse_number
                     .parse(rest)
                     .map_or(PutCount::up(1), |(_, n)| PutCount::up(n))
-            } else if let Some((expr, _)) = parse_count_expr(after_put) {
+            } else if let Some((expr, _)) = parse_count_expr(after_put).ok()? {
                 // CR 701.20e: literal → `Fixed`; "X" → `Variable` (dynamic keep).
                 // CR 608.2d: a "you may" verb prefix makes the keep optional.
                 if prefix_optional {
@@ -9175,13 +9231,27 @@ fn parse_milled_this_way_destination(lower: &str) -> Option<(Option<Zone>, bool,
     parse_dig_destination_tail(tail)
 }
 
+fn parse_dig_from_among_source(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        tag("from among "),
+        terminated(
+            alt((
+                tag("them"),
+                tag("those cards"),
+                tag("those"),
+                tag("the milled cards"),
+                tag("the revealed cards"),
+            )),
+            not(nom::character::complete::alphanumeric1),
+        ),
+    )
+    .parse(input)
+}
+
 fn parse_dig_from_among_destination(lower: &str) -> Option<(Option<Zone>, bool, bool)> {
     let (tail, _) = preceded(
-        take_until::<_, _, OracleError<'_>>("from among"),
-        (
-            tag::<_, _, OracleError<'_>>("from among "),
-            alt((tag("them"), tag("those cards"), tag("those"))),
-        ),
+        take_until::<_, _, OracleError<'_>>("from among "),
+        parse_dig_from_among_source,
     )
     .parse(lower)
     .ok()?;
@@ -10298,6 +10368,33 @@ pub(super) fn parse_followup_continuation_ast(
     parse_followup_continuation_ast_with_search_destination(text, previous_effect, ctx, false)
 }
 
+/// CR 608.2c: an admitted discard-scoped search can restate its delivery
+/// using the searcher's pronoun.
+pub(super) fn parse_discard_scoped_search_hand_restatement(
+    text: &str,
+    previous: &Effect,
+) -> Option<ContinuationAst> {
+    if !matches!(
+        previous,
+        Effect::ChangeZone {
+            origin: Some(Zone::Library),
+            destination: Zone::Hand,
+            ..
+        }
+    ) {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    let (_, (_, referent)) = all_consuming(parse_search_result_put_into_hand_restatement)
+        .parse(strip_search_result_subject(lower.trim()))
+        .ok()?;
+    matches!(
+        referent,
+        SearchResultReferent::It | SearchResultReferent::ThatCard
+    )
+    .then_some(ContinuationAst::SearchResultClauseHandled)
+}
+
 /// Variant used by the effect-chain assembler when the effective previous
 /// effect was produced by a structural `SearchDestination` continuation. The
 /// provenance is needed because multi-zone searches deliberately lower their
@@ -11037,14 +11134,13 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             ..
         } if matches!(
             lower.trim(),
-            "reveal that card"
-                | "reveal those cards"
-                | "reveal the card"
-                | "reveal them"
-                | "reveal it"
-                | "put that card into your hand"
-                | "put it into your hand"
-        ) =>
+            "reveal that card" | "reveal those cards" | "reveal the card" | "reveal them" | "reveal it"
+        ) || all_consuming(parse_put_into_your_hand_prefix)
+            .parse(lower.trim())
+            .is_ok_and(|(_, referent)| matches!(
+                referent,
+                SearchResultReferent::It | SearchResultReferent::ThatCard
+            )) =>
         {
             Some(ContinuationAst::SearchResultClauseHandled)
         }
@@ -11402,7 +11498,7 @@ fn parse_not_chosen_this_way_choose_and_sacrifice_rest_filter(
     ))
     .parse(input)?;
     let (input, _) = alt((parse_nonland_permanent_domain, parse_creature_domain)).parse(input)?;
-    let (input, _) = tag(" not chosen this way").parse(input)?;
+    let (input, _) = preceded(tag(" "), parse_not_chosen_this_way).parse(input)?;
     Ok((input, None))
 }
 
@@ -11537,6 +11633,7 @@ pub(super) fn source_token_power_value() -> PtValue {
     PtValue::Quantity(QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     })
 }
@@ -11600,7 +11697,7 @@ fn token_followup_pt_expr_is_allowed(expr: &QuantityExpr, stat: TokenFollowupSta
         return false;
     };
     let scope = match (qty, stat) {
-        (QuantityRef::Power { scope }, TokenFollowupStat::Power)
+        (QuantityRef::Power { scope, .. }, TokenFollowupStat::Power)
         | (QuantityRef::Toughness { scope }, TokenFollowupStat::Toughness) => scope,
         _ => return false,
     };
@@ -18973,7 +19070,7 @@ mod tests {
             Some((
                 PtValue::Quantity(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Demonstrative,
+                        scope: ObjectScope::Demonstrative, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 PtValue::Quantity(QuantityExpr::Ref {
@@ -19031,7 +19128,8 @@ mod tests {
             power,
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -19105,6 +19203,7 @@ mod tests {
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         );

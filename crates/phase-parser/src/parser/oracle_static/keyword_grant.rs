@@ -1894,8 +1894,10 @@ fn rebind_source_scope_to_recipient(
     match qty {
         QuantityRef::Power {
             scope: ObjectScope::Source,
+            ..
         } => QuantityRef::Power {
             scope: ObjectScope::Recipient,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         QuantityRef::BasePower {
             scope: ObjectScope::Source,

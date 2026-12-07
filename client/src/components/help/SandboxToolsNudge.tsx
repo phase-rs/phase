@@ -16,7 +16,7 @@ export function SandboxToolsNudge() {
   const setDismissed = usePreferencesStore((s) => s.setDismissedSandboxToolsNudge);
 
   return (
-    <div className="max-w-[min(24rem,calc(100vw-1.25rem))] rounded-[18px] border border-amber-300/25 bg-slate-950/86 p-3 text-sm text-slate-100 shadow-[0_24px_64px_rgba(15,23,42,0.55)] backdrop-blur-xl">
+    <div data-rail-nudge="sandbox" className="max-w-[min(24rem,calc(100vw-1.25rem))] rounded-[18px] border border-amber-300/25 bg-slate-950/86 p-3 text-sm text-slate-100 shadow-[0_24px_64px_rgba(15,23,42,0.55)] backdrop-blur-xl">
       <p className="leading-5">
         <Trans
           i18nKey="help.sandboxNudge.message"

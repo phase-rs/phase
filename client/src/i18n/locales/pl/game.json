@@ -457,16 +457,6 @@
     "targetTotal_one": "{{count}} atakujący · obrażenia: {{damage}}",
     "targetTotal_other": "{{count}} atakujących · obrażenia: {{damage}}"
   },
-  "fullControl": {
-    "label": "Kontrola",
-    "on": "Pełna kontrola włączona",
-    "off": "Pełna kontrola wyłączona",
-    "tooltip": "Zatrzymuj okna priorytetu zamiast pozwalać na automatyczne przekazywanie w spokojnych momentach. Skrót: F."
-  },
-  "passButton": {
-    "resolve": "Rozpatrz",
-    "done": "Gotowe"
-  },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
     "sharedTeam": "Wspólne życie drużyny",
@@ -902,6 +892,7 @@
     "revealedCards": "Odkryta: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} many",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} kolorów",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",
@@ -3189,5 +3180,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} więcej"
+  },
+  "priorityControl": {
+    "info": "Co robią tryby priorytetu",
+    "label": "Przekazywanie priorytetu",
+    "FullControl": "Pełna kontrola",
+    "Standard": "Normalnie",
+    "SkipLowUseWindows": "Mniej zatrzymań",
+    "AutoPass": "Automatycznie",
+    "description": {
+      "FullControl": "Zatrzymuje grę za każdym razem, gdy otrzymujesz priorytet.",
+      "Standard": "Zatrzymuje grę, gdy możesz coś zrobić, oraz w wybranych przez ciebie krokach.",
+      "SkipLowUseWindows": "Przy pustym stosie przekazuje priorytet także w twoim kroku utrzymania, dobierania i końcowym. Wybrane zatrzymania nadal obowiązują.",
+      "AutoPass": "Przekazuje priorytet, dopóki przeciwnik nie umieści czaru lub zdolności na stosie, nie staniesz przed wyborem albo nie wyłączysz tego trybu."
+    }
   }
 }

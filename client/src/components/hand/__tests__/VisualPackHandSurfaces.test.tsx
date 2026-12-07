@@ -8,8 +8,16 @@ import { useCardHover } from "../../../hooks/useCardHover.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import {
+  buildGameObject,
+  buildObjectMap,
+  gameObjectFactory,
+} from "../../../test/factories/gameObjectFactory.ts";
+import {
+  buildGameState,
+  buildPlayers,
+  gameStateFactory,
+} from "../../../test/factories/gameStateFactory.ts";
 import { ZONE_THEME } from "../../../viewmodel/zoneAffordance.ts";
 import { CompanionFanCard } from "../CompanionFanCard.tsx";
 import { MobileHandDrawer } from "../MobileHandDrawer.tsx";
@@ -433,6 +441,69 @@ describe("mobile hand drawer activation confirmation", () => {
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
       expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     }
+  });
+
+  // Saw It Coming — {1}{U}{U} Instant, "Counter target spell. Foretell {1}{U}".
+  function seedSawItComing(actions: GameAction[]): GameObject {
+    const card = gameObjectFactory
+      .instant()
+      .inHand()
+      .withId(35)
+      .ownedBy(0)
+      .named("Saw It Coming")
+      .withCost(["Blue", "Blue"], 1)
+      .colored("Blue")
+      .foretell(["Blue"], 1)
+      .build();
+    const gameState = gameStateFactory
+      .withPlayers({ id: 0, hand: [card.id] }, 1)
+      .withObjects(card)
+      .activePlayer(0)
+      .inPhase("PreCombatMain")
+      .priority(0)
+      .build();
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: actions, legalActionsByObject: { [card.id]: actions }, spellCosts: {},
+    });
+    useUiStore.setState({ mobileHandOpen: true, pendingAbilityChoice: null });
+    mockUseCardImage.mockReturnValue({
+      src: "drawer-card.png", isLoading: false, isRotated: false, isFlip: false,
+    });
+    return card;
+  }
+
+  // #11675: CR 702.143a — foretelling pays {2} and exiles the card face down,
+  // so a lone Foretell must never fire on one tap, whatever the preference.
+  it.each([false, true])(
+    "asks before foretelling Saw It Coming when Foretell is its only action (#11675), confirmation %s",
+    (confirmActivations) => {
+      const foretell: GameAction = { type: "Foretell", data: { object_id: 35, card_id: 35 } };
+      const card = seedSawItComing([foretell]);
+      usePreferencesStore.setState({ confirmActivations });
+
+      const { container } = render(<MobileHandDrawer />);
+      fireEvent.click(container.querySelector(`[data-object-id="${card.id}"]`) as HTMLElement);
+
+      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: card.id, actions: [foretell] });
+    },
+  );
+
+  it("offers cast and foretell as a choice when both are legal", () => {
+    const castSpell: GameAction = {
+      type: "CastSpell", data: { object_id: 35, card_id: 35, targets: [] },
+    };
+    const foretell: GameAction = { type: "Foretell", data: { object_id: 35, card_id: 35 } };
+    const card = seedSawItComing([castSpell, foretell]);
+
+    const { container } = render(<MobileHandDrawer />);
+    fireEvent.click(container.querySelector(`[data-object-id="${card.id}"]`) as HTMLElement);
+
+    expect(dispatchAction).not.toHaveBeenCalled();
+    expect(useUiStore.getState().pendingAbilityChoice).toEqual({
+      objectId: card.id, actions: [castSpell, foretell],
+    });
   });
 
   it("swaps the drawer card's glow for the approved ring while its chooser is open", () => {

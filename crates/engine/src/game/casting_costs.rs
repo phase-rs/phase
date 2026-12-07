@@ -58,6 +58,7 @@ use super::ability_utils::{
     has_departed_target_announcer, park_announcing_receipt, prompt_actor_for_selection,
     random_select_targets_for_ability, reelect_departed_announcers, replay_announcing_receipt,
     target_constraints_from_modal, KeyedAnnouncingTargetReceipt, RebuiltDepartureTargetSelection,
+    TargetAssignmentPolicy, TargetCostSignature,
 };
 use super::effects::life::StagedLifeGainOutcome;
 use super::life_costs::{LifeGainCostRecipients, PayLifeCostResult};
@@ -515,6 +516,379 @@ pub(crate) fn split_declared_mana_addition_and_residual(
             payment_mode: None,
         }),
     }
+}
+
+/// CR 601.2b + CR 601.2h: the caster must be able to pay a required cost,
+/// including at least one branch when the spell requires a cost choice.
+pub(super) fn required_resolution_cost_passes(
+    additional: Option<&AdditionalCost>,
+    mut payable: impl FnMut(&AbilityCost) -> bool,
+) -> bool {
+    match additional {
+        Some(AdditionalCost::Required(cost)) => payable(cost),
+        Some(AdditionalCost::Choice(costs)) => costs.iter().any(payable),
+        None | Some(AdditionalCost::Optional { .. } | AdditionalCost::Kicker { .. }) => true,
+    }
+}
+
+pub(super) fn resolution_required_declaration_passes_before_targets(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    required_resolution_cost_passes(
+        state.objects[&pending.object_id].additional_cost.as_ref(),
+        |cost| {
+            resolution_cost_has_dynamic_quantity(cost)
+                || required_declaration_offerable(state, player, pending, cost, None)
+                    .unwrap_or(false)
+        },
+    )
+}
+
+pub(super) fn resolution_required_residual_passes_before_targets(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    required_resolution_cost_passes(state.objects[&object_id].additional_cost.as_ref(), |cost| {
+        resolution_cost_residual_is_payable_before_targets(state, player, object_id, cost)
+    })
+}
+
+/// CR 601.2f + CR 601.2h: use the ordinary non-mana feasibility gate before
+/// walking targets. Declaration prices mana additions and payment substitutions
+/// together with the chosen targets' modifiers. Quantities unavailable in the
+/// source context also wait for announcement.
+fn resolution_cost_residual_is_payable_before_targets(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    cost: &AbilityCost,
+) -> bool {
+    let projection = ResolutionCostProjection {
+        state,
+        player,
+        object_id,
+    };
+    let mut needs_projection = false;
+    cost.for_each_cost_node(&mut |cost| {
+        needs_projection |= matches!(
+            projection.classify(cost),
+            ResolutionCostLeg::Unpayable | ResolutionCostLeg::Deferred
+        );
+    });
+    if needs_projection {
+        projection
+            .residual(cost)
+            .is_some_and(|cost| cost.is_payable_for_spell(state, player, object_id))
+    } else {
+        cost.is_payable_for_spell(state, player, object_id)
+    }
+}
+
+enum ResolutionCostLeg<'a> {
+    Unpayable,
+    Deferred,
+    Composite(&'a [AbilityCost]),
+    OneOf(&'a [AbilityCost]),
+    Immediate,
+}
+
+struct ResolutionCostProjection<'a> {
+    state: &'a GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+}
+
+impl ResolutionCostProjection<'_> {
+    fn classify<'a>(&self, cost: &'a AbilityCost) -> ResolutionCostLeg<'a> {
+        match cost {
+            AbilityCost::Unimplemented { .. } => ResolutionCostLeg::Unpayable,
+            AbilityCost::Waterbend { .. } => ResolutionCostLeg::Deferred,
+            AbilityCost::Composite { costs } => ResolutionCostLeg::Composite(costs),
+            AbilityCost::OneOf { costs } => ResolutionCostLeg::OneOf(costs),
+            AbilityCost::PayLife { amount }
+            | AbilityCost::PayEnergy { amount }
+            | AbilityCost::PaySpeed { amount }
+            | AbilityCost::Discard { count: amount, .. }
+            | AbilityCost::Reveal { count: amount, .. } => {
+                if super::quantity::try_resolve_quantity_in_source_context(
+                    self.state,
+                    amount,
+                    self.player,
+                    self.object_id,
+                )
+                .is_none()
+                {
+                    ResolutionCostLeg::Deferred
+                } else {
+                    ResolutionCostLeg::Immediate
+                }
+            }
+            AbilityCost::Mana { .. }
+            | AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::Sacrifice(_)
+            | AbilityCost::Exile { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::CollectEvidence { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::TapCreatures { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::EffectCost { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. } => ResolutionCostLeg::Immediate,
+        }
+    }
+
+    fn residual(&self, cost: &AbilityCost) -> Option<AbilityCost> {
+        match self.classify(cost) {
+            ResolutionCostLeg::Unpayable => None,
+            ResolutionCostLeg::Deferred => Some(AbilityCost::Mana {
+                cost: ManaCost::zero(),
+            }),
+            ResolutionCostLeg::Composite(costs) => Some(AbilityCost::Composite {
+                costs: costs
+                    .iter()
+                    .map(|cost| self.residual(cost))
+                    .collect::<Option<_>>()?,
+            }),
+            ResolutionCostLeg::OneOf(costs) => Some(AbilityCost::OneOf {
+                costs: costs
+                    .iter()
+                    .filter_map(|cost| self.residual(cost))
+                    .collect(),
+            }),
+            ResolutionCostLeg::Immediate => Some(cost.clone()),
+        }
+    }
+}
+
+pub(super) fn resolution_target_trial_payment_policy<'a>(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    imposed: &[&AbilityCost],
+    alternative: Option<&AbilityCost>,
+    signature: TargetCostSignature<'a>,
+) -> TargetAssignmentPolicy<'a> {
+    let spell = &state.objects[&pending.object_id];
+    if resolution_target_trial_preserves_order(spell, pending, imposed, alternative) {
+        TargetAssignmentPolicy::Ordered
+    } else if resolution_target_trial_can_share_payment(
+        state,
+        player,
+        pending,
+        imposed,
+        alternative,
+    ) {
+        TargetAssignmentPolicy::Grouped(signature)
+    } else {
+        TargetAssignmentPolicy::Subsets
+    }
+}
+
+/// CR 601.2h: these payments read the player and board. A creature
+/// can be sacrificed for a spell even if the spell targets it.
+fn resolution_target_payment_is_shareable(cost: &AbilityCost) -> bool {
+    use crate::types::ability::{ControllerRef, CostObjectCount, SacrificeRequirement};
+
+    match cost {
+        AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { .. },
+        }
+        | AbilityCost::Mana { .. }
+        | AbilityCost::Waterbend { .. } => true,
+        AbilityCost::Sacrifice(cost) => {
+            matches!(
+                cost.requirement,
+                SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::Exactly { .. },
+                }
+            ) && matches!(
+                &cost.target,
+                TargetFilter::Typed(filter)
+                    if filter.properties.is_empty()
+                        && matches!(filter.controller, None | Some(ControllerRef::You))
+            )
+        }
+        AbilityCost::Composite { costs } => {
+            costs.iter().all(resolution_target_payment_is_shareable)
+        }
+        AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => false,
+    }
+}
+
+fn resolution_target_trial_can_share_payment(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    imposed: &[&AbilityCost],
+    alternative: Option<&AbilityCost>,
+) -> bool {
+    let spell = &state.objects[&pending.object_id];
+    // Restrict the proof to fresh declarations. Variants, keywords and a
+    // previously started payment may add obligations beyond the printed cost.
+    pending.casting_variant == CastingVariant::Normal
+        && pending.base_cost.is_some()
+        && !pending.additional_cost_decided
+        && pending.additional_cost_flow.is_none()
+        && pending.deferred_required_additional_cost.is_none()
+        && pending.additional_cost_queue.is_empty()
+        && pending.additional_cost_payment_mode.is_none()
+        && !pending.deferred_target_selection
+        && pending.distribute.is_none()
+        && super::casting::effective_spell_keywords_for(state, player, pending.object_id, false)
+            .iter()
+            .all(|keyword| matches!(keyword, Keyword::Waterbend))
+        && match spell.additional_cost.as_ref() {
+            None => true,
+            Some(AdditionalCost::Required(cost)) => resolution_target_payment_is_shareable(cost),
+            Some(
+                AdditionalCost::Optional { .. }
+                | AdditionalCost::Choice(_)
+                | AdditionalCost::Kicker { .. },
+            ) => false,
+        }
+        && alternative.is_none_or(resolution_target_payment_is_shareable)
+        && imposed
+            .iter()
+            .all(|cost| resolution_target_payment_is_shareable(cost))
+}
+
+fn resolution_cost_has_dynamic_quantity(cost: &AbilityCost) -> bool {
+    let mut dynamic = false;
+    cost.for_each_quantity_expr(&mut |quantity| {
+        dynamic |= !matches!(quantity, QuantityExpr::Fixed { .. });
+    });
+    dynamic
+}
+
+/// CR 601.2c + CR 601.2f: retain positional announcements when a cost can
+/// read a target through a dynamic quantity or its own effect instructions.
+fn resolution_target_payment_can_read_order(cost: &AbilityCost) -> bool {
+    let mut reads_order = resolution_cost_has_dynamic_quantity(cost);
+    cost.for_each_cost_node(&mut |cost| {
+        reads_order |= match cost {
+            AbilityCost::EffectCost { .. } => true,
+            AbilityCost::Mana { .. }
+            | AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::Sacrifice(_)
+            | AbilityCost::PayLife { .. }
+            | AbilityCost::Discard { .. }
+            | AbilityCost::Exile { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::CollectEvidence { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::TapCreatures { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::PayEnergy { .. }
+            | AbilityCost::PaySpeed { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Reveal { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::Composite { .. }
+            | AbilityCost::OneOf { .. }
+            | AbilityCost::Waterbend { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. }
+            | AbilityCost::Unimplemented { .. } => false,
+        };
+    });
+    reads_order
+}
+
+fn resolution_target_trial_preserves_order(
+    spell: &super::game_object::GameObject,
+    pending: &PendingCast,
+    imposed: &[&AbilityCost],
+    alternative: Option<&AbilityCost>,
+) -> bool {
+    fn additional_cost_can_read_order(cost: &AdditionalCost) -> bool {
+        match cost {
+            AdditionalCost::Required(cost) | AdditionalCost::Optional { cost, .. } => {
+                resolution_target_payment_can_read_order(cost)
+            }
+            AdditionalCost::Choice(costs) | AdditionalCost::Kicker { costs, .. } => {
+                costs.iter().any(resolution_target_payment_can_read_order)
+            }
+        }
+    }
+
+    pending.distribute.is_some()
+        || spell
+            .additional_cost
+            .as_ref()
+            .is_some_and(additional_cost_can_read_order)
+        || pending
+            .additional_cost_flow
+            .as_ref()
+            .is_some_and(additional_cost_can_read_order)
+        || pending
+            .additional_cost_queue
+            .iter()
+            .any(|entry| additional_cost_can_read_order(&entry.cost))
+        || pending
+            .deferred_required_additional_cost
+            .as_ref()
+            .is_some_and(resolution_target_payment_can_read_order)
+        || alternative.is_some_and(resolution_target_payment_can_read_order)
+        || imposed
+            .iter()
+            .any(|cost| resolution_target_payment_can_read_order(cost))
 }
 
 pub(crate) fn additional_cost_declaration_is_offerable(
@@ -12273,7 +12647,7 @@ pub(super) fn committed_required_cast_cost(
 /// authority in `check_additional_cost_or_pay_with_kept_cost`, and the
 /// declaration tail of a cast that declared its additional costs before its
 /// targets.
-fn cast_alternative_ability_cost(
+pub(super) fn cast_alternative_ability_cost(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
@@ -18113,13 +18487,25 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 603.2h + CR 601.2i: capture the elected resolution cast's "Do this only once
     // each turn" limit BEFORE the stack move, whose zone-exit cleanup drops the
     // `ExileWithAltCost` permission carrying it. Spent below, once the spell is cast.
+    let resolution_cast_cleanup = super::casting::selected_resolution_cast_cleanup(
+        state,
+        object_id,
+        player,
+        casting_permission_index,
+    );
     let resolution_cast_indicated_action =
-        super::casting::selected_resolution_cast_indicated_action(
-            state,
-            object_id,
-            player,
-            casting_permission_index,
-        );
+        resolution_cast_cleanup.and_then(|cleanup| cleanup.indicated_action.clone());
+    // CR 608.2g + CR 601.2i: Only the elected permission identifies the open
+    // cast window. Publish only after cast commit.
+    let resolution_cast_window_source = casting_permission_index
+        .and(resolution_cast_cleanup)
+        .filter(|cleanup| {
+            matches!(
+                cleanup.success_action,
+                crate::types::ability::ResolutionCastSuccessAction::FreeCastOfferRemaining { .. }
+            )
+        })
+        .map(|cleanup| cleanup.source_id);
     // CR 601.2a + CR 601.2i: The spell was announced onto the stack earlier,
     // but the object's `zone` field stayed at its origin through cost payment
     // so continuous effects that granted castability ("cards in your graveyard
@@ -18602,6 +18988,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     let occurrence = super::ledger::record_spell_cast(state, player, record)
         .map_err(finalized_spell_cast_ledger_error)?;
     stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, cast_card)?;
+    if let Some(source) = resolution_cast_window_source {
+        super::effects::publish_resolution_cast_spell(state, source, object_id);
+    }
     let spell = state
         .objects
         .get(&object_id)
@@ -26287,6 +26676,7 @@ mod tests {
                 description: Some("receipt stale sacrifice".to_string()),
                 source_name: "Receipt source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -26329,8 +26719,10 @@ mod tests {
                     trigger_event: None,
                     trigger_events: Vec::new(),
                     trigger_match_count: None,
+                    damage_total: None,
                     return_result_occurrence: None,
                     replacement_action: None,
+                    prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                 }),
                 selected,
             },

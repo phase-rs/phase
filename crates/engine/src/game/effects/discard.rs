@@ -452,7 +452,10 @@ pub fn resolve(
             if cause == DiscardCause::Effect
                 && crate::game::static_abilities::forced_action_muzzled(
                     state,
-                    ability.controller,
+                    ability
+                        .context
+                        .resolving_controller
+                        .unwrap_or(ability.controller),
                     player_id,
                     crate::types::ability::CostCategory::Discards,
                 )
@@ -464,6 +467,7 @@ pub fn resolve(
                 player_id,
                 object_id: obj_id,
                 source_id: Some(ability.source_id),
+                source_controller: None,
                 caused_by_effect: cause == DiscardCause::Effect,
                 discard_frame,
                 applied: HashSet::new(),
@@ -894,12 +898,15 @@ pub(super) fn player_hand_discard_pool(
         return Ok(PlayerHandDiscardPool::NoPlayer);
     };
 
-    // CR 701.9a + CR 609.3: Tamiyo, Collector of Tales class — an
-    // opponent's spell or ability can't force the protected player to
-    // discard ANY card, regardless of which one.
+    // CR 608.2d + CR 609.3: Tamiyo's controller cannot choose an impossible
+    // discard. The resolving ability's controller is the cause even when
+    // the scoped actor is the player choosing from their hand.
     if crate::game::static_abilities::forced_action_muzzled(
         state,
-        ability.controller,
+        ability
+            .context
+            .resolving_controller
+            .unwrap_or(ability.controller),
         discard_player,
         crate::types::ability::CostCategory::Discards,
     ) {
@@ -1388,6 +1395,7 @@ fn route_discard(
         player_id: player,
         object_id,
         source_id,
+        source_controller: None,
         caused_by_effect: cause == DiscardCause::Effect,
         discard_frame,
         applied: HashSet::new(),

@@ -5390,7 +5390,12 @@ impl<'de> Deserialize<'de> for CastCostModifier {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum CastingPermission {
-    /// CR 715.3d: After Adventure resolves to exile, creature face castable from exile.
+    /// CR 715.3d: An Adventure that resolved to exile; for as long as the card
+    /// remains exiled the spell's controller may play it (CR 715.3d "that
+    /// player"; the engine grants its owner, since this unit variant records no
+    /// controller) — cast its permanent face, or play a land face as a land
+    /// (CR 116.2a). The name predates land-front
+    /// Adventures and is serialized, so it is kept.
     AdventureCreature,
     /// Card may be cast from exile for the specified cost by its owner.
     /// Building block for Airbending, Suspend, and similar "cast from exile" mechanics.
@@ -7550,8 +7555,9 @@ pub enum SharedQuality {
     PermanentType,
 }
 
-/// Relationship required by `FilterProp::SharesQuality` and
-/// `SearchSelectionConstraint::SharesQualities`.
+/// Relationship required by `FilterProp::SharesQuality`,
+/// `SearchSelectionConstraint::SharesQualities` and
+/// `TargetSelectionConstraint::ObjectControllers`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SharedQualityRelation {
     #[default]
@@ -10228,6 +10234,7 @@ pub fn player_filter_contains(filter: &PlayerFilter, leaf: &dyn Fn(&TargetFilter
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -10537,6 +10544,7 @@ pub fn player_filter_grammar_any(
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -10599,7 +10607,11 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::CounterAddedThisTurn { target: filter, .. }
         | QuantityRef::TokensCreatedThisTurn { filter, .. }
         | QuantityRef::DistinctCounterKindsAmong { filter } => filter_grammar_any(filter, visit),
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_slot: PowerTargetSlot::Announces(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => filter_grammar_any(filter, visit),
         QuantityRef::PlayerCount { filter } | QuantityRef::EventContextPlayerCount { filter } => {
             player_filter_grammar_any(filter, visit)
@@ -10644,7 +10656,10 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::PlayerCounter { .. }
         | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. }
-        | QuantityRef::Power { .. }
+        | QuantityRef::Power {
+            target_slot: PowerTargetSlot::Derived | PowerTargetSlot::ReadsAnnounced,
+            ..
+        }
         | QuantityRef::BasePower { .. }
         | QuantityRef::Intensity { .. }
         | QuantityRef::Toughness { .. }
@@ -11279,6 +11294,7 @@ pub fn rewrite_player_filter_props<C>(
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -11400,7 +11416,11 @@ fn rewrite_quantity_ref_filter_props<C>(
             object_information_available,
             slot_context,
         ),
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_slot: PowerTargetSlot::Announces(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => rewrite_filter_props(
             filter,
             rewrite_node,
@@ -11515,7 +11535,10 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::PlayerCounter { .. }
         | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. }
-        | QuantityRef::Power { .. }
+        | QuantityRef::Power {
+            target_slot: PowerTargetSlot::Derived | PowerTargetSlot::ReadsAnnounced,
+            ..
+        }
         | QuantityRef::BasePower { .. }
         | QuantityRef::Intensity { .. }
         | QuantityRef::Toughness { .. }
@@ -13472,8 +13495,8 @@ impl CardTypeSetSource {
 /// channel. Shapes with a parked backstop stay admitted — direct
 /// `ParentTarget` / `ParentTargetSlot` nodes (R1), a direct
 /// `SharesQuality` reference to `ParentTarget` (R2), and the DIRECT
-/// `Typed.controller` target-derived axis (`TargetPlayer` /
-/// `TargetOpponent`, which reads the parked declared-player twin) — while
+/// `Typed.controller` target-derived axis, which reads either the parked
+/// first-player verdict or the parked group-to-player declarations. Other
 /// shapes that read `ability.targets` (or other ability-carried records:
 /// chosen players, declared views, cost stamps) with no parked equivalent
 /// refuse, including the same axis nested in a property or nested scan.
@@ -13806,6 +13829,7 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -13819,23 +13843,23 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
 /// turn-state axes evaluate identically either way.
 ///
 /// `direct_member` is true only for a direct `Typed.controller` in the
-/// member-evaluation context: the single position the parked
-/// declared-player twin serves. Every property, quantity, and nested-scan
+/// member-evaluation context: the position served by the parked first-player
+/// verdict and declared group table. Every property, quantity, and nested-scan
 /// position passes false, so a target-derived axis there refuses.
 fn controller_ref_is_selected_dependent(reference: &ControllerRef, direct_member: bool) -> bool {
     match reference {
         // MED1 carve-out (direct member-controller position only): the
-        // target-derived axis reads the declared player target, which the
-        // parked quantity path carries through the declared-player twin of
-        // `declared_target_player` — so it is suspension-safe exactly there.
+        // parked quantity path carries the first-player verdict and the exact
+        // group-to-player table, so the direct controller read can resume.
         // Property contexts (`Owned`, `ProtectorMatches`, defenders) and
         // nested scans resolve through the live ability only, with no parked
         // equivalent, and refuse.
-        ControllerRef::TargetPlayer | ControllerRef::TargetOpponent => !direct_member,
+        ControllerRef::TargetPlayer
+        | ControllerRef::TargetOpponent
+        | ControllerRef::DeclaredPlayer { .. } => !direct_member,
         ControllerRef::ParentTargetController
         | ControllerRef::EventTargetController
         | ControllerRef::ParentTargetOwner
-        | ControllerRef::DeclaredPlayer { .. }
         | ControllerRef::ChosenPlayer { .. } => true,
         ControllerRef::You
         | ControllerRef::Opponent
@@ -13983,6 +14007,12 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
             player_scope_is_selected_dependent(player)
                 || target_filter_has_unsupported_selected_ref(filter, true)
         }
+        QuantityRef::Power { scope, target_slot } => {
+            object_scope_is_selected_dependent(scope)
+                || target_slot
+                    .announced_filter()
+                    .is_some_and(|filter| target_filter_has_unsupported_selected_ref(filter, true))
+        }
         QuantityRef::TargetObjectManaValue { filter } => {
             target_filter_has_unsupported_selected_ref(filter, true)
         }
@@ -14021,7 +14051,6 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
             .as_ref()
             .is_some_and(|axis| controller_ref_is_selected_dependent(axis, false)),
         QuantityRef::CountersOn { scope, .. }
-        | QuantityRef::Power { scope }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
         | QuantityRef::Toughness { scope }
@@ -14850,6 +14879,31 @@ pub enum CountBinding {
     Anaphoric,
 }
 
+/// CR 115.1: How target-scoped power participates in target announcement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PowerTargetSlot {
+    /// Legacy target-scoped power derives a creature slot.
+    #[default]
+    Derived,
+    /// This quantity announces its own target with the printed filter.
+    Announces(Box<TargetFilter>),
+    /// This quantity reads a target announced elsewhere.
+    ReadsAnnounced,
+}
+
+impl PowerTargetSlot {
+    fn is_derived(&self) -> bool {
+        matches!(self, Self::Derived)
+    }
+
+    pub fn announced_filter(&self) -> Option<&TargetFilter> {
+        match self {
+            Self::Announces(filter) => Some(filter),
+            Self::Derived | Self::ReadsAnnounced => None,
+        }
+    }
+}
+
 /// A dynamic game quantity — a runtime lookup into the game state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -15024,7 +15078,12 @@ pub enum QuantityRef {
     /// the first object target's power. `CostPaidObject` subsumes the former
     /// `EventContextSourcePower` (CR 608.2k: cost OR trigger-condition
     /// referent).
-    Power { scope: ObjectScope },
+    Power {
+        scope: ObjectScope,
+        /// The announcement policy for an unqualified target scope.
+        #[serde(default, skip_serializing_if = "PowerTargetSlot::is_derived")]
+        target_slot: PowerTargetSlot,
+    },
     /// CR 208.4b + CR 613.4b: Base power of an object, scoped via
     /// `ObjectScope`. This reads the value after characteristic-defining and
     /// set effects (layers 7a–7b), before counters and other modifiers (layer
@@ -16069,8 +16128,10 @@ impl QuantityRef {
     pub fn references_cost_paid_object(&self) -> bool {
         match self {
             // Object-axis refs: read the cost-paid object iff scoped to it.
-            QuantityRef::Power { scope }
-            | QuantityRef::BasePower { scope }
+            QuantityRef::Power { scope, target_slot } =>
+                matches!(scope, ObjectScope::CostPaidObject)
+                    || target_slot.announced_filter().is_some_and(TargetFilter::references_cost_paid_object),
+            QuantityRef::BasePower { scope }
             | QuantityRef::Toughness { scope }
             | QuantityRef::Intensity { scope }
             | QuantityRef::ObjectManaValue { scope }
@@ -16793,6 +16854,16 @@ pub enum PlayerFilter {
     /// "they [verb]" effects on triggers whose subject is a player (e.g. Firemane
     /// Commando's "another player ... they draw a card").
     TriggeringPlayer,
+    /// CR 109.4 + CR 608.2h + CR 608.2k: the controller of the object the
+    /// trigger event carries — "that creature's controller" after "whenever a
+    /// creature enters/dies" (Pandemonium, Fecundity). Live while the object is on
+    /// the battlefield or stack, else as it last existed on the battlefield.
+    /// Resolved through `targeting::event_referent_controller` against
+    /// `state.current_trigger_event`; names nobody outside a trigger. The
+    /// `PlayerFilter`-axis analogue of `TargetFilter::TriggeringSourceController`.
+    /// Not `TriggeringPlayer`, which names the event's player (a zone change's
+    /// arrival snapshot, a damage event's damaged player).
+    TriggeringSourceController,
     /// CR 120.3 + CR 603.2c: Each opponent other than the player identified by
     /// `state.current_trigger_event`. Used by "each other opponent" phrasing on
     /// damage triggers — the triggering opponent has already received the source's
@@ -17154,7 +17225,7 @@ pub enum ObjectScopeRead {
 /// Classify every reference explicitly (no wildcard) so a new variant requires a decision.
 pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
     match qty {
-        QuantityRef::Power { scope }
+        QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         // CR 608.2h: intensity is information from a specific object, read
         // through `resolve_object_pt` like power (digital-only; no CR entry of its own).
@@ -30019,10 +30090,10 @@ pub fn effect_needs_target_creature_quantity_slot(effect: &Effect) -> bool {
     let Some(derived) = effect_target_slot_filter(effect) else {
         return false;
     };
+    if derived.binding == Some(CountBinding::Explicit) {
+        return true;
+    }
     if quantity_slot_filter_selects_players(&derived.filter) {
-        if derived.binding == Some(CountBinding::Explicit) {
-            return true;
-        }
         return !effect_primary_target_supplies_player_target(effect);
     }
     !effect_primary_target_supplies_creature_target(effect)
@@ -30116,6 +30187,7 @@ fn quantity_expr_reads_target_object_pt(expr: &QuantityExpr) -> bool {
             qty,
             QuantityRef::Power {
                 scope: ObjectScope::Target,
+                ..
             } | QuantityRef::Toughness {
                 scope: ObjectScope::Target,
             }
@@ -30491,10 +30563,9 @@ pub fn quantity_expr_target_slot_filter(expr: &QuantityExpr) -> Option<QuantityS
 }
 
 /// CR 115.1 + CR 601.2c: A target slot derived from a count `QuantityRef` —
-/// the slot's legality filter plus, for `TargetZoneCardCount`, the count's
-/// announcement binding (which decides whether the slot is a separately
-/// declared CR 601.2c instance or rides the primary's choice). `None`
-/// binding = legacy refs without the axis (today's gate behavior applies).
+/// the slot's legality filter and its announcement binding. The binding
+/// identifies a separately declared instance or a shared count target.
+/// Legacy refs without binding metadata retain the existing slot rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuantitySlotDerivation {
     pub filter: TargetFilter,
@@ -30510,9 +30581,17 @@ pub struct QuantitySlotDerivation {
 pub fn quantity_ref_target_slot_spec(qty: &QuantityRef) -> Option<QuantitySlotDerivation> {
     match qty {
         QuantityRef::CardsCycled { .. } => None,
+        QuantityRef::Power {
+            scope: ObjectScope::Target,
+            target_slot: PowerTargetSlot::Announces(filter),
+        } => Some(QuantitySlotDerivation {
+            filter: (**filter).clone(),
+            binding: Some(CountBinding::Explicit),
+        }),
         // CR 208.1: power/toughness are creature numbers — the target slot is a creature.
         QuantityRef::Power {
             scope: ObjectScope::Target,
+            target_slot: PowerTargetSlot::Derived,
         }
         | QuantityRef::BasePower {
             scope: ObjectScope::Target,
@@ -30905,7 +30984,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::PlayerActionsThisTurn { player, .. }
         | QuantityRef::SacrificedThisTurn { player, .. }
         | QuantityRef::BattlefieldEntriesThisTurn { player, .. } => player_scope_recipient_read(player),
-        QuantityRef::Power { scope }
+        QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
         | QuantityRef::Toughness { scope }
@@ -30959,6 +31038,7 @@ fn quantity_ref_recipient_read_with(
             | PlayerFilter::PerformedActionThisWay { .. }
             | PlayerFilter::OwnersOfCardsExiledBySource
             | PlayerFilter::TriggeringPlayer
+            | PlayerFilter::TriggeringSourceController
             | PlayerFilter::OpponentOtherThanTriggering
             | PlayerFilter::OpponentOfTriggeringPlayer
             | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -39419,6 +39499,20 @@ pub enum ModalSelectionConstraint {
         max_choices: usize,
         otherwise_max_choices: usize,
     },
+    /// CR 700.2b + CR 603.3c: a conditional override of how the mode(s) are
+    /// selected, evaluated as the modal is announced (a triggered modal: as it is
+    /// put on the stack). When `condition` holds, the effective `ModalChoice.selection`
+    /// becomes `selection`; otherwise the printed `ModalChoice.selection` stands.
+    /// Oracle text: "choose one at random. If you discarded a card this turn, you
+    /// choose one instead" (Typhoid Mary, Fractured). CR 603.4: this "if" does not
+    /// follow the trigger condition, so it is not an intervening-if.
+    /// The condition is a game-state check (a `StaticCondition`) read at that same
+    /// moment; an additional-cost condition is not representable here (no route
+    /// evaluates one for a selection flip).
+    ConditionalSelection {
+        condition: StaticCondition,
+        selection: TargetSelectionMode,
+    },
     /// CR 700.2: Each mode may only be chosen once per turn for this source.
     /// Oracle text: "choose one that hasn't been chosen this turn"
     NoRepeatThisTurn,
@@ -44736,9 +44830,14 @@ pub enum DamageReceivedGrouping {
     /// CR 603.2c: A collective recipient ("one or more opponents") fires once
     /// for the simultaneous batch.
     WholeBatch,
-    /// CR 603.2c: A singular player recipient with a quantified source fires
-    /// once for each matching damaged player.
-    PerPlayerRecipient,
+    /// CR 603.2c + CR 510.2: One occurrence per damaged recipient. A
+    /// recipient-led `DamageReceived` trigger ("<recipient> is dealt damage")
+    /// groups each player or object's damage from one combat damage step and
+    /// reads each noncombat record on its own. A source-led batched damage
+    /// trigger ("one or more creatures you control deal combat damage to a
+    /// player") fires once for each damaged player.
+    #[serde(alias = "PerPlayerRecipient")]
+    PerRecipient,
 }
 
 impl DamageReceivedGrouping {
@@ -51436,6 +51535,7 @@ mod tests {
         let noted = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Anaphoric,
+                target_slot: PowerTargetSlot::Derived,
             },
         };
         let effect = Effect::NoteNumber {
@@ -55812,6 +55912,44 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn conditional_selection_constraint_serde_round_trip() {
+        let constraint = ModalSelectionConstraint::ConditionalSelection {
+            condition: StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::CardsDiscardedThisTurn {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            },
+            selection: TargetSelectionMode::Chosen,
+        };
+        let json = serde_json::to_value(&constraint).expect("serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "ConditionalSelection",
+                "condition": {
+                    "type": "QuantityComparison",
+                    "lhs": {
+                        "type": "Ref",
+                        "qty": {
+                            "type": "CardsDiscardedThisTurn",
+                            "player": { "type": "Controller" }
+                        }
+                    },
+                    "comparator": "GE",
+                    "rhs": { "type": "Fixed", "value": 1 }
+                },
+                "selection": { "type": "Chosen" }
+            })
+        );
+        let back: ModalSelectionConstraint = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, constraint);
+    }
 }
 
 #[cfg(test)]
@@ -55858,7 +55996,7 @@ mod modal_ability_tests {
     fn damage_received_grouping_migrates_legacy_batching() {
         use serde_json::json;
 
-        use DamageReceivedGrouping::{PerEvent, PerPlayerRecipient, WholeBatch};
+        use DamageReceivedGrouping::{PerEvent, PerRecipient, WholeBatch};
 
         let omitted: TriggerDefinition =
             serde_json::from_value(json!({ "mode": "DamageReceived" })).unwrap();
@@ -55870,7 +56008,7 @@ mod modal_ability_tests {
             (None, None, PerEvent),
             (None, Some(PerEvent), PerEvent),
             (Some(true), Some(PerEvent), PerEvent),
-            (Some(true), Some(PerPlayerRecipient), PerPlayerRecipient),
+            (Some(true), Some(PerRecipient), PerRecipient),
         ] {
             let mut input = json!({ "mode": "DamageReceived" });
             if let Some(batched) = legacy_batched {
@@ -55897,6 +56035,17 @@ mod modal_ability_tests {
                 definition
             );
         }
+
+        let alias: TriggerDefinition = serde_json::from_value(json!({
+            "mode": "DamageReceived",
+            "damage_received_grouping": "PerPlayerRecipient",
+        }))
+        .unwrap();
+        assert_eq!(alias.damage_received_grouping, PerRecipient);
+        assert_eq!(
+            serde_json::to_value(&alias).unwrap()["damage_received_grouping"],
+            "PerRecipient"
+        );
 
         let other: TriggerDefinition =
             serde_json::from_value(json!({ "mode": "ChangesZone", "batched": true })).unwrap();

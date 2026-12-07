@@ -1533,12 +1533,6 @@
     "title": "免费施放一个咒语",
     "titlePlay": "免费使用牌"
   },
-  "fullControl": {
-    "label": "控制",
-    "off": "完全控制已关闭",
-    "on": "完全控制已开启",
-    "tooltip": "在无操作的时机保留优先权窗口，而不是自动让过。快捷键：F。"
-  },
   "gamePage": {
     "abilityChoice": {
       "subtitleActivate": "起动此异能？",
@@ -2288,10 +2282,6 @@
     "fromCompanion": "来自伙伴",
     "fromSideboard": "来自备牌"
   },
-  "passButton": {
-    "done": "完成",
-    "resolve": "结算"
-  },
   "permanent": {
     "attackingCount": "攻击{{count}}",
     "blockedBy": "被{{names}}阻挡",
@@ -2746,6 +2736,7 @@
     "paidKicked": "已增幅",
     "paidKickedTimes": "增幅 ×{{count}}",
     "paidManaSpent": "{{amount}}点法术力",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidXValue": "X={{value}}",
     "revealedCards": "已展示：{{cards}}",
     "selectedModes": "已选模式",
@@ -3189,5 +3180,19 @@
   },
   "triggerTag": {
     "more": "另有{{n}}个"
+  },
+  "priorityControl": {
+    "info": "各优先权模式的说明",
+    "label": "优先权设置",
+    "FullControl": "完全控制",
+    "Standard": "普通",
+    "SkipLowUseWindows": "减少停顿",
+    "AutoPass": "自动让过",
+    "description": {
+      "FullControl": "每次获得优先权时都停下。",
+      "Standard": "当你可以行动时或在指定的停顿点停下。",
+      "SkipLowUseWindows": "堆叠为空时，也会在你的维持、抓牌和结束步骤让过。指定的停顿点仍然有效。",
+      "AutoPass": "自动让过，直到对手将咒语或异能放进堆叠、需要你作选择，或你关闭此模式。"
+    }
   }
 }

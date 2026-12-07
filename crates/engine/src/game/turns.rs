@@ -3901,8 +3901,10 @@ fn staged_cleanup_delivery(state: &GameState) -> bool {
     state.resolution_stack.staged_batch_owners().any(|owner| {
         owner.staged.as_ref().is_some_and(|batch| {
             batch.members.iter().any(|member| {
-                member.request.cause
-                    == crate::types::game_state::PendingBatchZoneChangeCause::CleanupDiscard
+                matches!(
+                    member.request.cause,
+                    PendingBatchZoneChangeCause::Discard { source: None, .. }
+                )
             })
         })
     })
@@ -3986,8 +3988,10 @@ pub(super) fn validate_cleanup_selection(
                     // those too, without requiring the old object to remain present.
                     !staged.members.is_empty()
                         && staged.members.iter().all(|member| {
-                            member.request.cause == PendingBatchZoneChangeCause::CleanupDiscard
-                                && member.operation == StagedMemberOperation::ZoneMove
+                            matches!(
+                                member.request.cause,
+                                PendingBatchZoneChangeCause::Discard { source: None, .. }
+                            ) && member.operation == StagedMemberOperation::ZoneMove
                                 && member.expected_origin == Some(crate::types::zones::Zone::Hand)
                                 && member.request.destination
                                     == crate::types::zones::Zone::Graveyard
@@ -4107,6 +4111,24 @@ pub(super) fn next_cleanup_prompt(
     } else {
         team_order_prompt(state, player, choices.iter().map(|(seat, _)| *seat))
     }
+}
+
+/// CR 805.6: the first unfinished APNAP group orders its eligible members.
+pub(super) fn apnap_team_order_prompt(
+    state: &GameState,
+    eligible: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = eligible.first()?;
+    if !super::topology::side_takes_shared_turn(state, first) {
+        return None;
+    }
+    let members = super::topology::team_members(state, first);
+    let candidates: Vec<_> = eligible
+        .iter()
+        .copied()
+        .filter(|seat| members.contains(seat))
+        .collect();
+    (candidates.len() > 1).then(|| team_order_prompt(state, first, candidates.into_iter()))
 }
 
 pub(super) fn team_order_prompt(
@@ -4966,7 +4988,7 @@ pub(super) fn deliver_cleanup_discards_before_sba(
         .selected
         .into_iter()
         .filter(|(seat, card)| super::players::is_alive(state, *seat) && card.is_current(state))
-        .map(|(_, card)| ZoneMoveRequest::cleanup_discard(card.object_id))
+        .map(|(_, card)| ZoneMoveRequest::discard(card.object_id, None))
         .collect();
     if !requests.is_empty() {
         state.waiting_for = active_player_priority(state);
@@ -5163,8 +5185,10 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     }
 }
 
-/// CR 714.3c: As the precombat main phase begins, put a lore counter on each Saga
-/// the active player controls. This is a turn-based action, not a triggered ability.
+/// CR 505.4 + CR 714.3c: As the precombat main phase begins, the active player puts a lore
+/// counter on each Saga they control with one or more chapter abilities. A Saga whose chapter
+/// abilities were removed (CR 305.7: Urza's Saga under Blood Moon; CR 613.1f: a Saga creature
+/// under Humility) gets none. This is a turn-based action, not a triggered ability.
 fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>) -> bool {
     let active = state.active_player;
     let saga_ids: Vec<_> = state
@@ -5172,13 +5196,13 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
         .iter()
         .copied()
         .filter(|id| {
+            // CR 714.3c + CR 714.2d: "with one or more chapter abilities" — the same authority
+            // CR 714.4's sacrifice reads, on the layer state settled by the phase's entry flush
+            // (hold_step_beginning_triggers).
             state
                 .objects
                 .get(id)
-                .map(|obj| {
-                    obj.controller == active && obj.card_types.subtypes.iter().any(|s| s == "Saga")
-                })
-                .unwrap_or(false)
+                .is_some_and(|obj| obj.controller == active && obj.final_chapter_number().is_some())
         })
         .collect();
 
@@ -5739,7 +5763,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                 hold_step_beginning_triggers(state, events);
             }
             // CR 714.3c: As the precombat main phase begins, add a lore counter
-            // to each Saga the active player controls (turn-based action).
+            // to each Saga with chapter abilities the active player controls (turn-based action).
             if state.phase == Phase::PreCombatMain {
                 match resume {
                     None => {
