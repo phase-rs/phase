@@ -7019,7 +7019,7 @@ fn an_opposing_put_leaves_every_viewers_projection_free_of_a_latch() {
     assert_eq!(runner.state().players[0].life, 17);
 }
 
-/// CR 117.3d + CR 400.2: the legacy latch and the mode stay private to their own
+/// The legacy latch and the mode stay private to their own
 /// seat in every projection. Three seats, each with its own mode and a latch for
 /// P0 and P2 (installed by hand, as only an older record or save can set it): a
 /// seat sees only its own entries, never an opponent's; a spectator sees none. This
