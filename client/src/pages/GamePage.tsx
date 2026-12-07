@@ -1952,7 +1952,9 @@ function GamePageContent({
               className="@container pointer-events-none absolute inset-x-0 flex justify-center"
               style={{
                 bottom: "var(--player-bar-bottom, 0px)",
-                paddingLeft: "calc(var(--hand-piles-reserve, 0px) + var(--hud-side-reserve, 0px))",
+                // The left side mirrors the buttons' room only while the bar can
+                // spare it: tight tables give up the centring before the bar.
+                paddingLeft: "calc(var(--hand-piles-reserve, 0px) + max(0px, min(var(--hud-side-reserve, 0px), 100% - var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px) - var(--hud-side-reserve, 0px) * 2 - 17rem)))",
                 paddingRight: "calc(var(--corner-hand-reserve, 0px) + var(--hud-side-reserve, 0px))",
                 zIndex: GAME_Z.slimBar,
               }}

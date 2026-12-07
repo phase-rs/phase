@@ -148,6 +148,9 @@ for (const [width, height, log] of [[1024, 768, "closed"], [1024, 768, "open"], 
       const box = node.getBoundingClientRect();
       return [0.2, 0.5, 0.8].map((at) => node.contains(document.elementFromPoint(box.left + box.width * at, box.top + box.height / 2)));
     })).toEqual([true, true, true]);
+    // Nor may making room for them squeeze the bar: a tight table gives up the
+    // centring first.
+    expect((await page.locator("[data-player-bar-layout]").boundingBox())!.width).toBeGreaterThan(220);
   });
 }
 
