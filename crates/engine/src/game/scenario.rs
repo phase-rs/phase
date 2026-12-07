@@ -2549,6 +2549,7 @@ pub struct SpellCast<'a> {
     casting_variant: Option<CastingVariant>,
     casting_variant_face: Option<CastingVariantFace>,
     casting_keyword: Option<crate::types::keywords::Keyword>,
+    library_permission: Option<ObjectId>,
     free_cast: bool,
     modes: Option<Vec<usize>>,
     x: Option<u32>,
@@ -2580,6 +2581,7 @@ impl<'a> SpellCast<'a> {
             casting_variant: None,
             casting_variant_face: None,
             casting_keyword: None,
+            library_permission: None,
             free_cast: false,
             modes: None,
             x: None,
@@ -2675,6 +2677,13 @@ impl<'a> SpellCast<'a> {
     /// keyword (CR 113.2c + CR 601.2b).
     pub fn casting_keyword(mut self, keyword: crate::types::keywords::Keyword) -> Self {
         self.casting_keyword = Some(keyword);
+        self
+    }
+
+    /// CR 601.2b: elects the top-of-library permission from `source` at a
+    /// `CastingVariantChoice`.
+    pub fn library_permission(mut self, source: ObjectId) -> Self {
+        self.library_permission = Some(source);
         self
     }
 
@@ -2830,6 +2839,7 @@ impl<'a> SpellCast<'a> {
             casting_variant,
             casting_variant_face,
             casting_keyword,
+            library_permission,
             free_cast,
             modes,
             x,
@@ -2957,12 +2967,14 @@ impl<'a> SpellCast<'a> {
                                 )
                             })
                     } else {
-                        let variant = casting_variant.unwrap_or_else(|| {
-                            panic!(
-                                "SpellCast reached WaitingFor::CastingVariantChoice but no \
-                                 .casting_variant(..) was declared — declare the intended cast variant"
-                            )
-                        });
+                        let variant = casting_variant
+                            .or(library_permission.map(|_| CastingVariant::Normal))
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "SpellCast reached WaitingFor::CastingVariantChoice but no \
+                                     .casting_variant(..) was declared — declare the intended cast variant"
+                                )
+                            });
                         let matching: Vec<_> = options
                             .iter()
                             .enumerate()
@@ -2971,6 +2983,10 @@ impl<'a> SpellCast<'a> {
                                     && casting_variant_face.is_none_or(|face| option.face == face)
                                     && casting_keyword.as_ref().is_none_or(|keyword| {
                                         option.alternative_cost_keyword.as_ref() == Some(keyword)
+                                    })
+                                    && library_permission.is_none_or(|source| {
+                                        option.library_permission.as_ref().map(|l| l.source)
+                                            == Some(source)
                                     }))
                                 .then_some(index)
                             })

@@ -139,7 +139,8 @@ fn throw_parses_to_full_chain_with_ambuscade_damage_shape() {
                     amount,
                     engine::types::ability::QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Anaphoric
+                            scope: ObjectScope::Anaphoric,
+                            ..
                         }
                     }
                 ),

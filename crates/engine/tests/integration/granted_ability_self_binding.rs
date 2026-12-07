@@ -252,7 +252,8 @@ fn the_dominion_bracelet_exile_hits_the_bracelet_reduction_reads_the_host() {
         reduction.count,
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
-                scope: ObjectScope::Source
+                scope: ObjectScope::Source,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
             }
         },
         "the reduction reads the equipped creature's power (host) — untouched third channel"
@@ -1576,7 +1577,13 @@ mod object_scope_reads {
 
         assert_eq!(host_pt(&state, host), (Some(3), Some(3)));
         let read = |q| resolve_quantity(&state, &qty(q), P0, host);
-        assert_eq!(read(QuantityRef::Power { scope: g0 }), 2);
+        assert_eq!(
+            read(QuantityRef::Power {
+                scope: g0,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
+            }),
+            2
+        );
         assert_eq!(read(QuantityRef::ObjectManaValue { scope: g0 }), 4);
         assert_eq!(read(QuantityRef::ObjectColorCount { scope: g0 }), 2);
         assert_eq!(
@@ -1604,13 +1611,28 @@ mod object_scope_reads {
             3
         );
         assert_eq!(
-            resolve_quantity_with_targets(&state, &qty(QuantityRef::Power { scope: g0 }), &ability),
+            resolve_quantity_with_targets(
+                &state,
+                &qty(QuantityRef::Power {
+                    scope: g0,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
+                }),
+                &ability
+            ),
             2
         );
 
         let g_gy = current(&state, granter);
         assert_eq!(
-            resolve_quantity(&state, &qty(QuantityRef::Power { scope: g_gy }), P0, host),
+            resolve_quantity(
+                &state,
+                &qty(QuantityRef::Power {
+                    scope: g_gy,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
+                }),
+                P0,
+                host
+            ),
             2
         );
     }
@@ -3876,6 +3898,7 @@ mod granter_stamp {
         });
         let power = q(QuantityRef::Power {
             scope: ObjectScope::GrantingObject,
+            target_slot: engine::types::ability::PowerTargetSlot::Derived,
         });
         let mana_value = q(QuantityRef::ObjectManaValue {
             scope: ObjectScope::GrantingObject,

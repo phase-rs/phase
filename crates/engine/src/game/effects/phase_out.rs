@@ -1366,8 +1366,10 @@ mod tests {
                 trigger_event: event.clone(),
                 trigger_events: Vec::new(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             });
             parked.waiting_for = WaitingFor::OptionalEffectChoice {
                 player: P1,

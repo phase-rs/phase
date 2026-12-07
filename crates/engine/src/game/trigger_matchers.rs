@@ -5780,21 +5780,42 @@ pub(super) fn match_excess_damage_all(
     }
 }
 
-/// YouAttack: fires once when a player declares attackers matching the trigger's
+/// YouAttack: fires when a player declares attackers matching the trigger's
 /// player-scope filter AND attacker-type filter.
 ///
-/// CR 508.1m + CR 603.2c: If `trigger.valid_target` is set, the matcher resolves
-/// the attacking player (the common controller of the attackers — CR 506.2 / CR
-/// 508.1) and checks it against the filter (e.g. `ControllerRef::Opponent` for
-/// "another player attacks"). With no filter, the legacy "you attack" semantics
-/// apply: fire when any attacker is controlled by the trigger's source controller.
+/// CR 805.10a + CR 805.10b: each player on the active team is an attacking
+/// player, and the team declares ONE combined attack, so a declaration has no
+/// single "common controller" to test. The player-scope gate (`valid_target`)
+/// is therefore decided PER ATTACKER, from that attacker's own controller:
+/// `Some(filter)` checks that controller against the filter (e.g.
+/// `ControllerRef::Opponent` for "another player attacks").
 ///
-/// CR 508.1 + CR 506.2: If `trigger.valid_card` is set, the trigger is an
-/// "attack with one or more <TYPE>" form — it fires iff at least one declared
-/// attacker (CR 506.2: controlled by the active player) matches the type filter.
-/// The batch fires the trigger once (CR 603.2c). With no `valid_card`, any
-/// attacker satisfies the type gate (legacy behavior preserved). Both the
-/// player-scope (`valid_target`) and type (`valid_card`) gates must hold.
+/// CR 805.10a: `valid_target == Player` is the permissive per-attacker
+/// pass-through — the trigger's subject does not scope the attacking player, so
+/// every attacking player qualifies — and it carries no attacked-target
+/// narrowing (that lives solely in `attack_target_filter`, CR 508.3e).
+///
+/// CR 508.3e + CR 109.5: with no `valid_target`, "you attack" means the attacker
+/// is controlled by the source's controller — CR 508.3e's "one or more creatures
+/// the first player controls are declared as attackers attacking the second
+/// player", with "you" resolved by CR 109.5. That stays per-player under shared
+/// team turns: CR 805.10a makes every active-team player an attacking player and
+/// CR 805.10b lets one declaration hold both teammates' creatures, but the
+/// condition names the creatures ONE player controls, so a teammate's creature
+/// does not satisfy this controller's "you attack". (CR 805.10c points the same
+/// way but does none of this work: CR 508.3e's condition contains no reference to
+/// "an attacking player", and CR 805.10a makes a player an attacking player with
+/// no attackers at all.) The permissive `Player` pass-through above belongs to
+/// unscoped subjects, and to attachment-relation subjects whose attacker may be
+/// opponent-controlled; for the unscoped heads the event is the team's one
+/// combined attack (CR 805.10b).
+///
+/// CR 506.2 + CR 603.2c: `trigger.valid_card` filters which declared attackers
+/// are eligible: an attacker counts only if it passes BOTH the player-scope gate
+/// and the type filter. With no `valid_card`, any attacker passes the type gate.
+/// This matcher admits the event when at least one attacker is eligible; how many
+/// must qualify is the trigger's own event condition (e.g. Argent Dais's "two or
+/// more creatures attack"), checked separately (CR 603.2).
 pub(super) fn match_you_attack(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -5882,38 +5903,40 @@ pub(super) fn matching_you_attack_pairs(
     if attacker_ids.is_empty() {
         return Vec::new();
     }
-    // CR 506.2: the active player is the attacking player. Under shared team
-    // turns one combined declaration can hold several attacking players'
-    // creatures (CR 805.10a + CR 805.10b); the player-scoped gates below read
-    // the first attacker's controller, while the `Player` pass-through admits
-    // every attacking player.
-    let Some(attacking_player) = attacker_ids
-        .iter()
-        .find_map(|id| state.objects.get(id).map(|o| o.controller))
-    else {
-        return Vec::new();
-    };
-    // CR 603.2c: the player-scope gate (valid_target). No filter ⇒ legacy
-    // "attackers controlled by the trigger's source controller" semantics.
-    let player_ok = match trigger.valid_target.as_ref() {
-        // CR 506.2 + CR 303.4e: `valid_target == Player` is purely the permissive
-        // attacking-player pass-through (any attacking player) and carries NO
-        // attack-target narrowing — that lives solely in `attack_target_filter`.
-        // Used by attachment-relation triggers ("enchanted by an Aura you control
-        // attack") whose enchanted/equipped attacker may be opponent-controlled,
-        // and (CR 603.2 + CR 506.2) by unscoped subject-led triggers ("whenever one
-        // or more creatures attack") that watch every attacking player.
-        Some(TargetFilter::Player) => true,
-        Some(_) => valid_player_matches(trigger, state, attacking_player, source_context),
-        None => attacking_player == source_context.source_read(state).controller(),
-    };
-    if !player_ok {
-        return Vec::new();
-    }
+    // CR 805.10a + CR 805.10b: each player on the active team is an attacking
+    // player and the team declares one combined attack, so the acting-player gate
+    // is decided PER ATTACKER from that attacker's own controller (CR 109.5:
+    // "you" is the source's controller). Reading the declaration's first
+    // attacker instead let a teammate's creature satisfy "you attack" and let
+    // submission order decide whether the trigger fired.
+    let source_controller = source_context.source_read(state).controller();
 
     attacker_ids
         .iter()
         .filter_map(|id| {
+            // CR 506.2 + CR 109.5 + CR 805.10a: the player-scope gate
+            // (valid_target), decided from the attacker's own controller. No filter
+            // ⇒ CR 508.3e own-controller semantics.
+            let controller = state.objects.get(id)?.controller;
+            let player_ok = match trigger.valid_target.as_ref() {
+                // CR 506.2 + CR 303.4b: `valid_target == Player` is purely the permissive
+                // attacking-player pass-through (any attacking player) and carries NO
+                // attack-target narrowing — that lives solely in `attack_target_filter`.
+                // Used by attachment-relation triggers ("enchanted by an Aura you control
+                // attack") whose enchanted (CR 303.4b) or equipped (CR 301.5a) attacker
+                // may be opponent-controlled,
+                // and (CR 603.2 + CR 506.2) by unscoped subject-led triggers ("whenever one
+                // or more creatures attack") that watch every attacking player.
+                Some(TargetFilter::Player) => true,
+                Some(_) => valid_player_matches(trigger, state, controller, source_context),
+                // CR 508.3e + CR 109.5: "you" is the source's controller — CR 508.3e's
+                // own "creatures the first player controls" — which during combat is
+                // the attacking player (CR 506.2).
+                None => controller == source_controller,
+            };
+            if !player_ok {
+                return None;
+            }
             if trigger.valid_card.as_ref().is_some_and(|filter| {
                 !target_filter_matches_object(state, *id, filter, source_context)
             }) {
@@ -15823,6 +15846,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -16826,6 +16850,7 @@ mod tests {
                 description: None,
                 source_name: "Innkeeper's Talent".to_string(),
                 subject_match_count: Some(0),
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, render, renderHook, screen } from "@testing-library/react";
 
 import { StackDisplay } from "../StackDisplay.tsx";
+import { getStackCardSize } from "../../board/boardSizing.ts";
 import { useDraggableWidget, type DraggableTarget, type DraggableWidgetProps, type PanInfo, type WidgetOffsetBounds } from "../../../hooks/useDraggableWidget.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -179,9 +180,20 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
       expect(right + railWidth + padding * 2 + 2).toBeLessThanOrEqual(panel.width + 0.05);
       if (index === rows.length - 1) continue;
       const nextTop = Number.parseFloat(rows[index + 1].style.top);
-      // The actual parent-produced fan must expose the whole 44px name tag
-      // and, for outgoing abilities, all three rail controls plus gutters.
-      expect(nextTop - top).toBeGreaterThanOrEqual(Math.max(26, height * 0.105) + 44 + 2);
+      // The parent-produced fan exposes the visible name pill (18px up to the
+      // desktop scale-1 card, growing with the card above that) and its 44px-or-larger transparent
+      // hit box, and a covered spell gets no more than that.
+      // Name text: 3.6% of the card's height, 11px to 17px.
+      const fontPx = Math.min(17, Math.max(11, Math.round(height * 0.036)));
+      const pillHeight = Math.max(18, Math.round(1.6 * fontPx));
+      const hitHeight = Math.max(44, pillHeight);
+      // The pill starts below the title text and below the printed title bar (about 12% of the card's height).
+      const tagTop = Math.max(9 + Math.ceil((fontPx + 1) * 1.25) + 1, Math.ceil(height * 0.125) + 1);
+      const pillStep = Math.ceil(Math.max(tagTop + pillHeight + 4, hitHeight + 4));
+      expect(nextTop - top).toBeGreaterThanOrEqual(pillStep);
+      // A spell that follows an ability row keeps its target below that card's overlap, clamped to 16–26px.
+      const followsAbility = index > 0 && rows[index - 1].dataset.kind !== "Spell";
+      if (row.dataset.kind === "Spell") expect(nextTop - top).toBe(followsAbility ? Math.max(pillStep, Math.min(26, Math.max(16, height - 144)) + hitHeight + 4) : pillStep);
       if (row.dataset.kind !== "Spell") expect(nextTop - top).toBeGreaterThanOrEqual(144);
     }
     const last = rows[rows.length - 1];
@@ -199,6 +211,49 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
     expect(usePreferencesStore.getState().flexLayout.widgets.stackPanel).toEqual(saved);
     act(() => resize(width, 1000, log));
   }
+});
+
+it("steps a spell under an ability by the overlap clamped to 16–26px, so its successor starts 74px below it at 170px", () => {
+  safe = 0;
+  prompt = false;
+  const steps = new Map<number, number>();
+  // Aim the stack scale at each card height from 156px to 210px: the overlap (card height
+  // beyond the 144px step) passes 16px, the pill's 25px top at 169px, and its 26px clamp.
+  for (let target = 156; target <= 210; target += 1) {
+    const scale = target / getStackCardSize(3).height;
+    resize(1440, 1000, false);
+    usePreferencesStore.setState((state) => ({ stackDockSide: "right", flexLayout: {
+      ...state.flexLayout, scales: { ...state.flexLayout.scales, stack: scale },
+    } }));
+    // An ability, then a spell, then a successor spell below it.
+    const entries = [
+      buildStackEntry({ id: 100, source_id: 0, controller: 0, kind: { type: "TriggeredAbility", data: { source_id: 0, source_name: "Trigger", ability: { targets: [] } } } }),
+      buildStackEntry({ id: 101, source_id: 0, controller: 0, kind: { type: "Spell", data: { card_id: 1 } } }),
+      buildStackEntry({ id: 102, source_id: 0, controller: 0, kind: { type: "Spell", data: { card_id: 2 } } }),
+    ];
+    setGameStoreForTest({ gameState: gameStateFactory.withPlayers(0, 1).withStack(...entries).build() });
+    render(<div className="contain-paint" data-testid="geometry-board">
+      <div data-game-menu-anchor />
+      <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      <div data-flex-zone="actionRail" />
+    </div>);
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-stack-entry]")];
+    expect(rows.map((row) => row.dataset.kind)).toEqual(["TriggeredAbility", "Spell", "Spell"]);
+    const height = Number.parseFloat(rows[1].style.height);
+    const step = Number.parseFloat(rows[2].style.top) - Number.parseFloat(rows[1].style.top);
+    const fontPx = Math.min(17, Math.max(11, Math.round(height * 0.036)));
+    const pillHeight = Math.max(18, Math.round(1.6 * fontPx));
+    const hitHeight = Math.max(44, pillHeight);
+    const tagTop = Math.max(9 + Math.ceil((fontPx + 1) * 1.25) + 1, Math.ceil(height * 0.125) + 1);
+    const pillStep = Math.ceil(Math.max(tagTop + pillHeight + 4, hitHeight + 4));
+    expect(step).toBe(Math.max(pillStep, Math.min(26, Math.max(16, height - 144)) + hitHeight + 4));
+    steps.set(height, step);
+    cleanup();
+  }
+  // At 170px the overlap is 26px, one below the pill's 25px top: 26 + 44 + 4.
+  expect(steps.get(170)).toBe(74);
+  // Every aimed height was rendered, so the cases between the pill's top and the clamp ran.
+  expect([...steps.keys()].sort((a, b) => a - b)).toEqual(Array.from({ length: 55 }, (_, index) => 156 + index));
 });
 
 it("preserves a live gesture across bounds and preference changes, fits release, then resumes idle preferences", () => {

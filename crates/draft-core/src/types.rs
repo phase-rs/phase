@@ -2062,6 +2062,30 @@ pub struct DraftDeckSubmission {
     /// Exact main-deck printings accepted from the seat's physical pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_printings: Option<Vec<DeckPrinting>>,
+    /// Authoritative physical allocation, present for accepted explicit selections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_copy_partition: Option<AcceptedCopyPartition>,
+}
+
+/// Physical allocation snapshotted when the reducer accepts a deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedCopyPartition {
+    /// One slot per submitted main-deck name. A virtual copy has no pool ID.
+    pub main_slots: Vec<Option<AcceptedPhysicalCopy>>,
+    /// CR 100.4b: unused pool copies in pool order, including the companion.
+    pub sideboard: Vec<AcceptedPhysicalCopy>,
+    /// The designated companion's index in the inclusive sideboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_index: Option<usize>,
+}
+
+/// Identity and optional printing of an accepted physical pool occurrence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedPhysicalCopy {
+    pub instance_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printing: Option<CardPrinting>,
 }
 
 /// Win/loss record for a player in the draft event.

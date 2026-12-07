@@ -11,6 +11,7 @@
 pub mod support;
 
 mod anzrag_must_be_blocked;
+mod black_market_first_main_mana;
 
 mod a_girl_and_her_dogs;
 mod a_killer_among_us;
@@ -44,6 +45,7 @@ mod adventure_offer_castable_faces;
 mod affinity_payload_grammar;
 mod affinity_plural_subtype;
 mod afterlife_plural_arrival_rider;
+mod age_of_ultron;
 mod agency_coroner_suspected_cost_paid;
 mod ai_decision_contract;
 mod ai_multi_target_selection;
@@ -169,6 +171,7 @@ mod best_of_three_ceiling;
 mod bidirectional_declared_target_prevent_fails_closed;
 mod bilbo_fellow_conspirator_token_replacement;
 mod birgi;
+mod bitter_work_attack_trigger;
 mod black_bolt_lethal_voice_destroys_triggering_opponents_permanent;
 mod black_cat_exile_two_face_down;
 mod blessed_orator_other_anthem;
@@ -348,6 +351,7 @@ mod conditional_instead_mana;
 mod confirmed_misparse_coverage;
 mod connecting_the_dots_return_exiled_with;
 mod connive_draw_pause_tail_completion;
+mod connive_payoff_event_subject_referent;
 mod connive_trigger_msh_wave1;
 mod connive_zero_no_op_701_50e;
 mod conquest_mission_borg_tokens;

@@ -34,7 +34,7 @@ import { isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
-import { abandonPendingDispatches, dispatchAction, dispatchAiActionProposal, isDispatchIdle, restoreGameState, undoLastAction } from "../dispatch";
+import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, dispatchAiActionProposal, isDispatchIdle, restoreGameState, undoLastAction } from "../dispatch";
 import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, RECOVERY_DEADLINE_MS, routePanic } from "../engineRecovery";
 
 // Keep all storage real, including the cleanup lookup held by the writer test.
@@ -630,13 +630,12 @@ it("resumes the identical Ready Bolt with current Standard or Full Control in re
   const saved = reachReadyBolt();
   const stop = { phase: "PostCombatMain", scope: "AllTurns" } as const;
   const prior = usePreferencesStore.getState();
-  const fullControl = useUiStore.getState().fullControl;
   const life = saved.state.players[1].life;
   useGameStore.setState({ gameMode: "local" });
   usePreferencesStore.setState({ phaseStops: [stop], priorityPassingMode: "Standard" });
   try {
     for (const full of [false, true]) {
-      useUiStore.setState({ fullControl: full });
+      usePreferencesStore.setState({ priorityPassingMode: full ? "FullControl" : "Standard" });
       const gameId = `bo3-inline-ready-preferences-${full}`;
       await expect(useGameStore.getState().resumeGame(gameId, adapter, saved)).resolves.toBe("installed");
       const current = useGameStore.getState();
@@ -650,7 +649,6 @@ it("resumes the identical Ready Bolt with current Standard or Full Control in re
       }
     }
   } finally {
-    useUiStore.setState({ fullControl });
     usePreferencesStore.setState({ phaseStops: prior.phaseStops, priorityPassingMode: prior.priorityPassingMode });
   }
 }, 30_000);
@@ -1564,6 +1562,55 @@ it("lets an already-sent typed loss join a held flight and retry only its exact 
   }
 }, 30_000);
 
+it("settles the caller of a recovered typed loss as recovery while the real replay advances the board", async () => {
+  startMatch();
+  await seed("bo3-outcome-loss-replay", trusted());
+  const binding = getLocalGameBinding()!;
+  const original = adapter.mutateLocal.bind(adapter);
+  const heldLoss = defer<LocalMutationResult>();
+  const releaseLoss = defer<void>();
+  const entered = defer<void>();
+  const releaseInstall = defer<void>();
+  const mutate = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const result = await original(request, admission);
+    heldLoss.resolve(result);
+    await releaseLoss.promise;
+    return result;
+  });
+  const resume = adapter.resumeLocalGame.bind(adapter);
+  vi.spyOn(adapter, "resumeLocalGame").mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await releaseInstall.promise;
+    return resume(...args);
+  });
+  clear_game_state();
+  const settled = vi.fn();
+  const first = dispatchActionWithOutcome(pass, 0).then((outcome) => {
+    settled(outcome);
+    return outcome;
+  });
+  try {
+    expect(await heldLoss.promise).toMatchObject({ kind: "notApplied", disposition: "lost" });
+    const installing = attemptStateRehydrate(binding);
+    await entered.promise;
+    releaseLoss.resolve();
+    releaseInstall.resolve();
+    expect((await installing).kind).toBe("installed");
+    // The original caller learns its action was replaced by the recovery, even
+    // though the same action is then replayed against the restored engine.
+    await expect(first).resolves.toEqual({ status: "superseded", cause: "recovery" });
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    expect(mutate).toHaveBeenCalledTimes(2);
+    expect(mutate.mock.calls[1][0].expectedPosition).toBeDefined();
+    expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+    expect(settled).toHaveBeenCalledOnce();
+  } finally {
+    releaseLoss.resolve();
+    releaseInstall.resolve();
+    await first;
+  }
+}, 30_000);
+
 it.each(["standing-preference", "contest"] as const)(
   "admits an already-sent %s panic into a dispatch-led loss flight",
   async (origin) => {
@@ -1955,7 +2002,6 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
   const releaseSuccessors = defer<void>();
   const captures = new Map<string, LocalCaptureResult>();
   const priorPreferences = usePreferencesStore.getState();
-  const priorFullControl = useUiStore.getState().fullControl;
   const panel = mountDebugImport();
   const success = "State restored from import";
   const put = IDBObjectStore.prototype.put;
@@ -1981,7 +2027,7 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
     expect(screen.queryByText(success)).not.toBeInTheDocument();
 
     usePreferencesStore.setState({ phaseStops: [endStop], priorityPassingMode: "Standard" });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     const mutation = vi.spyOn(adapter, "mutateLocal");
     unmountPreferences = renderHook(() => useGameplayPreferencesSync()).unmount;
     await waitFor(() => expect(useGameStore.getState().gameState?.phase_stops?.[0]).toEqual([endStop]));
@@ -2016,7 +2062,6 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
     usePreferencesStore.setState({
       phaseStops: priorPreferences.phaseStops, priorityPassingMode: priorPreferences.priorityPassingMode,
     });
-    useUiStore.setState({ fullControl: priorFullControl });
     panel.close();
   }
 }, 30_000);
@@ -3241,7 +3286,7 @@ it.each(["fresh", "resumed"] as const)(
   async (route) => {
     useGameStore.setState({ gameMode: "local" });
     usePreferencesStore.setState({ phaseStops: [endStop] });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     const mutation = vi.spyOn(adapter, "mutateLocal");
     renderHook(() => useGameplayPreferencesSync());
     if (route === "fresh") {
@@ -3352,7 +3397,7 @@ it.each(["undo", "debug"] as const)(
     startMatch();
     await seed(`bo3-preferences-rewind-${origin}`, trusted());
     usePreferencesStore.setState({ phaseStops: [endStop], priorityPassingMode: "Standard" });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     renderHook(() => useGameplayPreferencesSync());
     await waitFor(() => expect(trusted().state.phase_stops?.[0]).toEqual([endStop]));
     await waitFor(() => expect(isDispatchIdle()).toBe(true));
@@ -3362,7 +3407,7 @@ it.each(["undo", "debug"] as const)(
     if (!checkpoint) throw new Error("Expected the real pass to have captured its pre-action state");
     expect(persistedGameStateView(checkpoint.state).priority_passing_modes?.[0]).not.toBe("FullControl");
     expect(before.waitingFor).toEqual({ type: "Priority", data: { player: 1 } });
-    act(() => useUiStore.setState({ fullControl: true }));
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
     await waitFor(() => expect(trusted().state.priority_passing_modes?.[0]).toBe("FullControl"));
     await waitFor(() => expect(isDispatchIdle()).toBe(true));
 
@@ -3417,7 +3462,7 @@ it.each(["undo", "debug"] as const)(
       });
     } finally {
       releasePair.resolve();
-      act(() => useUiStore.setState({ fullControl: false }));
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
       await rewinding;
       await waitFor(() => expect(isDispatchIdle()).toBe(true));
     }
@@ -3429,7 +3474,7 @@ it("retries a held WASM refusal on the next notification without caching it", as
   startMatch();
   await seed("bo3-preferences-unapplied", trusted());
   usePreferencesStore.setState({ phaseStops: [], priorityPassingMode: "Standard" });
-  useUiStore.setState({ fullControl: false });
+  usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   renderHook(() => useGameplayPreferencesSync());
   await waitFor(() => expect(isDispatchIdle()).toBe(true));
   const realMutate = adapter.mutateLocal.bind(adapter);
@@ -3451,7 +3496,7 @@ it("retries a held WASM refusal on the next notification without caching it", as
     return result;
   });
   try {
-    act(() => useUiStore.setState({ fullControl: true }));
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
     expect(await refused.promise).toMatchObject({ kind: "notApplied", disposition: "stale" });
     expect(trusted().state.priority_passing_modes?.[0]).not.toBe("FullControl");
     deliver.resolve();
@@ -3468,7 +3513,7 @@ it("retries a held WASM refusal on the next notification without caching it", as
   } finally {
     deliver.resolve();
     releaseRefresh.resolve();
-    act(() => useUiStore.setState({ fullControl: false }));
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
     await waitFor(() => expect(isDispatchIdle()).toBe(true));
   }
 }, 30_000);

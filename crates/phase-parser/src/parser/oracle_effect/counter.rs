@@ -243,7 +243,7 @@ pub(super) fn try_parse_put_counter_chain<'a>(
     let mut entries: Vec<(CounterType, QuantityExpr)> = Vec::new();
 
     loop {
-        let (count_expr, rest) = parse_count_expr(remaining)?;
+        let (count_expr, rest) = parse_count_expr(remaining).ok()??;
         // Counter types can be multi-word (e.g., "first strike", "double strike"),
         // so use `take_until(" counter")` to consume the full type phrase rather
         // than splitting on the first whitespace.
@@ -448,6 +448,37 @@ fn resolve_counter_placement_target<'a>(
     // Pip-Boy 3000's triggering-source binding is preserved.
     if let Some(bound) = counter_anaphor_created_token_binding(on_rest, ctx) {
         return (bound, parsed_remainder, None);
+    }
+    // CR 608.2c + CR 611.2c + CR 122.1: a distributive "each of them" with no
+    // target antecedent, whose NEAREST ungated antecedent clause is a mass or
+    // continuous-grant population, binds that clause's population (Age of
+    // Ultron III: "Artifact creatures you control gain deathtouch until end of
+    // turn. Put a +1/+1 counter on each of them."; Summon: Knights of Round V:
+    // "Other creatures you control get +2/+2 until end of turn. Put an
+    // indestructible counter on each of them."). An intervening clause blocks
+    // the read: Suppression Ray's "each of them" names the creatures chosen
+    // after its mass tap, not the tap's population. Chosen-target antecedents
+    // (Heroic Feast), just-created tokens (Recursive Recruitment, caught
+    // above), and tracked-set populations (a zone-crossing set keeps its
+    // tracked identity) all keep their existing routes: only a non-tracked-set
+    // broadcast population rebinds. "Them" is the set of objects that clause
+    // affected. For a P/T change or continuous grant, CR 611.2c fixes that set
+    // when the effect begins; for a mass tap or untap, the resolver records the
+    // selected population (CR 608.2c + CR 701.26a/b). The recipient is the
+    // chain's recorded set (`TrackedSet(0)`, the sentinel the bare "they"
+    // route in `subject.rs` emits), never the clause's filter searched again.
+    // `chain_nearest_recorded_set` names it only when the nearest clause is a
+    // producer whose resolution records that whole set (see
+    // `mass_effect_records_its_population`); an empty recorded set places no
+    // counters.
+    if let Some(id) = ctx.chain_nearest_recorded_set.filter(|_| {
+        anaphor_is_distributive_them(on_rest)
+            && !ctx.parent_target_available
+            && ctx.declared_target_slots.is_empty()
+            && ctx.chain_prior_chosen_target.is_none()
+            && !ctx.token_created_in_chain
+    }) {
+        return (TargetFilter::TrackedSet { id }, parsed_remainder, None);
     }
     // CR 107.1c + CR 115.1 + CR 115.6: a recipient quantifier ("[each of ]up
     // to N target …", "each of N target …", "[each of ]one or two target …",
@@ -694,7 +725,7 @@ pub(super) fn try_parse_put_counter<'a>(
             // count.
             (QuantityExpr::Fixed { value: 0 }, after_put, true, true)
         } else {
-            let (qty, rest) = parse_count_expr(after_put)?;
+            let (qty, rest) = parse_count_expr(after_put).ok()??;
             (qty, rest, false, false)
         };
 
@@ -1002,7 +1033,11 @@ fn rebind_counter_quantity_scope(count: QuantityExpr, scope: ObjectScope) -> Qua
             qty: match qty {
                 QuantityRef::Power {
                     scope: ObjectScope::Source | ObjectScope::CostPaidObject,
-                } => QuantityRef::Power { scope },
+                    ..
+                } => QuantityRef::Power {
+                    scope,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                },
                 QuantityRef::Toughness {
                     scope: ObjectScope::Source | ObjectScope::CostPaidObject,
                 } => QuantityRef::Toughness { scope },
@@ -1157,7 +1192,7 @@ pub(super) fn try_parse_remove_counter(lower: &str, ctx: &mut ParseContext) -> O
         // reading of `parse_number`. `UpTo` carries the "may remove fewer"
         // grammar to `resolve_remove`, which caps the interactive selection at
         // the resolved maximum (Glissa Sunslayer, Gremlin Mine, Render Inert).
-        let (max, r) = parse_count_expr(rest.trim())?;
+        let (max, r) = parse_count_expr(rest.trim()).ok()??;
         (QuantityExpr::up_to(max), r)
     } else {
         let (n, r) = parse_number(after_remove)?;
@@ -1637,7 +1672,7 @@ pub(super) fn try_parse_move_counters_from(lower: &str, ctx: &mut ParseContext) 
         value((), tag("any number of ")).parse(i)
     }) {
         (None, true, rest.trim_start())
-    } else if let Some((qty, rest)) = parse_count_expr(after_move) {
+    } else if let Some((qty, rest)) = parse_count_expr(after_move).ok()? {
         (Some(qty), false, rest.trim_start())
     } else {
         // "move a +1/+1 counter" — article consumed by parse_count_expr("a" → 1)
@@ -3784,7 +3819,8 @@ mod tests {
                 count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Source
+                        scope: crate::types::ability::ObjectScope::Source,
+                        ..
                     }
                 }
             ),
@@ -3857,7 +3893,8 @@ mod tests {
                 count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Target
+                        scope: ObjectScope::Target,
+                        ..
                     }
                 }
             ),
@@ -3888,7 +3925,8 @@ mod tests {
                 count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::EventSource
+                        scope: ObjectScope::EventSource,
+                        ..
                     }
                 }
             ),
@@ -3918,7 +3956,8 @@ mod tests {
                 count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::EventSource
+                        scope: ObjectScope::EventSource,
+                        ..
                     }
                 }
             ),

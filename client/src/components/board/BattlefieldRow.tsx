@@ -43,6 +43,10 @@ interface BattlefieldRowProps {
   /** Reserve the tilt's top and bottom overhang in the row while something in it is tapped. Rows painted inside the opponent's fitted
    *  paint rows already carry that clearance on the wrapper (it also covers the tap spring), so they pass false. */
   reserveBlock?: boolean;
+  /** An opponent's row outside a rows viewport (creatures; other in a split
+   *  pane): marked `data-opponent-cards` so the action rail's first-run hint
+   *  never covers a card in it. */
+  opponentCards?: boolean;
 }
 
 // "safe" alignment: a row narrower than its content (a narrow split pane) starts at its inline start instead of centring or end-aligning
@@ -93,6 +97,7 @@ export function BattlefieldRow({
   fixedSize = false,
   splitOverview = false,
   reserveBlock = true,
+  opponentCards = false,
 }: BattlefieldRowProps) {
   const { t } = useTranslation("game");
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
@@ -344,6 +349,7 @@ export function BattlefieldRow({
     <div
       ref={containerRef}
       data-battlefield-row={rowType}
+      data-opponent-cards={opponentCards ? "" : undefined}
       className={`relative flex ${minH} ${rowType === "creatures" ? `${creatureClass} ${creatureWrap ? "gap-x-2 gap-y-3" : "gap-2"}` : nonCreatureClass} ${ROW_JUSTIFY[rowType]} ${className ?? ""}`}
       style={{
         ...rowStyle,

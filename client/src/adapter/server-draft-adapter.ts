@@ -41,6 +41,7 @@ import i18n from "i18next";
 import { isValidWebSocketUrl } from "../services/serverDetection";
 import { captureSubmissionArtPreferences, submitDeckList } from "../services/deckSubmission";
 import type {
+  DraftDeckCopySelection,
   DraftPlayerView,
   DraftSelectionPolicy,
   FifoPromptId,
@@ -924,7 +925,12 @@ export class ServerDraftAdapter implements EngineAdapter {
    * frame is written, so no result can settle it before then; once sent it
    * settles only on its own result.
    */
-  async submitDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<DraftPlayerView> {
+  async submitDeck(
+    mainDeck: string[],
+    commanders: string[],
+    companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
+  ): Promise<DraftPlayerView> {
     if (this.seatIndex === null || this.draftCode === null) {
       throw new AdapterError("PHASE_ERROR", "Not in a draft session", false);
     }
@@ -938,6 +944,7 @@ export class ServerDraftAdapter implements EngineAdapter {
       const prepare = async () => {
         const capturedMain = [...mainDeck];
         const capturedCommanders = [...commanders];
+        const capturedCopies = copySelection === undefined ? undefined : [...copySelection];
         const snapshot = captureSubmissionArtPreferences();
         const deck = await submitDeckList({ main_deck: capturedMain, sideboard: [] }, snapshot);
         if (this.draftResolve !== resolve || this.draftReject !== reject) return;
@@ -951,11 +958,11 @@ export class ServerDraftAdapter implements EngineAdapter {
         this.sendDraftAction(draftCode, {
           type: "SubmitDeck",
           // Key order matches the Rust carrier (`seat`, `main_deck`,
-          // `commanders`, `companion`, `printings`); absent companion and
-          // art keep old bytes, and the frame's `request_id` follows `action`.
+          // `commanders`, `companion`, `copy_selection`, `printings`).
           data: {
             seat, main_deck: deck.main_deck, commanders: capturedCommanders,
             ...(companion !== undefined ? { companion } : {}),
+            ...(capturedCopies !== undefined ? { copy_selection: capturedCopies } : {}),
             ...(deck.printings?.length ? { printings: deck.printings } : {}),
           },
         });
@@ -1341,7 +1348,12 @@ export class ServerDraftAdapter implements EngineAdapter {
       this.cacheSnapshot(state, legalResult, retired);
       this.cachedStateRevision = revision ?? this.cachedStateRevision;
     }
-    pending.resolve({ events: data.events ?? [], log_entries: data.log_entries });
+    pending.resolve({
+      events: data.events ?? [],
+      log_entries: data.log_entries,
+      // A reply older than the applied revision is not applied: the board read is a newer one.
+      ...(regresses ? { delivery: "advanced" as const } : {}),
+    });
     this.emit({ type: "actionPendingChanged", pending: false });
   }
 
@@ -2091,7 +2103,8 @@ export class ServerDraftAdapter implements EngineAdapter {
           // answer this socket's own correlated command.
           const stale = this.takeSubmission(sourceSocket, msg.command_id);
           if (stale) {
-            stale.resolve({ events: data.events, log_entries: data.log_entries });
+            // The cached board is newer than this frame's: not this command's pair.
+            stale.resolve({ events: data.events, log_entries: data.log_entries, delivery: "advanced" });
             this.emit({ type: "actionPendingChanged", pending: false });
           }
           break;
@@ -2164,6 +2177,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (!this.matchesSubmissionMatch(sourceSocket)) break;
         const data = msg.data as {
           full_key?: FullSessionKey;
+          state_revision?: number;
           withheld: WithheldFrame;
           reason: string;
         };
@@ -2171,7 +2185,13 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (data.withheld.type === "StateUpdate" && fullSessionKeysEqual(data.full_key, completionKey)) {
           const pending = this.takeSubmission(sourceSocket, msg.command_id);
           if (pending) {
-            pending.resolve({ events: [], log_entries: [] });
+            // A notice older than the board already delivered answers its command, and
+            // that board shows the command: only a newer revision is withheld.
+            const covered = this.cachedStateRevision !== null && typeof data.state_revision === "number"
+              && data.state_revision <= this.cachedStateRevision;
+            pending.resolve(covered
+              ? { events: [], log_entries: [] }
+              : { events: [], log_entries: [], delivery: "withheld" });
             this.emit({ type: "actionPendingChanged", pending: false });
           } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {
             this.emit({ type: "actionPendingChanged", pending: false });
@@ -2185,7 +2205,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (!this.matchesSubmissionMatch(sourceSocket)) break;
         const pending = this.takeSubmission(sourceSocket, msg.command_id);
         if (pending) {
-          pending.resolve({ events: [], log_entries: [] });
+          pending.resolve({ events: [], log_entries: [], delivery: "no-op" });
           this.emit({ type: "actionPendingChanged", pending: false });
         } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {
           // Legacy servers always released the pending indicator here.

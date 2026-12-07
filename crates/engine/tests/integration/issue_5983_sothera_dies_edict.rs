@@ -105,6 +105,7 @@ fn push_sothera_dies_trigger(
             ),
             source_name: "Sothera, the Supervoid".into(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
         provenance: None,
         },
