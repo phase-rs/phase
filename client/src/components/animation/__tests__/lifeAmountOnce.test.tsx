@@ -24,9 +24,9 @@ vi.mock("framer-motion", async (importOriginal) => ({
 
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
-const gain: GameEvent[] = [{ type: "LifeChanged", data: { player_id: 1, amount: 3, new_total: 23 } }];
+const gain: GameEvent[] = [{ type: "LifeChanged", data: { player_id: 1, amount: 3, new_total: { total: 23 } } }];
 const hit: GameEvent[] = [
-  { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: 17 } },
+  { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: { total: 17 } } },
   { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: true } },
 ];
 
@@ -109,7 +109,7 @@ describe("a life change paints its amount once", () => {
       // The engine also reports a zero-valued LifeChanged (CR 119.9: gaining 0
       // life is no life-gain event).
       it("a zero change ahead of a gain does not swallow the gain", () => {
-        play([{ type: "LifeChanged", data: { player_id: 1, amount: 0, new_total: 20 } }, ...gain], true);
+        play([{ type: "LifeChanged", data: { player_id: 1, amount: 0, new_total: { total: 20 } } }, ...gain], true);
         expect(painted("+3")).toEqual({ floats: 0, pops: 1 });
       });
 
@@ -135,7 +135,7 @@ describe("a life change paints its amount once", () => {
 // The engine reports each source's life loss just before its damage; the order
 // is pinned by `life_loss_precedes_combat_damage_event.rs`.
 const lose = (amount: number, newTotal: number): GameEvent =>
-  ({ type: "LifeChanged", data: { player_id: 1, amount: -amount, new_total: newTotal } });
+  ({ type: "LifeChanged", data: { player_id: 1, amount: -amount, new_total: { total: newTotal } } });
 const strikeFrom = (source: number, amount: number): GameEvent =>
   ({ type: "DamageDealt", data: { source_id: source, target: { Player: 1 }, amount, is_combat: true } });
 
@@ -157,6 +157,16 @@ const flurry: GameEvent[] = [
   },
 ];
 
+/** The same flurry where a replacement adds the last hit's poison (CR 614.1a)
+ *  between that hit's life loss and its damage. */
+const replacedFlurry: GameEvent[] = [
+  ...flurry.slice(0, 22),
+  lose(1, 8),
+  { type: "ReplacementApplied", data: { source_id: 99, event_type: "AddCounter" } },
+  { type: "PlayerCounterChanged", data: { player: 1, counter_kind: "Poison", delta: 2 } },
+  ...flurry.slice(23),
+];
+
 /** Plays `events` to the end, recording when each painted amount first appeared
  *  and what the seat had landed on at that moment. */
 function record(events: GameEvent[], amounts: string[]) {
@@ -165,7 +175,7 @@ function record(events: GameEvent[], amounts: string[]) {
   play(events, true, false, 0);
   const end = steps.reduce((sum, step) => sum + step.duration, 0) + 200;
   for (let at = 0; at <= end; at += 10) {
-    const total = useAnimationStore.getState().displayedLife?.totals.get(1);
+    const total = useAnimationStore.getState().displayedLife?.totals.get(1)?.total;
     for (const amount of amounts) {
       for (const node of [...screen.queryAllByText(amount), ...document.querySelectorAll(`[data-pop="${amount}"]`)]) {
         if (!seen.has(node)) seen.set(node, { amount, at, total });
@@ -214,7 +224,13 @@ describe("each hit paints its own amount at its own impact", () => {
       it("a grouped flurry shows its damage once, not the smaller life loss", () => {
         const { paints } = record(flurry, ["-11", "-12"]);
         expect(paints.map(({ amount }) => amount)).toEqual(["-12"]);
-        expect(useAnimationStore.getState().displayedLife?.totals.get(1)).toBe(9);
+        expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(9);
+      });
+
+      it("a grouped flurry lands a loss that a replaced result separates from its hit", () => {
+        const { paints } = record(replacedFlurry, ["-1", "-12"]);
+        expect(paints.map(({ amount }) => amount)).toEqual(["-12"]);
+        expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(8);
       });
     });
   }

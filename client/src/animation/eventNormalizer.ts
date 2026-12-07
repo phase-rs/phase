@@ -1,4 +1,4 @@
-import type { GameEvent, GameState } from "../adapter/types";
+import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, PacingCategory, StepEffect } from "./types";
 import {
   type CombatStrikeBand,
@@ -384,6 +384,8 @@ function findAdjacentLifeChange(
     if (isDamageLifeLoss(event, playerId)) {
       return { lifeIndex: index, sideEffectIndices: previousSideEffects };
     }
+    // The same neighbours `lossOfNextDamage` skips: a replaced result sits here.
+    if (isNonVisualEvent(event)) continue;
     break;
   }
 
@@ -398,6 +400,7 @@ function findAdjacentLifeChange(
     if (isDamageLifeLoss(event, playerId)) {
       return { lifeIndex: index, sideEffectIndices: nextSideEffects };
     }
+    if (isNonVisualEvent(event)) continue;
     break;
   }
 
@@ -472,7 +475,7 @@ function buildGroupedStep(
 interface AggregatedLifeChange {
   amount: number;
   /** `undefined` when the chronologically latest event came from a pre-field peer. */
-  newTotal: number | undefined;
+  newTotal: ReportedLife | undefined;
   sourceEventOrder: number;
 }
 
@@ -480,7 +483,7 @@ function addLifeChange(
   changes: Map<number, AggregatedLifeChange>,
   playerId: number,
   amount: number,
-  newTotal: number | undefined,
+  newTotal: ReportedLife | undefined,
   sourceEventOrder: number,
 ): void {
   const previous = changes.get(playerId);
@@ -794,7 +797,7 @@ function matchingAdjacentDamageUnit(
   damage: Extract<GameEvent, { type: "DamageDealt" }>;
   consumed: number[];
   lifeDelta: number;
-  lifeNewTotal: number | undefined;
+  lifeNewTotal: ReportedLife | undefined;
   lifeEventOrder: number | undefined;
 } | null {
   const leadingSideEffects: number[] = [];

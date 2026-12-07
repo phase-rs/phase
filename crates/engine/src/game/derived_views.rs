@@ -44,7 +44,7 @@ use crate::types::card_printing::SharedPrinting;
 use crate::types::card_type::CoreType;
 use crate::types::counter::{positive_counter_entries, CounterType};
 use crate::types::display_only::{CanonicalDigest, DisplayOnly};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
     CastingVariant, CombatDamageSplit, CombatDamageSubStep, DepartedStackSpell, GameState,
@@ -1277,6 +1277,12 @@ pub struct DerivedViews {
     /// Members are collected once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_life: Vec<SharedLifeView>,
+    /// Per-seat life projection (tier and bar numbers). Shared sides repeat the
+    /// side's projection on each living member. Seats with no life total are
+    /// absent; an unbounded seat, and a departed seat of a shared side, carries
+    /// the tier and no bar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub life_projections: BTreeMap<PlayerId, LifeProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnView>,
 
@@ -2002,6 +2008,27 @@ fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView
     (individual, shared)
 }
 
+/// The life projection each seat's plate is drawn from, through the same
+/// authority as `LifeChanged.new_total`. A seat marked unbounded in
+/// `life_magnitude` has no finite total to measure.
+fn life_projections(
+    state: &GameState,
+    life_magnitude: &BTreeMap<PlayerId, DisplayMagnitude>,
+) -> BTreeMap<PlayerId, LifeProjection> {
+    state
+        .players
+        .iter()
+        .filter_map(|player| {
+            let finite = crate::game::players::reported_life(state, player.id)?.projection?;
+            let projection = match life_magnitude.get(&player.id) {
+                Some(DisplayMagnitude::Unbounded) => LifeProjection::UNBOUNDED,
+                Some(DisplayMagnitude::Finite) | None => finite,
+            };
+            Some((player.id, projection))
+        })
+        .collect()
+}
+
 /// CR 102.1 + CR 103.1 + CR 103.8 + CR 805.4a + CR 800.4j: absent before the first turn
 /// (including through the mulligans and opening-hand actions, CR 103.5 + CR 103.6),
 /// then individual, shared (even singleton), or explicitly ownerless.
@@ -2578,6 +2605,10 @@ fn derive_views_with_authority(
         }
         _ => None,
     };
+
+    // After the row loop above, which fills `life_magnitude`, and above the Commander
+    // short-circuit below for the same reason as the channels above.
+    views.life_projections = life_projections(state, &views.life_magnitude);
 
     if state.format_config.commander_damage_threshold.is_none() {
         return views;

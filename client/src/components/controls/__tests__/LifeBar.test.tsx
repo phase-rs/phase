@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { LifeProjection, LifeTier } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import {
   buildGameState,
@@ -38,6 +39,20 @@ function setGameState(overrides: Parameters<typeof buildGameState>[0]) {
   useGameStore.setState({ gameState: buildGameState(overrides) });
 }
 
+/** A projection literal, as the engine publishes it. */
+function projected(
+  tier: LifeTier,
+  starting: number,
+  filled: number,
+  layer = 0,
+  layer_filled = 0,
+  surplus = 0,
+): LifeProjection {
+  return { tier, bar: { starting, filled, layer, layer_filled, surplus } };
+}
+
+const FULL_20 = projected("High", 20, 20);
+
 describe("LifeBar", () => {
   afterEach(() => {
     cleanup();
@@ -46,7 +61,7 @@ describe("LifeBar", () => {
   it("fills to the starting total and leaves the over-layer empty at full life", () => {
     setGameState({
       players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }]),
-      derived: { starting_life: { "0": 20, "1": 20 } },
+      derived: { life_projections: { "0": FULL_20, "1": FULL_20 } },
     });
 
     const { container } = render(<LifeBar playerId={0} />);
@@ -70,6 +85,7 @@ describe("LifeBar", () => {
       ]),
       derived: {
         shared_life: [{ current: 15, starting: 30, members: [0, 1] }],
+        life_projections: { "0": projected("Mid", 30, 15), "1": projected("Mid", 30, 15) },
       },
     });
 
@@ -103,6 +119,12 @@ describe("LifeBar", () => {
           { current: 15, starting: 30, members: [0, 1] },
           { current: 30, starting: 30, members: [2, 3] },
         ],
+        life_projections: {
+          "0": projected("Mid", 30, 15),
+          "1": projected("Mid", 30, 15),
+          "2": projected("High", 30, 30),
+          "3": projected("High", 30, 30),
+        },
       },
     });
 
@@ -137,7 +159,7 @@ describe("LifeBar", () => {
   it("shows the pale lost slice and the 2x layer above the starting total", () => {
     setGameState({
       players: buildPlayers([{ id: 0, life: 25 }, { id: 1, life: 20 }]),
-      derived: { starting_life: { "0": 20, "1": 20 } },
+      derived: { life_projections: { "0": projected("High", 20, 20, 1, 5, 5), "1": FULL_20 } },
     });
 
     const { container } = render(
@@ -165,7 +187,7 @@ describe("LifeBar", () => {
   it("shrinks the fill and the slice together below the starting total", () => {
     setGameState({
       players: buildPlayers([{ id: 0, life: 15 }, { id: 1, life: 20 }]),
-      derived: { starting_life: { "0": 20, "1": 20 } },
+      derived: { life_projections: { "0": projected("High", 20, 15), "1": FULL_20 } },
     });
 
     const { container } = render(<LifeBar playerId={0} />);
@@ -184,7 +206,7 @@ describe("LifeBar", () => {
         { id: 1, life: 0, has_no_life_total: true },
       ]),
       // The engine omits a no-life-total seat from the projection.
-      derived: { starting_life: { "0": 100 } },
+      derived: { life_projections: { "0": projected("High", 100, 100) } },
     });
 
     const { container } = render(<LifeBar playerId={1} />);
@@ -196,7 +218,7 @@ describe("LifeBar", () => {
       players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }]),
       derived: {
         life_magnitude: { 0: "Unbounded" },
-        starting_life: { "0": 20, "1": 20 },
+        life_projections: { "0": { tier: "High" }, "1": FULL_20 },
       },
     });
 
@@ -231,11 +253,21 @@ describe("LifeBar", () => {
       vi.restoreAllMocks();
     });
 
+    /** What the engine publishes for each total of 20 these rows pass through. */
+    const OF_20: Record<number, LifeProjection> = {
+      20: FULL_20,
+      25: projected("High", 20, 20, 1, 5, 5),
+      30: projected("High", 20, 20, 1, 10, 10),
+      39: projected("High", 20, 20, 1, 19, 19),
+      41: projected("High", 20, 20, 2, 1, 21),
+      45: projected("High", 20, 20, 2, 5, 25),
+    };
+
     function setLife(life: number) {
       act(() => {
         setGameState({
           players: buildPlayers([{ id: 0, life }, { id: 1, life: 20 }]),
-          derived: { starting_life: { "0": 20, "1": 20 } },
+          derived: { life_projections: { "0": OF_20[life], "1": FULL_20 } },
         });
       });
     }
@@ -318,6 +350,10 @@ describe("LifeBar", () => {
       expect(parts(container).over).toHaveStyle({ width: "0%" });
       expect(parts(container).over.style.backgroundColor).toBe(twoX);
       expect(parts(container).under).toHaveStyle({ width: "0%" });
+
+      // A later render at the same total still holds the draining colour.
+      setLife(20);
+      expect(parts(container).over.style.backgroundColor).toBe(twoX);
     });
 
     it("never transitions the completed layer, so a new layer paints over a full bar", () => {
@@ -346,7 +382,7 @@ describe("LifeBar hide threshold (Howard 2026-12-06: hide where it cannot be sho
     Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
     setGameState({
       players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }]),
-      derived: { starting_life: { "0": 20, "1": 20 } },
+      derived: { life_projections: { "0": FULL_20, "1": FULL_20 } },
     });
     return render(
       <>

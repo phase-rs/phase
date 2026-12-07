@@ -15,7 +15,7 @@ vi.mock("../../../components/animation/cardVfx/cardVfxSpecs.ts", async (importOr
 
 // The engine's order: the loss, then the damage that causes it.
 const burn: GameEvent[] = [
-  { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: 17 } },
+  { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: { total: 17 } } },
   { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: false } },
 ];
 

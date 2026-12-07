@@ -40,7 +40,7 @@ fn seen(events: &[GameEvent]) -> Vec<Seen> {
                 player_id,
                 amount,
                 new_total,
-            } if *player_id == P1 => Some(Seen::Life(*amount, new_total.0)),
+            } if *player_id == P1 => Some(Seen::Life(*amount, new_total.total())),
             GameEvent::DamageDealt {
                 target: TargetRef::Player(player),
                 amount,
@@ -86,7 +86,8 @@ fn an_infect_attacker_adds_damage_but_no_life_loss() {
         .collect();
     attackers.push(
         scenario
-            .add_creature_from_oracle(P0, "Glistener Elf", 1, 1, INFECT)
+            .add_creature(P0, "Glistener Elf", 1, 1)
+            .from_oracle_text_with_keywords(&["Infect"], INFECT)
             .id(),
     );
     let mut runner = scenario.build();

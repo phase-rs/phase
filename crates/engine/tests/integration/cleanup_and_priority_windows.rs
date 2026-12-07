@@ -4120,7 +4120,7 @@ fn legacy_cleanup_prompt_restores_from_v19_through_v21_and_current_is_v22() {
     let mut current = legacy_prepick(runner.state(), P0, &hand, 8);
     current["state"]["resolution_state_version"] =
         engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION.into();
-    assert_eq!(current["state"]["resolution_state_version"], 23);
+    assert_eq!(current["state"]["resolution_state_version"], 24);
     assert!(
         decode(current).is_err(),
         "a current-version prompt without the cleanup cohort carrier is refused"

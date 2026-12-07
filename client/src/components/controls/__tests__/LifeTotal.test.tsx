@@ -146,7 +146,9 @@ describe("LifeTotal", () => {
 
   it("renders the engine's unbounded life as ∞ and still flashes a life change", () => {
     useGameStore.setState({
-      gameState: buildGameState({ derived: { life_magnitude: { 1: "Unbounded" } } }),
+      gameState: buildGameState({
+        derived: { life_magnitude: { 1: "Unbounded" }, life_projections: { "1": { tier: "High" } } },
+      }),
     });
     render(
       <>

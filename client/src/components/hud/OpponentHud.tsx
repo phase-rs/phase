@@ -6,7 +6,7 @@ import { PlayerLatency } from "./PlayerLatency.tsx";
 import type { PlayerId } from "../../adapter/types.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
-import { lifeBarModel, startingLifeForSeat } from "../../viewmodel/lifeBar.ts";
+import { lifeBarModel } from "../../viewmodel/lifeBar.ts";
 import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import { useTurnStatus } from "../../hooks/useTurnStatus.ts";
 import { usePlayerDesignations } from "../../hooks/usePlayerDesignations.ts";
@@ -655,15 +655,15 @@ function OpponentTab({
   // The comfortable two-row tab draws the bar under its name row; the compact
   // single row has no room for one and keeps the number alone. Either way, above the starting total the number takes the top layer colour and its
   // accessible name states the surplus, as `LifeTotal` does.
-  const tabBarModel = lifeBarModel(displayedLife, startingLifeForSeat(gameState, playerId));
+  const tabBarModel = lifeBarModel(displayedLife);
   const tabNumberColor = tabBarModel?.numberColorHex ?? null;
   // The bar must not make the tab taller: every extra pixel of this strip comes
   // out of the focused opponent's board.
   const lifeBarFits = useLifeBarFits();
   const tabBarShown = !compact && lifeBarFits && tabBarModel !== null;
-  // The number's tier colour never depends on whether a bar can be drawn: infinity reads
-  // high, a missing starting total uses the fallback denominator (lifeTier).
-  const tabNumberClass = lifeTierClass(displayedLife, startingLifeForSeat(gameState, playerId));
+  // The number's tier colour never depends on whether a bar can be drawn: it is the
+  // engine's tier, which an infinite total carries without a bar.
+  const tabNumberClass = lifeTierClass(displayedLife);
   const lifeAriaLabel =
     tabBarModel && tabBarModel.surplus > 0
       ? t("lifeTotal.surplus", {

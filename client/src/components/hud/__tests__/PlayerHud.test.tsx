@@ -123,6 +123,11 @@ describe("PlayerHud", () => {
     });
   });
 
+  const SEVENTEEN_OF_20 = {
+    tier: "High" as const,
+    bar: { starting: 20, filled: 17, layer: 0, layer_filled: 0, surplus: 0 },
+  };
+
   describe("life bar hide threshold (Howard 2026-12-06)", () => {
     const originalHeight = window.innerHeight;
     afterEach(() => {
@@ -134,7 +139,7 @@ describe("PlayerHud", () => {
         gameState: buildGameState({
           turn_number: 5,
           players: buildPlayers([{ id: 0, life: 17 }, { id: 1, life: 20 }]),
-          derived: { starting_life: { "0": 20, "1": 20 } },
+          derived: { life_projections: { "0": SEVENTEEN_OF_20 } },
         }),
       });
       return render(<PlayerHud />);
@@ -154,7 +159,7 @@ describe("PlayerHud", () => {
 
   describe("a seat with no bar reserves no bar space (mounted, with the rail and phase chip)", () => {
     const states = {
-      "an infinite total": { players: [{ id: 0, life: 17 }, { id: 1, life: 20 }], derived: { starting_life: { "0": 20, "1": 20 }, life_magnitude: { "0": "Unbounded" as const } } },
+      "an infinite total": { players: [{ id: 0, life: 17 }, { id: 1, life: 20 }], derived: { life_magnitude: { "0": "Unbounded" as const }, life_projections: { "0": { tier: "High" as const } } } },
       "no published starting total": { players: [{ id: 0, life: 17 }, { id: 1, life: 20 }], derived: {} },
     };
     for (const [name, { players, derived }] of Object.entries(states)) {
@@ -176,7 +181,7 @@ describe("PlayerHud", () => {
         gameState: buildGameState({
           turn_number: 5,
           players: buildPlayers([{ id: 0, life: 17 }, { id: 1, life: 20 }]),
-          derived: { starting_life: { "0": 20, "1": 20 } },
+          derived: { life_projections: { "0": SEVENTEEN_OF_20 } },
         }),
       });
       const { container } = render(<PlayerHud />);
@@ -187,7 +192,7 @@ describe("PlayerHud", () => {
 
   describe("2HG with the other side eliminated (engine projection: living side only)", () => {
     // life_views / shared_life_members publish living seats only, so the departed
-    // side appears nowhere: no shared_life entry and no per-seat starting_life.
+    // side has no shared_life entry; its life projection is a tier with no bar.
     const sideGone = () => buildGameState({
       turn_number: 6,
       // The engine sums the members' own life fields into the pool (players.rs life_fields_total,
@@ -198,6 +203,12 @@ describe("PlayerHud", () => {
         pass_destination: null,
         shared_life: [{ current: 22, starting: 30, members: [0, 1] }],
         starting_life: null,
+        life_projections: {
+          "0": { tier: "High", bar: { starting: 30, filled: 22, layer: 0, layer_filled: 0, surplus: 0 } },
+          "1": { tier: "High", bar: { starting: 30, filled: 22, layer: 0, layer_filled: 0, surplus: 0 } },
+          "2": { tier: "Low" },
+          "3": { tier: "Low" },
+        },
       } as never,
     });
 

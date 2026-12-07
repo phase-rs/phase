@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { act, createElement } from "react";
 
-import type { GameObject, GameState } from "../../../adapter/types.ts";
+import type { GameObject, GameState, ReportedLife } from "../../../adapter/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
@@ -534,7 +534,7 @@ describe("DamageDealt under reduced motion", () => {
   it("lands the hit and the life total on the same frame", () => {
     const lifeEffect = effectFor({
       type: "LifeChanged",
-      data: { player_id: 1, amount: -3, new_total: 17 },
+      data: { player_id: 1, amount: -3, new_total: { total: 17 } },
     });
     const effects = [slamAtPlayer, lifeEffect];
     seed(gameState(damageSource), gameState(damageSource));
@@ -764,17 +764,17 @@ describe("engine-published shared-life impacts", () => {
 
   it.each([[-3, 27], [3, 37]])("publishes amount %i's supplied total atomically to its whole side", (amount, total) => {
     render(createElement("div", null, ...[0, 1, 2, 3].map((id) => createElement(SharedLifeReadout, { key: id, playerId: id }))));
-    const notifications: Array<Array<[number, number]>> = [];
+    const notifications: Array<Array<[number, ReportedLife]>> = [];
     const unsubscribe = useAnimationStore.subscribe((state, previous) => {
       if (state.displayedLife !== previous.displayedLife) {
         notifications.push([...state.displayedLife!.totals]);
       }
     });
     act(() => {
-      run(effectFor({ type: "LifeChanged", data: { player_id: 0, amount, new_total: total } }), "none");
+      run(effectFor({ type: "LifeChanged", data: { player_id: 0, amount, new_total: { total } } }), "none");
     });
     unsubscribe();
-    expect(notifications).toEqual([[[0, total], [1, total]]]);
+    expect(notifications).toEqual([[[0, { total }], [1, { total }]]]);
     for (const id of [0, 1]) expect(screen.getByTestId(`shared-life-${id}`).textContent).toBe(String(total));
     for (const id of [2, 3]) expect(screen.getByTestId(`shared-life-${id}`).textContent).toBe("30");
     expect(useGameStore.getState().gameState?.derived?.shared_life?.[0].current).toBe(30);
@@ -789,17 +789,17 @@ describe("engine-published shared-life impacts", () => {
       classic: { ...recordingClassic(calls), scheduleStepTimeout: (callback) => callbacks.push(callback) },
       cardVfx: createCardVfxPresenter(() => null),
     };
-    const effect = effectFor({ type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: 27 } });
+    const effect = effectFor({ type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: { total: 27 } } });
     presentEffect(effect, { ...context, stepEffects: [effect] });
     expect(callbacks).toHaveLength(1);
     // Same-epoch membership is latched, not reselected from a different snapshot.
     useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1, 2, 3).build() });
     callbacks[0]();
-    expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 27], [1, 27]]);
+    expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, { total: 27 }], [1, { total: 27 }]]);
     useGameStore.setState({ engineCommitEpoch: 5 });
-    useAnimationStore.getState().recordDisplayedLife([0, 1], 35, 5, 0, 1);
+    useAnimationStore.getState().recordDisplayedLife([0, 1], { total: 35 }, 5, 0, 1);
     callbacks[0]();
-    expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 35], [1, 35]]);
+    expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, { total: 35 }], [1, { total: 35 }]]);
   });
 
   it.each([false, true])("ignores a late same-epoch callback for a shared side: %s", (shared) => {
@@ -816,8 +816,8 @@ describe("engine-published shared-life impacts", () => {
       cardVfx: createCardVfxPresenter(() => null),
     };
     const effects = normalizeEvents([
-      { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: shared ? 27 : 17 } },
-      { type: "LifeChanged", data: { player_id: shared ? 1 : 0, amount: -1, new_total: shared ? 26 : 16 } },
+      { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: { total: shared ? 27 : 17 } } },
+      { type: "LifeChanged", data: { player_id: shared ? 1 : 0, amount: -1, new_total: { total: shared ? 26 : 16 } } },
     ]).flatMap((step) => step.effects);
     for (const effect of effects) presentEffect(effect, { ...context, stepEffects: effects });
     expect(callbacks).toHaveLength(2);
