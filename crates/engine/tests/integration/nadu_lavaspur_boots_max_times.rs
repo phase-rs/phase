@@ -36,12 +36,18 @@ fn nadu_granted_trigger_has_independent_max_times_caps_per_target() {
             })
             .collect(),
     );
-    // Placed bottom-first so the library top reads Forest, Island, ... Plains.
+    // Placed bottom-first so the library top reads Forest, Island, Grizzly Bears,
+    // Mountain, Plains, Swamp, Island, Mountain, Plains. Grizzly Bears is a
+    // nonland sitting among the first six admitted reveals, so Nadu's nonland
+    // branch must route it to hand instead of the battlefield.
     for name in [
-        "Plains", "Mountain", "Island", "Forest", "Swamp", "Plains", "Mountain", "Island", "Forest",
+        "Plains", "Mountain", "Island", "Swamp", "Plains", "Mountain",
     ] {
         scenario.add_land_to_library_top(P0, name);
     }
+    scenario.add_card_to_library_top(P0, "Grizzly Bears");
+    scenario.add_land_to_library_top(P0, "Island");
+    scenario.add_land_to_library_top(P0, "Forest");
 
     scenario.add_creature_from_oracle(P0, "Nadu, Winged Wisdom", 3, 4, NADU_ORACLE);
     let first_target = scenario.add_vanilla(P0, 1, 1);
@@ -103,12 +109,31 @@ fn nadu_granted_trigger_has_independent_max_times_caps_per_target() {
         counts.values().all(|count| *count == 2),
         "each recipient's granted trigger must retain two uses"
     );
-    // Reach-guard: each of the six firings resolved its body, revealing a land
-    // from the library top and putting it onto the battlefield.
+    // Reach-guard: five of the six resolved triggers revealed lands that entered
+    // the battlefield, and the sixth revealed the nonland Grizzly Bears.
     assert_eq!(
         battlefield_land_count(runner.state(), P0),
-        6,
-        "each resolved Nadu trigger must put the revealed land onto the battlefield"
+        5,
+        "each resolved Nadu trigger with a revealed land must put it onto the battlefield"
+    );
+    let grizzly = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Grizzly Bears")
+        .expect("Grizzly Bears must have been revealed from the library");
+    assert_eq!(
+        grizzly.zone,
+        Zone::Hand,
+        "a revealed nonland must go to its owner's hand"
+    );
+    // After the per-creature cap is reached, further Equip targeting must not
+    // reveal or remove the next library card.
+    let library_top = runner.state().players[P0.0 as usize].library[0];
+    assert_eq!(
+        runner.state().objects[&library_top].name,
+        "Island",
+        "subsequent targeting after the cap must leave the next card on top of the library"
     );
 }
 

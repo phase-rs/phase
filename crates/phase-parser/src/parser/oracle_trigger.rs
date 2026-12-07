@@ -80,9 +80,9 @@ use super::oracle_target::{
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
     canonicalize_subtype_name, is_core_type_name, is_non_subtype_subject_name, merge_or_filters,
-    normalize_card_name_refs, parse_number, parse_ordinal, parse_ordinal_list, parse_subtype,
-    strip_after, strip_reminder_text, TextPair, GRANTING_SELF_PLACEHOLDER,
-    SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
+    normalize_card_name_refs, parse_count_multiplier, parse_number, parse_ordinal,
+    parse_ordinal_list, parse_subtype, strip_after, strip_reminder_text, TextPair,
+    GRANTING_SELF_PLACEHOLDER, SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
 };
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::types::ability::AttackRelationReading;
@@ -5491,17 +5491,20 @@ fn parse_once_each_turn_limit(input: &str) -> OracleResult<'_, TriggerConstraint
 fn parse_triggers_only_times_each_turn(input: &str) -> OracleResult<'_, u32> {
     delimited(
         tag::<_, _, OracleError<'_>>("triggers only "),
-        alt((
-            value(2u32, tag("twice")),
-            preceded(
-                opt(tag("the first ")),
-                terminated(
-                    nom_primitives::parse_number,
-                    alt((tag(" times"), tag(" time"))),
-                ),
-            ),
-        )),
-        tag(" each turn"),
+        preceded(
+            opt(tag("the first ")),
+            alt((
+                // `twice` / `<N> times`: shared lexical recognition via the
+                // existing count multiplier (factor > 1, plural "times").
+                map(parse_count_multiplier, |factor| {
+                    u32::try_from(factor).expect("count multiplier is positive")
+                }),
+                // Singular degenerate "1 time": the multiplier rejects factor 1
+                // and requires plural "times", so this degenerate form is local.
+                value(1u32, terminated(tag("1 time"), space1)),
+            )),
+        ),
+        tag("each turn"),
     )
     .parse(input)
 }
