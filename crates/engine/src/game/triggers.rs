@@ -57480,6 +57480,7 @@ pub mod tests {
             player_id: PlayerId(0),
             object_id: in_hand,
             source_id: None,
+            source_controller: None,
             caused_by_effect: true,
             discard_frame: None,
             applied: HashSet::new(),

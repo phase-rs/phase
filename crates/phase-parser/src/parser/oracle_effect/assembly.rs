@@ -66,9 +66,10 @@ use super::lower::{
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
-    parse_same_zone_owner_target_constraint, parse_total_mana_value_target_constraint,
-    patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
-    patch_self_ref_head_tap_anaphor, rebind_revealed_card_type_pronoun_to_moved_object,
+    parse_controlled_by_same_player_target_constraint, parse_same_zone_owner_target_constraint,
+    parse_total_mana_value_target_constraint, patch_choose_from_zone_counter_continuation_target,
+    patch_population_head_tap_anaphor, patch_self_ref_head_tap_anaphor,
+    rebind_revealed_card_type_pronoun_to_moved_object,
     rebind_zone_changed_this_way_pronoun_to_moved_object, relink_gated_token_referent_consumers,
     relink_gated_tracked_set_consumers, resolve_populated_token_anaphors,
     resolve_populated_unsuspect_anaphors, resolve_those_tokens_anaphors,
@@ -4364,7 +4365,16 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         if parse_controlled_by_different_players_target_constraint(
             clause_ir.source.fragment().unwrap_or_default(),
         ) {
-            def = def.target_constraint(TargetSelectionConstraint::DifferentObjectControllers);
+            def = def.target_constraint(TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            });
+        }
+        if parse_controlled_by_same_player_target_constraint(
+            clause_ir.source.fragment().unwrap_or_default(),
+        ) {
+            def = def.target_constraint(TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::Shares,
+            });
         }
         if let Some(constraint) =
             parse_same_zone_owner_target_constraint(clause_ir.source.fragment().unwrap_or_default())

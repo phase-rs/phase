@@ -50,7 +50,7 @@ use crate::types::events::{ClashResult, GameEvent, ManaTapState, PlayerActionKin
 use crate::types::format::ZoneScope;
 use crate::types::game_state::{
     AutoMayChoice, CastOfferKind, ClauseMinimumSnapshot, ContinuationXAnnouncement,
-    CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor, GameState, LKISnapshot,
+    CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor, DiscardCause, GameState, LKISnapshot,
     ManaAbilityResume, MayTriggerAutoChoiceKey, MemberOrderPurpose, PendingContinuation,
     PendingCostMoveResume, PendingDiscardBatchCompletion, PendingPlayerScopeReveal,
     PendingPlayerScopeSacrificeChoice, PendingPlayerScopeSacrificeCompletion,
@@ -25449,6 +25449,238 @@ fn previous_effect_excess_amount_from_events(
     (excess > 0).then_some(excess)
 }
 
+/// CR 701.9a + CR 701.9c: membership comes from the discard report, while
+/// characteristics are defined only for a public or revealed departure.
+fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[GameEvent]) {
+    use crate::types::game_state::SettledDiscard;
+
+    let mut continuous_reveals = None;
+    let mut departures = HashMap::new();
+    let mut results = Vec::new();
+    for event in events {
+        match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Hand),
+                to,
+                record,
+            } => {
+                departures.insert(*object_id, (*to, record));
+            }
+            GameEvent::Discarded {
+                player_id,
+                object_id,
+                source_id: Some(source_id),
+            } if *source_id == source => {
+                let Some((to, record)) = departures.remove(object_id) else {
+                    continue;
+                };
+                // A replacement can finish with a follow-up placement. Read
+                // visibility at settlement, after any intermediate move.
+                let public = state.objects.get(object_id).map_or_else(
+                    || to.is_public(),
+                    |object| object.zone.is_public() && !object.face_down,
+                );
+                let mut revealed = || {
+                    // CR 401.5 + CR 701.9c: a continuous reveal can show the
+                    // new library top without an explicit reveal event.
+                    continuous_reveals
+                        .get_or_insert_with(|| super::derived::continuously_revealed_cards(state))
+                        .contains(object_id)
+                        || events.iter().any(|event| {
+                            matches!(
+                                event,
+                                GameEvent::CardsRevealed { card_ids, .. } if card_ids.contains(object_id)
+                            )
+                        })
+                };
+                let public_departure = (public || revealed()).then(|| record.clone());
+                results.push(SettledDiscard {
+                    player: *player_id,
+                    public_departure,
+                });
+            }
+            GameEvent::GameStarted
+            | GameEvent::HiddenSearchViewed { .. }
+            | GameEvent::TurnStarted { .. }
+            | GameEvent::ExtraTurnCreated { .. }
+            | GameEvent::PhaseChanged { .. }
+            | GameEvent::PhaseChangedFor { .. }
+            | GameEvent::PriorityPassed { .. }
+            | GameEvent::SpellCast { .. }
+            | GameEvent::Mutated { .. }
+            | GameEvent::Augmented { .. }
+            | GameEvent::Melded { .. }
+            | GameEvent::SpellCopied { .. }
+            | GameEvent::XValueChosen { .. }
+            | GameEvent::AbilityActivated { .. }
+            | GameEvent::ZoneChanged { .. }
+            | GameEvent::LifeChanged { .. }
+            | GameEvent::ManaAdded { .. }
+            | GameEvent::TappedForMana { .. }
+            | GameEvent::ManaAbilityProduced { .. }
+            | GameEvent::ManaPoolEmptied { .. }
+            | GameEvent::ManaBurn { .. }
+            | GameEvent::ManaRecolored { .. }
+            | GameEvent::PermanentTapped { .. }
+            | GameEvent::CreatureExerted { .. }
+            | GameEvent::CreatureEnlisted { .. }
+            | GameEvent::ArmyAmassed { .. }
+            | GameEvent::Foretold { .. }
+            | GameEvent::BecameForetold { .. }
+            | GameEvent::PlayerLost { .. }
+            | GameEvent::MulliganStarted
+            | GameEvent::CardsDrawn { .. }
+            | GameEvent::CardDrawn { .. }
+            | GameEvent::PermanentUntapped { .. }
+            | GameEvent::PermanentPhasedOut { .. }
+            | GameEvent::PermanentPhasedIn { .. }
+            | GameEvent::PlayerPhasedOut { .. }
+            | GameEvent::PlayerPhasedIn { .. }
+            | GameEvent::LandPlayed { .. }
+            | GameEvent::StackPushed { .. }
+            | GameEvent::AbilityTriggered { .. }
+            | GameEvent::StackResolved { .. }
+            | GameEvent::Discarded { .. }
+            | GameEvent::Milled { .. }
+            | GameEvent::DamageCleared { .. }
+            | GameEvent::GameOver { .. }
+            | GameEvent::ResolutionHalted { .. }
+            | GameEvent::ShortcutRepetition { .. }
+            | GameEvent::DamageDealt { .. }
+            | GameEvent::DamagePrevented { .. }
+            | GameEvent::SpellCountered { .. }
+            | GameEvent::CounterAdded { .. }
+            | GameEvent::SagaChapterAbilityResolved { .. }
+            | GameEvent::ObjectIntensified { .. }
+            | GameEvent::Evolved { .. }
+            | GameEvent::UnTellPerformed { .. }
+            | GameEvent::PhraseSaid { .. }
+            | GameEvent::GotchaSaid { .. }
+            | GameEvent::ObjectTouched { .. }
+            | GameEvent::CounterRemoved { .. }
+            | GameEvent::TokenCreated { .. }
+            | GameEvent::ObjectConjured { .. }
+            | GameEvent::CardCopyCreated { .. }
+            | GameEvent::CreatureDestroyed { .. }
+            | GameEvent::PermanentSacrificed { .. }
+            | GameEvent::ControllerChanged { .. }
+            | GameEvent::EffectResolved { .. }
+            | GameEvent::Attached { .. }
+            | GameEvent::Unattached { .. }
+            | GameEvent::ContinuousEffectEnded { .. }
+            | GameEvent::AttackersDeclared { .. }
+            | GameEvent::BlockersDeclared { .. }
+            | GameEvent::AttackerBecameBlocked { .. }
+            | GameEvent::AttackerBecameBlockedByFilteredBlocker { .. }
+            | GameEvent::CombatTaxPaid { .. }
+            | GameEvent::CombatTaxDeclined { .. }
+            | GameEvent::BecomesTarget { .. }
+            | GameEvent::VehicleCrewed { .. }
+            | GameEvent::Stationed { .. }
+            | GameEvent::Saddled { .. }
+            | GameEvent::ReplacementApplied { .. }
+            | GameEvent::Transformed { .. }
+            | GameEvent::Flipped { .. }
+            | GameEvent::Specialized { .. }
+            | GameEvent::DayNightChanged { .. }
+            | GameEvent::TurnedFaceUp { .. }
+            | GameEvent::TurnedFaceDown { .. }
+            | GameEvent::CardsRevealed { .. }
+            | GameEvent::ChosenNumbersRevealed { .. }
+            | GameEvent::CombatDamageDealtToPlayer { .. }
+            | GameEvent::PlayerEliminated { .. }
+            | GameEvent::CrimeCommitted { .. }
+            | GameEvent::Cycled { .. }
+            | GameEvent::PlayerPerformedAction { .. }
+            | GameEvent::CardPredicateGuessMade { .. }
+            | GameEvent::FaceDilemmaPlaced { .. }
+            | GameEvent::CardNamed { .. }
+            | GameEvent::Regenerated { .. }
+            | GameEvent::CreatureSuspected { .. }
+            | GameEvent::CreatureNoLongerSuspected { .. }
+            | GameEvent::Detained { .. }
+            | GameEvent::BecamePrepared { .. }
+            | GameEvent::BecameUnprepared { .. }
+            | GameEvent::CaseSolved { .. }
+            | GameEvent::ClassLevelGained { .. }
+            | GameEvent::MonarchChanged { .. }
+            | GameEvent::CityBlessingGained { .. }
+            | GameEvent::EnduringStoryGained { .. }
+            | GameEvent::DieRolled { .. }
+            | GameEvent::DieRollIgnored { .. }
+            | GameEvent::StartingPlayerContest { .. }
+            | GameEvent::CoinFlipped { .. }
+            | GameEvent::RingTemptsYou { .. }
+            | GameEvent::RoomEntered { .. }
+            | GameEvent::RoomDoorUnlocked { .. }
+            | GameEvent::BecomesPlotted { .. }
+            | GameEvent::DungeonCompleted { .. }
+            | GameEvent::Planeswalked { .. }
+            | GameEvent::ChaosEnsued { .. }
+            | GameEvent::PlanarDieRolled { .. }
+            | GameEvent::SchemeSetInMotion { .. }
+            | GameEvent::SchemeAbandoned { .. }
+            | GameEvent::InitiativeTaken { .. }
+            | GameEvent::AttractionOpened { .. }
+            | GameEvent::ContraptionAssembled { .. }
+            | GameEvent::StickerPlaced { .. }
+            | GameEvent::AttractionsRolledToVisit { .. }
+            | GameEvent::AttractionVisited { .. }
+            | GameEvent::ContraptionCranked { .. }
+            | GameEvent::Firebend { .. }
+            | GameEvent::Airbend { .. }
+            | GameEvent::Earthbend { .. }
+            | GameEvent::Waterbend { .. }
+            | GameEvent::CompanionRevealed { .. }
+            | GameEvent::CompanionMovedToHand { .. }
+            | GameEvent::NinjutsuActivated { .. }
+            | GameEvent::KeywordAbilityActivated { .. }
+            | GameEvent::CreatureExploited { .. }
+            | GameEvent::EnergyChanged { .. }
+            | GameEvent::SpeedChanged { .. }
+            | GameEvent::PlayerCounterChanged { .. }
+            | GameEvent::ManaExpended { .. }
+            | GameEvent::PhysicalContestStarted { .. }
+            | GameEvent::PhysicalContestResolved { .. }
+            | GameEvent::Clash { .. }
+            | GameEvent::VoteCast { .. }
+            | GameEvent::VoteResolved { .. }
+            | GameEvent::PowerToughnessChanged { .. }
+            | GameEvent::CascadeMissed { .. }
+            | GameEvent::DebugActionUsed { .. }
+            | GameEvent::DebugPermissionGranted { .. }
+            | GameEvent::DebugPermissionRevoked { .. } => {}
+        }
+    }
+    state.settled_discards_this_way = Some(Box::new(
+        crate::types::game_state::SettledDiscardReceipt(results),
+    ));
+}
+
+/// CR 608.2c + CR 701.9a: the staged cohort publishes its result after all
+/// member moves and their replacement continuations finish.
+pub(crate) fn finalize_staged_effect_discards(
+    state: &mut GameState,
+    source: ObjectId,
+    events: &mut Vec<GameEvent>,
+    events_before: usize,
+) {
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::DiscardCard,
+        source_id: source,
+        subject: None,
+    });
+    let window = &events[events_before..];
+    settle_discard_result(state, source, window);
+    install_previous_effect_counts_by_player(
+        state,
+        previous_effect_counts_by_player_from_events(EffectKind::DiscardCard, source, window),
+        false,
+    );
+    state.last_zone_changed_ids = clause_zone_changed_ids(window);
+}
+
 /// The per-player table a completed instruction leaves behind for a later
 /// look-back (CR 608.2i), derived from the terminal event window.
 ///
@@ -26098,7 +26330,7 @@ fn target_choice_positions_read_created_referent(
                 value,
             } => has_quantity(value),
             TargetSelectionConstraint::DifferentTargetPlayers
-            | TargetSelectionConstraint::DifferentObjectControllers
+            | TargetSelectionConstraint::ObjectControllers { relation: _ }
             | TargetSelectionConstraint::SameZoneOwner { zone: _ } => false,
         });
     let modal_reads = modal.is_some_and(
@@ -27918,7 +28150,13 @@ pub(crate) fn drain_pending_discard_batch(
     ) {
         let mut window = batch.preceding_events.clone();
         window.extend_from_slice(events);
-        finalize_discard_choice_completion(state, &batch.completion, batch.discard_frame, &window);
+        finalize_discard_choice_completion(
+            state,
+            &batch.completion,
+            batch.source_id,
+            batch.discard_frame,
+            &window,
+        );
     }
 
     // CR 608.2c: the terminal marker the pre-pause action could not emit,
@@ -28023,6 +28261,9 @@ pub(crate) fn drain_pending_discard_batch(
     // marker pushed above guarantees `Some`.
     let mut window = std::mem::take(&mut batch.preceding_events);
     window.extend_from_slice(events);
+    if batch.effect_kind == EffectKind::DiscardCard && batch.cause == DiscardCause::Effect {
+        settle_discard_result(state, batch.source_id, &window);
+    }
     install_previous_effect_counts_by_player(
         state,
         previous_effect_counts_by_player_from_events(batch.effect_kind, batch.source_id, &window),
@@ -28049,6 +28290,7 @@ pub(crate) fn drain_pending_discard_batch(
 pub(crate) fn finalize_discard_choice_completion(
     state: &mut GameState,
     completion: &PendingDiscardBatchCompletion,
+    source_id: ObjectId,
     discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
     events: &[GameEvent],
 ) {
@@ -28083,7 +28325,7 @@ pub(crate) fn finalize_discard_choice_completion(
         );
     }
     if !chosen.is_empty() {
-        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+        if let Some(frame) = discard_choice_continuation(state, source_id) {
             frame
                 .pending
                 .chain
@@ -28094,7 +28336,7 @@ pub(crate) fn finalize_discard_choice_completion(
         discard::hand_off_recruit_discard_result(state, frame_id);
     }
     if let Some(snapshot) = parent_referent_context_from_events(state, events, true) {
-        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+        if let Some(frame) = discard_choice_continuation(state, source_id) {
             frame
                 .pending
                 .chain
@@ -28102,6 +28344,24 @@ pub(crate) fn finalize_discard_choice_completion(
         }
     }
     state.last_effect_count = Some(chosen.len() as i32);
+}
+
+fn discard_choice_continuation(
+    state: &mut GameState,
+    source_id: ObjectId,
+) -> Option<&mut crate::types::AbilityContinuationFrame> {
+    // CR 608.2c + CR 614.6: a discard substituted for a draw can leave
+    // its own rider beneath the paired draw, until that draw settles.
+    if state.active_ability_continuation_frame().is_some() {
+        state.active_ability_continuation_frame_mut()
+    } else {
+        state
+            .outer_ability_continuation_of_active_post_replacement_draw_mut()
+            .filter(|frame| {
+                frame.pending.chain.source_id == source_id
+                    && frame.pending.replacement_action.is_some()
+            })
+    }
 }
 
 /// Re-park a batch that paused again, carrying the resumed action's span into
@@ -29250,6 +29510,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // top-level chain so "each opponent who searched this way" only sees
     // players who acted in the current resolution.
     state.player_actions_this_way.clear();
+    state.settled_discards_this_way = None;
 }
 
 /// The per-resolution counters `resolve_ability_chain` keeps for a top-level
@@ -30621,11 +30882,9 @@ fn resolve_chain_body(
             return Ok(progress);
         }
 
-        // CR 101.4: "each opponent discards a card" — every player chooses
-        // before any chosen card leaves a hand. A tail the clause is chained
-        // into reads the per-seat results the generic route publishes, so only
-        // a clause that ends here is collected.
-        if after_scope.is_none()
+        // CR 101.4 + CR 608.2f: collect every choice before delivering any
+        // discard. An optional discard's detached tail reads the settled batch.
+        if (after_scope.is_none() || scoped_template.optional)
             && scoped_discard::should_collect_player_scope_choices(&scoped_template)
         {
             progress = scoped_discard::start_player_scope_choices(
@@ -30636,6 +30895,11 @@ fn resolve_chain_body(
                 events,
                 depth,
             )?;
+            if progress.is_pending() {
+                append_to_pending_continuation(state, after_scope);
+            } else if let Some(tail) = after_scope {
+                return resolve_ability_chain_step(state, &tail, events, depth + 1);
+            }
             return Ok(progress);
         }
 
@@ -31005,8 +31269,27 @@ fn resolve_chain_body(
                 // sidecar's ledger.
                 if after_scope_owned_by_sidecar {
                     paused_legs = tail;
-                } else if tail.is_some() {
-                    append_to_pending_continuation(state, tail);
+                } else if let Some(tail) = tail {
+                    // CR 608.2c + CR 614.6: a paused replacement carrying
+                    // this instruction's discard receipt must retire before
+                    // the enclosing fan-out resumes its remaining clauses.
+                    if state.resolution_stack.capture_child_boundary() != child_stack_start
+                        && state
+                            .active_post_replacement_drains()
+                            .and_then(crate::types::game_state::PostReplacementDrainStack::resident)
+                            .is_some_and(|drain| drain.enclosing_discard_receipt.is_some())
+                    {
+                        state
+                            .insert_ability_continuation_parent_at_child_boundary(
+                                PendingContinuation::new(tail, state),
+                                child_stack_start,
+                            )
+                            .expect(
+                                "the replacement's subtree must remain above the enclosing tail",
+                            );
+                    } else {
+                        append_to_pending_continuation(state, Some(tail));
+                    }
                 }
                 // `i`, not `i + 1`: player `i` is the one who just paused, so
                 // they have NOT completed the clause and must not be filled as
@@ -32987,6 +33270,12 @@ fn resolve_chain_body(
     // discard accounting so controller-only "discard your hand, then draw that
     // many" chains (Tolarian Winds) stamp `last_effect_count`.
     let parent_events = &events[events_before..];
+    if progress == ResolutionProgress::Complete
+        && matches!(ability.effect, Effect::DiscardCard { .. })
+        && ability.context.discard_cause == DiscardCause::Effect
+    {
+        settle_discard_result(state, ability.source_id, parent_events);
+    }
     let counts_by_player = previous_effect_counts_by_player_from_events(
         EffectKind::from(&ability.effect),
         ability.source_id,
@@ -83062,7 +83351,7 @@ mod replacement_action_continuation_tests {
         assert!(active.head_payment_origin.is_fresh_choice());
         assert_eq!(
             active.replacement_action,
-            Some(ReplacementActionScope { amount: 2 })
+            Some(ReplacementActionScope { amount: Some(2) })
         );
         let accepted = frame(state.resolution_stack.active_predecessor());
         assert_eq!(
@@ -83072,7 +83361,7 @@ mod replacement_action_continuation_tests {
         assert!(matches!(accepted.chain.effect, Effect::PayCost { .. }));
         assert_eq!(
             accepted.replacement_action,
-            Some(ReplacementActionScope { amount: 2 })
+            Some(ReplacementActionScope { amount: Some(2) })
         );
 
         prepend_to_pending_continuation(state, draw_payment().sub_ability(paid_life(11)));
@@ -83143,7 +83432,7 @@ mod replacement_action_continuation_tests {
         ));
         assert!(runner.state().resolution_stack.iter().any(|frame| matches!(
             frame, ResolutionFrame::AbilityContinuation(frame)
-                if frame.pending.replacement_action == Some(ReplacementActionScope { amount: 2 })
+                if frame.pending.replacement_action == Some(ReplacementActionScope { amount: Some(2) })
         )), "the paused draw has an action-owned continuation parent");
         let state = runner.state_mut();
         state.battlefield.retain(|id| *id != humility);
@@ -83183,7 +83472,7 @@ mod replacement_action_continuation_tests {
     /// prepended from outside is parked above it (it runs first, as a merge would have run it).
     #[test]
     fn a_replacement_actions_continuation_never_merges_with_work_of_another_owner() {
-        let action = Some(ReplacementActionScope { amount: 2 });
+        let action = Some(ReplacementActionScope { amount: Some(2) });
         let mut state = GameState::new_two_player(42);
         with_replacement_action_scope(Some(2), || {
             let pending = PendingContinuation::new(Box::new(draw(1)), &state);
@@ -83288,7 +83577,7 @@ mod replacement_action_continuation_tests {
             );
             assert_eq!(
                 offered_in(runner.state()),
-                Some(ReplacementActionScope { amount: 2 })
+                Some(ReplacementActionScope { amount: Some(2) })
             );
             assert_eq!(crate::game::quantity::current_replacement_action(), None);
             let events = runner
@@ -83300,8 +83589,9 @@ mod replacement_action_continuation_tests {
             assert_answer_settled(runner.state());
         }
 
-        // The positive control: the same "may" offered outside any replacement action, or inside
-        // one that owns no amount, carries none.
+        // The positive control: the same "may" offered outside any replacement action carries no
+        // scope, and one offered inside an action that owns no amount keeps that action (so its
+        // parked work resumes inside it) but carries no amount.
         for scope in [None, Some(None)] {
             let mut runner = GameScenario::new().build();
             match scope {
@@ -83316,7 +83606,15 @@ mod replacement_action_continuation_tests {
                 runner.state().waiting_for,
                 WaitingFor::OptionalEffectChoice { player: P0, .. }
             ));
-            assert_eq!(offered_in(runner.state()), None, "scope: {scope:?}");
+            assert_eq!(
+                offered_in(runner.state()),
+                scope.map(|amount| ReplacementActionScope { amount }),
+                "scope: {scope:?}"
+            );
+            assert_eq!(
+                offered_in(runner.state()).and_then(|action| action.amount),
+                None
+            );
         }
     }
 
@@ -83354,7 +83652,7 @@ mod replacement_action_continuation_tests {
             );
             assert_eq!(
                 offered_in(runner.state()),
-                Some(ReplacementActionScope { amount: 2 })
+                Some(ReplacementActionScope { amount: Some(2) })
             );
             let events = runner
                 .act(GameAction::DecideOptionalEffect { accept })
@@ -83396,7 +83694,7 @@ mod replacement_action_continuation_tests {
         );
         assert_eq!(
             offered_in(runner.state()),
-            Some(ReplacementActionScope { amount: 2 })
+            Some(ReplacementActionScope { amount: Some(2) })
         );
         let events = runner
             .act(GameAction::DecideOptionalEffect { accept: true })
@@ -83413,7 +83711,7 @@ mod replacement_action_continuation_tests {
         );
         assert_eq!(
             offered_in(runner.state()),
-            Some(ReplacementActionScope { amount: 2 }),
+            Some(ReplacementActionScope { amount: Some(2) }),
             "the re-offer belongs to the same action"
         );
         assert_eq!(crate::game::quantity::current_replacement_action(), None);
