@@ -239,6 +239,8 @@
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
     "pass": "Passer le tour",
     "stopPassing": "Arrêter de passer",
+    "passHint": "Passer la priorité",
+    "spaceKey": "Espace",
     "passToEndTooltip": "Passage automatique jusqu'à l'étape de fin sauf si un choix, un arrêt ou le Contrôle total interrompt. Raccourci : Entrée.",
     "autoPassing": "Passage automatique jusqu'à l'étape de fin...",
     "resolvingStack": "Résolution de la pile..."
@@ -2919,6 +2921,7 @@
     "close": "Fermer la fenêtre de décision de l’IA"
   },
   "status": {
+    "passingUntilNextTurn": "Passe jusqu'au prochain tour",
     "yourPriority": "Votre priorité",
     "yourPriorityReason": "Votre priorité — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

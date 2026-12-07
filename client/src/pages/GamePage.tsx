@@ -1890,13 +1890,17 @@ function GamePageContent({
               <div className="hidden max-lg:portrait:block max-lg:portrait:w-full">
                 <TurnStatusLine />
               </div>
-              <ActionRailStatusRow playerHud={playerHudElement} />
-              {/* The control is as wide as the action panel under it, never wider:
-                  `w-0 min-w-full` keeps it out of the column's content width, so the
-                  panel sets that width and the control stretches to it. */}
-              <div className="flex min-w-[15rem] w-fit flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0">
-                <PriorityControl className="w-0 min-w-full" />
-                <ActionButton />
+              {/* The corner is 300px wide on desktop and grows with large
+                  screens, a little slower than the board does. */}
+              <div className="flex flex-col items-end gap-1.5 [--corner-scale:calc(1_+_(var(--screen-scale,1)_-_1)_*_0.6)] max-lg:min-w-0 max-lg:portrait:w-full max-lg:portrait:items-stretch lg:w-[300px] lg:[zoom:var(--corner-scale)]">
+                <ActionRailStatusRow playerHud={playerHudElement} />
+                {/* The control is as wide as the action panel under it, never wider:
+                    `w-0 min-w-full` keeps it out of the column's content width, so the
+                    panel sets that width and the control stretches to it. */}
+                <div className="flex min-w-[15rem] w-fit flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 lg:w-full">
+                  <PriorityControl className="w-0 min-w-full" />
+                  <ActionButton />
+                </div>
               </div>
             </>
           )}

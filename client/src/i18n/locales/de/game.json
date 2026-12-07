@@ -239,6 +239,8 @@
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
     "pass": "Zug abgeben",
     "stopPassing": "Abgeben stoppen",
+    "passHint": "Priorität abgeben",
+    "spaceKey": "Leertaste",
     "passToEndTooltip": "Bis zum Endschritt automatisch abgeben, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht. Tastenkürzel: Eingabe.",
     "autoPassing": "Automatisch bis zum Endschritt abgeben...",
     "resolvingStack": "Stapel wird aufgelöst..."
@@ -2919,6 +2921,7 @@
     "close": "KI-Entscheidungsfenster schließen"
   },
   "status": {
+    "passingUntilNextTurn": "Abgeben bis zum nächsten Zug",
     "yourPriority": "Du hast Priorität",
     "yourPriorityReason": "Du hast Priorität — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

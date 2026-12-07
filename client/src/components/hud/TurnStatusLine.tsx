@@ -4,7 +4,9 @@ import { Trans, useTranslation } from "react-i18next";
 import type { WaitingReasonId } from "../../game/waitingForRegistry.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useTurnStatus } from "../../hooks/useTurnStatus.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
@@ -30,6 +32,11 @@ export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) 
   const waitingSeatColor = useSeatColor(waitingSeatId);
   const attentionClass = usePriorityAttentionClass(canIActNow);
   const pulseBorder = usePreferencesStore((s) => s.priorityAlertVisual);
+  // A Pass turn is running or held for a response: the line says so, since the
+  // corner's control only says how to stop it.
+  const { autoPass } = useStateDisplay();
+  const heldForResponse = useGameStore((s) => s.viewerInteraction?.passTurnResponseTo != null);
+  const passingTurn = autoPass === "turnBoundary" || heldForResponse;
 
   // Nothing pending to narrate (between turns, mid-animation, game over).
   if (waitingSeatId == null) return null;
@@ -65,7 +72,9 @@ export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) 
     ? "border-emerald-300/50 bg-emerald-400 text-emerald-950"
     : "border-white/20 bg-slate-900/95";
 
-  const statusSentence = canIActNow ? (
+  const statusSentence = passingTurn ? (
+    t("status.passingUntilNextTurn")
+  ) : canIActNow ? (
     t("status.yourPriority")
   ) : (
     <Trans

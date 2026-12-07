@@ -103,7 +103,9 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
 });
 
 describe("ActionButton while Pass turn is held for a response (the engine's real envelopes)", () => {
-  const CANCEL = "Auto-Passing to End Step...";
+  // Held and armed windows draw one control with the same words: it cancels.
+  const CANCEL = "Stop passing";
+  const NOTE = "Auto-Passing to End Step...";
   const { heldOwnSeat, plainOwnRequest, delegatedController } = passTurnEnvelopes;
 
   /** The state a viewer's envelope describes: its seat, its filtered `auto_pass`,
@@ -146,7 +148,6 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     expect(screen.getByRole("button", { name: "Resolve All" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Pass turn" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
     expect(screen.queryByText(/Responding/)).not.toBeInTheDocument();
   });
 
@@ -198,10 +199,10 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
   });
 
-  it("swaps back to the cancel button when the engine stops publishing the hold", () => {
+  it("keeps one stop control when the engine stops publishing the hold", () => {
     mountEnvelope(heldOwnSeat);
     render(<ActionButton />);
-    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: CANCEL })).toHaveLength(1);
 
     act(() => publish(plainOwnRequest));
 
@@ -233,7 +234,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: CANCEL })).toHaveLength(1);
   });
 
   it("the controlled seat gets no cancel button: the engine would withdraw nothing, so the status is a plain note", () => {
@@ -246,7 +247,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent(CANCEL);
+    expect(screen.getByRole("status")).toHaveTextContent(NOTE);
   });
 
   it("the submitter of its own request keeps the cancel button (armed, window passed to the opponent)", () => {
@@ -288,13 +289,13 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
   });
 
   it.each(["Standard", "FullControl", "AutoPass", "SkipLowUseWindows"] as PriorityPassingMode[])(
-    "%s: held shows the priority row, not held shows the cancel",
+    "%s: held and not held each draw exactly one stop control",
     (mode) => {
       usePreferencesStore.setState({ priorityPassingMode: mode });
       mountEnvelope(heldOwnSeat);
       const { unmount } = render(<ActionButton />);
       expect(screen.getByRole("button", { name: "Resolve" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: CANCEL })).toHaveLength(1);
       unmount();
 
       mountEnvelope(plainOwnRequest);
@@ -311,7 +312,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     }, [0, 1, 2]);
     const first = render(<ActionButton />);
     expect(screen.getByRole("button", { name: "Resolve" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: CANCEL })).toHaveLength(1);
     first.unmount();
 
     mountEnvelope(plainOwnRequest, {

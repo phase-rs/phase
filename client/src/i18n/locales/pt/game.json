@@ -239,6 +239,8 @@
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
     "pass": "Passar turno",
     "stopPassing": "Parar de passar",
+    "passHint": "Passar prioridade",
+    "spaceKey": "Espaço",
     "passToEndTooltip": "Passe automaticamente até a etapa final, a menos que uma escolha, parada ou o Controle Total interrompa. Atalho: Enter.",
     "autoPassing": "Passando Automaticamente até a Etapa Final...",
     "resolvingStack": "Resolvendo a Pilha..."
@@ -2919,6 +2921,7 @@
     "close": "Fechar sobreposição da decisão da IA"
   },
   "status": {
+    "passingUntilNextTurn": "Passando até o próximo turno",
     "yourPriority": "Sua prioridade",
     "yourPriorityReason": "Sua prioridade — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

@@ -115,7 +115,7 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Block with None" })).toBeInTheDocument();
-    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
   it("keeps attacker controls available while pass-until-end-of-turn is armed", () => {
@@ -133,7 +133,7 @@ describe("ActionButton", () => {
 
     expect(screen.getByRole("button", { name: "Attack with All" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Attack with None" })).toBeInTheDocument();
-    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
   it("shows resolve when turn decision controller differs from priority player (issue #1218)", () => {
@@ -173,7 +173,7 @@ describe("ActionButton", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "PassPriority" });
-    expect(screen.getByRole("button", { name: "Auto-Passing to End Step..." })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeInTheDocument();
   });
 
   it("does not block Resolve All behind client-side drain state", () => {

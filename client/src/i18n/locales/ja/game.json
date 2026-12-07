@@ -239,6 +239,8 @@
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
     "pass": "ターンをパス",
     "stopPassing": "自動パスを停止",
+    "passHint": "優先権をパス",
+    "spaceKey": "Space",
     "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、終了ステップまで自動的にパスします。ショートカット: Enter。",
     "autoPassing": "終了ステップまで自動パス中…",
     "resolvingStack": "スタック解決中…"
@@ -2899,6 +2901,7 @@
     "close": "AI判断オーバーレイを閉じる"
   },
   "status": {
+    "passingUntilNextTurn": "次のターンまでパス中",
     "yourPriority": "あなたの優先権",
     "yourPriorityReason": "あなたの優先権 — {{reason}}",
     "waitingFor": "<player>{{player}}</player>を待機中",

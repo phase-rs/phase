@@ -61,6 +61,29 @@ describe("TurnStatusLine", () => {
     usePreferencesStore.setState({ priorityAlertVisual: initialVisualPreference });
   });
 
+  // A running Pass turn is narrated as itself, for the seat that armed it only.
+  it("says a Pass turn is running while the viewer's own request is armed", () => {
+    setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 1 } } });
+    const state = createGameState({ active_player: 0 });
+    useGameStore.setState({
+      gameState: { ...state, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
+    });
+    render(<TurnStatusLine />);
+
+    expect(screen.getByRole("status")).toHaveTextContent("Passing until next turn");
+  });
+
+  it("does not say so for another seat's request", () => {
+    setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 1 } } });
+    const state = createGameState({ active_player: 0 });
+    useGameStore.setState({
+      gameState: { ...state, auto_pass: { 1: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
+    });
+    render(<TurnStatusLine />);
+
+    expect(screen.getByRole("status")).not.toHaveTextContent("Passing until next turn");
+  });
+
   // The consent dialog is the prompt; calling it priority, or naming the
   // representative as who is awaited (CR 723.5), would both be wrong.
   it.each([

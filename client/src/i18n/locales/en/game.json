@@ -239,6 +239,8 @@
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
     "pass": "Pass turn",
     "stopPassing": "Stop passing",
+    "passHint": "Pass priority",
+    "spaceKey": "Space",
     "passToEndTooltip": "Auto-pass until the end step unless a choice, stop, or Full Control interrupts. Shortcut: Enter.",
     "autoPassing": "Auto-Passing to End Step...",
     "resolvingStack": "Resolving Stack..."
@@ -2919,6 +2921,7 @@
     "close": "Close AI decision overlay"
   },
   "status": {
+    "passingUntilNextTurn": "Passing until next turn",
     "yourPriority": "Your priority",
     "yourPriorityReason": "Your priority — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
