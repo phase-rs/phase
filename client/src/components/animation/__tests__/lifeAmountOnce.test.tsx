@@ -249,11 +249,17 @@ describe("each hit paints its own amount at its own impact", () => {
       for (const [card, amount] of [["Lightning Helix", 3], ["a kicked Archangel of Wrath", 2]] as const) {
         for (const readoutOnHud of [true, false]) {
           for (const reduced of [false, true]) {
-            it(`${card} on yourself paints -${amount} and +${amount} once each at impact, ${readoutOnHud ? "with" : "without"} a readout, ${reduced ? "reduced" : "full"} motion`, () => {
+            it(`${card} on yourself paints -${amount}, then +${amount} when the hit lands, ${readoutOnHud ? "with" : "without"} a readout, ${reduced ? "reduced" : "full"} motion`, () => {
               motionPreference.reduced = reduced;
               const { paints } = record(selfDamageThenGain(amount), [`-${amount}`, `+${amount}`], readoutOnHud);
               expect(paints.map((paint) => paint.amount).sort()).toEqual([`+${amount}`, `-${amount}`]);
-              for (const paint of paints) expect(paint.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
+              const loss = paints.find((paint) => paint.amount === `-${amount}`)!;
+              const gain = paints.find((paint) => paint.amount === `+${amount}`)!;
+              expect(gain.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
+              expect(loss.at).toBeLessThanOrEqual(gain.at);
+              // No card slams here: the damage number shows at once, or with the
+              // landed total under reduced motion.
+              if (reduced) expect(loss.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
               expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
             });
           }
