@@ -50,7 +50,7 @@ function newHost(kind: "CommanderDraft" | "Premier" | "Traditional" = "Commander
 type PrivateHost = {
   draftStarted: boolean;
   paused: boolean;
-  guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+  guestSessions: Map<number, { send: ReturnType<typeof vi.fn>; close?: ReturnType<typeof vi.fn> }>;
   adapter: Record<string, ReturnType<typeof vi.fn>>;
   handleGuestMessage: (seat: number, message: unknown, session?: { send: ReturnType<typeof vi.fn> }) => Promise<void>;
   handleReconnect: (session: unknown, token: string) => Promise<void>;
@@ -98,7 +98,7 @@ function stubAdapter(overrides: Record<string, unknown> = {}) {
 /** Seed a guest session for `seat` — without it, every send is a silent no-op. */
 function seatGuestSession(privateHost: PrivateHost, seat: number) {
   const send = vi.fn();
-  privateHost.guestSessions.set(seat, { send });
+  privateHost.guestSessions.set(seat, { send, close: vi.fn() });
   return send;
 }
 
@@ -654,7 +654,7 @@ it("commits exact intent once and projects the current owner after reconnect and
     status: view.status,
     submitted_decks: { 2: {
       seat: 2, main_deck: mainDeck, printings,
-      accepted_copy_partition: { main_slots: [{ instance_id: acceptedId }, null] },
+      accepted_copy_partition: { main_slots: [{ instance_id: acceptedId }, null], sideboard: [] },
     } },
   }));
   runtime.adapter = stubAdapter({
@@ -665,7 +665,7 @@ it("commits exact intent once and projects the current owner after reconnect and
         accepted_deck: {
           mainDeck, commanders: [], companion: null,
           printings: copies ? printings : [],
-          copySelection: copies,
+          copySelection: copies, sideboardCopyIds: copies ? ["retained-sideboard-copy"] : undefined,
         },
       };
     }),
@@ -714,6 +714,9 @@ it("commits exact intent once and projects the current owner after reconnect and
   if (saved.type !== "admitted") throw new Error("expected a reloadable exact owner");
   expect(saved.session.acceptedDeckOwners).toMatchObject([{ seat: 2, revision: 2, copySelection: second.copySelection }]);
   expect(other.send).toHaveBeenCalledWith(expect.objectContaining({ type: "draft_lobby_update" }));
+  expect(replacement.send).toHaveBeenCalledWith(expect.objectContaining({
+    acceptedDeckOwner: expect.objectContaining({ sideboardCopyIds: ["retained-sideboard-copy"] }),
+  }));
   expect(other.send.mock.calls.flat()).not.toContainEqual(expect.objectContaining({
     acceptedDeckOwner: expect.objectContaining({ seat: 2 }),
   }));
@@ -749,6 +752,7 @@ it("commits exact intent once and projects the current owner after reconnect and
   expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledTimes(2);
 
   replacement.send.mockClear();
+  replacement.send.mockRejectedValueOnce(new Error("owner update lost"));
   await runtime.handleGuestMessage(2, first, replacement);
   expect(replacement.send).toHaveBeenCalledWith(expect.objectContaining({
     type: "draft_state_update", acceptedDeckOwner: expect.objectContaining({
@@ -757,6 +761,7 @@ it("commits exact intent once and projects the current owner after reconnect and
   }));
   expect(replacement.send).toHaveBeenCalledWith(expect.objectContaining({
     type: "draft_deck_submit_ack", submissionId: "a",
+    acceptedDeckOwner: expect.objectContaining({ revision: 2, copySelection: second.copySelection }),
   }));
   expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledTimes(2);
 
@@ -820,13 +825,17 @@ it("persists exact guest intent before sending and replays the same intent after
     type: "draft_state_update", view, acceptedDeckOwner: { ...acceptedDeckOwner, seat: 3 },
   }, nextSession);
   expect(events).toHaveBeenLastCalledWith({ type: "viewUpdated", view });
+  let ownerInstalledWhileQueued: Promise<unknown> | undefined;
+  second.onEvent((event) => {
+    if (event.type === "viewUpdated" && event.acceptedDeckOwner) {
+      ownerInstalledWhileQueued = persistence.loadDraftDeckSubmission(hostPeerId, identity);
+    }
+  });
   await runtime(second).handleHostMessage({
-    type: "draft_state_update", view, acceptedDeckOwner,
+    type: "draft_deck_submit_ack", view, submissionId: submission.submissionId, acceptedDeckOwner,
   }, nextSession);
-  expect(events).toHaveBeenLastCalledWith({ type: "viewUpdated", view, acceptedDeckOwner });
-  await runtime(second).handleHostMessage({
-    type: "draft_deck_submit_ack", view, submissionId: submission.submissionId,
-  }, nextSession);
+  expect(events).toHaveBeenCalledWith({ type: "viewUpdated", view, acceptedDeckOwner });
+  expect(await ownerInstalledWhileQueued).toMatchObject({ submissionId: submission.submissionId });
   expect(await persistence.loadDraftDeckSubmission(hostPeerId, identity)).toBeNull();
 });
 
@@ -851,5 +860,124 @@ it("refuses Traditional exact intent before the adapter and accepts its names-on
   expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledExactlyOnceWith(2, ["Typhoid Rats"], []);
   expect(send).toHaveBeenCalledWith(expect.objectContaining({
     type: "draft_deck_submit_ack", submissionId: "legacy-traditional",
+  }));
+});
+
+it("keeps the next deck retryable after an older write finishes and the accepted deck export fails", async () => {
+  const key = "deck-write-fence";
+  const host = newHost("Traditional", key);
+  const runtime = asPrivate(host);
+  runtime.draftStarted = true;
+  runtime.draftCode = "fence-test";
+  runtime.adapter = stubAdapter({ exportSession: vi.fn(async () => "{}") });
+  const send = seatGuestSession(runtime, 2);
+  const save = persistence.saveDraftHostSession;
+  let releaseOlderWrite!: () => void;
+  const writes = vi.spyOn(persistence, "saveDraftHostSession").mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => { releaseOlderWrite = resolve; });
+    return save(...args);
+  });
+  onTestFinished(async () => {
+    writes.mockRestore();
+    await host.dispose();
+    await persistence.clearDraftHostSession(key);
+  });
+  const oldWrite = runtime.persistSessionStrict();
+  await vi.waitFor(() => expect(releaseOlderWrite).toBeTypeOf("function"));
+  runtime.adapter.exportSession.mockRejectedValue(new Error("export unavailable"));
+  const accepted = host.submitHostDeck(["Forest"], []);
+  const failure = expect(accepted).rejects.toThrow("export unavailable");
+  await vi.waitFor(() => expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledOnce());
+  releaseOlderWrite();
+  await oldWrite;
+  await failure;
+
+  await expect(runtime.handleGuestMessage(2, {
+    type: "draft_submit_deck", submissionId: "next-deck", mainDeck: ["Island"], commanders: [],
+  })).rejects.toThrow("export unavailable");
+  expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_error", submissionId: "next-deck", submissionDisposition: "Retryable",
+  }));
+});
+
+it("keeps a later seat's command queued while a failed deck snapshot is being flushed", async () => {
+  const key = "deck-write-retryable";
+  const host = newHost("Traditional", key);
+  const runtime = asPrivate(host);
+  runtime.draftStarted = true;
+  runtime.draftCode = "fence-test";
+  runtime.adapter = stubAdapter({ exportSession: vi.fn(async () => "{}") });
+  const send = seatGuestSession(runtime, 2);
+  const persistenceWrite = persistence.saveDraftHostSession;
+  const writes = vi.spyOn(persistence, "saveDraftHostSession").mockRejectedValue(new Error("disk unavailable"));
+  onTestFinished(async () => {
+    writes.mockRestore();
+    await host.dispose();
+    await persistence.clearDraftHostSession(key);
+  });
+  await expect(host.submitHostDeck(["Forest"], [])).rejects.toThrow("disk unavailable");
+  await expect(runtime.handleGuestMessage(2, {
+    type: "draft_submit_deck", submissionId: "next-deck", mainDeck: ["Island"], commanders: [],
+  })).rejects.toThrow("disk unavailable");
+  expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_error", submissionId: "next-deck", submissionDisposition: "Retryable",
+  }));
+  writes.mockImplementation(persistenceWrite);
+  await runtime.handleGuestMessage(2, {
+    type: "draft_submit_deck", submissionId: "next-deck", mainDeck: ["Island"], commanders: [],
+  });
+  expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_deck_submit_ack", submissionId: "next-deck",
+  }));
+
+});
+
+it("replays a predecessor receipt with the current names-only owner from the reducer snapshot", async () => {
+  const key = "names-only-owner-upgrade";
+  const original = newHost("Traditional", key);
+  const previous = asPrivate(original);
+  previous.draftStarted = true;
+  previous.draftCode = "legacy-test";
+  const view = {
+    status: "RoundComplete", seats: [{ has_submitted_deck: false, is_bot: false }],
+    match_config: { match_type: "Bo3" }, pairings: [],
+  };
+  previous.adapter = stubAdapter({
+    getViewForSeat: vi.fn(async () => view),
+    submitDeckForSeat: vi.fn(async () => view),
+    exportSession: vi.fn(async () => JSON.stringify({
+      status: view.status,
+      submitted_decks: { 2: { seat: 2, main_deck: ["Island"], commanders: [], companion: null } },
+    })),
+  });
+  seatGuestSession(previous, 2);
+  const oldCommand = { type: "draft_submit_deck", submissionId: "old", mainDeck: ["Forest"], commanders: [] };
+  const currentCommand = { ...oldCommand, submissionId: "current", mainDeck: ["Island"] };
+  const restored = newHost("Traditional");
+  onTestFinished(async () => {
+    await original.dispose();
+    await restored.dispose();
+    await persistence.clearDraftHostSession(key);
+  });
+  await previous.handleGuestMessage(2, oldCommand);
+  await previous.handleGuestMessage(2, currentCommand);
+  const saved = await persistence.loadDraftHostSession(key);
+  if (saved.type !== "admitted") throw new Error("expected a durable snapshot");
+  delete saved.session.acceptedDeckOwners;
+  const runtime = asPrivate(restored);
+  runtime.adapter = stubAdapter({
+    importSession: vi.fn(async () => view),
+    getViewForSeat: vi.fn(async (seat) => seat === 2 ? { ...view, submitted_main_deck: ["Island"] } : view),
+  });
+  await restored.restoreFromPersisted(saved.session);
+  const send = seatGuestSession(runtime, 2);
+  await runtime.handleGuestMessage(2, oldCommand);
+  expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_deck_submit_ack", submissionId: "old",
+    acceptedDeckOwner: expect.objectContaining({ mainDeck: ["Island"], submissionId: "current" }),
   }));
 });

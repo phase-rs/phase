@@ -761,6 +761,7 @@ mod tests {
                     ..Default::default()
                 };
                 let header = ReplayHeader {
+                    accepted_registrations: None,
                     format_config: FormatConfig::freeform(),
                     match_config: Default::default(),
                     player_count: 2,

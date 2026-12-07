@@ -895,7 +895,7 @@ export function GamePage() {
   }, []);
 
   const routesWsEvents = mode === "ai" || mode === "online" || mode === "spectate";
-  const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join";
+  const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join" || mode === "draft-match";
 
   if (!gameId) return null;
 
@@ -2004,7 +2004,7 @@ function GamePageContent({
           />
 
           {/* P2P host-only disconnect decision modal. */}
-          {isP2PHost && disconnectChoice !== null && (
+          {(isP2PHost || (mode === "draft-match" && adapter instanceof P2PHostAdapter)) && disconnectChoice !== null && (
             <DisconnectChoiceDialog
               isOpen
               playerLabel={getOpponentDisplayName(disconnectChoice.playerId)}

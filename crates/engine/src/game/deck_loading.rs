@@ -605,7 +605,7 @@ pub fn normalize_deck_printings(db: &CardDatabase, payload: &mut PlayerDeckPaylo
 
 /// A physical occurrence in an accepted Limited pool, including legacy
 /// occurrences whose printing was never recorded.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptedLimitedCopy {
     pub name: String,
@@ -613,14 +613,14 @@ pub struct AcceptedLimitedCopy {
 }
 
 /// An ordered main-deck slot uses a physical occurrence or an added basic.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AcceptedLimitedSlot {
     Physical(AcceptedLimitedCopy),
     Virtual,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptedLimitedRegistration {
     pub main_slots: Vec<AcceptedLimitedSlot>,
@@ -687,7 +687,7 @@ pub fn resolve_accepted_limited_registration(
     let mut virtual_positions = HashSet::new();
     let main = resolve_accepted_section(
         db,
-        DeckSection::MainDeck,
+        AcceptedSection::MainDeck,
         list.main_deck
             .iter()
             .map(String::as_str)
@@ -705,7 +705,7 @@ pub fn resolve_accepted_limited_registration(
     }
     let companion = resolve_accepted_section(
         db,
-        DeckSection::Companion,
+        AcceptedSection::Companion,
         list.companion
             .iter()
             .map(String::as_str)
@@ -716,7 +716,7 @@ pub fn resolve_accepted_limited_registration(
     )?;
     let side = resolve_accepted_section(
         db,
-        DeckSection::Sideboard,
+        AcceptedSection::Sideboard,
         playable
             .iter()
             .map(|copy| (copy.name.as_str(), Some(*copy))),
@@ -750,19 +750,24 @@ pub fn resolve_accepted_limited_registration(
     Ok(payload)
 }
 
+enum AcceptedSection {
+    MainDeck,
+    Sideboard,
+    Companion,
+}
+
 fn resolve_accepted_section<'a>(
     db: &CardDatabase,
-    section: DeckSection,
+    section: AcceptedSection,
     slots: impl Iterator<Item = (&'a str, Option<&'a AcceptedLimitedCopy>)>,
     designated: Option<usize>,
     positions: &mut Vec<TrustedPrintingPosition>,
     virtual_positions: &mut HashSet<(usize, usize)>,
 ) -> Result<Vec<DeckEntry>, String> {
-    let label = match section {
-        DeckSection::MainDeck => "main",
-        DeckSection::Sideboard => "sideboard",
-        DeckSection::Companion => "companion",
-        _ => unreachable!("accepted Limited occurrences only occupy playable sections"),
+    let (section, label) = match section {
+        AcceptedSection::MainDeck => (DeckSection::MainDeck, "main"),
+        AcceptedSection::Sideboard => (DeckSection::Sideboard, "sideboard"),
+        AcceptedSection::Companion => (DeckSection::Companion, "companion"),
     };
     let mut indices = HashMap::new();
     let mut entries: Vec<DeckEntry> = Vec::new();

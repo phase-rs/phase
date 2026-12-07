@@ -694,8 +694,10 @@ export class DraftPodHostAdapter {
 
   async submitDeck(
     mainDeck: string[], commanders: string[], companion?: string | null, intent?: DraftDeckExactIntent,
+    onQueued?: (submissionId: string) => void,
   ): Promise<DraftPlayerView> {
     if (!this.host) throw new Error("Host not initialized");
+    if (onQueued) return this.host.submitHostDeck(mainDeck, commanders, companion, intent, onQueued);
     if (intent !== undefined) return this.host.submitHostDeck(mainDeck, commanders, companion, intent);
     if (companion !== undefined) {
       return this.host.submitHostDeck(mainDeck, commanders, companion);

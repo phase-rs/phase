@@ -1,3 +1,4 @@
+import { isDraftRoomHostEndpoint } from "../network/draftProtocol";
 import { activateOwnGameSleeve } from "../services/gameSleeves";
 /**
  * Zustand store for multiplayer P2P draft state.
@@ -486,10 +487,11 @@ interface MultiplayerDraftActions {
       failureReport?: DraftJoinFailureReport;
       /** The stored pointer a reconnect's seat stands on; null for a new seat. */
       standsOn?: ActiveDraftGuestMetaCapture | null;
+      ownerSignal?: AbortSignal;
     },
   ) => Promise<DraftSessionOpenOutcome>;
   /** Reconnect exclusively through the persisted capability, never `draft_join`. */
-  resumeDraft: (options?: { routeToken?: number; signal?: AbortSignal }) => Promise<GuestDraftResumeOutcome>;
+  resumeDraft: (options?: { routeToken?: number; signal?: AbortSignal; ownerSignal?: AbortSignal }) => Promise<GuestDraftResumeOutcome>;
   /**
    * Server-hosted draft: create a pod on `endpoint`. `signal` ends the attempt
    * before its install and the owner after it.
@@ -908,6 +910,7 @@ function advanceDraftAdapterEpoch(succession: DraftOwnerSuccession): number {
 let resumeGuestDraftAttempt: {
   routeToken: number;
   signal: AbortSignal | undefined;
+  ownerSignal: AbortSignal | undefined;
   promise: Promise<GuestDraftResumeOutcome>;
 } | null = null;
 const hostAdapterTeardowns = new WeakMap<DraftPodHostAdapter, Promise<void>>();
@@ -939,6 +942,7 @@ let lifecycleGeneration = 0;
 let workspaceRevision = 0;
 let exclusivePickToken: symbol | null = null;
 // Reset by the same lifecycle generation that fences installed owner events.
+const submittedNamesOnlyWorkspaces = new Map<string, DraftWorkspaceState>();
 let installedDeckRevision: AcceptedDraftDeckOwner | null = null;
 let restoredWorkspace: { generation: number; state: DraftWorkspaceState | null } | null = null;
 let pendingGuestPick: {
@@ -962,6 +966,7 @@ function beginDraftLifecycle(): number {
   exclusivePickToken = null;
   restoredWorkspace = null;
   installedDeckRevision = null;
+  submittedNamesOnlyWorkspaces.clear();
   pendingGuestPick?.resolve(null);
   pendingGuestPick = null;
   return lifecycleGeneration;
@@ -1756,14 +1761,17 @@ function prepareAcceptedDeckOwner(
     if (record.copySelection.some((id, index) => id !== null
       && poolById.get(id)?.name !== record.mainDeck[index])) return null;
     const mainIds = new Set(record.copySelection);
+    if (record.sideboardCopyIds === undefined) return null;
+    const sideboardIds = new Set(record.sideboardCopyIds);
+    if ([...sideboardIds].some((id) => !poolById.has(id))) return null;
     workspace = createDraftWorkspaceState();
-    workspace.placements = Object.fromEntries(view.pool.map((card, order) => [
-      card.instance_id,
-      {
+    workspace.placements = Object.fromEntries(view.pool.flatMap<[string, DraftCardPlacement]>((card, order) => {
+      const zone = mainIds.has(card.instance_id) ? "deck" : sideboardIds.has(card.instance_id) ? "sideboard" : null;
+      return zone === null ? [] : [[card.instance_id, {
         ...(base.placements[card.instance_id] ?? { row: 0, column: 0, order }),
-        zone: mainIds.has(card.instance_id) ? "deck" : "sideboard",
-      },
-    ]));
+        zone,
+      }]];
+    }));
     for (const [index, id] of record.copySelection.entries()) {
       if (id !== null) continue;
       const instanceId = makeVirtualBasicInstanceId(`accepted:${record.revision}:${index}`);
@@ -1773,9 +1781,14 @@ function prepareAcceptedDeckOwner(
     partition = projectWorkspacePartition(workspace, view.pool);
   } else if (installedDeckRevision?.copySelection === undefined) {
     // A legacy revision can confirm a matching layout without claiming physical IDs from an exact revision.
-    const projected = projectWorkspacePartition(base, view.pool);
+    const captured = record.submissionId === undefined
+      ? undefined
+      : submittedNamesOnlyWorkspaces.get(record.submissionId);
+    if (record.submissionId !== undefined) submittedNamesOnlyWorkspaces.delete(record.submissionId);
+    const submitted = captured ?? base;
+    const projected = projectWorkspacePartition(submitted, view.pool);
     if (sameNameMultiset(projected.mainDeck, record.mainDeck)) {
-      workspace = base;
+      workspace = submitted;
       partition = projected;
     }
   }
@@ -1800,6 +1813,8 @@ async function loadDraftGameHost(launch: Extract<DraftMatchLaunch, { type: "Huma
   const saved = await loadP2PHostSessionStrict(draftMatchGameId(launch));
   if (saved && (saved.draftRoom?.admission.guestVerifier !== room.guestVerifier
     || saved.draftRoom?.admission.binding.lifetime !== room.binding.lifetime
+    || saved.draftRoom?.admission.binding.hostEndpoint?.roomId !== room.binding.hostEndpoint?.roomId
+    || saved.draftRoom?.admission.binding.hostEndpoint?.proofKey !== room.binding.hostEndpoint?.proofKey
     || saved.roomCode !== launch.matchRoomCode)) {
     throw new Error("Retained game host does not match the draft room");
   }
@@ -2777,7 +2792,7 @@ export const useMultiplayerDraftStore = create<
     return { status: "failed", error: get().error };
   },
 
-  joinDraft: async (config, { failureReport = "store", standsOn = null } = {}) => {
+  joinDraft: async (config, { failureReport = "store", standsOn = null, ownerSignal = config.signal } = {}) => {
     // A call already cancelled retires and writes nothing.
     if (config.signal?.aborted) return { status: "superseded" };
     if (getEffectiveOffline()) {
@@ -2829,12 +2844,16 @@ export const useMultiplayerDraftStore = create<
     }
 
     const adapter = new DraftPodGuestAdapter();
-    const owner = installDraftOwner(set, { role: "guest", adapter, standsOn }, config.signal);
+    const owner = installDraftOwner(set, { role: "guest", adapter, standsOn }, ownerSignal);
     const { controller, generation } = owner.lifetime;
     const isCurrentOwner = () => installedDraftOwner === owner
       && epoch === draftAdapterEpoch
       && generation === lifecycleGeneration;
 
+    const abortInitialization = () => controller.abort(config.signal?.reason);
+    const attemptSignal = config.signal !== ownerSignal ? config.signal : undefined;
+    attemptSignal?.addEventListener("abort", abortInitialization, { once: true });
+    if (attemptSignal?.aborted) abortInitialization();
     let initialized = false;
     try {
       await adapter.initialize({ ...config, signal: lifecycleSignal(controller) });
@@ -2843,6 +2862,7 @@ export const useMultiplayerDraftStore = create<
     } catch {
       // See hostDraft: only the current owner is allowed to project errors.
     } finally {
+      attemptSignal?.removeEventListener("abort", abortInitialization);
       if (!isCurrentOwner()) {
         owner.lifetime.route?.signal.removeEventListener("abort", owner.lifetime.route.listener);
         await disposeGuestAdapter(adapter);
@@ -2868,6 +2888,7 @@ export const useMultiplayerDraftStore = create<
       resumeGuestDraftAttempt
       && resumeGuestDraftAttempt.routeToken === routeToken
       && resumeGuestDraftAttempt.signal === options.signal
+      && resumeGuestDraftAttempt.ownerSignal === options.ownerSignal
     ) {
       return resumeGuestDraftAttempt.promise;
     }
@@ -2875,6 +2896,7 @@ export const useMultiplayerDraftStore = create<
     const attempt: NonNullable<typeof resumeGuestDraftAttempt> = {
       routeToken,
       signal: options.signal,
+      ownerSignal: options.ownerSignal,
       promise: Promise.resolve("superseded"),
     };
     const isCurrent = () => resumeGuestDraftAttempt === attempt && !options.signal?.aborted;
@@ -2938,7 +2960,7 @@ export const useMultiplayerDraftStore = create<
           hostPeerId: locator.hostPeerId,
           draftToken: session.draftToken,
           signal: options.signal,
-        }, { standsOn: capture });
+        }, { standsOn: capture, ...(options.ownerSignal ? { ownerSignal: options.ownerSignal } : {}) });
         if (!isCurrentResume() || joined.status === "superseded") return "superseded";
         if (joined.status === "opened") return "resumed";
         if (getEffectiveOffline()) {
@@ -3379,7 +3401,15 @@ export const useMultiplayerDraftStore = create<
       return;
     }
     const { mainDeck } = projectWorkspacePartition(workspace, view.pool);
-    if (companion) {
+    if (view.match_config.match_type === "Bo3") {
+      const captured = cloneWorkspace(workspace);
+      await adapter.submitDeck(mainDeck, commanders, companion ?? undefined, undefined, (submissionId) => {
+        if (installedDraftOwner === owner && installedDeckRevision?.submissionId !== submissionId
+          && !submittedNamesOnlyWorkspaces.has(submissionId)) {
+          submittedNamesOnlyWorkspaces.set(submissionId, captured);
+        }
+      });
+    } else if (companion) {
       await adapter.submitDeck(mainDeck, commanders, companion);
     } else {
       await adapter.submitDeck(mainDeck, commanders);
@@ -4012,14 +4042,18 @@ export const useMultiplayerDraftStore = create<
         return get().startMatch(signal, owner);
       }
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-      const resumed = await get().resumeDraft({ signal: deadline });
+      const resumed = await get().resumeDraft({ signal: deadline, ownerSignal: signal });
       if (resumed !== "resumed" || installedDraftOwner?.role !== "guest") return null;
       captureInstalledOwner();
       const current = inspectActiveDraftGuest();
-      if (current.type !== "present" || current.meta.capabilityId !== owner.capabilityId) return null;
+      const standing = installedDraftOwner.standsOn;
+      if (current.type !== "present" || !standing
+        || current.meta.hostPeerId !== owner.hostPeerId
+        || (owner.capabilityId !== undefined && current.meta.capabilityId !== owner.capabilityId)
+        || !sameActiveDraftGuestCapture(standing, current.capture)) return null;
       if (retained && !get().matchPairing) set((state) => matchStartState(state, retained));
       if (!matchesRoute()) {
-        await settleOnAbort(new Promise<void>((resolve) => {
+        const reachedRoute = new Promise<void>((resolve) => {
           const unsubscribe = useMultiplayerDraftStore.subscribe(() => {
             if (isCurrent() && !matchesRoute()) return;
             unsubscribe();
@@ -4027,9 +4061,15 @@ export const useMultiplayerDraftStore = create<
           });
           if (deadline.aborted) unsubscribe();
           else deadline.addEventListener("abort", unsubscribe, { once: true });
-        }), deadline);
+        });
+        try {
+          await settleOnAbort(reachedRoute, deadline);
+        } catch (error) {
+          if (deadline.aborted) return null;
+          throw error;
+        }
       }
-      return isCurrent() ? get().startMatch(signal) : null;
+      return isCurrent() && !deadline.aborted ? get().startMatch(signal) : null;
     }
     const meta = loadActiveDraftPod();
     if (!meta || (meta.kind !== "Premier" && meta.kind !== "Sealed")) return null;
@@ -4094,6 +4134,8 @@ export const useMultiplayerDraftStore = create<
     };
     try {
       const draftRoom = matchPairing.type === "Bot" ? undefined : matchPairing.roomAdmission;
+      const endpoint = draftRoom?.binding.hostEndpoint;
+      if (draftRoom && !isDraftRoomHostEndpoint(endpoint)) throw new Error("Draft room has no verified host endpoint");
       let guestOwner: Awaited<ReturnType<typeof loadDraftGuestSession>> = null;
       if (draftRoom) {
         const kind = get().view?.kind;
@@ -4135,7 +4177,7 @@ export const useMultiplayerDraftStore = create<
         if (saved?.gameStarted && !state) throw new Error("Draft room is missing its game checkpoint");
         assertCurrent();
         const host = await hostRoom(abort.signal, {
-          preferredRoomCode: matchPairing.matchRoomCode,
+          preferredRoomCode: endpoint?.roomId ?? matchPairing.matchRoomCode,
         });
         unowned = host;
         const hostDeckData = saved?.hostDeckData ?? {
@@ -4263,7 +4305,7 @@ export const useMultiplayerDraftStore = create<
         };
       } else if (matchPairing.type === "HumanGuest") {
         // Higher seat# joins as guest.
-        const [{ joinRoom }, { P2PGuestAdapter }] = await Promise.all([
+        const [{ joinRoom, peerIdForRoom }, { P2PGuestAdapter }] = await Promise.all([
           import("../network/connection"),
           import("../adapter/p2p-adapter"),
         ]);
@@ -4273,7 +4315,7 @@ export const useMultiplayerDraftStore = create<
         const existing = tokenKey ? await loadP2PSessionStrict(tokenKey) : null;
         if (existing && existing.playerId !== 1) throw new Error("Retained game token does not match the draft seat");
         assertCurrent();
-        const { conn, peer, destroyPeer } = await joinRoom(matchPairing.matchRoomCode, abort.signal);
+        const { conn, peer, destroyPeer } = await joinRoom(endpoint?.roomId ?? matchPairing.matchRoomCode, abort.signal);
         unowned = { destroy: destroyPeer };
         const { acceptedRegistration: _registration, ...deck } = matchPairing.localDeck;
         const localDeck = await submitDeckList({ ...deck, ...presentation }, artSnapshot);
@@ -4284,7 +4326,7 @@ export const useMultiplayerDraftStore = create<
             player: localDeck,
           },
           peer,
-          conn.peer,
+          endpoint ? peerIdForRoom(endpoint.roomId) : conn.peer,
           conn,
           existing?.playerToken,
           undefined,
@@ -4292,7 +4334,7 @@ export const useMultiplayerDraftStore = create<
           tokenKey,
           existing?.authority,
           true,
-          draftRoom ? { playerId: 1 } : undefined,
+          draftRoom ? { playerId: 1, binding: draftRoom.binding } : undefined,
         );
         built = { adapter: matchAdapter, release: () => matchAdapter.dispose() };
         unowned = undefined;
@@ -4321,11 +4363,11 @@ export const useMultiplayerDraftStore = create<
             // BetweenGamesSideboard: guest receives sideboard prompt via draft pod channel
             // (handled by bo3SideboardPrompt event from P2PDraftGuest), not here.
           }
-          if (guestOwner && draftRoom && (event.type === "terminalResult" || event.type === "gameOver")) {
+          if (guestOwner && draftRoom && (event.type === "terminalResult" || (event.type === "gameOver" && event.roomClosed))) {
             void clearDraftRoomLaunch(guestOwner, gameId, draftRoom.binding.lifetime).catch(console.warn);
             if (tokenKey) void clearP2PSession(tokenKey);
           }
-          if (event.type === "gameOver") {
+          if (event.type === "gameOver" && (!draftRoom || event.roomClosed)) {
             // Connection failure — report as match loss
             const winnerSeat = winnerSeatForLaunch(matchPairing, event.winner);
             void get().reportMatchResult(matchPairing.matchId, winnerSeat);
@@ -4649,6 +4691,22 @@ export const useMultiplayerDraftStore = create<
     // An explicit guest leave is host-acknowledged. Until that completes, the
     // live adapter remains the recovery owner; tearing down the lifecycle here
     // would discard the session that must reconnect after a dropped ACK.
+    const guest = !preserveRecovery && admission && launch && owner?.role !== "host"
+      ? inspectActiveDraftGuest()
+      : null;
+    const privateOwner = guest?.type === "present"
+      ? await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta)
+      : null;
+    if (epoch !== draftAdapterEpoch) {
+      disposeCapturedMatchRuntime(ownedMatchAdapter, ownedMatchController);
+      return;
+    }
+    const departingRoom = admission && launch && privateOwner?.seatIndex === launch.localSeat
+      ? { owner: privateOwner, gameId: draftMatchGameId(launch), lifetime: admission.binding.lifetime }
+      : null;
+    const departingTokenKey = departingRoom
+      ? `${departingRoom.owner.capabilityId}:${departingRoom.gameId}:${departingRoom.lifetime}`
+      : null;
     const wait = leaveWait(owner, preserveRecovery);
     if (wait) {
       await settleUnlessReplaced(wait, replaced);
@@ -4657,19 +4715,11 @@ export const useMultiplayerDraftStore = create<
         return;
       }
     }
-    if (!preserveRecovery && admission && launch && owner?.role !== "host") {
-      const guest = inspectActiveDraftGuest();
-      if (guest.type === "present") {
-        const privateOwner = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
-        if (epoch !== draftAdapterEpoch) return;
-        if (privateOwner?.seatIndex === launch.localSeat) {
-          const gameId = draftMatchGameId(launch);
-          const lifetime = admission.binding.lifetime;
-          await clearDraftRoomLaunch(privateOwner, gameId, lifetime).catch(console.warn);
-          await clearP2PSession(`${privateOwner.capabilityId}:${gameId}:${lifetime}`);
-        }
-        if (epoch !== draftAdapterEpoch) return;
-      }
+    if (departingRoom && departingTokenKey) {
+      const { owner, gameId, lifetime } = departingRoom;
+      await clearDraftRoomLaunch(owner, gameId, lifetime).catch(console.warn);
+      await clearP2PSession(departingTokenKey);
+      if (epoch !== draftAdapterEpoch) return;
     }
 
     beginDraftLifecycle();

@@ -498,7 +498,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         await ensureComboTable();
         // The draft session's minimum selects the distinct draft-match
         // initializer; the generic one takes no minimum at all.
-        const gameResult = msg.draftSessionMinDeckSize === undefined
+        const gameResult = msg.draftSessionMinDeckSize === undefined && msg.acceptedRegistrations === undefined
           ? initialize_game(
             msg.deckData ?? null,
             msg.seed,
@@ -546,7 +546,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         // one synchronous handler, so no other posted message can interleave.
         // The draft session's minimum selects the distinct draft-match
         // initializer; the generic one takes no minimum at all.
-        const gameResult = msg.draftSessionMinDeckSize === undefined
+        const gameResult = msg.draftSessionMinDeckSize === undefined && msg.acceptedRegistrations === undefined
           ? initialize_multiplayer_host_game(
             msg.deckData ?? null,
             msg.seed,

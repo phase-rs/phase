@@ -167,7 +167,7 @@ it("relays the names-only Traditional host acceptance through the real adapter",
     expect(submit).toHaveBeenCalledExactlyOnceWith(0, mainDeck, []);
     expect(listener).toHaveBeenCalledWith({
       type: "deckOwnerAccepted", view,
-      acceptedDeckOwner: { seat: 0, revision: 1, mainDeck, commanders: [], companion: null, printings: [] },
+      acceptedDeckOwner: { seat: 0, revision: 1, submissionId: expect.any(String), mainDeck, commanders: [], companion: null, printings: [] },
     });
   } finally {
     await host.dispose();

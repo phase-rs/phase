@@ -439,6 +439,10 @@ function normalizeRoomIdentifier(input: string): string | null {
   return parseRoomCode(identifier) ?? identifier;
 }
 
+export function peerIdForRoom(roomId: string): string {
+  return PEER_ID_PREFIX + roomId;
+}
+
 export interface HostRoomOptions {
   /**
    * Reuse a specific room code instead of generating a random one. Used
@@ -577,7 +581,7 @@ export async function hostRoom(
     throw new Error("Invalid room code");
   }
   const roomCode = preferredRoomCode ?? generateRoomCode();
-  const peerId = PEER_ID_PREFIX + roomCode;
+  const peerId = peerIdForRoom(roomCode);
   const isResume = preferredRoomCode !== undefined;
   const transportFactory = selectPeerTransportFactory(
     { role: "host", hostPeerId: peerId },
@@ -690,7 +694,7 @@ export async function joinRoom(
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const roomCode = normalizeRoomIdentifier(code);
   if (roomCode === null) throw new Error("Invalid room code");
-  const peerId = PEER_ID_PREFIX + roomCode;
+  const peerId = peerIdForRoom(roomCode);
   const selectedFactory = selectPeerTransportFactory(
     { role: "guest", hostPeerId: peerId },
     transportFactory,

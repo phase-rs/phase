@@ -1,4 +1,3 @@
-import { formatMetadata } from "../data/formatRegistry";
 import type { AcceptedLimitedRegistrations } from "./engine-worker-client";
 import { PLAYER_ID } from "../constants/game";
 import { boundedDiagnosticProbe, recordDiagnostic, registerEngineDiagnostics } from "../services/troubleshooting";
@@ -312,19 +311,6 @@ function describeCardDbError(err: unknown): string {
       ? `${message.slice(0, CARD_DB_ERROR_MAX_CHARS)}…`
       : message;
   return `: ${trimmed}`;
-}
-
-function draftInitializerMinimum(
-  config: FormatConfig | undefined,
-  registrations: AcceptedLimitedRegistrations | undefined,
-): number | undefined {
-  const minimum = draftSessionAuthorityOf(config);
-  if (minimum !== undefined || registrations === undefined) return minimum;
-  const defaultSize = formatMetadata("Limited")?.default_config.deck_size;
-  if (config?.format !== "Limited" || defaultSize?.type !== "Minimum") {
-    throw new Error("Accepted registrations require a Limited draft launch");
-  }
-  return defaultSize.data;
 }
 
 export class WasmAdapter
@@ -1869,7 +1855,7 @@ export class WasmAdapter
       if (admit && !admit()) throw new LocalInstallationSuperseded();
       throw error;
     }
-    const draftMinimum = draftInitializerMinimum(formatConfig, acceptedRegistrations);
+    const draftMinimum = draftSessionAuthorityOf(formatConfig);
     const seed = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
     if (admit && !admit()) throw new LocalInstallationSuperseded();
     if (this.engine) {
@@ -1922,7 +1908,7 @@ export class WasmAdapter
     if (deckData) {
       await this.requireCardDb();
     }
-    const draftMinimum = draftInitializerMinimum(formatConfig, acceptedRegistrations);
+    const draftMinimum = draftSessionAuthorityOf(formatConfig);
     const seed = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
     if (this.engine) {
       const result = await this.engine.initializeMultiplayerHostGame(
@@ -2484,7 +2470,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     ) => {
       await mainThread.ensureComboTable();
       return enqueue(() => {
-        const r = draftSessionMinDeckSize === undefined
+        const r = draftSessionMinDeckSize === undefined && acceptedRegistrations === undefined
           ? wasm.initialize_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
           )
@@ -2514,7 +2500,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     ) => {
       await mainThread.ensureComboTable();
       return enqueue(() => {
-        const r = draftSessionMinDeckSize === undefined
+        const r = draftSessionMinDeckSize === undefined && acceptedRegistrations === undefined
           ? wasm.initialize_multiplayer_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
             retainedDeckPrintings,

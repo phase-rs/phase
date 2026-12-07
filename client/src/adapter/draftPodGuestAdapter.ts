@@ -486,9 +486,12 @@ export class DraftPodGuestAdapter {
 
   async submitDeck(
     mainDeck: string[], commanders: string[], companion?: string | null, intent?: DraftDeckExactIntent,
+    onQueued?: (submissionId: string) => void,
   ): Promise<void> {
     if (!this.guest) throw new Error("Guest not initialized");
-    if (intent !== undefined) {
+    if (onQueued) {
+      await this.guest.submitDeck(mainDeck, commanders, companion, intent, onQueued);
+    } else if (intent !== undefined) {
       await this.guest.submitDeck(mainDeck, commanders, companion, intent);
     } else if (companion !== undefined) {
       await this.guest.submitDeck(mainDeck, commanders, companion);

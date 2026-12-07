@@ -272,6 +272,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 import { GameProvider } from "../GameProvider";
+import { P2PHostAdapter, type P2PAdapterEvent } from "../../adapter/p2p-adapter";
 
 const CATALOG: PrintingEntry[] = ["aaa", "bbb", "ccc"].map((set, index) => ({
   id: set, set, set_name: set, collector_number: `00${index + 1}`, released_at: `200${index}-01-01`,
@@ -317,6 +318,26 @@ describe("GameProvider P2P host lifecycle", () => {
   });
 
   afterEach(cleanup);
+
+  it("forwards an attached draft host's pending pause and clears it on resume", async () => {
+    const host = createAdapter();
+    Object.setPrototypeOf(host, P2PHostAdapter.prototype);
+    Object.assign(host, {
+      publishPendingDisconnect(listener: (event: P2PAdapterEvent) => void) {
+        listener({ type: "opponentDisconnectedWithChoice", playerId: 1, gracePeriodMs: 20_000 });
+        listener({ type: "gamePaused", reason: "Player disconnected" });
+      },
+    });
+    useGameStore.setState({ adapter: host, gameId: "draft-match-proof", gameState: {} });
+    const event = vi.fn();
+    render(<GameProvider gameId="draft-match-proof" mode="draft-match" onP2PEvent={event}><div /></GameProvider>);
+
+    await waitFor(() => expect(event).toHaveBeenCalledWith({ type: "gamePaused", reason: "Player disconnected" }));
+    expect(event).toHaveBeenCalledWith({ type: "opponentDisconnectedWithChoice", playerId: 1, gracePeriodMs: 20_000 });
+    const listener = vi.mocked(host.onEvent).mock.calls[0]?.[0] as (event: P2PAdapterEvent) => void;
+    act(() => listener({ type: "gameResumed" }));
+    expect(event).toHaveBeenLastCalledWith({ type: "gameResumed" });
+  });
 
   it("claims a pre-game host once, then resumes with a fresh host after remount", async () => {
     const firstAdapter = createAdapter();

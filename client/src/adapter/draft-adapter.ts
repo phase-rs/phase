@@ -42,6 +42,7 @@ export type DraftSeatDeckSubmission = DraftPlayerView & {
     companion: string | null;
     printings: DeckPrinting[];
     copySelection?: DraftDeckCopySelection;
+    sideboardCopyIds?: string[];
   } | null;
 };
 

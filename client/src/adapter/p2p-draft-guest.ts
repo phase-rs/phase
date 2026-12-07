@@ -1,3 +1,4 @@
+import { isDraftRoomLaunchForSeat } from "../network/draftProtocol";
 /**
  * P2P Draft Tournament Guest.
  *
@@ -487,12 +488,13 @@ export class P2PDraftGuest {
 
   submitDeck(
     mainDeck: string[], commanders: string[], companion?: string | null, intent: DraftDeckExactIntent = {},
+    onQueued?: (submissionId: string) => void,
   ): Promise<void> {
     if (this.pendingDeckSubmission) return this.pendingDeckSubmission;
     const submission = this.submitDeckInner([...mainDeck], [...commanders], companion, {
       ...(intent.copySelection !== undefined ? { copySelection: [...intent.copySelection] } : {}),
       ...(intent.printings !== undefined ? { printings: ownerArtRows(intent.printings) } : {}),
-    });
+    }, onQueued);
     this.pendingDeckSubmission = submission;
     void submission.then(
       () => {
@@ -507,6 +509,7 @@ export class P2PDraftGuest {
 
   private async submitDeckInner(
     mainDeck: string[], commanders: string[], companion: string | null | undefined, intent: DraftDeckExactIntent,
+    onQueued?: (submissionId: string) => void,
   ): Promise<void> {
     const session = this.session;
     const identity = this.deckSubmissionIdentity();
@@ -539,6 +542,7 @@ export class P2PDraftGuest {
       });
     }
     if (this.session !== session) throw new Error("Draft connection changed");
+    onQueued?.(submissionId);
     await this.sendDeckSubmission(submissionId, payload, designation, companionDesignation, "caller", existing ?? intent);
   }
 
@@ -852,6 +856,11 @@ export class P2PDraftGuest {
 
       case "draft_deck_submit_ack": {
         if (this.rejectIncompatibleView(msg.view, session)) break;
+        if (msg.acceptedDeckOwner) {
+          if (this.session !== session || msg.acceptedDeckOwner.seat !== this.seatIndex) break;
+          this.currentView = msg.view;
+          this.publishView(msg.view, msg.acceptedDeckOwner);
+        }
         const outboxOwner = this.recoveryOwner();
         if (outboxOwner) await clearDraftDeckSubmission(outboxOwner, msg.submissionId);
         const ackWaiter = this.deckSubmissionWaiters.get(msg.submissionId);
@@ -979,6 +988,10 @@ export class P2PDraftGuest {
       }
 
       case "draft_match_start": {
+        const launch = msg.launch;
+        if (launch.type !== "Bot" && launch.roomAdmission
+          && (this.session !== session || this.seatIndex === null || launch.binding.podId !== this.draftCode
+            || !isDraftRoomLaunchForSeat(launch, this.seatIndex))) break;
         this.emit({
           type: "matchStart",
           launch: msg.launch,

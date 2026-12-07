@@ -726,7 +726,7 @@ describe("the native draft owner", () => {
         view: p2pBuilding,
         acceptedDeckOwner: {
           seat: p2pBuilding.seat_index, revision: 1, mainDeck: ["Walking Corpse"],
-          commanders: [], companion: null, printings: [], copySelection: [kept],
+          commanders: [], companion: null, printings: [], copySelection: [kept], sideboardCopyIds: [moved],
         },
       });
       expect(store()).toMatchObject({

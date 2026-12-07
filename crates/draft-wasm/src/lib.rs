@@ -1532,6 +1532,8 @@ struct P2pAcceptedDeck {
     printings: Vec<engine::types::card_printing::DeckPrinting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     copy_selection: Option<Vec<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sideboard_copy_ids: Option<Vec<String>>,
 }
 
 /// Pure-Rust core for `submit_deck_for_seat`, mirroring `submit_deck_inner`:
@@ -1566,6 +1568,9 @@ fn submit_deck_for_seat_inner(
         {
             return Err("Exact submission is unavailable for this P2P draft kind".into());
         }
+        if copy_selection.is_some() {
+            check_exact_cube_session(session)?;
+        }
         check_companion_before_submit(session, &main_deck, &commanders, companion.as_deref())?;
         session::apply(
             session,
@@ -1590,6 +1595,13 @@ fn submit_deck_for_seat_inner(
                 commanders: deck.commanders.clone(),
                 companion: deck.companion.clone(),
                 printings: deck.printings.clone(),
+                sideboard_copy_ids: deck.accepted_copy_partition.as_ref().map(|partition| {
+                    partition
+                        .sideboard
+                        .iter()
+                        .map(|copy| copy.instance_id.clone())
+                        .collect()
+                }),
                 copy_selection: deck.accepted_copy_partition.as_ref().map(|partition| {
                     partition
                         .main_slots
@@ -1786,6 +1798,7 @@ pub fn prepare_bot_deck(
             ) {
                 return Err("Expected a draft bot seat".into());
             }
+            check_exact_cube_session(session)?;
             let prepared = session::prepare_deck_submission(
                 session,
                 bot_seat,
@@ -1812,6 +1825,39 @@ pub fn prepare_bot_deck(
 /// `draft_procedure_dto` exist.
 fn get_bot_deck_inner(bot_seat: u8) -> Result<suggest::SuggestedDeck, String> {
     with_draft_inner(|session| bot_deck_for_seat(session, bot_seat))
+}
+
+fn check_exact_cube_session(session: &DraftSession) -> Result<(), String> {
+    if session.kind != DraftKind::Premier
+        || !matches!(session.config.source, DraftSource::Cube { .. })
+    {
+        return Ok(());
+    }
+    CARD_DB.with(|cell| {
+        check_exact_cube_additions(&session.config.addable_cards, cell.borrow().as_ref())
+    })
+}
+
+fn check_exact_cube_additions(
+    addable: &DeckAddableCards,
+    db: Option<&CardDatabase>,
+) -> Result<(), String> {
+    use engine::types::card_type::{CoreType, Supertype};
+    // CR 100.2b: exact Limited decks may add only basic lands to the opened pool.
+    for name in addable
+        .custom
+        .iter()
+        .filter(|name| addable.is_addable(name))
+    {
+        let face = db.and_then(|db| db.get_face_by_name(name));
+        if !face.is_some_and(|face| {
+            face.card_type.supertypes.contains(&Supertype::Basic)
+                && face.card_type.core_types.contains(&CoreType::Land)
+        }) {
+            return Err("Premier Cube may only add basic lands".into());
+        }
+    }
+    Ok(())
 }
 
 /// A bot seat's auto-built deck from its drafted pool, shared by
@@ -2340,6 +2386,9 @@ fn create_multiplayer_draft_inner(
                                 .unwrap_or_else(|_| "unknown cards".to_string())
                         )
                     })?;
+                if draft_kind == DraftKind::Premier {
+                    check_exact_cube_additions(&addable_cards, Some(db))?;
+                }
                 Ok::<_, String>((cards, addable_cards))
             })?;
 
@@ -5889,6 +5938,87 @@ mod create_multiplayer_draft_tests {
     }
 
     #[test]
+    fn premier_cube_rejects_configured_nonbasic_additions_before_drafting() {
+        clear_state();
+        use engine::types::card::CardFace;
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use engine::types::mana::parse_mtgjson_mana_cost;
+        let cards = serde_json::json!({
+            "forest": CardFace {
+                name: "Forest".into(),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Forest".into()]
+                },
+                ..Default::default()
+            },
+            "walking corpse": CardFace {
+                name: "Walking Corpse".into(),
+                mana_cost: parse_mtgjson_mana_cost("{1}{B}"),
+                card_type: CardType {
+                    core_types: vec![CoreType::Creature],
+                    subtypes: vec!["Zombie".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(CardDatabase::from_json_str(&cards.to_string()).unwrap())
+        });
+        let cube = |addable: &str| {
+            serde_json::json!({
+                "type": "Cube",
+                "data": {
+                    "cube_list_text": "4 Walking Corpse",
+                    "cube_name": "Limited pool",
+                    "cube_draft_settings": {
+                        "pod_size": 2, "pack_count": 1, "cards_per_pack": 2, "min_deck_size": 4,
+                        "addable_cards": { "policy": "CustomOnly", "custom": [addable] }
+                    }
+                }
+            })
+            .to_string()
+        };
+        let seats = r#"[
+            { "type": "Human", "player_id": 0, "display_name": "Host" },
+            { "type": "Human", "player_id": 1, "display_name": "Guest" }
+        ]"#;
+        let open = |name| {
+            create_multiplayer_draft_inner(
+                &cube(name),
+                seats,
+                1,
+                42,
+                "test-room",
+                "Swiss",
+                "Competitive",
+                2,
+            )
+        };
+        assert!(open("Walking Corpse")
+            .unwrap_err()
+            .contains("only add basic lands"));
+        assert_eq!(open("Forest").unwrap().status, DraftStatus::Drafting);
+        session_cell::with_installed_mut(|session| {
+            session.status = DraftStatus::Deckbuilding;
+            session.config.addable_cards.custom = vec!["Walking Corpse".into()];
+        });
+        let refused = submit_deck_for_seat_inner(
+            0,
+            r#"["Walking Corpse","Walking Corpse","Walking Corpse","Walking Corpse"]"#,
+            "[]",
+            None,
+            Some("[null,null,null,null]"),
+            None,
+        )
+        .unwrap_err();
+        assert!(refused.contains("only add basic lands"));
+        session_cell::with_installed(|session| assert!(session.submitted_decks.is_empty()));
+    }
+
+    #[test]
     fn cube_pool_input_drives_drafting_status_and_pack_size() {
         clear_state();
         install_fixture_db();
@@ -7431,7 +7561,7 @@ mod create_multiplayer_draft_tests {
         use serde_json::json;
 
         clear_state();
-        premier_pod(2, 2);
+        premier_pod(2, 3);
         session_cell::with_installed_mut(|session| {
             for (index, card) in session.pools[2].iter_mut().enumerate() {
                 card.name = "Typhoid Rats".into();
@@ -7503,6 +7633,10 @@ mod create_multiplayer_draft_tests {
         assert_eq!(
             accepted.copy_selection.as_ref().unwrap()[0].as_deref(),
             Some("seat-2-card-1")
+        );
+        assert_eq!(
+            serde_json::to_value(&accepted).unwrap()["sideboardCopyIds"],
+            json!(["seat-2-card-2"])
         );
         session_cell::with_installed(|session| {
             let deck = &session.submitted_decks[&engine::types::player::PlayerId(2)];
@@ -8300,7 +8434,7 @@ mod create_multiplayer_draft_tests {
                     "min_deck_size": 40,
                     "addable_cards": {
                         "policy": "CustomOnly",
-                        "custom": ["Contract from Below", "Forest"]
+                        "custom": ["Forest"]
                     }
                 }
             }
@@ -8320,6 +8454,12 @@ mod create_multiplayer_draft_tests {
             2,
         )
         .expect("Cube with typed addable faces must start");
+        // Simulate a legacy Cube configuration to exercise the bot's ante
+        // exclusion independently of exact registration admission.
+        set_addable_cards(DeckAddableCards {
+            policy: DeckAddableCardPolicy::CustomOnly,
+            custom: vec!["Contract from Below".into(), "Forest".into()],
+        });
         let mut pool = mono_white_bot_pool();
         pool.insert(
             0,

@@ -2,7 +2,7 @@
 /* eslint-disable */
 
 export interface DraftMatchOptions {
-    session_min_deck_size: number;
+    session_min_deck_size?: number;
     accepted_registrations?: ReadonlyArray<unknown> | null;
 }
 

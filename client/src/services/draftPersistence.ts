@@ -19,7 +19,7 @@ import {
   validateWorkspaceState,
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
-import { validateAcceptedDraftDeckOwner, validateDraftDeckExactIntent, validateDraftDeckSubmission } from "../network/draftProtocol";
+import { isDraftRoomLaunchForSeat, validateAcceptedDraftDeckOwner, validateDraftDeckExactIntent, validateDraftDeckSubmission } from "../network/draftProtocol";
 import type { AcceptedDraftDeckOwner, DraftDeckExactIntent, DraftMatchBinding, DraftMatchLaunch, DraftMatchSettlement } from "../network/draftProtocol";
 import { parseRoomCode } from "../network/connection";
 import { parseWebSocketUrl } from "../config/multiplayerServer";
@@ -348,31 +348,6 @@ export function draftMatchGameId(launch: DraftMatchLaunch): string {
   return room
     ? `draft-match-${[room.match.podId, room.lifetime, launch.matchId].map(encodeURIComponent).join(":")}`
     : `draft-match-${launch.matchId}`;
-}
-
-export function isDraftRoomLaunchForSeat(
-  launch: DraftMatchLaunch,
-  seat: number,
-): launch is RecoverableDraftRoomLaunch {
-  if (launch.type === "Bot" || !launch.roomAdmission || launch.matchConfig.match_type !== "Bo1") return false;
-  const { binding } = launch.roomAdmission;
-  const gameSeat = launch.type === "HumanHost" ? 0 : 1;
-  return binding.route === "OrdinaryLimited"
-    && binding.roomCode === launch.matchRoomCode
-    && Boolean(binding.lifetime)
-    && binding.match.matchId === launch.matchId
-    && binding.match.round === launch.round
-    && binding.match.podId === launch.binding.podId
-    && binding.match.sessionKey === launch.binding.sessionKey
-    && binding.match.lease === launch.binding.lease
-    && binding.match.nonce === launch.binding.nonce
-    && binding.match.revision === launch.binding.revision
-    && binding.match.matchAuthoritySeat === launch.binding.matchAuthoritySeat
-    && launch.localSeat === seat
-    && binding.gameToPod[gameSeat] === seat
-    && binding.gameToPod[1 - gameSeat] === launch.opponentSeat
-    && binding.podToGame[seat] === gameSeat
-    && binding.podToGame[launch.opponentSeat] === 1 - gameSeat;
 }
 
 export function isDraftRoomLaunchForRoute(
@@ -1861,3 +1836,5 @@ function sameSettlementBinding(left: DraftMatchBinding, right: DraftMatchBinding
     && left.revision === right.revision
     && left.matchAuthoritySeat === right.matchAuthoritySeat;
 }
+
+export { isDraftRoomLaunchForSeat } from "../network/draftProtocol";

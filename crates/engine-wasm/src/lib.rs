@@ -2510,14 +2510,14 @@ pub fn initialize_game(
 
 #[derive(Deserialize)]
 struct DraftMatchOptions {
-    session_min_deck_size: u32,
+    session_min_deck_size: Option<u32>,
     accepted_registrations: Option<Vec<Option<AcceptedLimitedRegistration>>>,
 }
 
 #[wasm_bindgen(typescript_custom_section)]
 const DRAFT_MATCH_OPTIONS_TS: &str = r#"
 export interface DraftMatchOptions {
-    session_min_deck_size: number;
+    session_min_deck_size?: number;
     accepted_registrations?: ReadonlyArray<unknown> | null;
 }
 "#;
@@ -2749,7 +2749,7 @@ fn initialize_game_impl(
                 Err(error) => return to_js(&error),
             };
             (
-                Some(options.session_min_deck_size),
+                options.session_min_deck_size,
                 options.accepted_registrations.map(Ok),
             )
         }
@@ -2796,6 +2796,9 @@ fn initialize_game_inner(
         )?),
         None => None,
     };
+    let accepted_registrations = accepted_registrations
+        .map(|rows| parse_initialize_config(rows, "Accepted Limited registrations"))
+        .transpose()?;
     let format_config = match resolve_initialize_format_config(
         decoded_format_config,
         count,
@@ -2810,19 +2813,30 @@ fn initialize_game_inner(
         }
     };
 
-    let accepted_registrations = accepted_registrations
-        .map(|rows| parse_initialize_config(rows, "Accepted Limited registrations"))
-        .transpose()?;
     if accepted_registrations.is_some()
-        && (deck_data.is_none()
-            || draft_session_min_deck_size.is_none()
-            || format_config.format != GameFormat::Limited)
+        && (deck_data.is_none() || format_config.format != GameFormat::Limited)
     {
         return Err(serde_json::json!({
             "error": true,
             "reasons": ["Accepted Limited registrations require a Limited draft deck"],
         }));
     }
+    let (format_config, draft_session_min_deck_size) = if accepted_registrations.is_some()
+        && draft_session_min_deck_size.is_none()
+    {
+        let engine::types::format::DeckSizeRule::Minimum(minimum) = format_config.deck_size else {
+            return Err(serde_json::json!({
+                "error": true,
+                "reasons": ["Limited draft requires a minimum deck size"],
+            }));
+        };
+        let config = format_config
+            .with_draft_session_minimum(minimum)
+            .map_err(|reason| serde_json::json!({ "error": true, "reasons": [reason] }))?;
+        (config, Some(u32::from(minimum)))
+    } else {
+        (format_config, draft_session_min_deck_size)
+    };
     if accepted_registrations
         .as_ref()
         .is_some_and(|registrations| registrations.len() != usize::from(count))
@@ -2997,9 +3011,8 @@ fn initialize_game_inner(
         _ => start_game(&mut state),
     };
 
-    // The replay header carries the playable name list and seed. The live
-    // game's exact registration is retained in its installed deck pools.
     let replay_header = ReplayHeader {
+        accepted_registrations,
         format_config,
         match_config,
         player_count: count,
@@ -5429,6 +5442,7 @@ mod restored_card_db_requirements_tests {
         let cached_before = cached_ai_session(&cached_state);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: FormatConfig::standard(),
                 match_config: MatchConfig::default(),
                 player_count: 2,
@@ -5504,6 +5518,7 @@ mod restored_card_db_requirements_tests {
     /// Records a replay for `state` and installs it, as `initialize_game` does.
     fn install_recorded_game(state: GameState) {
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -12942,6 +12957,7 @@ mod tests {
     fn seed_replay_recording() {
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: FormatConfig::standard(),
                 match_config: MatchConfig::default(),
                 player_count: 2,
@@ -13332,6 +13348,7 @@ mod replay_bridge_tests {
         let _ = start_result;
 
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -13406,6 +13423,7 @@ mod replay_bridge_tests {
         };
         let starter = PlayerId(1 - winner.0);
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -13472,6 +13490,7 @@ mod replay_bridge_tests {
         let state = GameState::new_two_player(7);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13525,6 +13544,7 @@ mod replay_bridge_tests {
         state.debug_mode = true;
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13710,6 +13730,7 @@ mod replay_bridge_tests {
         let revision = state.state_revision;
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13754,6 +13775,7 @@ mod replay_bridge_tests {
         let public_state_dirty = state.public_state_dirty.clone();
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13831,6 +13853,7 @@ mod replay_bridge_tests {
         let state = GameState::new_two_player(13);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -16342,6 +16365,7 @@ mod hosted_takeback_tests {
         REPLAY_LOG.with(|cell| {
             let state = installed();
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -17412,7 +17436,24 @@ mod accepted_limited_registration_tests {
         player: PlayerDeckList,
         registration: Option<AcceptedLimitedRegistration>,
     ) -> Result<ActionResult, serde_json::Value> {
+        start_with_options(
+            player,
+            registration,
+            Some(40),
+            FormatConfig::limited(),
+            InitSessionKind::Local,
+        )
+    }
+
+    fn start_with_options(
+        player: PlayerDeckList,
+        registration: Option<AcceptedLimitedRegistration>,
+        minimum: Option<u32>,
+        format: FormatConfig,
+        kind: InitSessionKind,
+    ) -> Result<ActionResult, serde_json::Value> {
         clear_game_state();
+        set_multiplayer_mode(false);
         let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
         CARD_DB.with(|cell| cell.replace(Some(std::sync::Arc::new(db))));
         initialize_game_inner(
@@ -17425,14 +17466,81 @@ mod accepted_limited_registration_tests {
                 ..Default::default()
             })),
             SEED,
-            Some(Ok(serde_json::to_value(FormatConfig::limited()).unwrap())),
+            Some(Ok(serde_json::to_value(format).unwrap())),
             MatchConfig::default(),
             2,
             Some(0),
-            Some(40),
+            minimum,
             registration.map(|registration| Ok(vec![Some(registration), None])),
-            InitSessionKind::Local,
+            kind,
         )
+    }
+
+    #[test]
+    fn exact_draft_launch_without_a_pod_minimum_uses_limited_default() {
+        let chosen = printing("isd", "120", FOIL);
+        let player = PlayerDeckList {
+            main_deck: std::iter::once(RATS.into())
+                .chain(std::iter::repeat_n("Forest".into(), 39))
+                .collect(),
+            ..Default::default()
+        };
+        let registration = AcceptedLimitedRegistration {
+            main_slots: std::iter::once(AcceptedLimitedSlot::Physical(copy(
+                RATS,
+                Some(chosen.clone()),
+            )))
+            .chain(std::iter::repeat_n(AcceptedLimitedSlot::Virtual, 39))
+            .collect(),
+            sideboard: vec![],
+            companion_index: None,
+        };
+        for kind in [InitSessionKind::Local, InitSessionKind::MultiplayerHost] {
+            start_with_options(
+                player.clone(),
+                Some(registration.clone()),
+                None,
+                FormatConfig::limited(),
+                kind,
+            )
+            .expect("the engine supplies the draft minimum");
+            with_installed_state(|state| {
+                assert_eq!(state.format_config.deck_size.min_cards(), 40);
+                let rats = state
+                    .objects
+                    .values()
+                    .find(|object| object.name == RATS)
+                    .unwrap();
+                assert_eq!(rats.printing.get().as_deref(), Some(&chosen));
+            })
+            .expect("draft start installs an engine state");
+
+            let mut short_deck = player.clone();
+            short_deck.main_deck.truncate(20);
+            let mut short_registration = registration.clone();
+            short_registration.main_slots.truncate(20);
+            start_with_options(
+                short_deck,
+                Some(short_registration),
+                Some(20),
+                FormatConfig::limited(),
+                kind,
+            )
+            .expect("an explicit cube minimum authorizes the shorter deck");
+            with_installed_state(|state| {
+                assert_eq!(state.format_config.deck_size.min_cards(), 20);
+            })
+            .unwrap();
+            let refusal = start_with_options(
+                player.clone(),
+                Some(registration.clone()),
+                None,
+                FormatConfig::freeform(),
+                kind,
+            )
+            .unwrap_err();
+            assert!(refusal.to_string().contains("require a Limited draft deck"));
+        }
     }
 
     #[test]
@@ -17484,7 +17592,7 @@ mod accepted_limited_registration_tests {
                 companion_index: None,
             };
             start(player.clone(), Some(registration)).expect("accepted sparse deck starts");
-            with_installed_state(|state| {
+            let assert_exact_printings = |state: &GameState| {
                 let mut objects: Vec<_> = state
                     .objects
                     .values()
@@ -17534,9 +17642,22 @@ mod accepted_limited_registration_tests {
                     ),
                     Some(remaining)
                 );
-            })
-            .unwrap();
+            };
+            with_installed_state(assert_exact_printings).unwrap();
+            let recording = export_replay_log().expect("exact launch is exportable");
+            assert_eq!(load_replay_for_playback_inner(&recording), Ok(0));
+            REPLAY_PLAYER.with(|cell| {
+                let mut player = cell.take().expect("replay was loaded");
+                assert_exact_printings(player.seek(0).expect("replay reconstructed the draft"));
+            });
         }
+
+        start(player.clone(), None).expect("names-only draft starts");
+        let recording = export_replay_log().unwrap();
+        let mut older: serde_json::Value = serde_json::from_str(&recording).unwrap();
+        older["format_version"] = serde_json::json!(7);
+        assert!(older["header"].get("accepted_registrations").is_none());
+        assert_eq!(load_replay_for_playback_inner(&older.to_string()), Ok(0));
 
         let unstamped = AcceptedLimitedRegistration {
             main_slots: player
@@ -17606,7 +17727,7 @@ mod accepted_limited_registration_tests {
                 matches!(started.waiting_for, WaitingFor::CompanionReveal { player: PlayerId(0), ref eligible_companions }
                 if eligible_companions.iter().any(|choice| choice.name == GYRUDA))
             );
-            with_installed_state(|state| {
+            let assert_companion = |state: &GameState| {
                 let pool = &state.deck_pools[0];
                 let [rats] = pool.current_sideboard.as_slice() else {
                     panic!("expected only the residual Rat");
@@ -17623,8 +17744,14 @@ mod accepted_limited_registration_tests {
                     ),
                     Some(&gyruda)
                 );
-            })
-            .unwrap();
+            };
+            with_installed_state(assert_companion).unwrap();
+            let recording = export_replay_log().expect("exact launch is exportable");
+            assert_eq!(load_replay_for_playback_inner(&recording), Ok(0));
+            REPLAY_PLAYER.with(|cell| {
+                let mut player = cell.take().expect("replay was loaded");
+                assert_companion(player.seek(0).expect("replay reconstructed the companion"));
+            });
 
             let mut invalid = registration.clone();
             invalid.companion_index = Some(0);

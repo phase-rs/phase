@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { clear as idbClear, get, set as idbSet } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
-import { DRAFT_PROTOCOL_VERSION } from "../../network/draftProtocol";
+import { DRAFT_PROTOCOL_VERSION, type DraftMatchLaunch } from "../../network/draftProtocol";
 import type { ActiveDraftPointerTxn, DraftGuestCapability } from "../../services/draftPersistence";
 import { setCrossTabTxnLockWaitForTests } from "../../services/crossTabTransaction";
 import { watchPointerStepReads } from "../../test/helpers/pointerStepReads";
@@ -64,12 +64,17 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => {
 import { useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { useConnectivityStore } from "../connectivityStore";
 import {
+  draftMatchGameId,
   getDraftStore,
   inspectActiveDraftGuest,
   loadDraftGuestSession,
+  loadDraftRoomLaunch,
   saveActiveDraftGuest,
   saveDraftGuestSession,
+  saveDraftRoomLaunch,
 } from "../../services/draftPersistence";
+
+import { loadP2PSession, saveP2PSessionStrict } from "../../services/p2pSession";
 
 const POINTER_KEY = "phase-active-draft-guest";
 const NATIVE_ENDPOINT = "wss://native.example/ws";
@@ -401,6 +406,152 @@ describe("guest recovery pointer publication", () => {
     const latest = storedPointer();
     expect(latest).toMatchObject({ capabilityId: first!.capabilityId });
     expect(latest!.timestamp as number).toBeGreaterThan(first!.timestamp as number);
+  });
+
+  it("keeps a recovered pod installed when the match recovery deadline expires", async () => {
+    await seedUnnamedPair();
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    const clock = vi.spyOn(AbortSignal, "timeout").mockImplementation((duration) =>
+      duration === 30_000 ? deadline.signal : timeout(duration));
+    try {
+      const store = useMultiplayerDraftStore.getState;
+      const recovery = store().recoverDraftMatch("draft-match-missing", new AbortController().signal).catch(() => null);
+      await vi.waitFor(() => expect(harness.joinRoom).toHaveBeenCalled());
+      await connFor("ABCDE").receiveRaw(rawMessage(reconnectAck()));
+      await vi.waitFor(() => expect(store().phase).toBe("lobby"));
+      deadline.abort();
+      expect(await recovery).toBeNull();
+      expect(store().role).toBe("guest");
+      expect(store().phase).toBe("lobby");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  function reservedGuestLaunch(podId: string, seat: number): Extract<DraftMatchLaunch, { type: "HumanGuest" }> {
+    const binding = {
+      podId, matchId: "pairing", round: 1, sessionKey: "match-session",
+      lease: "lease", nonce: "nonce", revision: 0, matchAuthoritySeat: 0,
+    };
+    return {
+      type: "HumanGuest", matchId: binding.matchId, round: 1, localSeat: seat, opponentSeat: 0,
+      opponentName: "Host", matchRoomCode: "FGAME", matchHostPeerId: "match-peer",
+      localDeck: { main_deck: ["Forest"], sideboard: [], commander: [] },
+      matchConfig: { match_type: "Bo1" }, binding,
+      roomAdmission: {
+        credential: crypto.randomUUID(),
+        binding: {
+          route: "OrdinaryLimited", roomCode: "FGAME", lifetime: "one", minimumDeckSize: 40,
+          hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+          match: binding, gameToPod: [0, seat], podToGame: { 0: 0, [seat]: 1 },
+        },
+      },
+    };
+  }
+
+  it("refuses a decoded reserved launch belonging to another pod or seat before publication", async () => {
+    const { joined } = await startNewJoin();
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+    const publish = (podId: string, seat: number) => conn.receiveRaw(rawMessage({
+      type: "draft_match_start", launch: reservedGuestLaunch(podId, seat),
+    }));
+    await publish("different-pod", 2);
+    await publish("draft-xyz", 3);
+    expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
+    await publish("draft-xyz", 2);
+    expect(useMultiplayerDraftStore.getState().matchPairing).toMatchObject({ type: "HumanGuest", localSeat: 2 });
+  });
+
+  it("keeps match startup on the mounted route after the pod recovery deadline", async () => {
+    await seedUnnamedPair();
+    const launch = reservedGuestLaunch("draft-xyz", 2);
+    const gameId = draftMatchGameId(launch);
+    const deadline = new AbortController();
+    const route = new AbortController();
+    const timeout = AbortSignal.timeout;
+    const clock = vi.spyOn(AbortSignal, "timeout").mockImplementation((duration) =>
+      duration === 30_000 ? deadline.signal : timeout(duration));
+    const startup = deferred();
+    const start = useMultiplayerDraftStore.getState().startMatch;
+    const startMatch = vi.fn(async () => {
+      await startup.promise;
+      return gameId;
+    });
+    useMultiplayerDraftStore.setState({ startMatch });
+    try {
+      const recover = useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, route.signal);
+      await vi.waitFor(() => expect(harness.joinRoom).toHaveBeenCalled());
+      await connFor("ABCDE").receiveRaw(rawMessage(reconnectAck()));
+      await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().phase).toBe("lobby"));
+      useMultiplayerDraftStore.setState({ matchPairing: launch });
+      await vi.waitFor(() => expect(startMatch).toHaveBeenCalledExactlyOnceWith(route.signal));
+      deadline.abort();
+      expect(useMultiplayerDraftStore.getState().role).toBe("guest");
+      expect(route.signal.aborted).toBe(false);
+      startup.resolve();
+      expect(await recover).toBe(gameId);
+    } finally {
+      startup.resolve();
+      clock.mockRestore();
+      useMultiplayerDraftStore.setState({ startMatch: start });
+    }
+  });
+
+  it.each([false, true])("clears the acknowledged guest's reserved records (successor: %s)", async (withSuccessor) => {
+    const { joined } = await startNewJoin();
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+    const active = inspectActiveDraftGuest();
+    if (active.type !== "present") throw new Error("Expected the guest capability");
+    const owner = await loadDraftGuestSession(active.meta.hostPeerId, active.meta);
+    if (!owner) throw new Error("Expected the private guest session");
+    const launch = reservedGuestLaunch(owner.draftCode, owner.seatIndex);
+    const binding = launch.binding;
+    useMultiplayerDraftStore.setState({ matchPairing: launch });
+    const gameId = draftMatchGameId(launch);
+    const key = `${owner.capabilityId}:${gameId}:one`;
+    await saveDraftRoomLaunch(owner, gameId, launch);
+    await saveP2PSessionStrict(key, {
+      playerToken: "match-token", playerId: 1,
+      authority: { sessionKey: binding.sessionKey, hostIncarnation: "incarnation" },
+    });
+    expect(await loadDraftRoomLaunch(owner, gameId)).toEqual(launch);
+    expect(await loadP2PSession(key)).toMatchObject({ playerToken: "match-token" });
+    const sentBeforeLeave = conn.sentRaw.length;
+    const leaving = useMultiplayerDraftStore.getState().leave();
+    await vi.waitFor(() => expect(conn.sentRaw.length).toBeGreaterThan(sentBeforeLeave));
+    const successor = withSuccessor ? {
+      ...owner, hostPeerId: hostPeerIdFor("FGAME"), roomCode: "FGAME",
+      capabilityId: crypto.randomUUID(), draftToken: "successor-draft-token",
+    } : null;
+    if (successor) {
+      await saveDraftGuestSession(successor.hostPeerId, successor);
+      await saveActiveDraftGuest(successor);
+      await saveDraftRoomLaunch(successor, gameId, launch);
+      await saveP2PSessionStrict(`${successor.capabilityId}:${gameId}:one`, {
+        playerToken: "successor-match-token", playerId: 1,
+        authority: { sessionKey: binding.sessionKey, hostIncarnation: "replacement" },
+      });
+    }
+    await conn.receiveRaw(rawMessage({
+      type: "draft_leave_ack", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: owner.draftToken,
+    }));
+    await leaving;
+    if (successor) {
+      expect(inspectActiveDraftGuest()).toMatchObject({ type: "present", meta: { capabilityId: successor.capabilityId } });
+      expect(await loadDraftRoomLaunch(successor, gameId)).toEqual(launch);
+      expect(await loadP2PSession(`${successor.capabilityId}:${gameId}:one`)).toMatchObject({
+        playerToken: "successor-match-token",
+      });
+    } else {
+      expect(inspectActiveDraftGuest().type).toBe("absent");
+    }
+    expect(await loadDraftRoomLaunch(owner, gameId)).toBeNull();
+    expect(await loadP2PSession(key)).toBeNull();
   });
 
   it("resume names an unnamed pair and publishes it", async () => {

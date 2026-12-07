@@ -4,7 +4,7 @@ use super::actions::GameAction;
 use super::format::FormatConfig;
 use super::match_config::MatchConfig;
 use super::player::PlayerId;
-use crate::game::deck_loading::DeckList;
+use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 
 /// Version 3 adds atomic Resolve All boundaries and verified AI pass markers.
 /// Version 2 recordings remain readable because they contain neither feature.
@@ -22,7 +22,8 @@ use crate::game::deck_loading::DeckList;
 /// and Contraption decks when starting the next game of a match.
 /// Version 7 preserves the remainder in fresh fixed-team starting-life deals.
 /// Versions 2–6 reconstruct the floor shares their writers actually dealt.
-pub const REPLAY_FORMAT_VERSION: u32 = 7;
+/// Version 8 preserves the exact seat registrations used to load Limited decks.
+pub const REPLAY_FORMAT_VERSION: u32 = 8;
 
 pub const STICKER_SELECTION_FORMAT_VERSION: u32 = 6;
 
@@ -55,6 +56,8 @@ pub struct ReplayHeader {
     /// `None` when the game was started with empty libraries (no deck data
     /// supplied), mirroring `initialize_game`'s `deck_data: null` path.
     pub deck_data: Option<DeckList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_registrations: Option<Vec<Option<AcceptedLimitedRegistration>>>,
 }
 
 /// One submitted-and-accepted action, in submission order.
@@ -180,6 +183,7 @@ mod tests {
 
     fn header() -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config: FormatConfig::standard(),
             match_config: MatchConfig::default(),
             player_count: 2,

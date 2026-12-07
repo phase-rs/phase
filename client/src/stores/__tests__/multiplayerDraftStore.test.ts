@@ -379,7 +379,13 @@ function mockAcceptedDecks(role: "host" | "guest", view: DraftPlayerView, count 
   if (role === "guest") capturedGuestEventHandler!({ type: "reconnected", seatIndex: seat });
   const publish = (revision: number, mainDeck: string[], commanders: string[], companion?: string | null,
     intent?: Parameters<DraftPodHostAdapter["submitDeck"]>[3]) => {
-    const acceptedDeckOwner = { seat, revision, mainDeck, commanders, companion: companion ?? null, ...intent };
+    const selected = intent?.copySelection;
+    const sideboard = selected
+      ? view.pool.filter((entry) => !selected.includes(entry.instance_id)).map((entry) => entry.instance_id)
+      : undefined;
+    const acceptedDeckOwner = { seat, revision, mainDeck, commanders, companion: companion ?? null, ...intent,
+      ...(sideboard ? { sideboardCopyIds: sideboard } : {}),
+    };
     if (role === "host") {
       capturedHostEventHandler!({ type: "deckOwnerAccepted", view, acceptedDeckOwner });
     } else {
@@ -2699,7 +2705,7 @@ describe("multiplayerDraftStore", () => {
         const view = twinView();
         const latest = {
           seat: 2, revision: 2, mainDeck: ["Typhoid Rats", "Forest"], commanders: [],
-          companion: null, copySelection: ["isd-foil", null],
+          companion: null, copySelection: ["isd-foil", null], sideboardCopyIds: ["isd-nonfoil"],
         };
         const projections: Array<Array<string | undefined>> = [];
         const stop = useMultiplayerDraftStore.subscribe((state) => {
@@ -2743,7 +2749,7 @@ describe("multiplayerDraftStore", () => {
         expect(useMultiplayerDraftStore.getState().submittedCompanion).toBeNull();
         expect(loadSavedDeck("[Autosave] Premier Draft")).toEqual(saved);
 
-        const { copySelection: _copies, ...legacy } = latest;
+        const { copySelection: _copies, sideboardCopyIds: _sideboard, ...legacy } = latest;
         capturedGuestEventHandler!({ type: "viewUpdated", view, acceptedDeckOwner: { ...legacy, revision: 3 } });
         expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(latest.mainDeck);
         expect(useMultiplayerDraftStore.getState().submittedWorkspaceState).toBeNull();
@@ -2771,7 +2777,7 @@ describe("multiplayerDraftStore", () => {
           type: "viewUpdated", view: { ...view, current_round: 2 },
           acceptedDeckOwner: {
             seat: 0, revision: 2, mainDeck: ["Typhoid Rats", "Forest"], commanders: [],
-            companion: null, copySelection: ["isd-foil", null],
+            companion: null, copySelection: ["isd-foil", null], sideboardCopyIds: ["isd-nonfoil"],
           },
         });
         resolve(view);
@@ -2801,7 +2807,7 @@ describe("multiplayerDraftStore", () => {
           type: "viewUpdated", view,
           acceptedDeckOwner: {
             seat: 2, revision: 4, mainDeck: ["Typhoid Rats"], commanders: [],
-            companion: null, copySelection: ["isd-foil"],
+            companion: null, copySelection: ["isd-foil"], sideboardCopyIds: ["isd-nonfoil"],
           },
         });
         resolve();
@@ -3998,6 +4004,7 @@ describe("multiplayerDraftStore", () => {
           binding: {
             route: "OrdinaryLimited" as const, match: binding, roomCode: "MATCH",
             lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+            hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
             gameToPod: [localSeat, opponentSeat] as [number, number],
             podToGame: { [localSeat]: 0 as const, [opponentSeat]: 1 as const },
           },

@@ -348,6 +348,14 @@ describe("engine worker — requests", () => {
       expect(initialize).toHaveBeenCalledExactlyOnceWith(deck, 42, null, null, 2, 0, {
         session_min_deck_size: 40, accepted_registrations: registration,
       });
+      initialize.mockClear();
+      const defaultMinimumResult = method === "initializeGame"
+        ? await client.initializeGame(deck, 42, null, null, 2, 0, undefined, registration)
+        : await client.initializeMultiplayerHostGame(deck, 42, null, null, 2, 0, undefined, undefined, registration);
+      expect(defaultMinimumResult).toEqual(result);
+      expect(initialize).toHaveBeenCalledExactlyOnceWith(deck, 42, null, null, 2, 0, {
+        session_min_deck_size: undefined, accepted_registrations: registration,
+      });
     } finally {
       client.dispose();
       fakeSelf.postMessage = previousPost;

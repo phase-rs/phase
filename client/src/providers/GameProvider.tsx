@@ -1047,6 +1047,12 @@ export function GameProvider({
     if (mode === "draft-match") {
       const existing = useGameStore.getState();
       const ready = () => {
+        const attached = useGameStore.getState().adapter;
+        if (attached instanceof P2PHostAdapter || attached instanceof P2PGuestAdapter) {
+          const listener = (event: P2PAdapterEvent) => onP2PEventRef.current?.(event);
+          p2pUnsubscribe = attached.onEvent(listener);
+          if (attached instanceof P2PHostAdapter) attached.publishPendingDisconnect(listener);
+        }
         setupDraftMatchAvatars(gameId);
         activateGameSleeve(gameId);
         onReadyRef.current?.();
@@ -1064,6 +1070,7 @@ export function GameProvider({
         ready();
       }
       return () => {
+        p2pUnsubscribe?.();
         ac.abort();
         audioManager.setContext("menu");
         clearPromptOverlayState();
