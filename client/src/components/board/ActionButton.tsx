@@ -63,8 +63,9 @@ export function ActionButton() {
   const cancelSeatCount = useGameStore((s) => s.viewerInteraction
     ? (s.viewerInteraction.passTurnCancelSeats?.length ?? 0)
     : null);
-  // A Pass turn the engine holds for a response is a live priority window: no
-  // cancel control beside the real row (PassPriority keeps the armed request).
+  // A Pass turn the engine holds for a response is a live priority window: the
+  // real row stays, with Stop passing in it (PassPriority keeps the armed
+  // request).
   const heldForResponse = useGameStore((s) => s.viewerInteraction?.passTurnResponseTo != null);
   const combatAttackers = useGameStore(
     (s) => s.gameState?.combat?.attackers,
@@ -297,8 +298,8 @@ export function ActionButton() {
   // reads as no auto-pass.
   // A Pass turn the engine holds for a response is classified as an ordinary
   // priority window by the shared projection (`passTurnResponseTo`), so it
-  // arrives here as no auto-pass and draws the real priority row with no
-  // cancel control (PassPriority keeps the armed request).
+  // arrives here as no auto-pass and draws the real priority row, whose Stop
+  // passing cancels it (PassPriority keeps the armed request).
   const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
   const isResolvingStack = stateDisplay.autoPass === "stackResolving";
   const canActDuringAutoPass =
@@ -352,7 +353,7 @@ export function ActionButton() {
   );
   const stackTurnControl = heldForResponse
     ? (cancelSeatCount ?? 0) > 0 ? stopPassingButton : null
-    : isEndingTurn || turnCancelOffered ? null : passTurnButton(` ${rowButtonClass}`);
+    : isEndingTurn ? null : passTurnButton(` ${rowButtonClass}`);
 
   return (
     <>

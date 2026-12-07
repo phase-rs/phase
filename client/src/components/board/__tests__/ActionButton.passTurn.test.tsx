@@ -273,6 +273,9 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+    // The controller has no request of its own, so Pass turn is offered over
+    // the spell as it is on an empty stack.
+    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: CANCEL }));
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
   });
