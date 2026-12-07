@@ -35,7 +35,7 @@ import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
   stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeTopPx, stackCornerBadgeLineHeightPx,
-  stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, STACK_NAME_TAG_LEFT_PX,
+  stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -739,8 +739,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // card covers them, each pressing that card's bolt. They are not controls of their own: the
   // bolt itself stays the one button, for the keyboard and screen readers alike. `originX` and
   // `originY` are where the stand-ins' container sits on the card. A spell draws them in its
-  // column, after its details, so they take the column's empty space while its targets button
-  // (z-30 there) keeps its own taps where the two meet.
+  // column, after its details, so they take the column's empty space but stay under its targets
+  // button (z-30 there). On touch screens the two never meet (stackSpellTargetsLeftPx); with a
+  // mouse the button keeps its clicks where they do.
   const coveredToggleStandIns = (originX: number, originY: number) => coveredToggles.map((box) => (
     <div
       key={box.id}
@@ -1092,7 +1093,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           // In line with the name tag's usual place; the stand-ins inside it are placed from here.
           style={{ left: STACK_NAME_TAG_LEFT_PX, top: stackFanStepPx(cardSize.height) }}
         >
-          {targetsPopover && <div className="shrink-0">{targetsPopover}</div>}
+          {targetsPopover && (
+            // Moved in on touch screens docked right, clear of the next row's bolt (stackSpellTargetsLeftPx).
+            <div className="shrink-0" style={{ paddingLeft: stackSpellTargetsLeftPx(cardSize, calloutSide, toggleRoom) - STACK_NAME_TAG_LEFT_PX }}>
+              {targetsPopover}
+            </div>
+          )}
           <div data-testid="stack-spell-details" className="min-h-0 flex-1 overflow-y-auto">
           {metadata}
           {selectedModeLabels.length > 0 && (

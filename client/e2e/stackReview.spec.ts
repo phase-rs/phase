@@ -2121,75 +2121,70 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, 
     });
   }
 }
-// Where a raised spell's own targets button lies over the bolt box of the ability drawn just
-// after it, the spell's button keeps its taps; the rest of the box, and the drawn tab, still
-// work the bolt.
+// Howard 2026-12-07: a raised spell with targets under an ability (Shock, then a trigger drawn
+// after it). On the same touch screens, docked right, the spell's targets button moves in past
+// the trigger's bolt box, so each keeps a 44x44 box of its own.
 function triggerOverShockState() {
   const base = boardState(true, targetIds.length, false);
   const [spell, trigger, shock] = base.stack;
   return { ...base, stack: [spell, shock, trigger] };
 }
-for (const size of [{ width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
-  test(`bolt tab: a raised spell's targets button keeps its taps beside the next row's bolt, ${size.width}x${size.height}`, async ({ page }) => {
-    await page.setViewportSize(size);
-    await loadBoard(page, { scale: 1, logPanelLastChoice: "closed", custom: { state: triggerOverShockState(), count: 3 } });
+for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
+  for (const dock of ["left", "right"] as const) {
+    test(`bolt tab: a raised spell's targets button and the next row's bolt each keep 44x44, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await loadBoard(page, { dock, scale: 1, logPanelLastChoice: "closed", custom: { state: triggerOverShockState(), count: 3 } });
+      await waitForStill(page.getByTestId("stack-panel"));
+      const shock = page.locator('[data-stack-entry="2"]');
+      const trigger = page.locator(`[data-stack-entry="${triggerId}"]`);
+      const point = await stripPoint(shock);
+      await page.touchscreen.tap(point.x, point.y);
+      await expect.poll(() => raisedOver(shock)).toBe(true);
+      const targets = shock.getByRole("button", { name: "All targets", exact: true });
+      const bolt = trigger.getByTestId("stack-callout-toggle");
+      const [card, targetsBox] = [await rectangle(shock), await rectangle(targets)];
+      // Docked right the targets button has moved in; docked left it stays 7px in.
+      expect(targetsBox.x - card.x).toBeCloseTo(dock === "right" ? 40 : 7, 0);
+      expect(targetsBox.width).toBeGreaterThanOrEqual(44);
+      expect(targetsBox.height).toBeGreaterThanOrEqual(44);
+      await hitTest(targets);
+      const reach = await boltReach(bolt, triggerId);
+      expect(reach.width).toBeGreaterThanOrEqual(44);
+      expect(reach.height).toBeGreaterThanOrEqual(44);
+      expect(reach.misses).toEqual([]);
+      expect(overlaps(targetsBox, await rectangle(bolt))).toBe(false);
+      // The bolt's corner nearest the targets button works the bolt.
+      const before = await bolt.getAttribute("aria-expanded");
+      const boltBox = await rectangle(bolt);
+      const nearX = dock === "right" ? boltBox.x + boltBox.width - 2 : boltBox.x + 2;
+      await page.touchscreen.tap(nearX, boltBox.y + 2);
+      await expect(bolt).toHaveAttribute("aria-expanded", before === "true" ? "false" : "true");
+      await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+      // Raised again, a tap on the targets button opens the spell's targets and never presses the
+      // bolt. (The top card's bubble may show again by itself, so count the bolt's presses.)
+      await page.touchscreen.tap(1, 1);
+      const again = await stripPoint(shock);
+      await page.touchscreen.tap(again.x, again.y);
+      await expect.poll(() => raisedOver(shock)).toBe(true);
+      await bolt.evaluate((element) => {
+        (window as unknown as { boltPresses: number }).boltPresses = 0;
+        element.addEventListener("click", () => { (window as unknown as { boltPresses: number }).boltPresses += 1; });
+      });
+      await tap(page, targets);
+      await expect(page.getByRole("dialog", { name: "All targets", exact: true })).toBeVisible();
+      expect(await page.evaluate(() => (window as unknown as { boltPresses: number }).boltPresses)).toBe(0);
+    });
+  }
+}
+// A mouse-sized screen keeps a spell's targets button 7px in.
+for (const dock of ["left", "right"] as const) {
+  test(`bolt tab: a spell's targets button stays 7px in on a desktop screen, docked ${dock}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loadBoard(page, { dock, scale: 1, logPanelLastChoice: "closed", custom: { state: triggerOverShockState(), count: 3 } });
     await waitForStill(page.getByTestId("stack-panel"));
     const shock = page.locator('[data-stack-entry="2"]');
-    const trigger = page.locator(`[data-stack-entry="${triggerId}"]`);
-    const point = await stripPoint(shock);
-    await page.touchscreen.tap(point.x, point.y);
-    await expect.poll(() => raisedOver(shock)).toBe(true);
     const targets = shock.getByRole("button", { name: "All targets", exact: true });
-    const bolt = trigger.getByTestId("stack-callout-toggle");
-    // Premise: the two boxes meet.
-    expect(overlaps(await rectangle(targets), await rectangle(bolt))).toBe(true);
-    // The targets button takes every point of its own but the drawn tab, which shows through the
-    // raised card as it did before (a hole in the card, cut to the tab's shape).
-    const tab = trigger.getByTestId("stack-callout-toggle-tab");
-    await hitTest(tab);
-    const targetMisses = await targets.evaluate((element, tabBox) => {
-      const box = element.getBoundingClientRect();
-      const misses: { x: number; y: number; hit: string }[] = [];
-      for (let y = box.top + 1; y < box.bottom; y += 3) {
-        for (let x = box.left + 1; x < box.right; x += 3) {
-          if (x >= tabBox.x - 1 && x <= tabBox.x + tabBox.width + 1 && y >= tabBox.y - 1 && y <= tabBox.y + tabBox.height + 1) continue;
-          const hit = document.elementFromPoint(x, y);
-          if (!(hit && element.contains(hit))) misses.push({ x, y, hit: hit?.outerHTML.slice(0, 80) ?? "none" });
-        }
-      }
-      return misses;
-    }, await rectangle(tab));
-    expect(targetMisses).toEqual([]);
-    // Every point of the bolt's box outside the targets button reaches the bolt.
-    const outside = await bolt.evaluate((element, targetsBox) => {
-      const box = element.getBoundingClientRect();
-      const misses: number[][] = [];
-      for (let y = box.top + 1; y < box.bottom; y += 3) {
-        for (let x = box.left + 1; x < box.right; x += 3) {
-          const inTargets = x >= targetsBox.x && x <= targetsBox.x + targetsBox.width && y >= targetsBox.y && y <= targetsBox.y + targetsBox.height;
-          if (inTargets) continue;
-          const hit = document.elementFromPoint(x, y);
-          if (!(hit && (element.contains(hit) || hit.closest(`[data-covered-entry="${element.closest("[data-stack-entry]")!.getAttribute("data-stack-entry")}"]`)))) misses.push([x, y]);
-        }
-      }
-      return misses;
-    }, await rectangle(targets));
-    expect(outside).toEqual([]);
-    // A tap where the two meet opens the spell's targets and never presses the bolt. (The top
-    // card's bubble may show again by itself once the spell is no longer raised, so count the
-    // bolt's presses rather than read its state.)
-    await bolt.evaluate((element) => {
-      (window as unknown as { boltPresses: number }).boltPresses = 0;
-      element.addEventListener("click", () => { (window as unknown as { boltPresses: number }).boltPresses += 1; });
-    });
-    const [targetsBox, boltBox] = [await rectangle(targets), await rectangle(bolt)];
-    const meet = {
-      x: (Math.max(targetsBox.x, boltBox.x) + Math.min(targetsBox.x + targetsBox.width, boltBox.x + boltBox.width)) / 2,
-      y: (Math.max(targetsBox.y, boltBox.y) + Math.min(targetsBox.y + targetsBox.height, boltBox.y + boltBox.height)) / 2,
-    };
-    await page.touchscreen.tap(meet.x, meet.y);
-    await expect(page.getByRole("dialog", { name: "All targets", exact: true })).toBeVisible();
-    expect(await page.evaluate(() => (window as unknown as { boltPresses: number }).boltPresses)).toBe(0);
+    expect((await rectangle(targets)).x - (await rectangle(shock)).x).toBeCloseTo(7, 0);
   });
 }
 

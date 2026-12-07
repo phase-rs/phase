@@ -188,6 +188,24 @@ export function stackCalloutToggleHitBox(
   };
 }
 
+/** The widest step between cards in the pile, left to right (narrow screens and deep piles step less). */
+export const STACK_STAGGER_X_PX = 10;
+
+/** A spell's targets button's left edge. Where the bolt gets its full touch target on the
+ *  board side (see `stackNameTagLeftPx`), the targets button moves in past the touch target of
+ *  the bolt on the card drawn just after it (one stagger step further right), so a raised spell's
+ *  button and that bolt each keep a 44px box of their own (Howard, 2026-12-07). Elsewhere it
+ *  stays 7px in. */
+export function stackSpellTargetsLeftPx(
+  cardSize: { width: number; height: number },
+  side: "left" | "right",
+  roomy: boolean,
+): number {
+  if (side !== "left" || !roomy) return STACK_NAME_TAG_LEFT_PX;
+  const hit = stackCalloutToggleHitBox(cardSize, false, side, roomy);
+  return hit.x + hit.width + TOGGLE_HIT_GUTTER_PX + STACK_STAGGER_X_PX;
+}
+
 /** The name tag's left edge: beside the bolt's touch target on an ability's card when the
  *  bolt is on the left and needs room (see `stackCalloutToggleHitBox`), else 7px in. */
 export function stackNameTagLeftPx(

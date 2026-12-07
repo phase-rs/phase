@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
 import {
-  STACK_TOGGLE_ROOM_QUERY, stackCalloutToggleBox, stackCalloutToggleHitBox, stackFanStepPx, stackToggleHolesClipPath,
+  STACK_STAGGER_X_PX, STACK_TOGGLE_ROOM_QUERY, stackCalloutToggleBox, stackCalloutToggleHitBox, stackFanStepPx, stackToggleHolesClipPath,
 } from "./stackLayout.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
@@ -58,7 +58,7 @@ function shouldSplitStackGroup(
   });
 }
 
-const STAGGER_X = 10;
+const STAGGER_X = STACK_STAGGER_X_PX;
 const PANEL_PADDING_X = 16;
 /** How long a card stays hovered after the pointer leaves it, to reach its callout. */
 const STACK_CALLOUT_HOVER_GRACE_MS = 250;
