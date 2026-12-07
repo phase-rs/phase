@@ -101,7 +101,7 @@ fn authority_matrix() -> Value {
     // record. Its writers are the direct auto-pass install (a player's own
     // action) and the scrubs that end the request with it (cancel, finish, turn
     // start, elimination, a deliberate action, a probe clear); the step and stop
-    // edits only clear a consumed-stop marker. A player's pass, a new step and a
+    // edits clear a consumed-stop marker. A player's pass, a new step and a
     // land play maintain the kept window and the passed triggers. None is a
     // rules-resolution effect.
     matrix["fields"]

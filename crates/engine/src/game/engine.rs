@@ -11417,8 +11417,8 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
 /// and each other player may accept it, so two turn-boundary requests are not a
 /// mutual yield to a recurring trigger. When a reaction-aware Pass turn would
 /// pass an opposing, unyielded trigger that has come round (put on the stack
-/// after it passed the same one, with no spell or ability of a player's between:
-/// see `priority::note_pass`), and that
+/// after it passed the same one, in the same step, with no spell, ability or
+/// land of a player's between: see `priority::note_pass`), and that
 /// trigger's controller also runs a turn-boundary request (or an AutoPass
 /// preference), `seat`'s player takes a fresh decision instead. A trigger seen
 /// for the first time passes like any other object the seat can't answer. The

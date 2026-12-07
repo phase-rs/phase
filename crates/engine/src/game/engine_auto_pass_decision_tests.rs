@@ -6529,3 +6529,76 @@ fn a_teammate_who_already_passed_is_not_refused_pass_turn() {
         assert_eq!(state.waiting_for, holder, "arming passes nothing");
     }
 }
+
+/// A record that has passed one opposing trigger, for the resets below.
+fn state_with_a_passed_trigger(state: &mut GameState) {
+    store_direct_auto_pass_request(
+        state,
+        PlayerId(0),
+        unless_response(TurnBoundary::EndOfCurrentTurn),
+    );
+    state
+        .pass_turn_shortcuts
+        .get_mut(&PlayerId(0))
+        .expect("reach guard: the armed request left a record")
+        .passed_triggers
+        .push(crate::types::game_state::PassedTrigger {
+            controller: PlayerId(1),
+            source_name: "Soul Warden".to_string(),
+            description: None,
+            later_from: 1,
+        });
+}
+
+fn passed_triggers(state: &GameState) -> usize {
+    state.pass_turn_shortcuts[&PlayerId(0)]
+        .passed_triggers
+        .len()
+}
+
+/// A new step starts the engine's view of a chain afresh.
+#[test]
+fn pass_turn_a_new_step_forgets_the_passed_triggers() {
+    let mut state = pass_turn_state(&[(0, PriorityPassingMode::SkipLowUseWindows)]);
+    state_with_a_passed_trigger(&mut state);
+    assert_eq!(passed_triggers(&state), 1, "reach guard");
+
+    crate::game::turns::record_step_begin(&mut state, Phase::BeginCombat);
+
+    assert_eq!(passed_triggers(&state), 0);
+}
+
+/// So does a land another player chooses to play.
+#[test]
+fn pass_turn_a_land_play_forgets_the_passed_triggers() {
+    use crate::database::card_db::CardDatabase;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let plains = scenario.add_real_card(P1, "Plains", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    state
+        .priority_passing_modes
+        .insert(P0, PriorityPassingMode::SkipLowUseWindows);
+    state_with_a_passed_trigger(state);
+    let card_id = state.objects[&plains].card_id;
+
+    apply(
+        state,
+        P1,
+        GameAction::PlayLand {
+            object_id: plains,
+            card_id,
+        },
+    )
+    .expect("P1 plays a land");
+
+    assert_eq!(passed_triggers(state), 0);
+}

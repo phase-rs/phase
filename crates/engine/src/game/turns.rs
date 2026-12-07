@@ -5188,8 +5188,8 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     if step_skip(state, step).is_none() {
         state.steps_started_this_turn.record(step);
     }
-    // A stop that held in the previous step is a new stop in this one, and a
-    // trigger seen in it is not the same chain coming round (CR 732.2a).
+    // A stop that held in the previous step is a new stop in this one, and the
+    // engine takes a trigger seen in an earlier step as a new one.
     for record in state.pass_turn_shortcuts.values_mut() {
         record.consumed_step = None;
         record.passed_triggers.clear();
