@@ -451,6 +451,23 @@ test("2 seats: action buttons and life plate grow with a 4K window and the creat
   }
 });
 
+for (const { pointer, hasTouch, side } of [
+  { pointer: "touch", hasTouch: true, side: 44 },
+  { pointer: "mouse", hasTouch: false, side: 32 },
+]) {
+  test.describe(`${pointer} at tablet size`, () => {
+    test.use({ hasTouch });
+
+    test(`${pointer}: a phase stop is ${side}px square`, async ({ page }) => {
+      await page.setViewportSize({ width: 1180, height: 820 });
+      await loadBoard(page, { seats: 2 });
+      const stop = page.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true }).first();
+      await expect.poll(async () => (await stop.boundingBox())?.width ?? 0).toBeCloseTo(side, 0);
+      expect((await stop.boundingBox())!.height).toBeCloseTo(side, 0);
+    });
+  });
+}
+
 for (const layout of ["focused", "split"] as const) {
   test(`${layout}: 4K bottom handle follows the live band while the default hand dock stays anchored`, async ({ page }) => {
     await page.setViewportSize({ width: 3840, height: 2160 });

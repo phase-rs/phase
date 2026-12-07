@@ -265,7 +265,7 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
       {onKickPlayer && (
         <button
           type="button"
-          className="relative z-20 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-red-950/70 text-[12px] font-bold text-red-200 ring-1 ring-red-400/30 hover:bg-red-800"
+          className="touch-hit relative z-20 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-red-950/70 text-[12px] font-bold text-red-200 ring-1 ring-red-400/30 hover:bg-red-800"
           aria-label={t("opponentHud.kickPlayer", { seat: playerId + 1 })}
           title={t("opponentHud.kickPlayerTooltip")}
           onClick={(event) => {

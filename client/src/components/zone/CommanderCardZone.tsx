@@ -239,7 +239,7 @@ function CommanderCard({
       onDragEnd={onDragEnd}
       whileDrag={{ cursor: "grabbing", scale: 1.04 }}
       data-object-id={commander.id}
-      className={`group relative ${
+      className={`touch-hit group relative ${
         canCast ? "cursor-grab" : canNinjutsu ? "cursor-pointer" : "cursor-default"
       }`}
       title={
@@ -439,7 +439,7 @@ function ConspiracyCard({
         inspectObject(conspiracy.id);
       }}
       data-object-id={conspiracy.id}
-      className={`group relative ${canTurnFaceUp ? "cursor-pointer" : "cursor-default"}`}
+      className={`touch-hit group relative ${canTurnFaceUp ? "cursor-pointer" : "cursor-default"}`}
       title={
         canTurnFaceUp
           ? t("zone.turnFaceUp", { name: displayName })

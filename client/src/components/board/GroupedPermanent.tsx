@@ -270,7 +270,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
         <button
           type="button"
           onClick={onExpand}
-          className="game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black"
+          className="touch-hit game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black"
           aria-label={t("permanent.collapseGroup", { name: group.name })}
           title={t("permanent.collapseGroup", { name: group.name })}
         >
@@ -302,7 +302,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             event.stopPropagation();
             onExpand();
           }}
-          className="absolute -left-3 -top-3 z-40 flex h-8 min-w-8 items-center justify-center rounded-full bg-black px-1.5 text-sm font-extrabold text-white ring-2 ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105"
+          className="touch-hit absolute -left-3 -top-3 z-40 flex h-8 min-w-8 items-center justify-center rounded-full bg-black px-1.5 text-sm font-extrabold text-white ring-2 ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105"
           aria-label={t("permanent.expandGroup", { name: group.name })}
         >
           {group.isUnboundedPile ? "∞" : `×${group.count}`}
@@ -314,7 +314,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
               event.stopPropagation();
               setPickerOpen((open) => !open);
             }}
-            className="game-scaled-chrome absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300"
+            className="touch-hit game-scaled-chrome absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300"
             aria-label={t("permanent.chooseToken", { name: group.name })}
             aria-expanded={pickerOpen}
           >
@@ -394,7 +394,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
       <button
         type="button"
         onClick={onExpand}
-        className={`game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white transition-colors hover:bg-black ${
+        className={`touch-hit game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white transition-colors hover:bg-black ${
           combatMode === "blockers"
             ? "ring-2 ring-orange-500 shadow-[0_0_8px_2px_rgba(249,115,22,0.6)]"
             : "ring-1 ring-gray-500"

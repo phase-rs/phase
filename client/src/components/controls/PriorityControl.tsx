@@ -136,7 +136,7 @@ export function PriorityControl({ className }: { className?: string } = {}) {
           }}
           onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setHovered(true); }}
           onBlur={() => setHovered(false)}
-          className="absolute -right-1.5 -top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full border border-white/30 bg-slate-950 font-serif text-[10px] font-bold italic leading-none text-slate-300 hover:bg-slate-800 hover:text-white after:absolute after:-right-7 after:top-0 after:bottom-0 after:left-0 after:content-[''] focus-visible:outline-2 focus-visible:outline-cyan-300"
+          className="touch-hit absolute -right-1.5 -top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full border border-white/30 bg-slate-950 font-serif text-[10px] font-bold italic leading-none text-slate-300 hover:bg-slate-800 hover:text-white after:absolute after:-right-7 after:top-0 after:bottom-0 after:left-0 after:content-[''] focus-visible:outline-2 focus-visible:outline-cyan-300"
         >
           i
         </button>

@@ -531,6 +531,43 @@ select.select-dark option {
   flex-basis: calc(60% + var(--game-seat-header-height) - var(--seat-header-base));
 }
 
+/* Touch tablets: a small control takes taps over at least 44x44. `touch-hit`
+   grows only the hit area; `touch-size` grows the control, for the ones packed
+   too closely to share space. A mouse sees no change. */
+@media (pointer: coarse) and (min-width: 744px) and (min-height: 600px) {
+  :where(.touch-hit) {
+    position: relative;
+  }
+
+  .touch-hit::after,
+  .touch-card::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    min-width: 2.75rem;
+    height: 100%;
+    min-height: 2.75rem;
+    translate: -50% -50%;
+  }
+
+  /* A card keeps its own content on top: only what sticks out past a small
+     card takes the extra taps. */
+  .touch-card::after {
+    z-index: -1;
+  }
+
+  .touch-wide {
+    min-width: 2.75rem;
+  }
+
+  .touch-size {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
 @media (min-width: 1200px) {
   :root {
     /* Above 1080p, keep the shipped face's share of the tighter viewport axis.

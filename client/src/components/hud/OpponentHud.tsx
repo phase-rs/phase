@@ -459,7 +459,7 @@ function FollowActiveToggle({
       aria-describedby={tooltipId}
       aria-pressed={enabled}
       onClick={onToggle}
-      className={`group relative flex shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-150 ${compact ? "h-7 w-7" : "h-9 w-9"} ${
+      className={`touch-size group relative flex shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-150 ${compact ? "h-7 w-7" : "h-9 w-9"} ${
         enabled
           ? "border-amber-300/45 bg-amber-950/72 text-amber-100"
           : "border-white/10 bg-slate-950/82 text-slate-300 hover:border-white/20 hover:bg-slate-900 hover:text-white"
@@ -512,7 +512,7 @@ function DensityToggle({
       aria-describedby={tooltipId}
       aria-pressed={compact}
       onClick={onToggle}
-      className={`group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-150 ${
+      className={`touch-size group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-150 ${
         compact
           ? "border-cyan-300/45 bg-cyan-950/72 text-cyan-100"
           : "border-white/10 bg-slate-950/82 text-slate-300 hover:border-white/20 hover:bg-slate-900 hover:text-white"
@@ -887,7 +887,7 @@ function OpponentTab({
       // ~14rem (~227px at the default 16px root, verified in-browser). Cap at
       // 16rem gives headroom; the reveal is gated at 15rem so a tab too narrow
       // to fit the breakdown collapses to the HAND-only tier (tap to focus).
-      className={`@container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${isEliminated ? "max-w-[3.25rem] flex-none shrink-0" : liveSizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
+      className={`touch-hit @container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${isEliminated ? "max-w-[3.25rem] flex-none shrink-0" : liveSizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
     >
       {isUnderAttack && (
         <>
