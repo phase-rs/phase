@@ -133,7 +133,6 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
       style={showTurnFill
         ? {
             borderTopColor: `${seatColor}aa`,
-            borderColor: `${seatColor}cc`,
             boxShadow: `inset 0 -3px 0 ${seatColor}, inset 0 0 20px ${seatColor}44`,
           }
         : { borderTopColor: `${seatColor}aa` }}

@@ -656,8 +656,11 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
           so pointer-move updates never re-render these memoized cards — do not
           lift the hovered slot into React state. */}
       <motion.div
-        className="flex items-end justify-center"
-        animate={{ y: expanded ? -50 : 0 }}
+        data-hand-lift=""
+        // With the slim bar the lift moves `top`: a transform would trap every
+        // card's layer, a carried one included, under the docked bar.
+        className={`flex items-end justify-center ${slimBar ? "relative" : ""}`}
+        animate={slimBar ? { top: expanded ? -50 : 0, y: 0 } : { top: 0, y: expanded ? -50 : 0 }}
         transition={{ duration: 0.25 }}
       >
         <AnimatePresence>

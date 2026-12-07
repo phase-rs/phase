@@ -97,9 +97,12 @@ export function trailingContentShrank(
   );
 }
 
-/** The bar's slot is its nearest positioned ancestor (`inset-x-0`), whose
- *  width is independent of the bar's own content. */
+/** The bar's slot: the box its HUD anchor is positioned in, whose width is
+ *  independent of the bar's own content. Every box between the two is
+ *  content-sized and follows the bar. */
 function findBarSlot(frame: HTMLElement): HTMLElement | null {
+  const anchor = frame.closest<HTMLElement>("[data-player-hud-anchor]");
+  if (anchor?.offsetParent instanceof HTMLElement) return anchor.offsetParent;
   let node = frame.parentElement;
   while (node) {
     if (window.getComputedStyle(node).position !== "static") return node;
@@ -277,6 +280,15 @@ export function PlayerBar({
         ? null
         : new ResizeObserver(() => remeasure());
     if (observer !== null && slot !== null) observer.observe(slot);
+    // The docked log and the action rail's width reach the bar as variables on
+    // the page's style, which move it without resizing the slot.
+    const page = frame.closest<HTMLElement>('[style*="--game-log-width"]');
+    const reserves = page === null || typeof MutationObserver === "undefined"
+      ? null
+      : new MutationObserver(() => remeasure(true));
+    if (reserves !== null && page !== null) {
+      reserves.observe(page, { attributes: true, attributeFilter: ["style"] });
+    }
     // A badge, mana pip or counter can appear or disappear without this
     // component re-rendering (each one owns its own store subscription). Any
     // mutation gets a fresh measurement pass; the layout effect above compares
@@ -307,6 +319,7 @@ export function PlayerBar({
       disposed = true;
       window.removeEventListener("resize", onWindowResize);
       observer?.disconnect();
+      reserves?.disconnect();
       mutations?.disconnect();
     };
   }, []);

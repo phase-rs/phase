@@ -1543,8 +1543,13 @@ function GamePageContent({
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(rail);
+    // Flex Layout scales and moves the rail with a transform, which resizes
+    // nothing; it arrives as a style write.
+    const styleObserver = new MutationObserver(publish);
+    styleObserver.observe(rail, { attributes: true, attributeFilter: ["style"] });
     return () => {
       observer.disconnect();
+      styleObserver.disconnect();
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
     };
