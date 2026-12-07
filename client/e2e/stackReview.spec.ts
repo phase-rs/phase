@@ -38,7 +38,7 @@ const imagoTrigger = imagoFixture.card.triggers[0].description;
 // (Fireball's divided X damage and its {1}-per-extra-target cost, Opt's Scry 1 then Draw).
 type CardExport = Record<string, unknown> & {
   name: string; mana_cost: unknown; card_type: unknown; oracle_text: string | null; abilities: unknown[];
-  power: unknown; toughness: unknown; strive_cost?: unknown;
+  triggers?: unknown[]; power: unknown; toughness: unknown; strive_cost?: unknown;
 };
 const cardExport = (key: string) => JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
   .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!).card as CardExport;
@@ -46,6 +46,11 @@ const fireballExport = cardExport("fireball");
 const optExport = cardExport("opt");
 const mountainExport = cardExport("mountain");
 const islandExport = cardExport("island");
+const shockExport = cardExport("shock");
+// Festival Crasher (KLD), verified Oracle text: "Whenever you cast an instant or sorcery spell,
+// this creature gets +2/+0 until end of turn." Cast a spell while controlling it, and its trigger
+// goes on the stack right above that spell (CR 603.3), a legal spell-then-trigger pair.
+const crasherExport = cardExport("festival crasher");
 // The game's own English and Japanese strings name the casting controls.
 const gameStrings = (language: "en" | "ja") => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as Record<string, Record<string, string>>;
 const landfallIds = [110, 111, 112];
@@ -68,6 +73,7 @@ const database = {
     power: "5", toughness: "6", loyalty: null, defense: null, oracle_text: elderText,
   },
   fireball: fireballExport,
+  "festival crasher": crasherExport,
   mountain: mountainExport,
   island: islandExport,
   "grizzly bears": {
@@ -1002,6 +1008,8 @@ function preCastBoardState(hand: Array<[number, CardExport]>, lands: Array<[numb
       power: fixed(card.power), base_power: fixed(card.power), toughness: fixed(card.toughness), base_toughness: fixed(card.toughness),
       color: colors(card), base_color: colors(card),
       ...(card.strive_cost ? { strive_cost: card.strive_cost } : {}),
+      // A printed trigger is the card's own, base slot and live alike.
+      ...(card.triggers?.length ? { trigger_definitions: card.triggers, base_trigger_definitions: card.triggers } : {}),
     };
   };
   const objects = [
@@ -1028,10 +1036,13 @@ type CastOptions = Omit<Parameters<typeof loadBoard>[1] & object, "custom"> & { 
 // Fireball is cast the way a player could: printed cost {X}{R}, X=4, four legal targets (both
 // players and a Grizzly Bears on each side, CR 115.4), so {1} more for each target beyond the first
 // makes 4 + 1 + 3 = 8 mana from eight Mountains. It is a sorcery, so it is alone on the stack.
-async function castFireball(page: Page, options: CastOptions = {}) {
+// With `crasher`, player 0 also controls a Festival Crasher, whose trigger goes on the stack above
+// Fireball.
+async function castFireball(page: Page, { crasher = false, ...options }: CastOptions & { crasher?: boolean } = {}) {
   const bears = cardExport("grizzly bears");
   const mountains = Array.from({ length: 8 }, (_, index): [number, CardExport] => [50 + index, mountainExport]);
-  await castOnBoard(page, options, preCastBoardState([[2, fireballExport]], mountains, [[30, 0, bears], [31, 1, bears]]), async (language) => {
+  const creatures: Array<[number, number, CardExport]> = [[30, 0, bears], [31, 1, bears], ...(crasher ? [[crasherId, 0, crasherExport] as [number, number, CardExport]] : [])];
+  await castOnBoard(page, options, preCastBoardState([[2, fireballExport]], mountains, creatures), async (language) => {
     const game = gameStrings(language);
     await playFromHand(page, 2);
     // CR 601.2b: X is announced first, through the game's X chooser.
@@ -1055,8 +1066,32 @@ async function castFireball(page: Page, options: CastOptions = {}) {
     await expect(increments).toHaveCount(4);
     for (let index = 0; index < 4; index++) await increments.nth(index).click();
     await division.getByRole("button", { name: game.choiceOverlay.confirm, exact: true }).click();
-  });
+  }, crasher ? 2 : 1);
   return page.locator("[data-stack-entry]").first();
+}
+
+// A real Shock under a real trigger: player 0 controls a Festival Crasher and a Mountain and casts
+// Shock ({R}, one way to pay) at the opponent. Crasher's trigger goes on the stack above Shock
+// (CR 603.3), and Full Control keeps priority with player 0 (CR 117.3c).
+const crasherId = 32;
+async function castShockUnderCrasher(page: Page, options: CastOptions = {}) {
+  await castOnBoard(page, options, preCastBoardState([[2, shockExport]], [[50, mountainExport]], [[crasherId, 0, crasherExport]]), async (language) => {
+    const game = gameStrings(language);
+    await playFromHand(page, 2);
+    const choosePlayer = new RegExp(`^${game.targeting.choosePlayerTarget.replace("{{name}}", ".+")}$`);
+    const choices = page.locator("[data-board-choice-actions]");
+    // The opponent: "You" is the other player button.
+    await choices.getByRole("button", { name: choosePlayer }).filter({ hasNotText: game.player.you }).click();
+  }, 2);
+  const entries = page.locator("[data-stack-entry]");
+  // Reach guard: the engine put the two rows there, Crasher's trigger on top of Shock.
+  await expect(entries).toHaveCount(2);
+  const shock = entries.filter({ hasText: "Shock" });
+  const trigger = entries.filter({ has: page.getByTestId("stack-callout-toggle") });
+  await expect(shock).toHaveCount(1);
+  await expect(trigger).toHaveCount(1);
+  await expect(trigger).toContainText("Festival Crasher");
+  return { shock, trigger, triggerId: Number(await trigger.getAttribute("data-stack-entry")) };
 }
 
 // In a two-player game player 0 retains priority (CR 117.3c, Full Control) and casts two printed
@@ -1077,12 +1112,13 @@ async function castOptPair(page: Page, options: CastOptions = {}) {
   return page.locator("[data-stack-entry]").first();
 }
 
-async function castOnBoard(page: Page, { viewport, ...options }: CastOptions, state: unknown, cast: (language: "en" | "ja") => Promise<void>) {
+async function castOnBoard(page: Page, { viewport, ...options }: CastOptions, state: unknown, cast: (language: "en" | "ja") => Promise<void>, count = 1) {
   // Cast at a desktop size where the hand fan and every target stay clear of even a 2x stack card,
   // then show the stack at the test's size.
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { ...options, custom: { state, count: 0 } });
   await cast(options.language ?? "en");
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(count);
   // Leave no hovered card inspected: at a phone size an inspected card opens as a modal preview.
   const preview = page.locator("[data-card-preview]");
   await page.mouse.move(0, 0);
@@ -2077,68 +2113,80 @@ const boltReach = (bolt: Locator, id: number) => bolt.evaluate((element, id) => 
 }, id);
 const overlaps = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
   Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x) && Math.min(a.y + a.height, b.y + b.height) > Math.max(a.y, b.y);
+/** Every bolt keeps its whole 44x44 box, corners included, with each neighbour raised in turn;
+ *  the name tags and the raised card's own bolt stay pressable on their own. */
+async function boltBoxesWithNeighbourRaised(page: Page, ids: number[], dock: "left" | "right") {
+  const entries = ids.map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  const bolts = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
+  const names = entries.map((entry) => entry.getByTestId("stack-controller-name"));
+  // Nothing raised: every name tag and bolt is its own target, and they do not meet. Docked
+  // right the name tag sits beside the bolt's box; docked left it stays 7px in.
+  for (const [index, entry] of entries.entries()) {
+    const [card, bolt, name] = [await rectangle(entry), await rectangle(bolts[index]), await rectangle(names[index])];
+    expect(overlaps(bolt, name)).toBe(false);
+    await hitTest(names[index]);
+    expect(name.x - card.x).toBeCloseTo(dock === "right" ? 30 : 7, 0);
+  }
+  // Each card under the top one is raised in turn, over the cards drawn after it.
+  for (const raised of ids.keys().filter((index) => index < ids.length - 1)) {
+    for (const other of [...ids.keys()].filter((index) => index !== raised)) {
+      for (const corner of ["top-left", "bottom-right"] as const) {
+        // Raise the neighbour by a tap on its strip.
+        await page.touchscreen.tap(1, 1);
+        const point = await stripPoint(entries[raised]);
+        await page.touchscreen.tap(point.x, point.y);
+        await expect.poll(() => raisedOver(entries[raised])).toBe(true);
+        // The raised card's own name tag and bolt still take their own taps.
+        await hitTest(names[raised]);
+        expect((await boltReach(bolts[raised], ids[raised])).misses).toEqual([]);
+        const reach = await boltReach(bolts[other], ids[other]);
+        expect(reach.width).toBeGreaterThanOrEqual(44);
+        expect(reach.height).toBeGreaterThanOrEqual(44);
+        expect(reach.misses).toEqual([]);
+        // A tap in the box's corner works the bolt, not the card under it.
+        const before = await bolts[other].getAttribute("aria-expanded");
+        const box = await rectangle(bolts[other]);
+        const [x, y] = corner === "top-left" ? [box.x + 2, box.y + 2] : [box.x + box.width - 2, box.y + box.height - 2];
+        await page.touchscreen.tap(x, y);
+        await expect(bolts[other]).toHaveAttribute("aria-expanded", before === "true" ? "false" : "true");
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+      }
+    }
+  }
+}
 for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
   for (const dock of ["left", "right"] as const) {
     test(`bolt tab: a 44x44 touch target per bolt with a neighbour raised, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
       await page.setViewportSize(size);
       await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
       await waitForStill(page.getByTestId("stack-panel"));
-      const ids = [200, 201, 202];
-      const entries = ids.map((id) => page.locator(`[data-stack-entry="${id}"]`));
-      const bolts = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
-      const names = entries.map((entry) => entry.getByTestId("stack-controller-name"));
-      // Nothing raised: every name tag and bolt is its own target, and they do not meet. Docked
-      // right the name tag sits beside the bolt's box; docked left it stays 7px in.
-      for (const [index, entry] of entries.entries()) {
-        const [card, bolt, name] = [await rectangle(entry), await rectangle(bolts[index]), await rectangle(names[index])];
-        expect(overlaps(bolt, name)).toBe(false);
-        await hitTest(names[index]);
-        expect(name.x - card.x).toBeCloseTo(dock === "right" ? 30 : 7, 0);
-      }
-      for (const raised of [0, 1]) {
-        for (const other of [0, 1, 2].filter((index) => index !== raised)) {
-          for (const corner of ["top-left", "bottom-right"] as const) {
-            // Raise the neighbour by a tap on its strip.
-            await page.touchscreen.tap(1, 1);
-            const point = await stripPoint(entries[raised]);
-            await page.touchscreen.tap(point.x, point.y);
-            await expect.poll(() => raisedOver(entries[raised])).toBe(true);
-            // The raised card's own name tag and bolt still take their own taps.
-            await hitTest(names[raised]);
-            expect((await boltReach(bolts[raised], ids[raised])).misses).toEqual([]);
-            const reach = await boltReach(bolts[other], ids[other]);
-            expect(reach.width).toBeGreaterThanOrEqual(44);
-            expect(reach.height).toBeGreaterThanOrEqual(44);
-            expect(reach.misses).toEqual([]);
-            // A tap in the box's corner works the bolt, not the card under it.
-            const before = await bolts[other].getAttribute("aria-expanded");
-            const box = await rectangle(bolts[other]);
-            const [x, y] = corner === "top-left" ? [box.x + 2, box.y + 2] : [box.x + box.width - 2, box.y + box.height - 2];
-            await page.touchscreen.tap(x, y);
-            await expect(bolts[other]).toHaveAttribute("aria-expanded", before === "true" ? "false" : "true");
-            await expect(page.locator("[data-card-preview]")).toHaveCount(0);
-          }
-        }
-      }
+      await boltBoxesWithNeighbourRaised(page, [200, 201, 202], dock);
     });
   }
 }
-// Howard 2026-12-07: a raised spell with targets under an ability (Shock, then a trigger drawn
-// after it). On the same touch screens, docked right, the spell's targets button moves in past
-// the trigger's bolt box, so each keeps a 44x44 box of its own.
-function triggerOverShockState() {
-  const base = boardState(true, targetIds.length, false);
-  const [spell, trigger, shock] = base.stack;
-  return { ...base, stack: [spell, shock, trigger] };
+// Matt's fourth review F1: below 768px the pile's padding was 12px, and it clips what overflows
+// it, so 4px of the box of a bolt reaching 16px past its card were lost. A touch screen keeps 16px
+// there. Two Genemorph Imagos and a Forest, the Imagos choosing different creatures (two rows).
+for (const size of [{ width: 390, height: 844 }, { width: 360, height: 780 }]) {
+  for (const dock of ["left", "right"] as const) {
+    test(`bolt tab: a 44x44 touch target per bolt on a phone with a neighbour raised, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await loadBoard(page, { dock, scale: 1, landfall: "imagos", logPanelLastChoice: "closed" });
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      await waitForStill(page.getByTestId("stack-panel"));
+      await boltBoxesWithNeighbourRaised(page, [200, 201], dock);
+    });
+  }
 }
+// Howard 2026-12-07: a raised spell with targets under an ability. Matt's fourth review F4: a
+// legal stack, Shock cast while controlling Festival Crasher, whose trigger goes on above it. On
+// the same touch screens, docked right, the spell's targets button moves in past the trigger's
+// bolt box, so each keeps a 44x44 box of its own.
 for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
   for (const dock of ["left", "right"] as const) {
     test(`bolt tab: a raised spell's targets button and the next row's bolt each keep 44x44, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
-      await page.setViewportSize(size);
-      await loadBoard(page, { dock, scale: 1, logPanelLastChoice: "closed", custom: { state: triggerOverShockState(), count: 3 } });
+      const { shock, trigger, triggerId: crasherTriggerId } = await castShockUnderCrasher(page, { dock, scale: 1, logPanelLastChoice: "closed", viewport: size });
       await waitForStill(page.getByTestId("stack-panel"));
-      const shock = page.locator('[data-stack-entry="2"]');
-      const trigger = page.locator(`[data-stack-entry="${triggerId}"]`);
       const point = await stripPoint(shock);
       await page.touchscreen.tap(point.x, point.y);
       await expect.poll(() => raisedOver(shock)).toBe(true);
@@ -2150,7 +2198,7 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, 
       expect(targetsBox.width).toBeGreaterThanOrEqual(44);
       expect(targetsBox.height).toBeGreaterThanOrEqual(44);
       await hitTest(targets);
-      const reach = await boltReach(bolt, triggerId);
+      const reach = await boltReach(bolt, crasherTriggerId);
       expect(reach.width).toBeGreaterThanOrEqual(44);
       expect(reach.height).toBeGreaterThanOrEqual(44);
       expect(reach.misses).toEqual([]);
@@ -2192,10 +2240,8 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, 
 // A mouse-sized screen keeps a spell's targets button 7px in.
 for (const dock of ["left", "right"] as const) {
   test(`bolt tab: a spell's targets button stays 7px in on a desktop screen, docked ${dock}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await loadBoard(page, { dock, scale: 1, logPanelLastChoice: "closed", custom: { state: triggerOverShockState(), count: 3 } });
+    const { shock } = await castShockUnderCrasher(page, { dock, scale: 1, logPanelLastChoice: "closed", viewport: { width: 1440, height: 900 } });
     await waitForStill(page.getByTestId("stack-panel"));
-    const shock = page.locator('[data-stack-entry="2"]');
     const targets = shock.getByRole("button", { name: "All targets", exact: true });
     expect((await rectangle(targets)).x - (await rectangle(shock)).x).toBeCloseTo(7, 0);
   });
@@ -2218,70 +2264,45 @@ for (const dock of ["left", "right"] as const) {
   });
 }
 
-// Helix Pinnacle ("{X}: Put X tower counters on this enchantment."), activated by the opponent
-// whose commander gives the long name, with X paid. It sits under the trigger, so its row is a
-// covered one. On touch screens the X chip and the name share the row with the bolt's box beside
-// it: the name gives way, so neither reaches the box.
-const helixExport = cardExport("helix pinnacle");
-function helixUnderTriggerState(x: number) {
-  const base = boardState(true, targetIds.length, true);
-  const sourceId = 40;
-  const abilityId = 41;
-  const source = {
-    ...base.objects[targetIds[0]], id: sourceId, card_id: 13, owner: 1, controller: 1, name: helixExport.name,
-    card_types: helixExport.card_type, mana_cost: helixExport.mana_cost, abilities: helixExport.abilities,
-    keywords: ["Shroud"], base_keywords: ["Shroud"], color: ["Green"], base_color: ["Green"], timestamp: sourceId,
-  };
-  const description = "{X}: Put X tower counters on Helix Pinnacle.";
-  const ability = {
-    id: abilityId, source_id: sourceId, controller: 1,
-    kind: { type: "ActivatedAbility", data: { source_id: sourceId, ability: {
-      source_id: sourceId, controller: 1, effect: (helixExport.abilities[0] as { effect: unknown }).effect, description, targets: [],
-    } } },
-  };
-  const [shock, spell, trigger] = base.stack;
-  return {
-    ...base,
-    objects: { ...base.objects, [sourceId]: source },
-    battlefield: [...base.battlefield, sourceId],
-    stack: [shock, spell, ability, trigger],
-    stack_paid_facts: { [abilityId]: { x_value: x, actual_mana_spent: x } },
-  };
-}
+// Matt's fourth review F3: an X chip comes only from a cast's paid snapshot, so it is on a spell's
+// row, never an ability's. Fireball X=4 cast while controlling Festival Crasher: Fireball's row,
+// with its X chip and name, sits under the trigger's row and its 44x44 bolt box. Measured on the
+// real buttons, the chip, the name and the bolt's box stay apart and each takes its own taps,
+// with Fireball covered and raised.
 for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }]) {
   for (const dock of ["left", "right"] as const) {
-    for (const x of [100, 1000]) {
-      test(`bolt tab: an X chip and a long name never reach the bolt's box, X=${x}, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
-        await page.setViewportSize(size);
-        await loadBoard(page, { dock, scale: 1, logPanelLastChoice: "closed", custom: { state: helixUnderTriggerState(x), count: 4 } });
-        await waitForStill(page.getByTestId("stack-panel"));
-        const entry = page.locator('[data-stack-entry="41"]');
-        const chip = entry.getByTestId("stack-x-badge");
-        const name = entry.getByRole("button", { name: longControllerName, exact: true });
-        const bolt = entry.getByTestId("stack-callout-toggle");
-        await expect(chip).toContainText(`X=${x}`);
-        const [card, chipBox, nameBox, boltBox] = [await rectangle(entry), await rectangle(chip), await rectangle(name), await rectangle(bolt)];
-        // All three on the card, apart, the bolt's box 44x44.
+    test(`bolt tab: a cast spell's X chip and name stay clear of the next row's bolt box, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+      await castFireball(page, { crasher: true, dock, scale: 1, logPanelLastChoice: "closed", viewport: size });
+      await waitForStill(page.getByTestId("stack-panel"));
+      const entries = page.locator("[data-stack-entry]");
+      const fireball = entries.filter({ has: page.getByTestId("stack-x-badge") });
+      const trigger = entries.filter({ has: page.getByTestId("stack-callout-toggle") });
+      await expect(fireball).toHaveCount(1);
+      await expect(trigger).toContainText("Festival Crasher");
+      const crasherTriggerId = Number(await trigger.getAttribute("data-stack-entry"));
+      const chip = fireball.getByTestId("stack-x-badge");
+      const name = fireball.getByTestId("stack-controller-name");
+      const bolt = trigger.getByTestId("stack-callout-toggle");
+      await expect(chip).toContainText("X=4");
+      for (const raised of [false, true]) {
+        if (raised) {
+          await page.touchscreen.tap(1, 1);
+          const point = await stripPoint(fireball);
+          await page.touchscreen.tap(point.x, point.y);
+          await expect.poll(() => raisedOver(fireball)).toBe(true);
+          await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        }
+        const [card, chipBox, nameBox, boltBox] = [await rectangle(fireball), await rectangle(chip), await rectangle(name), await rectangle(bolt)];
         expect([boltBox.width, boltBox.height]).toEqual([44, 44]);
         expect(overlaps(chipBox, boltBox)).toBe(false);
         expect(overlaps(nameBox, boltBox)).toBe(false);
         expect(overlaps(chipBox, nameBox)).toBe(false);
         expect(chipBox.x).toBeGreaterThanOrEqual(card.x);
         expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(card.x + card.width);
-        // Each takes its own taps: the bolt's whole box, and the name where it is.
-        expect((await boltReach(bolt, 41)).misses).toEqual([]);
+        expect((await boltReach(bolt, crasherTriggerId)).misses).toEqual([]);
         await hitTest(name);
-        // A tap on the name shows the name and never presses the bolt. (Focus in the card may
-        // show its bubble, so count the bolt's presses rather than read its state.)
-        await bolt.evaluate((element) => {
-          (window as unknown as { boltPresses: number }).boltPresses = 0;
-          element.addEventListener("click", () => { (window as unknown as { boltPresses: number }).boltPresses += 1; });
-        });
-        await page.touchscreen.tap(nameBox.x + nameBox.width / 2, nameBox.y + nameBox.height / 2);
-        await expect(entry.getByRole("tooltip")).toHaveText(longControllerName);
-        expect(await page.evaluate(() => (window as unknown as { boltPresses: number }).boltPresses)).toBe(0);
-      });
-    }
+      }
+    });
   }
 }
 

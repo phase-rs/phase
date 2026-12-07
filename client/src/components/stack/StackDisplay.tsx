@@ -580,7 +580,11 @@ export function StackDisplay({
     height: Math.max(156, rawCardSize.height),
   };
   const preferredStaggerX = viewport.width < 768 ? 5 : STAGGER_X;
-  const panelPaddingX = viewport.width < 768 ? 12 : PANEL_PADDING_X;
+  // Touch screens up to an iPad's width give each bolt its full touch target.
+  const toggleRoom = useMediaQuery(STACK_TOGGLE_ROOM_QUERY);
+  // That target reaches 16px past its card's edge (stackCalloutToggleHitBox), and the pile clips
+  // what overflows it, so a touch screen keeps the full 16px of padding on a phone too.
+  const panelPaddingX = viewport.width < 768 && !toggleRoom ? 12 : PANEL_PADDING_X;
   const panelPaddingY = viewport.width < 768 ? 10 : PANEL_PADDING_Y;
   const rightOffsetPx =
     viewport.width < 640 ? 12 :
@@ -711,8 +715,6 @@ export function StackDisplay({
             : `calc(var(--stack-safe-right) + ${rightOffsetPx}px + var(--game-right-rail-offset, 0px))`,
         }),
   };
-  // Touch screens up to an iPad's width give each bolt its full touch target.
-  const toggleRoom = useMediaQuery(STACK_TOGGLE_ROOM_QUERY);
   // Freeze the dock anchor while AnimatePresence retains the departing panel.
   const lastPanelAnchorStyle = useRef<CSSProperties | null>(null);
   useLayoutEffect(() => {

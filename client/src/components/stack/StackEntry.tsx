@@ -30,7 +30,7 @@ import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
 import { StackCallout } from "./StackCallout.tsx";
-import { isRendered } from "../ui/focusTarget.ts";
+import { tabbableElements } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
@@ -738,13 +738,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // The name tag's row ends clear of the bolt's touch target when that is on the right.
   const nameRowClearRight = stackToggleClearRightPx(cardSize, isTop, calloutSide, toggleRoom, !isSpell);
   const nameRowMaxWidth = `calc(100% - ${nameTagLeft + nameRowClearRight}px)`;
-  // Where the row makes room for the bolt's touch target it is narrower, and beside an X chip the
-  // name is what gives way: its button may narrow to the pill's height (the person glyph), and
-  // the X chip may take the rest of the row, so neither runs into the bolt's box.
   // The corner badge sits above its card, over the bottom of the row beneath; where the bolts
   // have their full touch target it lets taps through to the bolt's box there.
   const badgePassThrough = toggleRoom ? " pointer-events-none" : "";
-  const nameRowGivesWay = nameTagLeft !== STACK_NAME_TAG_LEFT_PX || nameRowClearRight !== STACK_NAME_TAG_LEFT_PX;
   // While raised over cards drawn after it: stand-ins for their bolts' touch targets where this
   // card covers them, each pressing that card's bolt. They are not controls of their own: the
   // bolt itself stays the one button, for the keyboard and screen readers alike. `originX` and
@@ -838,7 +834,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             : `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%, ${nameRowMaxWidth})`,
         }),
         height: stackNameTagHitHeightPx(cardSize.height),
-        minWidth: inRow && nameRowGivesWay ? stackNameTagPillHeightPx(cardSize.height) : stackNameTagHitHeightPx(cardSize.height),
+        minWidth: stackNameTagHitHeightPx(cardSize.height),
         paddingTop: stackNameTagPillOffsetPx(cardSize.height),
       }}
     >
@@ -1153,16 +1149,16 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             left: nameTagLeft,
             top: stackNameTagHitTopPx(cardSize.height),
             height: stackNameTagHitHeightPx(cardSize.height),
-            // The X chip never shrinks (but see nameRowGivesWay); the name truncates past the card's
-            // width less both margins.
+            // The X chip never shrinks; the name truncates only past the card's width less both
+            // margins. Only a spell has an X chip (the paid snapshot is a cast's), and a spell's
+            // row has no bolt to clear, so this is main's calc(100% - 14px).
             maxWidth: nameRowMaxWidth,
           }}
         >
           <span
             data-testid="stack-x-badge"
-            className={`shrink-0 rounded-full bg-purple-600 text-center font-bold text-white shadow${nameRowGivesWay ? " truncate" : ""}`}
+            className="shrink-0 rounded-full bg-purple-600 text-center font-bold text-white shadow"
             style={{
-              ...(nameRowGivesWay ? { maxWidth: `calc(100% - ${stackNameTagPillHeightPx(cardSize.height) + 4}px)` } : {}),
               marginTop: stackNameTagPillOffsetPx(cardSize.height),
               height: stackNameTagPillHeightPx(cardSize.height),
               minWidth: stackNameTagPillHeightPx(cardSize.height),
@@ -1458,14 +1454,12 @@ function CalloutDescription({ children }: { children: ReactNode }) {
   );
 }
 
-const TABBABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-/** Elements Tab reaches inside `root`, in document order; `withRoot` counts `root` itself first. */
+/** Elements Tab reaches inside `root`, in tab order (the shared tab-stop rules); `withRoot`
+ *  counts `root` itself first. */
 function tabbables(root: HTMLElement, withRoot: boolean): HTMLElement[] {
   // A row veiled for a card flight (visibility: hidden) is laid out but takes no focus, nor
-  // does anything inert or hidden.
-  const inside = Array.from(root.querySelectorAll<HTMLElement>(TABBABLE))
-    .filter((element) => element.getClientRects().length > 0 && isRendered(element));
+  // does anything inert or hidden; nor does an element with no box.
+  const inside = tabbableElements(root).filter((element) => element.getClientRects().length > 0);
   return withRoot && root.tabIndex >= 0 ? [root, ...inside] : inside;
 }
 

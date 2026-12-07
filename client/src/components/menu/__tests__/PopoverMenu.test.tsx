@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { act, useState } from "react";
+import { act, useState, type ReactNode } from "react";
 
 import { PopoverMenu } from "../PopoverMenu.tsx";
 import { FolderActionsMenu } from "../FolderActionsMenu.tsx";
@@ -229,7 +229,7 @@ describe("PopoverMenu", () => {
       act(() => { from.dispatchEvent(event); });
       return event;
     };
-    const openMenu = () => {
+    const openMenu = (between: ReactNode = null) => {
       render(
         <>
           <button type="button">Before</button>
@@ -241,6 +241,7 @@ describe("PopoverMenu", () => {
               </>
             )}
           </PopoverMenu>
+          {between}
           <button type="button">Later control</button>
         </>,
       );
@@ -259,6 +260,18 @@ describe("PopoverMenu", () => {
       act(() => last.focus());
       expect(tab(last).defaultPrevented).toBe(true);
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Later control" })).toHaveFocus();
+    });
+
+    // Matt's fourth review F2: the menu's exit follows the shared tab-stop rules, so a control
+    // only code can focus (tabIndex -1), which native Tab skips, is skipped here too.
+    it("tab_from_the_last_option_skips_a_programmatic_only_button", () => {
+      openMenu(<button type="button" tabIndex={-1}>Programmatic only</button>);
+      const last = screen.getByRole("menuitem", { name: "All copies" });
+      act(() => last.focus());
+      expect(tab(last).defaultPrevented).toBe(true);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Programmatic only" })).not.toHaveFocus();
       expect(screen.getByRole("button", { name: "Later control" })).toHaveFocus();
     });
 

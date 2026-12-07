@@ -10,18 +10,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { isRendered } from "../ui/focusTarget.ts";
-
-const TABBABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-/** What Tab reaches inside `root`, in document order. */
-function menuTabbables(root: HTMLElement): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(TABBABLE)).filter((element) => isRendered(element));
-}
+import { tabbableElements } from "../ui/focusTarget.ts";
 
 /** The first element Tab reaches after `anchor` in the page, outside any open menu. */
 function tabbableAfter(anchor: HTMLElement): HTMLElement | undefined {
-  return menuTabbables(document.body).find((element) =>
+  return tabbableElements(document.body).find((element) =>
     !element.closest('[role="menu"]')
     && Boolean(anchor.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)
     && !anchor.contains(element));
@@ -239,7 +232,7 @@ export function PopoverMenu({
       // its trigger: Tab from the trigger goes to its first option, and Tab out of either end
       // closes it, Shift+Tab onto the trigger and Tab on to what follows the trigger.
       const trigger = triggerRef.current;
-      const options = menuRef.current ? menuTabbables(menuRef.current) : [];
+      const options = menuRef.current ? tabbableElements(menuRef.current) : [];
       const active = document.activeElement;
       if (active === trigger) {
         if (event.shiftKey || options.length === 0) return;
