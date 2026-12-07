@@ -6801,6 +6801,8 @@ fn bind_parent_chain_context(
     // context wholesale, so preserve the node-local intent while inheriting
     // the remaining casting-time facts from its parent.
     let child_face_down_in_exile = child.context.face_down_in_exile;
+    // CR 608.2c: a queued crosswise reader keeps its own counterpart after a pause.
+    let child_other_revealed_card = child.context.other_revealed_card.take();
     // CR 118.12: the discard cause is the node's own — a cost-paying delivery
     // node never makes a chained instruction's discard a cost.
     let child_discard_cause = child.context.discard_cause;
@@ -6837,6 +6839,7 @@ fn bind_parent_chain_context(
     };
     let child_resolving_controller = child.context.resolving_controller;
     child.context = parent.context.clone();
+    child.context.other_revealed_card = child_other_revealed_card;
     // Unscoped handoffs can lead into an already-bound player iteration.
     child.context.resolving_controller =
         child_resolving_controller.or(child.context.resolving_controller);
@@ -30332,32 +30335,33 @@ fn resolve_chain_body(
     // the body never hands back is logged when the guard drops.
     let mut head_payment_origin = HeadPaymentLatch::take(state, ability, depth);
 
-    if let Some(readers) = reveal_top::paired_reveal_readers(ability) {
-        return reveal_top::resolve_pair(state, ability, readers, events, depth);
-    }
-
     // CR 608.2c + CR 701.20b + CR 603.3d: A multi-target reveal-all producer whose
     // per-target referent (the revealed card) is consumed by later co-instructions
     // ("each lose … the card revealed by the other player", "each put the card they
     // revealed"). Instruction order (CR 608.2c) requires ALL reveals to complete
     // before ANY consumer runs — the reveal is therefore NOT interleaved with the
     // per-player consumer fan-out (unlike the whole-chain §5472 path below). Keys
-    // on `effect_introduces_per_player_object_referent` (RevealTop only) +
-    // `multi_target` + a >=2 Player-target guard, so it fires only for "target
-    // players each reveal" cards (Parker Luck). `RevealTop.target_filter()` is now
-    // `Some(Player)` (so the two players ARE selected), which the §5472 fan-out
+    // on either a bound controller/opponent pair (Keen Duelist) or a
+    // `multi_target` reveal with at least two player targets (Parker Luck).
+    // `RevealTop.target_filter()` is `Some(Player)` for the multi-target case,
+    // which the §5472 fan-out
     // below also keys on — the safety here is ORDERING, not filter disjointness:
     // this branch is placed BEFORE §5472 and returns early, so a multi_target
     // RevealTop never double-dispatches through the whole-chain §5472 path.
-    if ability.multi_target.is_some()
-        && effect_introduces_per_player_object_referent(&ability.effect)
-        && ability
-            .targets
-            .iter()
-            .filter(|t| matches!(t, TargetRef::Player(_)))
-            .count()
-            >= 2
+    let paired_readers = reveal_top::paired_reveal_readers(ability);
+    if paired_readers.is_some()
+        || (ability.multi_target.is_some()
+            && effect_introduces_per_player_object_referent(&ability.effect)
+            && ability
+                .targets
+                .iter()
+                .filter(|t| matches!(t, TargetRef::Player(_)))
+                .count()
+                >= 2)
     {
+        if let Some(readers) = paired_readers {
+            return reveal_top::resolve_pair(state, ability, readers, events, depth);
+        }
         // 1. Reveal-all: resolve ONLY the producer effect once with targets left
         //    wide. `reveal_top::resolve` reveals every targeted player's top card
         //    (§2.4a) and fills `state.last_revealed_ids` with the full set.

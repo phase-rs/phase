@@ -2405,6 +2405,9 @@ fn resolution_only_scope_referent_present(
         // CR 608.2c: the "other" revealed card exists only when a `last_revealed_ids`
         // entry differs from this iteration's own revealed card.
         ObjectScope::OtherRevealedCard => {
+            if let Some(result) = ability.context.other_revealed_card.as_deref() {
+                return result.card.is_some();
+            }
             let own = ability.effect_context_object.as_ref().map(|s| s.object_id);
             state.last_revealed_ids.iter().any(|id| Some(*id) != own)
         }
@@ -10359,16 +10362,18 @@ fn resolve_object_mana_value(
                     .map(|s| u32_to_i32_saturating(s.lki.mana_value))
             })
             .unwrap_or(0),
-        // CR 608.2c + CR 701.20b + CR 108.3 + CR 202.3: "the mana value of the
-        // card revealed by the OTHER player" in an exactly-two-target symmetric
-        // reveal. This fan-out iteration's OWN revealed card is bound as
-        // `effect_context_object` (owner-keyed). The other
-        // revealer's card is the single `last_revealed_ids` entry that is NOT the
-        // own card (by-exclusion). MV is printed/zone-independent (CR 202.3), so
-        // the read is stable whether or not the other card has already been put
-        // to hand. Fail-closed to 0 when no "other" entry exists — empty library
-        // or a target that became illegal on resolution (CR 608.2b).
+        // CR 608.2c + CR 701.20b + CR 202.3: read the counterpart's card
+        // captured by a scoped reveal. A completed reveal with no counterpart
+        // card yields zero, even if a later action has published another reveal.
+        // The multi-target reveal path binds its own card by owner (CR 108.3)
+        // and reads the other one by exclusion from its reveal publication.
         ObjectScope::OtherRevealedCard => {
+            if let Some(result) = ability.and_then(|a| a.context.other_revealed_card.as_deref()) {
+                return result
+                    .card
+                    .as_ref()
+                    .map_or(0, |card| u32_to_i32_saturating(card.lki.mana_value));
+            }
             let own = ability
                 .and_then(|a| a.effect_context_object.as_ref())
                 .map(|s| s.object_id);
@@ -10377,11 +10382,7 @@ fn resolve_object_mana_value(
                 .iter()
                 .find(|id| Some(**id) != own)
                 .and_then(|id| state.objects.get(id))
-                .map(|obj| {
-                    u32_to_i32_saturating(
-                        obj.mana_cost.mana_value_with_x(obj.zone, obj.cost_x_paid),
-                    )
-                })
+                .map(|obj| u32_to_i32_saturating(obj.effective_mana_value()))
                 .unwrap_or(0)
         }
         // CR 607.2a + CR 108.3: mana value of the source-linked exiled card the

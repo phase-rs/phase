@@ -30520,59 +30520,34 @@ fn bind_paired_reveal_followups(
     }
 
     let loss_text = loss_text.to_ascii_lowercase();
-    let (_, qty) = all_consuming(preceded(
-        (tag("you each "), tag("lose life equal to ")),
-        crate::parser::oracle_nom::quantity::parse_quantity_ref_complete,
-    ))
-    .parse(loss_text.trim_end_matches('.').trim_end())
-    .ok()?;
+    let loss_body = paired_reveal_recipient_body(&loss_text)?;
+    let NumericImperativeAst::LoseLife { amount } =
+        imperative::parse_numeric_imperative_ast(loss_body, loss_body)?
+    else {
+        return None;
+    };
     if !matches!(
-        qty,
-        QuantityRef::ObjectManaValue {
-            scope: ObjectScope::OtherRevealedCard
+        amount,
+        QuantityExpr::Ref {
+            qty: QuantityRef::ObjectManaValue {
+                scope: ObjectScope::OtherRevealedCard
+            }
         }
     ) {
         return None;
     }
 
     let move_text = move_text.to_ascii_lowercase();
-    all_consuming((
-        tag::<_, _, OracleError<'_>>("you each "),
-        tag("put "),
-        tag("the card "),
-        tag("you revealed"),
-        tag(" into your hand"),
-    ))
-    .parse(move_text.trim_end_matches('.').trim_end())
-    .ok()?;
     let mut delivery = AbilityDefinition::new(
         reveal.kind,
-        Effect::ChangeZone {
-            actor: crate::types::ability::LibraryInstructionActor::Player {
-                player: TargetFilter::ScopedPlayer,
-            },
-            origin: Some(Zone::Library),
-            destination: Zone::Hand,
-            target: TargetFilter::ParentTarget,
-            owner_library: false,
-            library_shuffle: Default::default(),
-            enter_transformed: false,
-            enters_under: None,
-            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-            enters_attacking: false,
-            up_to: false,
-            enter_with_counters: vec![],
-            conditional_enter_with_counters: vec![],
-            face_down_profile: None,
-            enters_modified_if: None,
-        },
+        parse_paired_reveal_move(paired_reveal_recipient_body(&move_text)?)?,
     );
     delivery.player_scope = Some(scope.clone());
     delivery.sub_link = SubAbilityLink::SequentialSibling;
     let mut loss = AbilityDefinition::new(
         reveal.kind,
         Effect::LoseLife {
-            amount: QuantityExpr::Ref { qty },
+            amount,
             target: Some(TargetFilter::ScopedPlayer),
         },
     );
@@ -30581,6 +30556,47 @@ fn bind_paired_reveal_followups(
     loss.sub_ability = Some(Box::new(delivery));
     reveal.sub_ability = Some(Box::new(loss));
     Some(())
+}
+
+fn paired_reveal_recipient_body(input: &str) -> Option<&str> {
+    tag::<_, _, OracleError<'_>>("you each ")
+        .parse(input.trim_end_matches('.').trim_end())
+        .ok()
+        .map(|(body, _)| body)
+}
+
+/// CR 608.2c + CR 701.20b: the relative clause selects the bound player's
+/// reveal result, which is still in their library. The shared put parser
+/// supplies the zone move; the referent binds to that reveal result.
+fn parse_paired_reveal_move(input: &str) -> Option<Effect> {
+    let (destination_text, _) = preceded(
+        tag::<_, _, OracleError<'_>>("put "),
+        tag("the card you revealed"),
+    )
+    .parse(input)
+    .ok()?;
+    all_consuming(preceded(
+        tag::<_, _, OracleError<'_>>(" into "),
+        imperative::parse_hand_possessive_target,
+    ))
+    .parse(destination_text)
+    .ok()
+    .filter(|(_, owner)| *owner == TargetFilter::Controller)?;
+    let mut effect =
+        try_parse_put_zone_change_parts(input, input, &ParseContext::default())?.effect;
+    let Effect::ChangeZone {
+        origin,
+        destination: Zone::Hand,
+        target,
+        ..
+    } = &mut effect
+    else {
+        return None;
+    };
+    *target = TargetFilter::ParentTarget;
+    *origin = Some(Zone::Library);
+    stamp_zone_move_actor(&mut effect, &TargetFilter::ScopedPlayer);
+    Some(effect)
 }
 
 /// CR 109.5 + CR 115.1: Rewrite the recipient slot on EVERY link of an

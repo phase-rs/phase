@@ -5871,7 +5871,7 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
     }
 }
 
-fn parse_hand_possessive_target(input: &str) -> nom::IResult<&str, TargetFilter, OracleError<'_>> {
+pub(super) fn parse_hand_possessive_target(input: &str) -> OracleResult<'_, TargetFilter> {
     alt((
         value(TargetFilter::Controller, tag("your hand")),
         value(TargetFilter::Player, tag("target player's hand")),

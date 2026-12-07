@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add SpellContext.other_revealed_card, the counterpart reveal snapshot a paired-reveal reader (Keen Duelist) carries across a pause; an older peer drops the field and reads the other player's card from last_revealed_ids instead, which can diverge from the captured card"
+}

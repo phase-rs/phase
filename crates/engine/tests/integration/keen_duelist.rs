@@ -1,13 +1,16 @@
 use crate::support::shared_card_db;
+use engine::ai_support::legal_actions_full;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::static_abilities::player_has_hexproof;
+use engine::game::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
-    ControllerRef, Effect, LibraryInstructionActor, ObjectScope, PlayerFilter, QuantityExpr,
-    QuantityRef, TargetFilter, TargetRef, TypedFilter,
+    ControllerRef, Effect, IllegalTargetsDisposition, LibraryInstructionActor, ObjectScope,
+    PlayerFilter, QuantityExpr, QuantityRef, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -88,7 +91,10 @@ fn keen_duelist_binds_both_consumers_to_the_declared_pair() {
     assert!(delivery.sub_ability.is_none());
 }
 
-fn setup(empty_library: Option<PlayerId>) -> (GameRunner, [Option<ObjectId>; 3]) {
+fn setup_with_response(
+    empty_library: Option<PlayerId>,
+    response: Option<&str>,
+) -> (GameRunner, [Option<ObjectId>; 3], Option<ObjectId>) {
     let db = shared_card_db().expect("the committed integration card database");
     let mut scenario = GameScenario::new_n_player(3, 312);
     scenario.at_phase(Phase::End);
@@ -101,6 +107,12 @@ fn setup(empty_library: Option<PlayerId>) -> (GameRunner, [Option<ObjectId>; 3])
     let tops = cards.map(|(player, name, _)| {
         (empty_library != Some(player))
             .then(|| scenario.add_real_card(player, name, Zone::Library, db))
+    });
+    let response = response.map(|name| {
+        for _ in 0..2 {
+            scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P1, name, Zone::Hand, db)
     });
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
@@ -148,6 +160,11 @@ fn setup(empty_library: Option<PlayerId>) -> (GameRunner, [Option<ObjectId>; 3])
         })
         .expect("choose the opponent");
     assert_eq!(runner.state().stack.len(), 1);
+    (runner, tops, response)
+}
+
+fn setup(empty_library: Option<PlayerId>) -> (GameRunner, [Option<ObjectId>; 3]) {
+    let (runner, tops, _) = setup_with_response(empty_library, None);
     (runner, tops)
 }
 
@@ -174,7 +191,35 @@ fn keen_duelist_resolves_reveals_then_crosswise_losses_then_hand_moves() {
         panic!("all three libraries should have a top card");
     };
     let before = [P0, P1, P2].map(|pid| runner.life(pid));
+    // CR 701.20a: the library cards are hidden from the bystander until revealed.
+    let before_view = filter_state_for_viewer(runner.state(), P2);
+    for id in [own, opponent] {
+        assert!(before_view
+            .objects
+            .get(&id)
+            .is_none_or(|card| !card.display_visible_to_viewer));
+    }
     let events = finish_upkeep_trigger(&mut runner);
+    let public_events = filter_events_for_viewer(&events, runner.state(), P2);
+    let public_reveals: Vec<_> = public_events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CardsRevealed {
+                player,
+                card_ids,
+                card_names,
+                ..
+            } => Some((*player, card_ids.as_slice(), card_names.as_slice())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        public_reveals,
+        [
+            (P0, &[own][..], &["Cancel".to_string()][..]),
+            (P1, &[opponent][..], &["Mulldrifter".to_string()][..])
+        ]
+    );
     assert_eq!(
         [P0, P1, P2].map(|pid| runner.life(pid)),
         [before[0] - 5, before[1] - 3, before[2]]
@@ -241,14 +286,103 @@ fn keen_duelist_either_library_can_be_empty() {
     }
 }
 
+fn terminal_outcomes(events: &[GameEvent], entry: ObjectId) -> Vec<StackResolutionOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == entry => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn keen_duelist_only_illegal_target_stops_the_trigger() {
-    let (mut runner, [Some(own), Some(opponent), Some(bystander)]) = setup(None) else {
-        panic!("all three libraries should have a top card");
+    let (mut runner, [Some(own), Some(opponent), Some(bystander)], Some(plating)) =
+        setup_with_response(None, Some("Lazotep Plating"))
+    else {
+        panic!("expected all three tops and the response spell");
     };
+    let entry = runner.state().stack.back().unwrap().id;
     let before = [P0, P1, P2].map(|pid| runner.life(pid));
-    runner.state_mut().players[1].is_eliminated = true;
+    assert!(!player_has_hexproof(runner.state(), P1));
+
+    for _ in 0..3 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ) {
+            break;
+        }
+        runner
+            .pass_holding_team()
+            .expect("pass priority to the opponent");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    let (_, _, actions) = legal_actions_full(runner.state());
+    let mana_actions: Vec<_> = actions
+        .into_values()
+        .flatten()
+        .filter(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        .collect();
+    assert_eq!(mana_actions.len(), 2, "P1 can tap both Islands");
+    for action in mana_actions {
+        runner
+            .act(action)
+            .expect("produce blue mana from an Island");
+    }
+    assert_eq!(
+        runner
+            .cast(plating)
+            .commit()
+            .state()
+            .stack
+            .back()
+            .unwrap()
+            .id,
+        plating
+    );
+    let mut response_events = Vec::new();
+    for _ in 0..3 {
+        if runner.state().stack.len() == 1 {
+            break;
+        }
+        response_events.extend(runner.pass_holding_team().expect("resolve Lazotep Plating"));
+    }
+    assert_eq!(
+        terminal_outcomes(&response_events, plating),
+        [StackResolutionOutcome::Resolved]
+    );
+    assert_eq!(runner.state().stack.back().unwrap().id, entry);
+    assert!(player_has_hexproof(runner.state(), P1));
+
+    // CR 608.2b: test-only control bypasses fizzling while retaining hexproof
+    // and target validation. Effect-level no-ops cannot satisfy the outcome check.
+    let mut bypass = GameRunner::from_state(runner.state().clone());
+    bypass
+        .state_mut()
+        .stack
+        .back_mut()
+        .unwrap()
+        .ability_mut()
+        .unwrap()
+        .illegal_targets_disposition = IllegalTargetsDisposition::StillResolves;
+    let bypass_events = finish_upkeep_trigger(&mut bypass);
+    assert_eq!(
+        terminal_outcomes(&bypass_events, entry),
+        [StackResolutionOutcome::Resolved]
+    );
+
     let events = finish_upkeep_trigger(&mut runner);
+    assert_eq!(
+        terminal_outcomes(&events, entry),
+        [StackResolutionOutcome::AllTargetsIllegal]
+    );
     assert!(!events.iter().any(|event| matches!(
         event,
         GameEvent::CardsRevealed { .. }
@@ -256,12 +390,10 @@ fn keen_duelist_only_illegal_target_stops_the_trigger() {
             | GameEvent::ZoneChanged { to: Zone::Hand, .. }
     )));
     assert_eq!([P0, P1, P2].map(|pid| runner.life(pid)), before);
-    assert!(runner.state().library_of(P0).iter().copied().eq([own]));
-    assert!(runner.state().library_of(P1).iter().copied().eq([opponent]));
-    assert!(runner
-        .state()
-        .library_of(P2)
-        .iter()
-        .copied()
-        .eq([bystander]));
+    for (player, top) in [(P0, own), (P1, opponent), (P2, bystander)] {
+        assert!(runner.state().library_of(player).iter().copied().eq([top]));
+        assert!(runner.state().players[usize::from(player.0)]
+            .hand
+            .is_empty());
+    }
 }

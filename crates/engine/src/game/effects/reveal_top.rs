@@ -1,10 +1,11 @@
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, ObjectScope, ParentTargetMissingReason, PlayerFilter,
-    QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
+    CostPaidObjectSnapshot, Effect, EffectError, EffectKind, ObjectScope, OtherRevealedCardResult,
+    ParentTargetMissingReason, PlayerFilter, QuantityExpr, QuantityRef, ResolvedAbility,
+    TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
@@ -93,53 +94,40 @@ pub(super) fn resolve_pair(
     let &[first, second] = participants.as_slice() else {
         return Ok(super::ResolutionProgress::Complete);
     };
-    let reveal_start = events.len();
-    let step = super::resolve_effect_step(state, ability, events)?;
-    if step.progress.is_pending() {
-        return Ok(step.progress);
-    }
-
-    // CR 701.20b + CR 608.2c: bind each card to the player who revealed it
-    // and freeze the crosswise mana values before any consumer can change
-    // a library or publish a new reveal. An empty library contributes no card.
-    let revealed_by = |participant| {
-        events[reveal_start..].iter().find_map(|event| match event {
-            GameEvent::CardsRevealed {
-                player,
-                occurrences,
-                ..
-            } if *player == participant => occurrences.first().copied(),
-            _ => None,
-        })
+    let Some(selection) = revealed_cards(state, ability) else {
+        return Err(EffectError::MissingParam("RevealTop count".to_string()));
     };
-    let captures = [first, second].map(|pid| {
-        let card = revealed_by(pid);
-        let mana_value = card
-            .and_then(|card| state.objects.get(&card.object_id))
-            .map(|obj| {
-                crate::game::arithmetic::u32_to_i32_saturating(
-                    obj.mana_cost.mana_value_with_x(obj.zone, obj.cost_x_paid),
-                )
-            })
-            .unwrap_or_default();
-        (card, mana_value)
-    });
-    let [(first_card, first_mana_value), (second_card, second_mana_value)] = captures;
+    let (first_card, second_card) = crate::game::zones::within_instruction(
+        state,
+        events,
+        Some(crate::game::zones::InstructionNode::of(ability)),
+        |state, events| {
+            // CR 701.20b + CR 608.2c: pin each participant's card from the
+            // selection being published, before either reader can change it.
+            let capture = |player| {
+                selection.first_revealed_by(player).and_then(|id| {
+                    state.objects.get(&id).map(|obj| {
+                        CostPaidObjectSnapshot::capture(obj, obj.snapshot_public_characteristics())
+                    })
+                })
+            };
+            let captures = (capture(first), capture(second));
+            publish_selection(state, ability, events, selection);
+            captures
+        },
+    );
 
     let mut instructions = Vec::with_capacity(4);
-    for (pid, other_mana_value) in [(first, second_mana_value), (second, first_mana_value)] {
+    for (pid, other_card) in [(first, &second_card), (second, &first_card)] {
         let mut instruction = loss.clone();
         instruction.sub_ability = None;
         instruction.player_scope = None;
         instruction.scoped_player = Some(pid);
         instruction.set_unpinned_targets(vec![TargetRef::Player(pid)]);
-        let Effect::LoseLife { amount, .. } = &mut instruction.effect else {
-            unreachable!("paired reveal reader is a life loss");
-        };
-        *amount = QuantityExpr::Fixed {
-            value: other_mana_value,
-        };
         super::apply_parent_chain_context(&mut instruction, ability, None, state);
+        instruction.context.other_revealed_card = Some(Box::new(OtherRevealedCardResult {
+            card: other_card.clone(),
+        }));
         instructions.push(instruction);
     }
     for (pid, card) in [(first, first_card), (second, second_card)] {
@@ -149,7 +137,10 @@ pub(super) fn resolve_pair(
         instruction.player_scope = None;
         instruction.scoped_player = Some(pid);
         instruction.set_unpinned_targets(vec![TargetRef::Object(card.object_id)]);
-        instruction.set_target_incarnations_recursive(vec![card]);
+        instruction.set_target_incarnations_recursive(vec![ObjectIncarnationRef::of(
+            card.object_id,
+            card.incarnation,
+        )]);
         super::apply_parent_chain_context(&mut instruction, ability, None, state);
         instructions.push(instruction);
     }
@@ -260,6 +251,22 @@ pub(crate) enum RevealTopSelection {
 }
 
 impl RevealTopSelection {
+    fn first_revealed_by(&self, player: PlayerId) -> Option<ObjectId> {
+        match self {
+            Self::EachTargeted(reveals) => reveals
+                .iter()
+                .find(|(revealer, _)| *revealer == player)
+                .and_then(|(_, cards)| cards.first().copied()),
+            Self::One {
+                player: revealer,
+                cards,
+            } => (*revealer == player)
+                .then(|| cards.first().copied())
+                .flatten(),
+            Self::Nobody => None,
+        }
+    }
+
     /// Every revealed card in reveal order: the set the handler publishes to
     /// `last_revealed_ids`.
     pub(crate) fn into_cards(self) -> Vec<ObjectId> {
@@ -331,6 +338,16 @@ pub fn resolve(
         return Err(EffectError::MissingParam("RevealTop count".to_string()));
     };
 
+    publish_selection(state, ability, events, selection);
+    Ok(())
+}
+
+fn publish_selection(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    selection: RevealTopSelection,
+) {
     state.last_parent_target_missing_reason = None;
 
     let (target_player, revealed_ids) = match selection {
@@ -361,12 +378,12 @@ pub fn resolve(
                 source_id: ability.source_id,
                 subject: None,
             });
-            return Ok(());
+            return;
         }
         RevealTopSelection::Nobody => {
             super::publish_reveal_result(state, Vec::new());
             state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::Dig);
-            return Ok(());
+            return;
         }
         RevealTopSelection::One { player, cards } => (player, cards),
     };
@@ -379,7 +396,7 @@ pub fn resolve(
             source_id: ability.source_id,
             subject: None,
         });
-        return Ok(());
+        return;
     }
 
     // CR 701.20b: Revealing a card doesn't cause it to leave the zone it's in.
@@ -407,8 +424,6 @@ pub fn resolve(
         source_id: ability.source_id,
         subject: None,
     });
-
-    Ok(())
 }
 
 #[cfg(test)]

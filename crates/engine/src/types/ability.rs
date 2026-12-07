@@ -2257,10 +2257,19 @@ pub enum DamageInstructionResult {
     ContinuationPortion,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherRevealedCardResult {
+    pub card: Option<CostPaidObjectSnapshot>,
+}
+
 /// Casting-time facts that flow with a spell from casting through resolution.
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 608.2c + CR 701.20b: the counterpart's reveal snapshot for a
+    /// scoped reader. The inner absence means that participant had no card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_revealed_card: Option<Box<OtherRevealedCardResult>>,
     /// CR 109.5 + CR 707.10: Controller of the resolving spell or ability,
     /// captured when an instruction first rebinds its acting controller to a participant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
