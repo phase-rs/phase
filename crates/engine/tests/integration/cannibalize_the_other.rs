@@ -327,6 +327,106 @@ fn cannibalize_fizzles_when_its_targets_come_under_different_controllers() {
     assert!(state.players[P0.0 as usize].graveyard.contains(&spell));
 }
 
+const UNSUMMON_ORACLE: &str = "Return target creature to its owner's hand.";
+
+/// Cannibalize targets P0's Grizzly Bears and Bear Cub. When `steal_first`, P1
+/// resolves Ray of Command on the Bears; then P0 resolves Unsummon on the
+/// Bears. Returns the runner with only Cannibalize left on the stack.
+fn cannibalize_after_bears_leave(steal_first: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let cub = scenario.add_creature(P0, "Bear Cub", 2, 2).id();
+    let spell = add_cannibalize(&mut scenario);
+    let ray = scenario
+        .add_spell_to_hand_from_oracle(P1, "Ray of Command", true, RAY_OF_COMMAND_ORACLE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON_ORACLE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(spell).target_objects(&[bears, cub]).commit();
+    if steal_first {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes to P1's response");
+        runner.cast(ray).target_objects(&[bears]).commit();
+        runner.resolve_top();
+        assert_eq!(
+            runner.state().objects[&bears].controller,
+            P1,
+            "P1 took the Bears"
+        );
+        assert_eq!(runner.state().stack.len(), 1, "only Cannibalize remains");
+    }
+    runner.cast(unsummon).target_objects(&[bears]).commit();
+    runner.resolve_top();
+    // Ray of Command's "when you lose control" trigger may follow the bounce.
+    while runner.state().stack.len() > 1 {
+        runner.resolve_top();
+    }
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    assert_eq!(
+        runner.state().stack.last().map(|entry| entry.id),
+        Some(spell),
+        "only Cannibalize remains"
+    );
+    (runner, spell, bears, cub)
+}
+
+/// CR 608.2b + CR 608.2h: a target that has left is compared as it last
+/// existed. The Bears last existed under P1's control and Bear Cub is P0's, so
+/// the pair fails "controlled by the same player": Cannibalize goes to the
+/// graveyard without a choice, exile, or counters.
+#[test]
+fn cannibalize_fizzles_when_a_departed_target_last_had_another_controller() {
+    let (mut runner, spell, _bears, cub) = cannibalize_after_bears_leave(true);
+    resolve_stack_without_prompts(&mut runner);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&cub].zone,
+        Zone::Battlefield,
+        "nothing exiled"
+    );
+    assert_eq!(p1p1(&runner, cub), 0, "no counters");
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.players[P0.0 as usize].graveyard.contains(&spell));
+}
+
+/// Control case: the Bears last existed under P0's control, like Bear Cub, so
+/// the group restriction holds and Bear Cub, the sole legal target, is the one
+/// exiled.
+#[test]
+fn cannibalize_exiles_the_sole_legal_target_when_the_departed_one_matched() {
+    let (mut runner, spell, bears, cub) = cannibalize_after_bears_leave(false);
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+                assert_eq!(*player, P0);
+                assert_eq!(cards, &vec![cub], "only the legal target is offered");
+                runner
+                    .act(GameAction::SelectCards { cards: vec![cub] })
+                    .expect("exile Bear Cub");
+            }
+            _ => break,
+        }
+    }
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&cub].zone,
+        Zone::Exile,
+        "the sole legal target is exiled"
+    );
+    assert_eq!(state.objects[&bears].zone, Zone::Hand);
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+}
+
 /// Same board without the control change: the group restriction still holds,
 /// so the pair stays legal and Cannibalize asks for its choice.
 #[test]

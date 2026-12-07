@@ -12380,37 +12380,23 @@ fn drop_targets_of_unsatisfied_shared_quality(
 /// CR 608.2b + CR 601.2c: the declaration's announced group restrictions
 /// (`target_constraints`, e.g. "controlled by the same player") are part of its
 /// targets' legality on resolution, just like the per-slot filter. They are
-/// re-checked over the occurrences that are still individually legal; if that
-/// group no longer satisfies them (a control change split Cannibalize's pair),
-/// none of the declaration's targets is legal — the same rule
-/// [`drop_targets_of_unsatisfied_shared_quality`] applies to a shared quality.
-///
-/// Restrictions whose inputs cannot change after announcement (a player's
-/// identity, a card's owner) hold trivially over a subset of a group that
-/// satisfied them, so evaluating every constraint here only drops a group whose
-/// mutable state (control, mana value) changed.
+/// re-checked over EVERY announced occurrence, each read as the incarnation it
+/// names: a target that has left is compared as it last existed (CR 608.2h), so
+/// a pair split by a control change stays split after one of them leaves. If
+/// the group no longer satisfies them, none of the declaration's targets is
+/// legal — the same rule [`drop_targets_of_unsatisfied_shared_quality`] applies
+/// to a shared quality.
 fn drop_targets_of_unsatisfied_target_constraints(
     state: &GameState,
     node: &ResolvedAbility,
     verdicts: &mut [OccurrenceVerdict],
 ) {
-    if node.target_constraints.is_empty() {
-        return;
-    }
-    let still_legal: Vec<TargetRef> = verdicts
+    let occurrences = node
+        .targets
         .iter()
-        .zip(&node.targets)
-        .filter(|(verdict, _)| **verdict == OccurrenceVerdict::Legal)
-        .map(|(_, target)| target.clone())
-        .collect();
-    if validate_target_constraints(
-        Some(state),
-        &still_legal,
-        &node.target_constraints,
-        Some(node),
-    )
-    .is_ok()
-    {
+        .enumerate()
+        .map(|(position, target)| (target, node.target_pin_at(position)));
+    if pinned_occurrences_satisfy_constraints(state, occurrences, &node.target_constraints, node) {
         return;
     }
     for verdict in verdicts.iter_mut() {
@@ -13464,32 +13450,119 @@ fn assign_selected_slots_after_deferred_effect(
 /// slot-by-slot can still break the group restriction announced with the
 /// spell.
 ///
-/// `changed` is aligned with `written`. A position left unchanged whose
-/// announced incarnation is gone (CR 400.7) is already illegal, and CR 115.7d
-/// lets the player keep it ("even if those targets would be illegal"), so it
-/// does not take part in the group check — the same exemption
-/// [`unchanged_targets_stay_legal`] gives it.
+/// Each position is read as the incarnation it names after the write: a changed
+/// position as the live object just chosen, a kept one as its announced
+/// occurrence. CR 115.7d lets a player keep a target "even if those targets
+/// would be illegal", so a kept occurrence that has left is not required to be
+/// where it was announced, but it still takes part in the group as it last
+/// existed (CR 608.2h) — the same reading resolution uses — so a new target
+/// must be legal alongside it (CR 115.7e).
 pub(crate) fn retarget_final_targets_satisfy_constraints(
     state: &GameState,
     ability: &ResolvedAbility,
     written: &[RetargetSlotAddress],
-    _changed: &[bool],
 ) -> bool {
-    let targets: Vec<TargetRef> = written
+    let occurrences = written.iter().filter_map(|address| {
+        let node = node_at(ability, &address.path)?;
+        let target = node.targets.get(address.slot)?;
+        Some((target, node.target_pin_at(address.slot)))
+    });
+    pinned_occurrences_satisfy_constraints(state, occurrences, &ability.target_constraints, ability)
+}
+
+/// One target occurrence as a group restriction reads it: the target and, once
+/// the targets are announced, the incarnation announced for it (CR 400.7).
+/// `None` reads the live object — the announcement itself, where every
+/// candidate is the object the player is choosing now.
+type ConstraintOccurrence<'a> = (&'a TargetRef, Option<ObjectIncarnationRef>);
+
+/// The characteristics of one object target occurrence that the announced
+/// group restrictions (`TargetSelectionConstraint`) compare.
+struct ConstraintMember {
+    controller: PlayerId,
+    owner: PlayerId,
+    /// The zone the occurrence is in now; `None` once it has left. A departed
+    /// occurrence satisfied the zone requirement when it was announced
+    /// (CR 601.2c) and is already illegal on its own (CR 608.2b), so only its
+    /// last known characteristics take part in the group comparison.
+    zone: Option<Zone>,
+    mana_value: i32,
+}
+
+/// CR 400.7 + CR 608.2h: the single reader for an object target occurrence's
+/// group-restriction characteristics. The live object answers only while it is
+/// the announced incarnation; a departed occurrence answers with that exact
+/// incarnation's exit last known information, never with a later object that
+/// reuses its id (a blinked creature returned under another controller). An
+/// occurrence that left a zone which keeps no exit record (a graveyard, a
+/// library, a hand) was neither a permanent nor a spell there, so its
+/// controller is its owner (CR 108.4a), and its owner is a property of the card
+/// that the move does not change (CR 108.3).
+fn constraint_member(
+    state: &GameState,
+    id: ObjectId,
+    pin: Option<ObjectIncarnationRef>,
+) -> Option<ConstraintMember> {
+    let live = state.objects.get(&id);
+    if let Some(object) =
+        live.filter(|object| pin.is_none_or(|pin| pin.incarnation == object.incarnation))
+    {
+        return Some(ConstraintMember {
+            controller: object.controller,
+            owner: object.owner,
+            zone: Some(object.zone),
+            mana_value: object.effective_mana_value() as i32,
+        });
+    }
+    let pin = pin?;
+    if let Some(lki) = super::filter::exit_lki_for_incarnation(state, id, pin.incarnation) {
+        return Some(ConstraintMember {
+            controller: lki.controller,
+            owner: lki.owner,
+            zone: None,
+            mana_value: lki.mana_value as i32,
+        });
+    }
+    live.map(|card| ConstraintMember {
+        controller: card.owner,
+        owner: card.owner,
+        zone: None,
+        mana_value: card.effective_mana_value() as i32,
+    })
+}
+
+/// The group-restriction reads of every object occurrence, in order.
+fn constraint_members(
+    state: &GameState,
+    occurrences: &[ConstraintOccurrence<'_>],
+) -> Result<Vec<ConstraintMember>, EngineError> {
+    occurrences
         .iter()
-        .enumerate()
-        .filter_map(|(_position, address)| {
-            let node = node_at(ability, &address.path)?;
-            node.targets.get(address.slot).cloned()
+        .filter_map(|(target, pin)| match target {
+            TargetRef::Object(id) => Some(constraint_member(state, *id, *pin).ok_or_else(|| {
+                EngineError::InvalidAction("Selected object target is missing".into())
+            })),
+            TargetRef::Player(_) => None,
         })
-        .collect();
-    validate_target_constraints(
-        Some(state),
-        &targets,
-        &ability.target_constraints,
-        Some(ability),
-    )
-    .is_ok()
+        .collect()
+}
+
+/// CR 608.2b + CR 115.7e: the announced group restrictions hold over every
+/// announced occurrence of a declaration, each read as the incarnation it
+/// names (`target_pin_at`). Shared by resolution and by a retarget's final
+/// target set, so both compare a departed occurrence by its last known
+/// information.
+fn pinned_occurrences_satisfy_constraints<'a>(
+    state: &GameState,
+    occurrences: impl IntoIterator<Item = ConstraintOccurrence<'a>>,
+    constraints: &[TargetSelectionConstraint],
+    ability: &ResolvedAbility,
+) -> bool {
+    if constraints.is_empty() {
+        return true;
+    }
+    let occurrences: Vec<_> = occurrences.into_iter().collect();
+    validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability)).is_ok()
 }
 
 /// CR 115.3: Validate targeting constraints — e.g., different target players must be distinct.
@@ -13505,18 +13578,30 @@ fn validate_target_constraints(
     constraints: &[TargetSelectionConstraint],
     ability: Option<&ResolvedAbility>,
 ) -> Result<(), EngineError> {
+    let occurrences: Vec<ConstraintOccurrence<'_>> =
+        targets.iter().map(|target| (target, None)).collect();
+    validate_occurrence_constraints(state, &occurrences, constraints, ability)
+}
+
+/// CR 115.3 + CR 601.2c: the group restrictions over a list of target
+/// occurrences. Every object read goes through [`constraint_member`].
+fn validate_occurrence_constraints(
+    state: Option<&GameState>,
+    occurrences: &[ConstraintOccurrence<'_>],
+    constraints: &[TargetSelectionConstraint],
+    ability: Option<&ResolvedAbility>,
+) -> Result<(), EngineError> {
+    let targets = || occurrences.iter().map(|(target, _)| *target);
     for constraint in constraints {
         match constraint {
             TargetSelectionConstraint::DifferentTargetPlayers => {
-                let players = targets
-                    .iter()
+                let players = targets()
                     .filter_map(|target| match target {
                         TargetRef::Player(player) => Some(*player),
                         TargetRef::Object(_) => None,
                     })
                     .collect::<std::collections::HashSet<_>>();
-                let player_target_count = targets
-                    .iter()
+                let player_target_count = targets()
                     .filter(|target| matches!(target, TargetRef::Player(_)))
                     .count();
                 if players.len() != player_target_count {
@@ -13525,79 +13610,48 @@ fn validate_target_constraints(
                     ));
                 }
             }
-            TargetSelectionConstraint::ObjectControllers {
-                relation: SharedQualityRelation::DoesNotShare,
-            } => {
+            TargetSelectionConstraint::ObjectControllers { relation } => {
                 let Some(state) = state else {
                     continue;
                 };
-                let mut controllers = std::collections::HashSet::new();
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let controller = last_known_permanent_controller(state, *object_id)
-                        .ok_or_else(|| {
-                            EngineError::InvalidAction("Selected object target is missing".into())
-                        })?;
-                    if !controllers.insert(controller) {
+                let members = constraint_members(state, occurrences)?;
+                let controllers: std::collections::HashSet<PlayerId> =
+                    members.iter().map(|member| member.controller).collect();
+                match relation {
+                    SharedQualityRelation::DoesNotShare if controllers.len() != members.len() => {
                         return Err(EngineError::InvalidAction(
                             "Selected object targets must be controlled by different players"
                                 .to_string(),
                         ));
                     }
-                }
-            }
-            TargetSelectionConstraint::ObjectControllers {
-                relation: SharedQualityRelation::Shares,
-            } => {
-                let Some(state) = state else {
-                    continue;
-                };
-                let mut controllers = std::collections::HashSet::new();
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let controller = last_known_permanent_controller(state, *object_id)
-                        .ok_or_else(|| {
-                            EngineError::InvalidAction("Selected object target is missing".into())
-                        })?;
-                    controllers.insert(controller);
-                }
-                if controllers.len() > 1 {
-                    return Err(EngineError::InvalidAction(
-                        "Selected object targets must be controlled by the same player".to_string(),
-                    ));
+                    SharedQualityRelation::Shares if controllers.len() > 1 => {
+                        return Err(EngineError::InvalidAction(
+                            "Selected object targets must be controlled by the same player"
+                                .to_string(),
+                        ));
+                    }
+                    SharedQualityRelation::DoesNotShare | SharedQualityRelation::Shares => {}
                 }
             }
             TargetSelectionConstraint::SameZoneOwner { zone } => {
                 let Some(state) = state else {
                     continue;
                 };
-                let mut zone_owner = None;
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let object = state.objects.get(object_id).ok_or_else(|| {
-                        EngineError::InvalidAction("Selected object target is missing".into())
-                    })?;
-                    if object.zone != *zone {
-                        return Err(EngineError::InvalidAction(format!(
-                            "Selected object targets must be in {zone:?}"
-                        )));
-                    }
-                    match zone_owner {
-                        Some(owner) if owner != object.owner => {
-                            return Err(EngineError::InvalidAction(
-                                "Selected object targets must come from the same zone owner"
-                                    .to_string(),
-                            ));
-                        }
-                        Some(_) => {}
-                        None => zone_owner = Some(object.owner),
-                    }
+                let members = constraint_members(state, occurrences)?;
+                if members
+                    .iter()
+                    .any(|member| member.zone.is_some_and(|current| current != *zone))
+                {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Selected object targets must be in {zone:?}"
+                    )));
+                }
+                let owners: std::collections::HashSet<PlayerId> =
+                    members.iter().map(|member| member.owner).collect();
+                if owners.len() > 1 {
+                    return Err(EngineError::InvalidAction(
+                        "Selected object targets must come from the same zone owner".to_string(),
+                    ));
                 }
             }
             TargetSelectionConstraint::TotalManaValue { comparator, value } => {
@@ -13618,18 +13672,12 @@ fn validate_target_constraints(
                 };
                 // CR 202.3 + CR 202.3e: combined mana value of the chosen object
                 // targets; on-stack spells include the announced X value.
-                let sum: i32 = targets
+                // CR 202.3d + CR 709.4b: object targets may be off the stack
+                // (cards in a graveyard), where a split card's mana value is
+                // its combined halves (`effective_mana_value`).
+                let sum: i32 = constraint_members(state, occurrences)?
                     .iter()
-                    .filter_map(|t| match t {
-                        // CR 202.3d + CR 709.4b: object targets may be off the
-                        // stack (cards in a graveyard), where a split card's mana
-                        // value is its combined halves; chosen X on the stack.
-                        TargetRef::Object(id) => state
-                            .objects
-                            .get(id)
-                            .map(|o| o.effective_mana_value() as i32),
-                        TargetRef::Player(_) => None,
-                    })
+                    .map(|member| member.mana_value)
                     .sum();
                 // CR 601.2c + CR 608.2c + CR 109.5: enforce the cap against the
                 // chosen set.
@@ -33743,7 +33791,7 @@ mod tests {
             ability.targets = vec![TargetRef::Object(first), TargetRef::Object(second)];
             ability.target_constraints =
                 vec![TargetSelectionConstraint::ObjectControllers { relation }];
-            retarget_final_targets_satisfy_constraints(&state, &ability, &written, &[true, true])
+            retarget_final_targets_satisfy_constraints(&state, &ability, &written)
         };
         assert!(check(SharedQualityRelation::Shares, p0_a, p0_b));
         assert!(!check(SharedQualityRelation::Shares, p0_a, p1_a));
