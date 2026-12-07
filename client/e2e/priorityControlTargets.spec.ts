@@ -217,9 +217,10 @@ type ReachWindow = { reachOf: (button: Element) => Reach };
 /** Installs `reachOf` in the page. A tile's hit area is its own box plus its
  *  absolutely positioned `::after`. Along each centre line, the unbroken span
  *  is the union of those two boxes' extents that contains the centre, measured
- *  from their exact fractional geometry; it must reach 44px. Presses at every
- *  pixel inside that span, at least 1px from its ends (Chromium hit-tests a
- *  1x1px area), must land on the tile, so nothing covers any of it. */
+ *  from their fractional geometry; it must reach 44px. Presses along that
+ *  centre line, a pixel apart and at least 1px in from its ends (Chromium
+ *  hit-tests a 1x1px area), must all land on the tile: a sample that nothing
+ *  else sits over the span, not proof for every point of it. */
 function installReach(): void {
   const reachOf = (button: Element): Reach => {
     const box = button.getBoundingClientRect();
@@ -230,10 +231,12 @@ function installReach(): void {
     };
     const rects = [{ left: box.left, right: box.right, top: box.top, bottom: box.bottom }];
     const after = getComputedStyle(button, "::after");
-    if (after.content !== "none" && after.position === "absolute" && button instanceof HTMLElement) {
-      // The containing block is the tile's padding box.
-      const left = box.left + button.clientLeft, top = box.top + button.clientTop;
-      const right = left + button.clientWidth, bottom = top + button.clientHeight;
+    if (after.content !== "none" && after.position === "absolute") {
+      // The containing block is the tile's padding box: its border box less the
+      // computed border widths (fractional, unlike clientWidth and clientHeight).
+      const own = getComputedStyle(button);
+      const left = box.left + parseFloat(own.borderLeftWidth), right = box.right - parseFloat(own.borderRightWidth);
+      const top = box.top + parseFloat(own.borderTopWidth), bottom = box.bottom - parseFloat(own.borderBottomWidth);
       rects.push({
         left: left + parseFloat(after.left), right: right - parseFloat(after.right),
         top: top + parseFloat(after.top), bottom: bottom - parseFloat(after.bottom),
@@ -294,23 +297,27 @@ for (const form of FORMS) test.describe(form.name, () => {
   }
 });
 
-// The measure itself, on plain boxes whose hittable span is known exactly: it
-// rejects 43.5px (from a fractional edge, 100.75 to 144.25) and 43.984375px,
-// and accepts 44px, across and down; and it stops at a gap rather than adding
-// the hittable island beyond it.
+// The measure itself, on boxes whose hittable span is known exactly: it rejects
+// 43.5px (from a fractional edge, 100.75 to 144.25) and 43.984375px, and
+// accepts 44px, across and down, for a bare box and for a tile-shaped box with
+// a ::after; and it stops at a gap rather than adding the island beyond it.
 test("the 44px reach measure rejects 43.5px and a gap, and accepts 44px", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 600 });
   await page.setContent(`<style>
     body { margin: 0 }
     button { position: absolute; margin: 0; padding: 0; border: 0; box-sizing: border-box }
     #split::after { content: ""; position: absolute; left: 0; right: 0; top: 30px; height: 20px }
+    .tile::after { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -6px }
   </style>
   <button id="short-tall" style="left: 10px; top: 100.75px; width: 60px; height: 43.5px"></button>
   <button id="full-tall" style="left: 100px; top: 100.75px; width: 60px; height: 44px"></button>
   <button id="short-wide" style="left: 200.75px; top: 100px; width: 43.5px; height: 60px"></button>
   <button id="full-wide" style="left: 300.75px; top: 100px; width: 44px; height: 60px"></button>
   <button id="split" style="left: 400px; top: 100px; width: 60px; height: 26px"></button>
-  <button id="nearly-tall" style="left: 500px; top: 100.75px; width: 60px; height: 43.984375px"></button>`);
+  <button id="nearly-tall" style="left: 500px; top: 100.75px; width: 60px; height: 43.984375px"></button>
+  <button class="tile" id="tile-short" style="left: 10px; top: 300.75px; width: 60px; height: 31.5px"></button>
+  <button class="tile" id="tile-nearly" style="left: 100px; top: 300.75px; width: 60px; height: 31.984375px"></button>
+  <button class="tile" id="tile-full" style="left: 200px; top: 300.75px; width: 60px; height: 34px; border: 1px solid"></button>`);
   await page.evaluate(installReach);
   const reachOf = (id: string) => page.locator(`#${id}`).evaluate((button) => (window as unknown as ReachWindow).reachOf(button));
   expect(await reachOf("short-tall")).toEqual({ centre: true, wide: true, tall: false });
@@ -323,4 +330,10 @@ test("the 44px reach measure rejects 43.5px and a gap, and accepts 44px", async 
   expect(await page.evaluate(() => document.elementFromPoint(430, 140)?.id)).toBe("split");
   expect(await page.evaluate(() => document.elementFromPoint(430, 128)?.id)).not.toBe("split");
   expect(await reachOf("split")).toEqual({ centre: true, wide: true, tall: false });
+  // Shaped like a mode tile: a box with a ::after 6px past its padding box above
+  // and below. 31.5px and 31.984375px tiles reach 43.5 and 43.984375; a 34px
+  // tile with a 1px border has a 32px padding box and reaches exactly 44.
+  expect(await reachOf("tile-short")).toEqual({ centre: true, wide: true, tall: false });
+  expect(await reachOf("tile-nearly")).toEqual({ centre: true, wide: true, tall: false });
+  expect(await reachOf("tile-full")).toEqual({ centre: true, wide: true, tall: true });
 });
