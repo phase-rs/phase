@@ -2224,9 +2224,17 @@ fn evaluate_condition_for_granter(
             state.battlefield_entries_this_turn.iter().any(|r| {
                 r.core_types.contains(&CoreType::Creature)
                     && r.controller == player
-                    && r.subtypes.iter().any(|s| {
-                        s.eq_ignore_ascii_case("Angel") || s.eq_ignore_ascii_case("Berserker")
-                    })
+                    && (crate::game::filter::subtype_matches_with_changeling(
+                        "Angel",
+                        &r.subtypes,
+                        &r.keywords,
+                        &state.all_creature_types,
+                    ) || crate::game::filter::subtype_matches_with_changeling(
+                        "Berserker",
+                        &r.subtypes,
+                        &r.keywords,
+                        &state.all_creature_types,
+                    ))
             })
         }
         ParsedCondition::YouHadArtifactEnterThisTurn => state
