@@ -521,11 +521,9 @@ fn wyll(accept: bool) -> (GameRunner, ObjectId, ObjectId) {
             payment_mode: engine::types::game_state::CastPaymentMode::Auto,
         })
         .expect("specialize is activated");
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discard],
-        })
-        .expect("the discard is accepted");
+    // CR 701.9b: the white card is the whole hand, so the discard is paid
+    // without a selection prompt.
+    assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
     for _ in 0..8 {
         if matches!(
             runner.state().waiting_for,

@@ -961,6 +961,8 @@ fn discard_choices(r: &GameRunner) -> &[ObjectId] {
 }
 
 /// CR 118.3 + CR 702.62a: the hand action holds one exact occurrence for self-exile.
+/// CR 701.9b + CR 400.2: with two spare copies the Familiar's discard is still a
+/// choice among the spares; a lone discardable card is paid without a prompt.
 #[test]
 fn suspend_payment_holds_the_announced_hand_occurrence() {
     for spare in [false, true] {
@@ -969,12 +971,12 @@ fn suspend_payment_holds_the_announced_hand_occurrence() {
         let swamp = s.add_basic_land(P0, ManaColor::Black);
         let skirge = familiar(&mut s);
         let card = sentence(&mut s);
-        let extra = spare.then(|| sentence(&mut s));
+        let extra = spare.then(|| [sentence(&mut s), sentence(&mut s)]);
         let mut r = s.build();
         assert!(restriction_alone(&r, P0, card));
         assert!(!legal_actions(r.state()).contains(&suspend_action(&r, card)));
 
-        let Some(extra) = extra else {
+        let Some([extra, extra2]) = extra else {
             let manual = manual_suspend(&r, card);
             assert!(!legal_actions(r.state()).contains(&manual));
             assert!(r.act(manual).is_err());
@@ -982,11 +984,10 @@ fn suspend_payment_holds_the_announced_hand_occurrence() {
             assert!(!r.state().objects[&swamp].tapped);
             assert_eq!(payment_pool(&r).total(), 0);
 
+            // The card is the whole hand, so the discard is paid without a prompt.
             r.act(mana_ability(&r, skirge))
                 .expect("outside Suspend the Familiar can discard the card");
-            assert_eq!(discard_choices(&r), &[card]);
-            r.act(choose_card(card))
-                .expect("complete the ordinary mana ability");
+            assert!(!matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
             assert_eq!(r.state().objects[&card].zone, Zone::Graveyard);
             assert_eq!(payment_pool(&r).count_color(ManaType::Black), 1);
             continue;
@@ -1007,12 +1008,12 @@ fn suspend_payment_holds_the_announced_hand_occurrence() {
         open_manual_suspend(&mut r, card, "{1}{B}");
         r.act(mana_ability(&r, skirge))
             .expect("a distinct copy pays the Familiar");
-        assert_eq!(discard_choices(&r), &[extra]);
+        assert_eq!(discard_choices(&r), &[extra, extra2]);
         assert!(
             r.act(choose_card(card)).is_err(),
             "the same-name held card can't be submitted"
         );
-        assert_eq!(discard_choices(&r), &[extra]);
+        assert_eq!(discard_choices(&r), &[extra, extra2]);
         assert_eq!(payment_pool(&r).total(), 0);
         r.act(choose_card(extra))
             .expect("discard the distinct occurrence");
@@ -1038,6 +1039,7 @@ fn suspend_payment_holds_the_announced_hand_occurrence() {
             .expect("spend the two eligible units");
         check_suspend_delivery(&r, card, 3);
         assert_eq!(r.state().objects[&extra].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&extra2].zone, Zone::Hand);
         assert_eq!(payment_pool(&r).total(), 0);
         assert_counter_event(&finished.events, card, 3);
     }
@@ -1064,12 +1066,16 @@ fn suspend_payment_witness_counts_distinct_discards_and_certifies_completion() {
         open_manual_suspend(&mut r, card, "{1}{B}");
         let first = mana_ability(&r, sources[0]);
         assert!(witness_payment_continuation(r.state(), &first).is_some());
-        for (source, spare) in sources.into_iter().zip(&spares) {
-            r.act(mana_ability(&r, source)).unwrap();
-            assert!(discard_choices(&r).contains(spare));
-            assert!(!discard_choices(&r).contains(&card));
-            r.act(choose_card(*spare)).unwrap();
-        }
+        r.act(first).unwrap();
+        assert!(discard_choices(&r).contains(&spares[0]));
+        assert!(!discard_choices(&r).contains(&card));
+        r.act(choose_card(spares[0])).unwrap();
+        // CR 701.9b + CR 400.2: the held card is not discardable, so the last
+        // spare is the whole discardable hand and pays without a prompt.
+        r.act(mana_ability(&r, sources[1])).unwrap();
+        assert!(!matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
+        assert_eq!(r.state().objects[&spares[1]].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&card].zone, Zone::Hand);
         let confirm = GameAction::PassPriority;
         let actions = payment_candidates(&r);
         let batch = witness_payment_continuations(r.state(), &actions);
@@ -1434,8 +1440,10 @@ fn suspend_manual_confirmation_leaves_legacy_activation_mana_unspent() {
         r.act(GameAction::PassPriority).is_err(),
         "one eligible mana and one denied mana are insufficient"
     );
+    // CR 701.9b + CR 400.2: the spare is the only discardable card (the
+    // suspended card is held), so the discard is paid without a prompt.
     r.act(mana_ability(&r, skirge)).unwrap();
-    r.act(choose_card(spare)).unwrap();
+    assert_eq!(r.state().objects[&spare].zone, Zone::Graveyard);
     let result = r.act(GameAction::PassPriority).unwrap();
     check_suspend_delivery(&r, card, 3);
     assert_counter_event(&result.events, card, 3);

@@ -2134,19 +2134,49 @@ fn pay_ability_cost_inner(
             if eligible.len() < count_num {
                 return Ok(payment_failed("Not enough eligible cards in hand to discard"));
             }
-            state.waiting_for = WaitingFor::PayCost {
+            let waiting_for = match super::casting::DiscardCostSelection::new(
+                state,
                 player,
-                kind: PayCostKind::Discard,
-                choices: eligible,
-                count: count_num,
-                // CR 118.3: the turn-face-up handler requires exactly `count`.
-                min_count: count_num,
-                resume: CostResume::TurnFaceUp {
-                    source: *source,
-                    cost_source: *cost_source,
-                    remaining_cost: None,
-                },
+                source.object_id,
+                count_num,
+                eligible,
+                super::casting::DiscardCostRoute::TurnFaceUp,
+            ) {
+                // CR 702.37e + CR 701.9b + CR 404.3 + CR 400.2: nothing to choose or arrange.
+                // The selection handler pays the card and finishes the special action exactly
+                // as answering the prompt would. A turn-face-up cost is a single leaf
+                // (`supported_for_turn_face_up` refuses `Composite`), so no suffix remains.
+                super::casting::DiscardCostSelection::Forced(cards) => {
+                    super::morph::handle_turn_face_up_cost_selection(
+                        state,
+                        player,
+                        &PayCostKind::Discard,
+                        &cards,
+                        cards.len(),
+                        &cards,
+                        *source,
+                        *cost_source,
+                        None,
+                        events,
+                    )?
+                }
+                super::casting::DiscardCostSelection::Prompt { count, eligible } => {
+                    WaitingFor::PayCost {
+                        player,
+                        kind: PayCostKind::Discard,
+                        choices: eligible,
+                        count,
+                        // CR 118.3: the turn-face-up handler requires exactly `count`.
+                        min_count: count,
+                        resume: CostResume::TurnFaceUp {
+                            source: *source,
+                            cost_source: *cost_source,
+                            remaining_cost: None,
+                        },
+                    }
+                }
             };
+            state.waiting_for = waiting_for;
             return Ok(PaymentOutcome::Paused {
                 remaining_cost: None,
             });

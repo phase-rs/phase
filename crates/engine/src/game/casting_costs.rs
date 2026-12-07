@@ -39,7 +39,9 @@ use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode, Stat
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
 use super::announcement_triggers::stage_with_pending_owner;
-use super::casting::{emit_targeting_events, sacrifice_cost_bounds};
+use super::casting::{
+    emit_targeting_events, sacrifice_cost_bounds, DiscardCostRoute, DiscardCostSelection,
+};
 use super::engine::EngineError;
 use super::mana_abilities;
 use super::mana_payment;
@@ -5497,22 +5499,44 @@ fn pay_deferred_hand_discard_cost(
             }
             count
         }
-        // CR 404.3 + CR 701.9b: no random element, so the owner orders the hand through the selection.
         DeferredHandDiscardCost::WholeHand => {
             if eligible.is_empty() {
                 return Ok(None);
             }
+            // CR 404.3 + CR 701.9b: no random element. The owner arranges a hand of two or
+            // more cards through the prompt; a one-card hand has nothing to choose or arrange.
             let count = eligible.len();
-            let mut spell = Box::new(pending.clone());
+            let mut spell = pending.clone();
             spell.prepaid_finalization = finalization.cloned().map(Box::new);
-            return Ok(Some(WaitingFor::PayCost {
+            return match DiscardCostSelection::new(
+                state,
                 player,
-                kind: PayCostKind::Discard,
-                choices: eligible,
+                pending.object_id,
                 count,
-                min_count: count,
-                resume: CostResume::Spell { spell },
-            }));
+                eligible,
+                DiscardCostRoute::DeferredWholeHand,
+            ) {
+                DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
+                    state,
+                    player,
+                    spell,
+                    cards.len(),
+                    &cards,
+                    &cards,
+                    events,
+                )
+                .map(Some),
+                DiscardCostSelection::Prompt { count, eligible } => Ok(Some(WaitingFor::PayCost {
+                    player,
+                    kind: PayCostKind::Discard,
+                    choices: eligible,
+                    count,
+                    min_count: count,
+                    resume: CostResume::Spell {
+                        spell: Box::new(spell),
+                    },
+                })),
+            };
         }
     };
     if count == 0 {
@@ -10350,16 +10374,37 @@ fn surface_next_interactive_activation_cost_leg(
         cost,
         super::casting::DiscardCostPayer::Ability(&pending.ability),
     )? {
-        return Ok(Some(WaitingFor::PayCost {
+        return match DiscardCostSelection::new(
+            state,
             player,
-            kind: PayCostKind::Discard,
-            choices: eligible,
+            source_id,
             count,
-            min_count: 0,
-            resume: CostResume::Spell {
-                spell: Box::new(pending.clone()),
-            },
-        }));
+            eligible,
+            DiscardCostRoute::ActivationCost,
+        ) {
+            // CR 701.9b + CR 404.3 + CR 400.2: no choice and nothing to arrange; pay
+            // through the prompt's own handler, as the sacrifice-All arm below does.
+            DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
+                state,
+                player,
+                pending.clone(),
+                cards.len(),
+                &cards,
+                &cards,
+                events,
+            )
+            .map(Some),
+            DiscardCostSelection::Prompt { count, eligible } => Ok(Some(WaitingFor::PayCost {
+                player,
+                kind: PayCostKind::Discard,
+                choices: eligible,
+                count,
+                min_count: 0,
+                resume: CostResume::Spell {
+                    spell: Box::new(pending.clone()),
+                },
+            })),
+        };
     }
 
     if let Some(amount) = super::casting::find_collect_evidence_activation_cost(cost) {
@@ -15085,7 +15130,9 @@ fn pay_additional_cost_with_source(
             if count == 0 {
                 return finish_pending_cost_or_cast(state, player, pending, events);
             }
-            // CR 601.2b: Discard requires interactive card selection — return a WaitingFor.
+            // CR 601.2b + CR 701.9b + CR 404.3 + CR 400.2: a real choice or
+            // arrangement prompts; a forced selection is paid now unless a
+            // reveal-then-mana ability could still reveal the card (CR 601.2g).
             let eligible = super::casting::find_eligible_discard_targets(
                 state,
                 player,
@@ -15099,16 +15146,34 @@ fn pay_additional_cost_with_source(
                     "Not enough cards in hand to discard".to_string(),
                 ));
             }
-            return Ok(WaitingFor::PayCost {
+            return match DiscardCostSelection::new(
+                state,
                 player,
-                kind: PayCostKind::Discard,
-                choices: eligible,
+                pending.object_id,
                 count,
-                min_count: 0,
-                resume: CostResume::Spell {
-                    spell: Box::new(pending),
-                },
-            });
+                eligible,
+                DiscardCostRoute::SpellAdditionalCost,
+            ) {
+                DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
+                    state,
+                    player,
+                    pending,
+                    cards.len(),
+                    &cards,
+                    &cards,
+                    events,
+                ),
+                DiscardCostSelection::Prompt { count, eligible } => Ok(WaitingFor::PayCost {
+                    player,
+                    kind: PayCostKind::Discard,
+                    choices: eligible,
+                    count,
+                    min_count: 0,
+                    resume: CostResume::Spell {
+                        spell: Box::new(pending),
+                    },
+                }),
+            };
         }
         AbilityCost::Mana { cost: mana_cost } => {
             let split = DeclaredManaSplit {
@@ -26578,7 +26643,8 @@ mod tests {
     /// required additional cost that sets its target count, so no card can drive
     /// `continue_with_prepared` into this branch today. The test calls the branch
     /// directly with a required cost that pauses on a prompt, and inspects the
-    /// parked pending cast.
+    /// parked pending cast. CR 701.9b + CR 400.2: two cards in hand keep the
+    /// discard a choice; a lone discardable card would be paid without a prompt.
     #[test]
     fn required_cost_before_targets_records_the_graveyard_rider_authority() {
         use crate::game::scenario::P0;
@@ -26621,6 +26687,7 @@ mod tests {
             )))
             .id();
         scenario.add_card_to_hand(P0, "Filler Card");
+        scenario.add_card_to_hand(P0, "Second Filler Card");
         let mut runner = scenario.build();
         let card_id = runner.state().objects[&blitzer].card_id;
         let ability = crate::types::ability::ResolvedAbility::new(
@@ -31329,90 +31396,106 @@ mod tests {
         assert_eq!(state.stack.len(), 1, "activation should reach the stack");
     }
 
+    /// CR 701.9b + CR 400.2: with a second card in hand the discard is chosen
+    /// through the prompt; when the discard is the whole discardable hand (the
+    /// spell is being cast) it is paid without one. Either way the replacement
+    /// pause defers the payment to the same serialized resume.
     #[test]
     fn replacement_paused_auto_payment_remains_deferred_to_serialized_resume() {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
-        let discard = scenario.add_card_to_hand(PlayerId(0), "Replacement-Paused Discard");
-        let spell = scenario
-            .add_spell_to_hand(PlayerId(0), "Replacement-Paused Offer Spell", false)
-            .with_mana_cost(ManaCost::zero())
-            .from_oracle_text("Draw a card.")
-            .with_additional_cost(AdditionalCost::Required(AbilityCost::Discard {
-                count: QuantityExpr::Fixed { value: 1 },
-                filter: None,
-                selection: crate::types::ability::CardSelectionMode::Chosen,
-                self_scope: crate::types::ability::DiscardSelfScope::FromHand,
-            }))
-            .id();
-        let mut runner = scenario.build();
-        install_optional_discard_replacement(runner.state_mut());
+        for second_card in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+            let discard = scenario.add_card_to_hand(PlayerId(0), "Replacement-Paused Discard");
+            let spell = scenario
+                .add_spell_to_hand(PlayerId(0), "Replacement-Paused Offer Spell", false)
+                .with_mana_cost(ManaCost::zero())
+                .from_oracle_text("Draw a card.")
+                .with_additional_cost(AdditionalCost::Required(AbilityCost::Discard {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    filter: None,
+                    selection: crate::types::ability::CardSelectionMode::Chosen,
+                    self_scope: crate::types::ability::DiscardSelfScope::FromHand,
+                }))
+                .id();
+            let kept = second_card
+                .then(|| scenario.add_card_to_hand(PlayerId(0), "Replacement-Kept Card"));
+            let mut runner = scenario.build();
+            install_optional_discard_replacement(runner.state_mut());
 
-        let cast = GameAction::CastSpell {
-            object_id: spell,
-            card_id: runner.state().objects[&spell].card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        };
-        assert!(crate::ai_support::candidate_actions(runner.state())
-            .iter()
-            .any(|candidate| candidate.action == cast));
-        assert!(crate::ai_support::legal_actions_full(runner.state())
-            .0
-            .contains(&cast));
-        runner
-            .act(cast)
-            .expect("the production cast must reach its discard-cost prompt");
-        let WaitingFor::PayCost {
-            resume: CostResume::Spell { spell: pending },
-            ..
-        } = &runner.state().waiting_for
-        else {
-            panic!("required discard must carry the exact pending spell")
-        };
-        assert_eq!(pending.object_id, spell);
-
-        let select = GameAction::SelectCards {
-            cards: vec![discard],
-        };
-        assert!(crate::ai_support::candidate_actions(runner.state())
-            .iter()
-            .any(|candidate| candidate.action == select));
-        assert!(crate::ai_support::legal_actions_full(runner.state())
-            .0
-            .contains(&select));
-        runner
-            .act(select)
-            .expect("discard delivery must pause in the replacement pipeline");
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ));
-        assert_eq!(
+            let cast = GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            };
+            assert!(crate::ai_support::candidate_actions(runner.state())
+                .iter()
+                .any(|candidate| candidate.action == cast));
+            assert!(crate::ai_support::legal_actions_full(runner.state())
+                .0
+                .contains(&cast));
             runner
-                .state()
-                .pending_discard_for_cost
-                .as_deref()
-                .map(|resume| match resume {
-                    PendingDiscardForCostResume::Chosen { pending, .. }
-                    | PendingDiscardForCostResume::Random { pending, .. } => pending.object_id,
-                }),
-            Some(spell),
-            "the replacement pause must serialize the exact pending spell",
-        );
-        let action = GameAction::ChooseReplacement { index: 0 };
-        assert!(crate::ai_support::candidate_actions(runner.state())
-            .iter()
-            .any(|candidate| candidate.action == action));
-        assert!(crate::ai_support::legal_actions_full(runner.state())
-            .0
-            .contains(&action));
-        runner
-            .act(action)
-            .expect("serialized cast resume must accept replacement response");
-        assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
-        assert!(runner.state().pending_discard_for_cost.is_none());
-        assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+                .act(cast)
+                .expect("the production cast must reach its discard cost");
+            if kept.is_some() {
+                let WaitingFor::PayCost {
+                    resume: CostResume::Spell { spell: pending },
+                    ..
+                } = &runner.state().waiting_for
+                else {
+                    panic!("required discard must carry the exact pending spell")
+                };
+                assert_eq!(pending.object_id, spell);
+
+                let select = GameAction::SelectCards {
+                    cards: vec![discard],
+                };
+                assert!(crate::ai_support::candidate_actions(runner.state())
+                    .iter()
+                    .any(|candidate| candidate.action == select));
+                assert!(crate::ai_support::legal_actions_full(runner.state())
+                    .0
+                    .contains(&select));
+                runner
+                    .act(select)
+                    .expect("discard delivery must pause in the replacement pipeline");
+            }
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::ReplacementChoice { .. }
+                ),
+                "the discard must pause in the replacement pipeline, got {:?}",
+                runner.state().waiting_for
+            );
+            assert_eq!(runner.state().objects[&discard].zone, Zone::Hand);
+            assert_eq!(
+                runner
+                    .state()
+                    .pending_discard_for_cost
+                    .as_deref()
+                    .map(|resume| match resume {
+                        PendingDiscardForCostResume::Chosen { pending, .. }
+                        | PendingDiscardForCostResume::Random { pending, .. } => pending.object_id,
+                    }),
+                Some(spell),
+                "the replacement pause must serialize the exact pending spell",
+            );
+            let action = GameAction::ChooseReplacement { index: 0 };
+            assert!(crate::ai_support::candidate_actions(runner.state())
+                .iter()
+                .any(|candidate| candidate.action == action));
+            assert!(crate::ai_support::legal_actions_full(runner.state())
+                .0
+                .contains(&action));
+            runner
+                .act(action)
+                .expect("serialized cast resume must accept replacement response");
+            assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
+            assert!(kept.is_none_or(|kept| runner.state().objects[&kept].zone == Zone::Hand));
+            assert!(runner.state().pending_discard_for_cost.is_none());
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+        }
     }
 
     /// CR 603.2 + CR 603.3b: When a count>1 discard cost completes earlier
