@@ -167,9 +167,12 @@ export function tapSweepClearance(face: "--card" | "--art-crop", angle: number) 
 export const FULL_CARD_LINE_GAP_EM = 0.3;
 const ROOT_FONT_PX = 16;
 
+/** Rounding slack on each side of a tapped card: a split pane's zoomed cards round past an exact reserve. */
+const INLINE_SLACK_PX = 1;
+
 /** The part of a tapped card's inline overhang that does not scale with card height (the line gap above), in px per side. */
 export function tapRestOverhangFixedPx(isArtCrop: boolean, angle: number): number {
-  return isArtCrop ? 0 : FULL_CARD_LINE_GAP_EM * ROOT_FONT_PX * Math.sin(angle * Math.PI / 180) / 2;
+  return INLINE_SLACK_PX + (isArtCrop ? 0 : FULL_CARD_LINE_GAP_EM * ROOT_FONT_PX * Math.sin(angle * Math.PI / 180) / 2);
 }
 
 /** The furthest angle (radians) the tap spring reaches on the way to `angle`: it overshoots. */
@@ -204,14 +207,15 @@ export function tapRestOverhangCss(face: "--card" | "--art-crop", angle: number,
   const blockPeak = `min(${sweptAngle(angle)}rad, atan2(${w}, ${h}))`;
   const inlinePeak = `min(${inlineAngle(angle)}rad, atan2(${hInline}, ${w}))`;
   return {
-    inline: `max(0px, calc((${hInline} * sin(${inlinePeak}) + ${w} * cos(${inlinePeak}) - ${w}) / 2 + 0.5px))`,
+    inline: `max(0px, calc((${hInline} * sin(${inlinePeak}) + ${w} * cos(${inlinePeak}) - ${w}) / 2 + ${INLINE_SLACK_PX}px))`,
     block: reservesBlock(angle) ? `max(0px, calc((${w} * sin(${blockPeak}) + ${h} * cos(${blockPeak}) - ${h}) / 2))` : "0px",
   };
 }
 
-/** How far a card at rest at a small tilt paints above and below its own box, on each side: room a row does not reserve. */
-export function tapSpillCss(face: "--card" | "--art-crop", angle: number, scale: number): string {
-  const rad = angle * Math.PI / 180;
+/** How far a small tilt paints above and below its own box, on each side: room a row does not reserve. At rest, or at the furthest
+ * the tap spring swings (what a scrollport, which clips, has to hold). */
+export function tapSpillCss(face: "--card" | "--art-crop", angle: number, scale: number, pose: "rest" | "swept" = "rest"): string {
+  const rad = pose === "swept" ? sweptAngle(angle) : angle * Math.PI / 180;
   return `calc((var(${face}-w) * ${scale * Math.sin(rad)} + var(${face}-h) * ${scale * (Math.cos(rad) - 1)}) / 2)`;
 }
 

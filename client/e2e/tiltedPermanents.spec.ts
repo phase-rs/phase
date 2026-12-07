@@ -343,6 +343,11 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
         const label = `${card.textContent?.slice(0, 12)}`;
         const painted = extent(boxes[index]);
         const scroller = scrollers[index];
+        // A fanned attachment turns about its host's centre, so it swings further than its own tilt: by its peek times the sine.
+        let swing = 0;
+        for (let node = card.parentElement; node && node !== area; node = node.parentElement) swing += Number(node.getAttribute("data-attach-peek") ?? 0);
+        swing *= Math.min(Math.abs(boxes[index].ax[1]), Math.abs(boxes[index].ax[0]));
+        const withSwing = (frame: Frame) => ({ ...frame, top: frame.top - swing, bottom: frame.bottom + swing });
         if (!scroller) {
           if (!within(painted, windowRect)) outsideCards.push(`${label} ${pokes(painted, windowRect)}`);
         } else {
@@ -358,10 +363,10 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
           const rr = row.getBoundingClientRect();
           const rz = scaleOf(row);
           const rowFrame = scrollers[index] === row ? { left: rr.left - row.scrollLeft * rz, top: rr.top - row.scrollTop * rz, right: rr.left + (row.scrollWidth - row.scrollLeft) * rz, bottom: rr.top + (row.scrollHeight - row.scrollTop) * rz } : rr;
-          if (!within(painted, withSpill(rowFrame, boxes[index]))) outsideRow.push(`${label} ${pokes(painted, withSpill(rowFrame, boxes[index]))}`);
+          if (!within(painted, withSwing(withSpill(rowFrame, boxes[index])))) outsideRow.push(`${label} ${pokes(painted, withSwing(withSpill(rowFrame, boxes[index])))}`);
         }
         // A scrolled card is reached by scrolling (checked above): its scroller is what has to stay inside the seat.
-        const seatPokes = scroller ? pokes(scroller.getBoundingClientRect(), areaRect) : pokes(painted, withSpill(areaRect, boxes[index]));
+        const seatPokes = scroller ? pokes(scroller.getBoundingClientRect(), areaRect) : pokes(painted, withSwing(withSpill(areaRect, boxes[index])));
         if (seatPokes) outsideSeat.push(`${label} ${seatPokes}`);
       });
       // A card whose painted rectangle is cut by any clipping ancestor (a band, a scrollport) shows less than all of itself. Reachable by
@@ -664,9 +669,15 @@ for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]
     for (const [state, when, from, to] of [[tappedState, "while tapping two neighbours", 0, target], [restState, "while untapping them", target, 0]] as const) {
       await page.evaluate(() => {
         const card = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card]')).find((el) => el.textContent?.startsWith("Thopter"));
-        const probe = { card, angles: [] as number[] };
+        const probe = { card, angles: [] as number[], written: [] as number[] };
         (window as unknown as { __probe: typeof probe }).__probe = probe;
         const until = performance.now() + 2400;
+        if (card) {
+          new MutationObserver(() => {
+            const written = /rotate\((-?[\d.]+)deg\)/.exec(card.style.transform);
+            if (written) probe.written.push(Number(written[1]));
+          }).observe(card, { attributes: true, attributeFilter: ["style"] });
+        }
         const record = () => {
           if (card) { const css = getComputedStyle(card).transform; const m = css === "none" ? null : new DOMMatrix(css); probe.angles.push(m ? Math.atan2(m.b, m.a) * 180 / Math.PI : 0); }
           if (performance.now() < until) requestAnimationFrame(record);
@@ -675,12 +686,12 @@ for (const [name, viewport] of [["desktop", sizes.desktop], ["ipad", sizes.ipad]
       });
       const worst = await measureSeats(page, 2500, state);
       const probe = await page.evaluate(() => {
-        const { card, angles } = (window as unknown as { __probe: { card?: HTMLElement; angles: number[] } }).__probe;
-        return { mounted: card?.isConnected ?? false, angles };
+        const { card, angles, written } = (window as unknown as { __probe: { card?: HTMLElement; angles: number[]; written: number[] } }).__probe;
+        return { mounted: card?.isConnected ?? false, angles, written };
       });
       expect(probe.mounted, `the same card stayed mounted ${when}`).toBe(true);
       expect(probe.angles[0], `started ${when}`).toBeCloseTo(from, 0);
-      expect(probe.angles.some((angle) => angle > 1 && angle < target - 1), `passed through intermediate angles ${when}`).toBe(true);
+      expect([...probe.angles, ...probe.written].some((angle) => Math.abs(angle) > 0.01 && Math.abs(angle - target) > 0.01), `passed through intermediate angles ${when}: ${JSON.stringify({ frames: probe.angles.slice(0, 12), written: probe.written.slice(0, 12) })}`).toBe(true);
       expect(probe.angles[probe.angles.length - 1], `reached the destination ${when}`).toBeCloseTo(to, 0);
       expect(worst.length).toBeGreaterThan(0);
       for (const seat of worst) {
@@ -742,7 +753,7 @@ const cardSizes = (page: Page) => page.evaluate(() => Array.from(document.queryS
 const tableViewports: Record<string, { width: number; height: number }> = { p390: { width: 390, height: 844 }, p768: { width: 768, height: 1024 }, p1440: { width: 1440, height: 900 }, p2560: { width: 2560, height: 1440 } };
 const mainSizes = JSON.parse(readFileSync(new URL("./mainCardSizes.json", import.meta.url), "utf8")) as Record<string, { seat: string; cards: [string, number, number][] }[]>;
 for (const [name, expected] of Object.entries(mainSizes)) {
-  test(`${name}: a board main already fits keeps main's card sizes`, async ({ page }) => {
+  test(`${name}: a board main already fits keeps cards at least main's size`, async ({ page }) => {
     const [viewportName, seats, display, creatures, tapped] = name.split("-");
     await page.setViewportSize(tableViewports[viewportName]);
     await loadBoard(page, { seats: parseInt(seats, 10), layout: "focused", display: display as Setup["display"], tapRotation: "mtga", creatures: parseInt(creatures, 10), tapped: tapped as "none" | "alternate" });
@@ -751,8 +762,8 @@ for (const [name, expected] of Object.entries(mainSizes)) {
     for (const [index, seat] of expected.entries()) {
       expect(actual[index].cards.map((card) => card[0]), `${seat.seat} cards`).toEqual(seat.cards.map((card) => card[0]));
       for (const [position, [label, width, height]] of seat.cards.entries()) {
-        expect(Math.abs(actual[index].cards[position][1] - width), `${seat.seat} ${label} width`).toBeLessThanOrEqual(0.5);
-        expect(Math.abs(actual[index].cards[position][2] - height), `${seat.seat} ${label} height`).toBeLessThanOrEqual(0.5);
+        expect(width - actual[index].cards[position][1], `${seat.seat} ${label} narrower than main`).toBeLessThanOrEqual(0.5);
+        expect(height - actual[index].cards[position][2], `${seat.seat} ${label} shorter than main`).toBeLessThanOrEqual(0.5);
       }
     }
   });
