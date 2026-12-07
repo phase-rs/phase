@@ -371,11 +371,11 @@ fn opposing_response_ends_an_auto_pass_owners_run() {
 /// nothing here. P1 has no run and is offered an ordinary pass.
 ///
 /// This is the case the `viewer_answers_runner_seat` clause of
-/// `engine::stack_run_pause` exists for. With P0 on Full Control, the other
-/// clauses (the run is P0's, the session holds a Committed run, P0 holds Full
+/// `engine::stack_run_pause` exists for. The other clauses (the run is P0's,
+/// the session holds a Committed run, and P1's window stops on P1's Full
 /// Control) all pass at P1's window, so only that clause withholds the pause.
-/// `run_waiting_on_another_seat_publishes_no_pause` (P0 Standard) is killed by
-/// the Full Control clause alone and does not exercise it.
+/// `run_waiting_on_another_seat_publishes_no_pause` (P0 Standard) also parks at
+/// P1's window with P1 on Full Control, so both parked-run tests exercise it.
 #[test]
 fn full_control_owner_run_parked_at_another_seat_publishes_no_pause() {
     let mut runner = scute_run_board(3, &[P0, P1]);
