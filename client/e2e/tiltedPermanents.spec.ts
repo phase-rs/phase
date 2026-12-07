@@ -221,9 +221,9 @@ async function loadBoard(page: Page, setup: Setup) {
 /** Per seat: how many permanents were measured, painted overlaps (true rotated rectangles, separating-axis penetration deeper than
  * 1.5px), permanents outside the window, and the centre-y spread of that seat's lands. The layout size comes from the painted box and
  * the tap angle because the fitted opponent rows use CSS zoom, which offsetWidth ignores. */
-function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
-  return page.evaluate(async ({ sampleMs, restoreJson }) => {
-    const transit = restoreJson !== undefined;
+function measureSeats(page: Page, sampleMs = 0, command?: TapCommand) {
+  return page.evaluate(async ({ sampleMs, command }) => {
+    const transit = command !== undefined;
     type Box = { cx: number; cy: number; ax: number[]; ay: number[]; hw: number; hh: number };
     // The painted rotation is the composition of every ancestor's computed transform and the card's own, read now. data-tap-angle is only
     // the spring's destination (and misses rotation inherited from an ancestor), so it cannot tell where the card is mid-spring.
@@ -437,8 +437,8 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
     return seatResults;
     };
     // sampleMs > 0: sample every animation frame for that long and keep the worst frame of every seat (spring overshoot while tilting).
-    // restoreJson: apply a new game state to the mounted board (a live tap or untap, not a reload) and sample the frames that follow.
-    if (restoreJson) (window as unknown as { __restoreGameState: (json: string) => void }).__restoreGameState(restoreJson);
+    // command: press that item of the open card menu (a live tap or untap in the mounted board) and sample the frames that follow.
+    if (command) document.querySelector<HTMLElement>(`[data-tap-command="${command}"]`)?.click();
     if (sampleMs === 0) return snapshot();
     const severity = (seat: ReturnType<typeof snapshot>[number]) => seat.overlaps.length + seat.outsideCards.length + seat.unreachable.length + seat.outsideRow.length + seat.outsideSeat.length;
     const end = performance.now() + sampleMs;
@@ -449,7 +449,38 @@ function measureSeats(page: Page, sampleMs = 0, restoreJson?: string) {
       worst = worst.length !== now.length ? now : worst.map((seat, index) => (severity(now[index]) > severity(seat) ? now[index] : seat));
     }
     return worst;
-  }, { sampleMs, restoreJson });
+  }, { sampleMs, command });
+}
+
+type TapCommand = "Tap" | "Untap";
+
+/** Open the shipped sandbox card menu on one of the viewer's permanents, ready for its Tap or Untap item (a real engine action). */
+async function openCardMenu(page: Page, id: number, command: TapCommand) {
+  // A closing menu stays mounted for a moment: wait it out, or its stale item is the one found.
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.getByTestId("player-area-0").locator(`[data-permanent-card="${id}"]`).click();
+  const item = page.getByRole("menu").getByRole("menuitem", { name: command, exact: true });
+  await expect(item).toBeEnabled();
+  // Marked so the frame sampler can press it from inside the page and measure from that same frame.
+  await item.evaluate((element, mark) => element.setAttribute("data-tap-command", mark), command);
+}
+
+async function tapThroughMenu(page: Page, id: number, command: TapCommand) {
+  await openCardMenu(page, id, command);
+  await page.getByRole("menu").getByRole("menuitem", { name: command, exact: true }).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
+
+/** The viewer's creature `index` in boardState's numbering (three lands and Sol Ring come first). */
+const viewerCreature = (index: number) => 104 + index;
+
+/** A settled, motion-on board in the shipped Sandbox Click Mode; Full Control keeps the opponent from advancing the game. */
+async function loadSandbox(page: Page, setup: Setup) {
+  await loadBoard(page, setup);
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
+  await page.waitForTimeout(3000);
+  await page.keyboard.press("k");
 }
 
 const sizes = {
@@ -673,18 +704,16 @@ for (const { name, viewport, tapRotation, creatures } of sampled(liveTaps, (entr
   test(`${name}: live tap and untap of neighbours, ${tapRotation} taps, ${creatures} creatures: no frame overlaps or leaves its row`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const setup: Setup = { seats: 2, layout: "focused", display: "art_crop", tapRotation, creatures, tappedCreatures: [], motion: true };
-    await loadBoard(page, setup);
-    await expect(page.getByTestId("player-area-0")).toBeVisible();
-    await page.waitForTimeout(3000);
-    const tappedState = JSON.stringify(boardState({ ...setup, tappedCreatures: [2, 3] }));
-    const restState = JSON.stringify(boardState(setup));
+    await loadSandbox(page, setup);
     const target = tapRotation === "mtga" ? 8 : 90;
-    for (const [state, when, from, to] of [[tappedState, "while tapping two neighbours", 0, target], [restState, "while untapping them", target, 0]] as const) {
+    for (const [command, when, from, to] of [["Tap", "while tapping two neighbours", 0, target], ["Untap", "while untapping them", target, 0]] as const) {
+      // The neighbour first, then the watched Thopter (creature 2), whose frames are sampled.
+      await tapThroughMenu(page, viewerCreature(3), command);
       await page.evaluate(() => {
         const card = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card]')).find((el) => el.textContent?.startsWith("Thopter"));
         const probe = { card, angles: [] as number[], written: [] as number[] };
         (window as unknown as { __probe: typeof probe }).__probe = probe;
-        const until = performance.now() + 2400;
+        const until = performance.now() + 4000;
         if (card) {
           new MutationObserver(() => {
             const written = /rotate\((-?[\d.]+)deg\)/.exec(card.style.transform);
@@ -697,7 +726,9 @@ for (const { name, viewport, tapRotation, creatures } of sampled(liveTaps, (entr
         };
         record();
       });
-      const worst = await measureSeats(page, 2500, state);
+      await openCardMenu(page, viewerCreature(2), command);
+      const worst = await measureSeats(page, 2500, command);
+      await page.waitForTimeout(1600);
       const probe = await page.evaluate(() => {
         const { card, angles, written } = (window as unknown as { __probe: { card?: HTMLElement; angles: number[]; written: number[] } }).__probe;
         return { mounted: card?.isConnected ?? false, angles, written };
@@ -730,12 +761,11 @@ test("1920x1080: selecting an equipped creature on a full tapped row keeps every
 test("1440x900: handing a tap from the first to the last of 12 creatures never pushes a card out", async ({ page }) => {
   await page.setViewportSize(sizes.desktop);
   const setup: Setup = { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 12, tappedCreatures: [0], motion: true };
-  await loadBoard(page, setup);
-  await expect(page.getByTestId("player-area-0")).toBeVisible();
-  await page.waitForTimeout(3000);
-  await page.evaluate((json) => (window as unknown as { __restoreGameState: (state: string) => void }).__restoreGameState(json), JSON.stringify(boardState({ ...setup, tappedCreatures: [] })));
-  await page.waitForTimeout(150);
-  const worst = await measureSeats(page, 700, JSON.stringify(boardState({ ...setup, tappedCreatures: [11] })));
+  await loadSandbox(page, setup);
+  await tapThroughMenu(page, viewerCreature(0), "Untap");
+  await openCardMenu(page, viewerCreature(11), "Tap");
+  const worst = await measureSeats(page, 700, "Tap");
+  await expect(page.getByTestId("player-area-0").locator(`[data-permanent-card="${viewerCreature(11)}"]`)).toHaveAttribute("data-tap-angle", "8");
   for (const seat of worst) expectFrameClean(seat, "while the tap moves from the first card to the last");
 });
 
