@@ -1249,7 +1249,8 @@ select.select-dark option {
   transform: translateY(-55%) scaleY(1.7);
 }
 
-/* Your priority keeps its dark-backed glow and edge at a calmer strength. */
+/* Your priority keeps its dark-backed glow at a calmer strength. It draws no
+   edge line, only the soft fade below. */
 .state-light[data-state-tone="emerald"] {
   bottom: 0;
   background: radial-gradient(
@@ -1260,25 +1261,8 @@ select.select-dark option {
   );
 }
 
-/* The edge is feathered, fading at both ends. */
-.state-light[data-state-tone="emerald"]::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: -3px;
-  left: 0;
-  height: 6px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgb(52 211 153 / 0.5) 25%,
-    rgb(52 211 153 / 0.5) 75%,
-    transparent
-  );
-  filter: blur(1.5px);
-}
-
-/* The glow carries on a little way past the edge instead of stopping at it. */
+/* The glow carries on a little way past the box's bottom, under the hand,
+   instead of stopping at it. */
 .state-light[data-state-tone="emerald"][data-state-side="bottom"]::before {
   content: "";
   position: absolute;
@@ -1292,11 +1276,6 @@ select.select-dark option {
     rgb(2 20 14 / 0.3) 45%,
     transparent 92%
   );
-}
-
-/* A shared turn lights the whole table; an edge across it would mean nothing. */
-.state-light[data-state-tone="emerald"][data-state-side="both"]::after {
-  display: none;
 }
 
 .state-light[data-state-tone="emerald"][data-state-lit="true"] {

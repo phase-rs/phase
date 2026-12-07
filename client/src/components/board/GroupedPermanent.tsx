@@ -377,10 +377,12 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
         </div>
       ))}
 
-      {/* Invisible spacer sized to first card for layout */}
+      {/* Invisible spacer sized to first card for layout. `invisible` keeps
+          its size and tells anything measuring painted boxes (the first-run
+          hint's yield) that it draws nothing. */}
       <div
         aria-hidden="true"
-        className="pointer-events-none"
+        className="invisible pointer-events-none"
         style={
           battlefieldCardDisplay === "art_crop"
             ? { width: "var(--art-crop-w)", height: "var(--art-crop-h)" }

@@ -349,7 +349,7 @@ test("the narrowed panel keeps the mode names", async ({ page }) => {
 });
 
 // The hand reaches up over the bottom of its own board area, where the table
-// wash is. The wash keeps the board's box, with a soft edge that carries a little
+// wash is. The wash keeps the board's box, with a fade that carries a little
 // past it, and stays under the cards: taking it away must not change a pixel of
 // a card, while it does change the bare table beside it.
 for (const [width, height] of [[744, 1133], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1366, 1024], [1920, 1080], [3840, 2160]] as const) {
@@ -365,8 +365,8 @@ for (const [width, height] of [[744, 1133], [768, 1024], [820, 1180], [1024, 768
     const y = Math.max(board.y + board.height + 4, card.y + 8);
     const shot = (x: number, top: number) => page.screenshot({ animations: "disabled", clip: { x, y: top, width: 24, height: 8 } });
     const onCardAt = card.x + card.width / 2 - 12;
-    // The feathered edge itself, read as one strip so that whatever sits on part
-    // of it (piles, the plate) does not decide the answer.
+    // The glow at the board's edge, read as one strip so that whatever sits on
+    // part of it (piles, the plate) does not decide the answer.
     const edge = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.15, y: board.y + board.height - 8, width: width * 0.55, height: 6 } });
     const [onCard, onTable] = [await shot(onCardAt, y), await edge()];
     await page.addStyleTag({ content: ".state-light { display: none !important }" });

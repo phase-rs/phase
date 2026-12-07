@@ -338,6 +338,11 @@ pub struct PriorZoneChoicePartition {
     /// partitioned pile came from (`CostPaidObjects` for Coin of Fate's
     /// cost-exiled pair, `Legacy` for Wake to Slaughter's, …).
     pub candidate_source: ZoneChoiceCandidateSource,
+    /// The zone the partitioned pile sits in. A bare "the other" binds to the
+    /// unchosen half only for the (zone, source) pairs a consumer names
+    /// explicitly: exile + `CostPaidObjects` (Coin of Fate) and
+    /// battlefield + `ParentTargets` (Cannibalize).
+    pub zone: Zone,
 }
 
 /// Parser-only provenance: the enclosing trigger body is resolving a PROVEN
