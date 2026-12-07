@@ -769,7 +769,7 @@ impl CardDatabase {
     /// documents: identical for any two loads of the same card data, so an order-bearing scan
     /// (an RNG draw that must match across peers and replays) can read headers without typing a
     /// face.
-    // the header-first corpus scans (phase 2) read every field
+    // no non-test caller until the header-first corpus scans (phase 2) read it
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn face_headers_in_scan_order(
         &self,
