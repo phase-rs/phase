@@ -8,7 +8,8 @@ use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCondition, Effect, EffectOutcomeSignal, ResolvedAbility, TargetFilter,
+    AbilityCondition, ContinuousModification, Effect, EffectOutcomeSignal, ResolvedAbility,
+    TargetFilter,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
@@ -23,6 +24,9 @@ use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{CopiedFaceUp, ProposedEvent};
+use engine::types::resolved_commands::{
+    ResolvedContinuousEffectEdit, ResolvedRulesCommand, ResolvedRulesJournal,
+};
 use engine::types::zones::Zone;
 use serde_json::Value;
 
@@ -1078,7 +1082,18 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
     let db = shared_card_db().expect("integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let delver = scenario.add_real_card(P0, "Delver of Secrets", Zone::Battlefield, db);
+    let prove_plain_front = !transform
+        && matches!(
+            answer,
+            MirrorAnswer::RestoreLegacy | MirrorAnswer::RestoreLegacyOptional
+        );
+    let delver_zone = if prove_plain_front {
+        Zone::Hand
+    } else {
+        Zone::Battlefield
+    };
+    let delver = scenario.add_real_card(P0, "Delver of Secrets", delver_zone, db);
+    let fervor = prove_plain_front.then(|| scenario.add_real_card(P0, "Fervor", Zone::Hand, db));
     let host = if response == MirrorResponse::UnrelatedMurder {
         scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db)
     } else {
@@ -1120,6 +1135,9 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
     }
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    if let Some(fervor) = fervor {
+        cast_fervor_and_delver(&mut runner, fervor, delver);
+    }
     let mirror = cast_mirror_mockery(&mut runner, mirror, host);
     let host = current_ref(&runner, host);
     let delver = current_ref(&runner, delver);
@@ -1232,6 +1250,10 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
             assert_parked_copy(&runner, entry, mirror, delver);
         }
     }
+    if prove_plain_front {
+        assert_complete_murder_history(&runner, delver, true);
+        assert!(journal_copy_installs(&runner).is_empty());
+    }
     let accept = !matches!(answer, MirrorAnswer::Decline);
     if !matches!(answer, MirrorAnswer::Copy | MirrorAnswer::Decline) {
         let mut save = capture_save(&mut runner);
@@ -1334,14 +1356,483 @@ fn assert_mirror_copy_exiled(
     assert_exile_at_end_combat(runner, mirror, token_id);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraveyardHistory {
+    MirrorweaveCopiesHost,
+    SameTurnPolymorphCopiesTwin,
+    PriorTurnPolymorph,
+    JournalGap,
+}
+
+#[test]
+fn mirror_mockery_legacy_grave_history_requires_observation_after_mirrorweave() {
+    mirror_mockery_legacy_grave_history(GraveyardHistory::MirrorweaveCopiesHost);
+}
+
+#[test]
+fn mirror_mockery_legacy_grave_history_allows_a_copy_install_on_the_other_creature() {
+    mirror_mockery_legacy_grave_history(GraveyardHistory::SameTurnPolymorphCopiesTwin);
+}
+
+#[test]
+fn mirror_mockery_legacy_grave_history_requires_observation_after_prior_turn_polymorph() {
+    mirror_mockery_legacy_grave_history(GraveyardHistory::PriorTurnPolymorph);
+}
+
+#[test]
+fn mirror_mockery_legacy_grave_history_requires_observation_when_journal_has_a_gap() {
+    mirror_mockery_legacy_grave_history(GraveyardHistory::JournalGap);
+}
+
+fn cast_fervor_and_delver(runner: &mut GameRunner, fervor: ObjectId, delver: ObjectId) {
+    for (card, mana) in [
+        (
+            fervor,
+            &[ManaType::Colorless, ManaType::Colorless, ManaType::Red][..],
+        ),
+        (delver, &[ManaType::Blue][..]),
+    ] {
+        assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
+        fund(runner, P0, mana);
+        runner.cast(card).commit();
+        pass_from(runner, P0);
+        pass_from(runner, P1);
+        assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
+    }
+    assert!(runner.state().objects[&delver]
+        .keywords
+        .contains(&engine::types::Keyword::Haste));
+}
+
+fn advance_to_delver_upkeep(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    delver: ObjectIncarnationRef,
+) {
+    for _ in 0..32 {
+        if (runner.state().phase, runner.state().active_player) == (Phase::Upkeep, player) {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { player } => {
+                pass_from(runner, player);
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .declare_attackers(&[])
+                    .expect("no attackers this turn");
+            }
+            ref waiting => panic!("unexpected wait while reaching upkeep: {waiting:?}"),
+        }
+    }
+    assert_eq!(
+        (runner.state().phase, runner.state().active_player),
+        (Phase::Upkeep, player)
+    );
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        let stack = &runner.state().stack;
+        assert_eq!(stack.len(), 1);
+        assert_eq!(
+            (stack[0].controller, stack[0].source_id),
+            (player, delver.object_id)
+        );
+        pass_from(runner, player);
+        pass_from(runner, if player == P0 { P1 } else { P0 });
+    }
+    assert!(matches!(runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: chooser, source_id, .. }
+            if chooser == player && source_id == delver.object_id));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("leave Opt unrevealed");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(current_ref(runner, delver.object_id), delver);
+    assert!(!runner.state().objects[&delver.object_id].transformed);
+}
+
+fn journal_copy_installs(runner: &GameRunner) -> Vec<(Option<ObjectIncarnationRef>, u64)> {
+    runner
+        .state()
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            let Some(ResolvedRulesCommand::ContinuousEffect(edit)) = &entry.command else {
+                return None;
+            };
+            let ResolvedContinuousEffectEdit::Install(command) = edit.as_ref() else {
+                return None;
+            };
+            command
+                .effect
+                .modifications
+                .iter()
+                .any(|modification| {
+                    matches!(modification, ContinuousModification::CopyValues { .. })
+                })
+                .then_some((command.effect.affected_recipient, command.effect.id))
+        })
+        .collect()
+}
+
+fn assert_journal_copy_install(runner: &GameRunner, recipient: ObjectIncarnationRef) {
+    let effect = runner.state().objects[&recipient.object_id]
+        .layer1_copy_effect
+        .expect("the real spell applies a copy layer");
+    assert!(journal_copy_installs(runner).contains(&(Some(recipient), effect.continuous_effect_id)));
+}
+
+fn assert_complete_murder_history(
+    runner: &GameRunner,
+    donor: ObjectIncarnationRef,
+    entered_this_turn: bool,
+) -> usize {
+    let state = runner.state();
+    let (index, record) = state
+        .zone_changes_this_turn
+        .iter()
+        .enumerate()
+        .find(|(_, record)| {
+            record
+                .trigger_source_context()
+                .is_some_and(|context| context.identity.reference == donor)
+        })
+        .expect("the exact battlefield departure");
+    let entry = state.zone_changes_this_turn.iter().find(|row| {
+        row.object_id == donor.object_id
+            && row.to_zone == Zone::Battlefield
+            && row.entered_incarnation == Some(donor.incarnation)
+    });
+    if entered_this_turn {
+        let entry = entry.expect("the real cast records the exact battlefield entry");
+        assert_eq!(entry.recorded_turn_number, state.turn_number);
+        assert_eq!(entry.from_zone, Some(Zone::Stack));
+        assert_eq!(entry.cast_from_zone, Some(Zone::Hand));
+        assert!(entry.turn_zone_change_index < index);
+    } else {
+        assert!(
+            entry.is_none(),
+            "the existing incarnation entered in an earlier turn"
+        );
+    }
+    assert_eq!(
+        (record.recorded_turn_number, record.turn_zone_change_index),
+        (state.turn_number, index)
+    );
+    assert_eq!(
+        (record.from_zone, record.to_zone),
+        (Some(Zone::Battlefield), Zone::Graveyard)
+    );
+    let journal = &state.resolved_rules_journal;
+    assert_eq!(
+        journal.entries().len() as u64,
+        journal.next_command_ordinal().0
+    );
+    let command = journal
+        .entries()
+        .iter()
+        .find_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::ZoneChange(command)) if command.object == donor => {
+                Some(command)
+            }
+            _ => None,
+        })
+        .expect("ordinary Murder resolves the exact outward move command");
+    let arrival = &state.objects[&donor.object_id];
+    assert_eq!(
+        (command.from, command.to),
+        (Zone::Battlefield, Zone::Graveyard)
+    );
+    assert_eq!(
+        (
+            command.turn_zone_change_index,
+            command.zone_change_record.recorded_turn_number
+        ),
+        (index, state.turn_number)
+    );
+    assert_eq!(
+        (command.resulting_incarnation, command.owner),
+        (arrival.incarnation, arrival.owner)
+    );
+    assert_eq!(
+        command.zone_change_record.trigger_source_context(),
+        record.trigger_source_context()
+    );
+    assert_eq!(
+        command.zone_change_record.departure_copy,
+        record.departure_copy
+    );
+    assert_eq!(record.arrival.owner, arrival.owner);
+    assert_eq!(arrival.incarnation, donor.incarnation + 1);
+    assert_eq!(arrival.zone, Zone::Graveyard);
+    assert!(state.graveyard_of(arrival.owner).contains(&donor.object_id));
+    index
+}
+
+fn mirror_mockery_legacy_grave_history(history: GraveyardHistory) {
+    use engine::game::printed_cards::intrinsic_copiable_values;
+
+    const DELVER: &str = "Delver of Secrets";
+    const INSECTILE: &str = "Insectile Aberration";
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let host = scenario.add_real_card(P0, DELVER, Zone::Hand, db);
+    let twin = scenario.add_real_card(P1, DELVER, Zone::Battlefield, db);
+    let fervor = scenario.add_real_card(P0, "Fervor", Zone::Hand, db);
+    let mirror = add_mirror_mockery(&mut scenario, db);
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let weave = (history == GraveyardHistory::MirrorweaveCopiesHost)
+        .then(|| scenario.add_real_card(P1, "Mirrorweave", Zone::Hand, db));
+    let prior_turn = history == GraveyardHistory::PriorTurnPolymorph;
+    let same_turn_copy = history == GraveyardHistory::SameTurnPolymorphCopiesTwin;
+    let polymorph = (prior_turn || same_turn_copy)
+        .then(|| scenario.add_real_card(P0, "True Polymorph", Zone::Hand, db));
+    if prior_turn {
+        for player in [P0, P1] {
+            scenario.add_real_card(player, "Forest", Zone::Library, db);
+            scenario.add_real_card(player, "Opt", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    cast_fervor_and_delver(&mut runner, fervor, host);
+    let mirror = cast_mirror_mockery(&mut runner, mirror, host);
+    let donor = current_ref(&runner, host);
+    let printed_front = intrinsic_copiable_values(&runner.state().objects[&host]);
+    if let Some(polymorph) = polymorph {
+        fund(
+            &mut runner,
+            P0,
+            &[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::Blue,
+            ],
+        );
+        let twin_ref = current_ref(&runner, twin);
+        let (recipient, template) = if prior_turn {
+            (donor, twin)
+        } else {
+            (twin_ref, host)
+        };
+        runner
+            .cast(polymorph)
+            .target_objects(&[recipient.object_id, template])
+            .commit();
+        pass_from(&mut runner, P0);
+        pass_from(&mut runner, P1);
+        assert_eq!(runner.state().objects[&polymorph].zone, Zone::Graveyard);
+        assert_journal_copy_install(&runner, recipient);
+        assert_eq!(journal_copy_installs(&runner).len(), 1);
+        if prior_turn {
+            let installed_on_turn = runner.state().turn_number;
+            advance_to_delver_upkeep(&mut runner, P1, twin_ref);
+            advance_to_delver_upkeep(&mut runner, P0, donor);
+            assert!(runner.state().turn_number > installed_on_turn);
+            assert!(journal_copy_installs(&runner).is_empty());
+        }
+    }
+    for _ in 0..16 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { player } => {
+                pass_from(&mut runner, player);
+            }
+            WaitingFor::DeclareAttackers { player: P0, .. } => break,
+            ref waiting => panic!("unexpected wait while reaching attack: {waiting:?}"),
+        }
+    }
+    assert_eq!(
+        (runner.state().phase, runner.state().active_player),
+        (Phase::DeclareAttackers, P0)
+    );
+    runner
+        .declare_attackers(&[(host, AttackTarget::Player(P1))])
+        .expect("the enchanted Delver attacks");
+    let trigger = assert_pending_trigger(&runner, mirror);
+    assert!(matches!(&runner.state().stack[0].kind,
+        StackEntryKind::TriggeredAbility { trigger_event: Some(GameEvent::AttackersDeclared { attacks, .. }), .. }
+            if attacks.as_slice() == [(host, AttackTarget::Player(P1))]));
+    if let Some(weave) = weave {
+        resolve_response(
+            &mut runner,
+            mirror,
+            weave,
+            twin,
+            &[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::Blue,
+            ],
+        );
+        assert_journal_copy_install(&runner, donor);
+    }
+    let copied_host = prior_turn || history == GraveyardHistory::MirrorweaveCopiesHost;
+    let live = &runner.state().objects[&host];
+    assert_eq!(live.name, DELVER);
+    assert_eq!(live.layer1_copy_effect.is_some(), copied_host);
+    assert!(!live.transformed);
+    assert_eq!(live.attachments.as_slice(), [mirror.object_id]);
+
+    let events = resolve_response(
+        &mut runner,
+        mirror,
+        murder,
+        host,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    assert_eq!(assert_pending_trigger(&runner, mirror), trigger);
+    assert_eq!(
+        runner.state().objects[&mirror.object_id].zone,
+        Zone::Graveyard
+    );
+    assert_eq!(battlefield_tokens(&runner).count(), 0);
+    let previous = departure(&events, donor, Zone::Graveyard);
+    assert!(previous
+        .attachments
+        .iter()
+        .any(|aura| aura.identity == Some(mirror)));
+    assert!(
+        !previous.is_token
+            && !previous.transformed
+            && !previous.transformed_permanent
+            && !previous.face_down
+    );
+    let index = assert_complete_murder_history(&runner, donor, !prior_turn);
+    let arrival = &runner.state().objects[&host];
+    assert_eq!(
+        (arrival.name.as_str(), arrival.owner, arrival.card_id),
+        (DELVER, P0, previous.card_id)
+    );
+    assert!(arrival.printed_ref.is_some());
+    assert_eq!(arrival.printed_ref, previous.printed_ref);
+    assert_eq!(arrival.back_face.as_ref().unwrap().name, INSECTILE);
+    assert_eq!(intrinsic_copiable_values(arrival), printed_front);
+    assert_eq!(
+        runner.state().lki_copiable_values_by_incarnation[&host][&donor.incarnation],
+        printed_front
+    );
+    if prior_turn {
+        assert!(
+            journal_copy_installs(&runner).is_empty(),
+            "the exact Murder save has no install from the previous turn"
+        );
+    }
+
+    let mut save = capture_save(&mut runner);
+    let expected_hidden = if copied_host { DELVER } else { INSECTILE };
+    let observation = &save["state"]["zone_changes_this_turn"][index]["departure_copy"]["source"];
+    assert_eq!(
+        observation["values"],
+        serde_json::to_value(&printed_front).unwrap()
+    );
+    assert_eq!(observation["double_faces"]["up"], "Front");
+    assert_eq!(
+        observation["double_faces"]["hidden"]["name"],
+        expected_hidden
+    );
+    if copied_host {
+        for characteristic in [
+            "mana_cost",
+            "card_types",
+            "power",
+            "toughness",
+            "keywords",
+            "color",
+            "trigger_definitions",
+        ] {
+            assert_eq!(
+                observation["double_faces"]["hidden"][characteristic],
+                observation["values"][characteristic]
+            );
+        }
+    }
+    let mut current = checked_restore(save.clone()).expect("restore the current observation");
+    assert_eq!(assert_pending_trigger(&current, mirror), trigger);
+    answer_mirror_copy(&mut current, mirror, true);
+    if copied_host {
+        let token = only_battlefield_token(&current);
+        let hidden = token
+            .back_face
+            .as_ref()
+            .expect("CR 707.8a: the copy has two faces");
+        assert_eq!(
+            (
+                token.owner,
+                token.controller,
+                token.name.as_str(),
+                token.transformed
+            ),
+            (P0, P0, DELVER, false)
+        );
+        assert_eq!(
+            (hidden.name.as_str(), hidden.power, hidden.toughness),
+            (DELVER, Some(1), Some(1))
+        );
+        assert!(!hidden.keywords.contains(&engine::types::Keyword::Flying));
+        let token = token.id;
+        assert_exile_at_end_combat(&mut current, mirror, token);
+    } else {
+        assert_mirror_copy_exiled(&mut current, mirror, Some(false));
+    }
+
+    let wire = &mut save["state"];
+    project_v0140(wire, donor, DELVER, false, true, false);
+    if history == GraveyardHistory::JournalGap {
+        let journal = &mut wire["resolved_rules_journal"];
+        let ordinal = journal["next_command_ordinal"].as_u64().unwrap();
+        // Shortcut retirement can leave a missing ordinal. Retain the exact receipt and entry.
+        journal["next_command_ordinal"] = Value::from(ordinal + 1);
+        let decoded: ResolvedRulesJournal = serde_json::from_value(journal.clone())
+            .expect("a trailing ordinal gap is valid typed history");
+        assert_eq!(
+            decoded.entries().len() as u64 + 1,
+            decoded.next_command_ordinal().0
+        );
+    }
+    let mut admitted = Vec::new();
+    for (format, legacy) in [("raw", wire.clone()), ("trusted envelope", save)] {
+        match checked_restore(legacy) {
+            Ok(mut restored) => {
+                assert_eq!(assert_pending_trigger(&restored, mirror), trigger);
+                answer_mirror_copy(&mut restored, mirror, true);
+                let other_face = only_battlefield_token(&restored)
+                    .back_face
+                    .as_ref()
+                    .map(|face| face.name.clone());
+                assert_mirror_copy_exiled(&mut restored, mirror, Some(false));
+                admitted.push((format, other_face));
+            }
+            Err(PersistedRestoreError::UnsupportedStackObject(reason)) => {
+                assert!(
+                    reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY:"),
+                    "unexpected compatibility refusal: {reason}"
+                );
+            }
+            Err(other) => panic!("unexpected {format} restore failure: {other}"),
+        }
+    }
+    if history == GraveyardHistory::SameTurnPolymorphCopiesTwin {
+        assert_eq!(
+            admitted.len(),
+            2,
+            "an install bound to another creature leaves the printed pair recoverable"
+        );
+    } else {
+        assert!(admitted.is_empty(), "restore admitted an unobserved historical copy and supplied these other faces: {admitted:?}");
+    }
+}
+
 fn mirror_mockery_checked_front_departure(
     donor_name: &str,
     spell_name: &str,
     destination: Zone,
     parked: bool,
 ) {
-    use engine::types::resolved_commands::ResolvedRulesCommand;
-
     let db = shared_card_db().expect("integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -1620,7 +2111,6 @@ fn verify_copy_observation(
     destination: Zone,
 ) {
     use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
-    use engine::types::resolved_commands::ResolvedRulesCommand;
     let record_in = |event: &GameEvent| {
         matches!(
             event,

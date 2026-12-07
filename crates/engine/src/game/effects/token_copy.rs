@@ -35,7 +35,8 @@ use crate::types::proposed_event::{
 };
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::{
-    ResolvedCopyBodyModifications, ResolvedTokenBody, ResolvedTokenCreationCommand,
+    ResolvedContinuousEffectEdit, ResolvedCopyBodyModifications, ResolvedRulesCommand,
+    ResolvedTokenBody, ResolvedTokenCreationCommand,
 };
 use crate::types::zones::Zone;
 use std::collections::{HashSet, VecDeque};
@@ -545,10 +546,68 @@ fn last_known_copiable_values(
         .get(&incarnation.incarnation)
 }
 
-/// Older saves can recover the other face in the bounded public graveyard case.
-/// Matching the retained front values alone cannot establish the old copy layer.
+/// CR 400.7 + CR 608.2h: prove the journal covers the departing incarnation's
+/// battlefield lifetime. CR 707.8a + CR 613.2: an install for that lifetime
+/// can change the other face even when the retained front matches print.
+fn has_copy_free_graveyard_history(
+    state: &GameState,
+    departure: &ZoneChangeRecord,
+    index: usize,
+    donor: ObjectIncarnationRef,
+    arrival: &GameObject,
+) -> bool {
+    let journal = &state.resolved_rules_journal;
+    if departure.turn_zone_change_index != index
+        || !state.incarnation_entry_record(donor).is_some_and(|entry| {
+            entry.recorded_turn_number == state.turn_number && entry.turn_zone_change_index < index
+        })
+        || journal.entries().len() as u64 != journal.next_command_ordinal().0
+    {
+        return false;
+    }
+
+    // A default empty journal has no missing ordinals. Require the exact
+    // ordinary move as positive evidence that the departure was recorded.
+    let recorded_departure = journal.entries().iter().any(|entry| {
+        matches!(entry.command.as_ref(), Some(ResolvedRulesCommand::ZoneChange(command))
+            if command.object == donor
+                && command.from == Zone::Battlefield
+                && command.to == Zone::Graveyard
+                && command.turn_zone_change_index == index
+                && command.zone_change_record.recorded_turn_number == departure.recorded_turn_number
+                && command.zone_change_record.turn_zone_change_index == index
+                && command.resulting_incarnation == arrival.incarnation
+                && command.owner == arrival.owner)
+    });
+    recorded_departure
+        && !journal.entries().iter().any(|entry| {
+            let Some(ResolvedRulesCommand::ContinuousEffect(edit)) = entry.command.as_ref() else {
+                return false;
+            };
+            let ResolvedContinuousEffectEdit::Install(install) = edit.as_ref() else {
+                return false;
+            };
+            let effect = &install.effect;
+            let can_affect_donor = match effect.affected_recipient {
+                Some(recipient) => recipient == donor,
+                None => match &effect.affected {
+                    TargetFilter::SpecificObject { id } => *id == donor.object_id,
+                    _ => true,
+                },
+            };
+            can_affect_donor
+                && effect.modifications.iter().any(|modification| {
+                    matches!(modification, ContinuousModification::CopyValues { .. })
+                })
+        })
+}
+
+/// The verified printed arrival can supply the display identity. An other
+/// face also needs evidence that the donor's copy layer left it as printed.
 fn can_supplement_graveyard_front(
     state: &GameState,
+    record: &ZoneChangeRecord,
+    index: usize,
     context: &TriggerSourceContext,
     card: &GameObject,
     values: &CopiableValues,
@@ -561,6 +620,14 @@ fn can_supplement_graveyard_front(
         && card.layer1_copy_effect.is_none()
         && crate::game::transform::face_up(card) == CopiedFaceUp::Front
         && &crate::game::printed_cards::intrinsic_copiable_values(card) == values
+        && (stored_copyable_other_face(card).is_none()
+            || has_copy_free_graveyard_history(
+                state,
+                record,
+                index,
+                context.identity.reference,
+                card,
+            ))
 }
 
 /// CR 608.2h + CR 707.8a: a pending copy needs both faces of its exact donor.
@@ -606,8 +673,9 @@ pub(crate) fn lacks_departed_attachment_copy_observation(
         return false;
     }
     record.to_zone != Zone::Graveyard
-        || !last_known_copiable_values(state, context.identity.reference)
-            .is_some_and(|values| can_supplement_graveyard_front(state, context, card, values))
+        || !last_known_copiable_values(state, context.identity.reference).is_some_and(|values| {
+            can_supplement_graveyard_front(state, record, index, context, card, values)
+        })
 }
 
 /// CR 707.2: one copy source as a copy effect reads it: the incarnation it
@@ -677,10 +745,20 @@ impl CopySource {
 
         let mut donor = Self::last_known(state, incarnation)?;
         // Old saves only captured copiable values of the face that was up.
-        // A verified, immediate public graveyard arrival can supplement the front.
+        // A verified, immediate public graveyard arrival can supplement a
+        // front-up donor whose historical other face is established.
         if record.to_zone == Zone::Graveyard {
-            if let Some(card) = immediate_printed_arrival(state, record, context, index)
-                .filter(|card| can_supplement_graveyard_front(state, context, card, &donor.values))
+            if let Some(card) =
+                immediate_printed_arrival(state, record, context, index).filter(|card| {
+                    can_supplement_graveyard_front(
+                        state,
+                        record,
+                        index,
+                        context,
+                        card,
+                        &donor.values,
+                    )
+                })
             {
                 donor.departure_faces = double_faces_of(card, &donor.values);
                 donor.display = card.display_identity();
