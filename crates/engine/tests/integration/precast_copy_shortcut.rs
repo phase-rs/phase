@@ -1515,7 +1515,17 @@ fn precast_shorten_publishes_the_end_of_turn_refusal_until_the_holder_diverges()
         derive_views(runner.state(), Some(P1)).auto_pass_refusal,
         None
     );
-    assert!(apply(&mut runner.state().clone(), P1, arm).is_ok());
+    let mut armed = runner.state().clone();
+    apply(&mut armed, P1, arm).expect("P1 arms once it has done something else");
+    assert_eq!(
+        armed.auto_pass.get(&P1),
+        Some(
+            &engine::types::game_state::AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            }
+        )
+    );
+    assert!(armed.priority_passes.contains(&P1), "arming passes for P1");
 }
 
 /// CR 723.5 + CR 732.2c: the same refusal on a turn controlled through Worst

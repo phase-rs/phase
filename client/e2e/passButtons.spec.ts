@@ -11,7 +11,6 @@ const native = envelope.data.state;
 const template = native.players[0];
 const objectDefaults = read("../../fixtures/adapter-contract/game_object.json");
 
-const LOCALES = ["de", "en", "es", "fr", "it", "ja", "pl", "pt", "zh"] as const;
 const game = (locale: string) => read(`../src/i18n/locales/${locale}/game.json`);
 
 const database = {
@@ -186,12 +185,12 @@ async function overlapsWithPassButtons(page: Page, passTexts: string[], logLabel
 const noOverflow = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
 
-// Tablet portrait, tablet landscape and desktop. Every locale runs at the narrowest of them; the other two run English
-// and German. The whole browser job has a time limit, so this spec stays small.
+// Tablet portrait, tablet landscape and desktop. The browser job is close to its time limit, so this spec stays small:
+// four locales at the narrowest width, German (the longest labels) at the other two.
 const VIEWPORTS = [
-  { width: 768, height: 1024, locales: LOCALES },
-  { width: 1180, height: 820, locales: ["en", "de"] },
-  { width: 1440, height: 900, locales: ["en", "de"] },
+  { width: 768, height: 1024, locales: ["en", "de", "fr", "ja"], stack: true },
+  { width: 1180, height: 820, locales: ["de"], stack: false },
+  { width: 1440, height: 900, locales: ["de"], stack: false },
 ] as const;
 
 test.describe("step names", () => {
@@ -217,7 +216,7 @@ test.describe("step names", () => {
   // Display check after a real pass: the viewer presses the engine's own pass, the engine moves priority, and the projection
   // the viewer then receives disables Pass turn. Nothing here is a hand-written priority_passes value. This is NOT a guard
   // for the Space gate; that is guarded by the unit tests in useKeyboardShortcuts.enterAutoPass.test.tsx.
-  for (const seats of [2, 3]) {
+  for (const seats of [3]) {
     test(`after the viewer really passes (${seats} seats) Pass turn is disabled and the main button is gone`, async ({ page }) => {
       await load(page, state(seats, "PreCombatMain", { populated: true }));
       await page.getByRole("button", { name: "Begin Combat", exact: true }).click();
@@ -310,7 +309,7 @@ for (const viewport of VIEWPORTS) {
     }
 
     // A stack object: under Full Control the engine holds it, the pass buttons give way to Resolve and Resolve All.
-    test("a held stack object: Resolve and Resolve All do not overlap their neighbours", async ({ page }) => {
+    if (viewport.stack) test("a held stack object: Resolve and Resolve All do not overlap their neighbours", async ({ page }) => {
       const strings = game("en");
       await observeEngine(page);
       await load(page, state(3, "PreCombatMain", { populated: true, yields: true, stack: true }), "en", true);

@@ -9767,7 +9767,7 @@ fn two_headed_giant_kilo_offer(
 #[test]
 fn a_shortened_two_headed_giant_take_refuses_only_the_shorteners_auto_pass() {
     use engine::game::derived_views::{derive_views, AutoPassRefusal};
-    use engine::types::game_state::{AutoPassRequest, TurnBoundary};
+    use engine::types::game_state::{AutoPassMode, AutoPassRequest, TurnBoundary};
     let Some(db) = shared_card_db() else { return };
     let (p2, p3) = (PlayerId(2), PlayerId(3));
     let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
@@ -9814,7 +9814,28 @@ fn a_shortened_two_headed_giant_take_refuses_only_the_shorteners_auto_pass() {
         );
     }
     assert!(engine::game::engine::apply(&mut runner.state().clone(), p2, arm.clone()).is_err());
-    assert!(engine::game::engine::apply(&mut runner.state().clone(), p3, arm).is_ok());
+    let mut armed = runner.state().clone();
+    engine::game::engine::apply(&mut armed, p3, arm).expect("P3 arms its own auto-pass");
+    assert_eq!(
+        armed.auto_pass.get(&p3),
+        Some(&AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        }),
+        "stored under P3"
+    );
+    assert!(
+        !armed.auto_pass.contains_key(&p2),
+        "nothing under the holder"
+    );
+    assert_eq!(
+        armed.waiting_for,
+        runner.state().waiting_for,
+        "P2 keeps the window"
+    );
+    assert_eq!(
+        derive_views(&armed, Some(p2)).auto_pass_refusal,
+        Some(AutoPassRefusal::ShortenedShortcut)
+    );
 }
 
 fn seat_totals(state: &GameState) -> Vec<(i32, u32)> {
