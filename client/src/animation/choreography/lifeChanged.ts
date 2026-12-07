@@ -35,8 +35,8 @@ export const presentLifeChanged: Choreography = (effect, context) => {
     );
   }
 
-  // Skip floating number when DamageDealt already covers this player
-  // in the same step (avoids duplicate floating numbers)
+  // Damage on this player in the step shows its own number for the life it
+  // takes (CR 120.3a). It never stands for a gain that shares the step.
   const hasDamageDealt = stepEffects.some(
     (e) => isPlayerDamageAnimationEvent(e.event, player_id),
   );
@@ -45,7 +45,7 @@ export const presentLifeChanged: Choreography = (effect, context) => {
     : undefined;
   const showLifeChange = () => {
     const { x, y } = classic.playerHudPosition(player_id);
-    if (!hasDamageDealt && !lifePopShows(stepEffects, player_id)) {
+    if (!(amount <= 0 && hasDamageDealt) && !lifePopShows(stepEffects, player_id)) {
       classic.spawnFloat({ x, y }, amount, amount > 0 ? "#22c55e" : "#ef4444");
     }
 
