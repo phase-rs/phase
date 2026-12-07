@@ -223,7 +223,9 @@ function PhaseDot({
   const sizing = density === "bar"
     // On a touch tablet the tap area is 44px both ways: the tiles spread to give
     // each its own half of the gap beside it, and the drawn tile stays 28px.
-    ? `h-7 rounded-[7px] p-0 touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-[''] ${isActive ? "w-auto min-w-0 gap-1.5 px-2 touch-tablet:min-w-7" : "w-7"}`
+    // The lit tile is one width for every step name, so the bar does not move
+    // as the turn goes on.
+    ? `h-7 rounded-[7px] p-0 touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-[''] ${isActive ? "w-[6.5rem] min-w-0 gap-1.5 px-2 touch-tablet:min-w-7" : "w-7"}`
     : `h-6 w-6 gap-1.5 rounded-[7px] lg:h-8 lg:p-1 ${
         isActive ? "lg:w-auto lg:min-w-8 lg:px-2" : "lg:w-8"
       }`;

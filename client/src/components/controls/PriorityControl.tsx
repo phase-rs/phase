@@ -108,10 +108,11 @@ export function PriorityControl({ className }: { className?: string } = {}) {
           >
             {/* Where the segments wrap to two rows (tablet portrait and
                 narrower) the labels are too tight, so each segment shows its
-                glyph. The narrowed desktop panel (`tight-rail`) also wraps, but
-                its two columns are wide enough for the text. */}
-            <span className="@max-[14rem]:hidden tight-rail:@max-[14rem]:inline">{label}</span>
-            <Icon className="mx-auto hidden h-4 w-4 @max-[14rem]:block tight-rail:@max-[14rem]:hidden" />
+                glyph. The narrowed desktop panel (`tight-rail`) wraps in
+                landscape too, where its two columns are wide enough for the
+                text; portrait keeps the glyphs. */}
+            <span className="@max-[14rem]:hidden landscape:tight-rail:@max-[14rem]:inline">{label}</span>
+            <Icon className="mx-auto hidden h-4 w-4 @max-[14rem]:block landscape:tight-rail:@max-[14rem]:hidden" />
           </button>
           );
         })}

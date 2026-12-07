@@ -17,10 +17,12 @@ const forest = {
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 };
 
-function stateWithHand(cards: number, seats = 2) {
+function stateWithHand(cards: number, seats = 2, libraryCards = 0) {
   const ids = Array.from({ length: cards }, (_, index) => index + 1);
-  const objects = Object.fromEntries(ids.map((id) => [id, {
-    id, card_id: id, owner: 0, controller: 0, zone: "Hand", tapped: false, face_down: false,
+  // Cards to draw, so a game that is played on does not end at the first draw.
+  const libraries = Array.from({ length: seats }, (_, seat) => Array.from({ length: libraryCards }, (_, index) => cards + 1 + seat * libraryCards + index));
+  const objects = Object.fromEntries([...ids.map((id) => [id, 0, "Hand"] as const), ...libraries.flatMap((library, seat) => library.map((id) => [id, seat, "Library"] as const))].map(([id, owner, zone]) => [id, {
+    id, card_id: id, owner, controller: owner, zone, tapped: false, face_down: false,
     flipped: false, transformed: false, damage_marked: 0, dealt_deathtouch_damage: false,
     attached_to: null, attachments: [], counters: {}, name: forest.name, power: null,
     toughness: null, loyalty: null, card_types: forest.card_type, mana_cost: forest.mana_cost,
@@ -30,8 +32,8 @@ function stateWithHand(cards: number, seats = 2) {
   }]));
   return {
     ...native,
-    objects, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: cards + 1,
-    players: Array.from({ length: seats }, (_, seat) => ({ ...native.players[0], id: seat, hand: seat === 0 ? ids : [], library: [], graveyard: [] })),
+    objects, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: cards + seats * libraryCards + 1,
+    players: Array.from({ length: seats }, (_, seat) => ({ ...native.players[0], id: seat, hand: seat === 0 ? ids : [], library: libraries[seat], graveyard: [] })),
     seat_order: Array.from({ length: seats }, (_, seat) => seat),
     format_config: seats === 2 ? native.format_config : { ...(native.format_config as object), format: "FreeForAll", min_players: 2, max_players: seats },
     phase: "PreCombatMain", active_player: 0, priority_player: 0,
@@ -40,7 +42,7 @@ function stateWithHand(cards: number, seats = 2) {
 }
 
 
-async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce") {
+async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0) {
   await page.setViewportSize({ width, height });
   await page.emulateMedia({ reducedMotion: motion });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
@@ -59,7 +61,7 @@ async function load(page: Page, width: number, height: number, log: "open" | "cl
   }, log);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats, libraryCards)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 }
@@ -117,7 +119,7 @@ async function enlargeRail(page: Page, pixels: number) {
 
 /** The hand cards and the bar whose drawn box intersects the action rail's.
  *  The outer cards of a full fan are tilted, so their corners may reach a few
- *  pixels past the slot into the rail's empty edge. */
+ *  pixels past the slot into the rail's edge (8.5px with 24 cards at 1920). */
 function coveredByRail(page: Page) {
   return page.evaluate(() => {
     const rail = document.querySelector('[data-flex-zone="actionRail"]')!.getBoundingClientRect();
@@ -126,7 +128,7 @@ function coveredByRail(page: Page) {
       const x = Math.min(box.right, rail.right) - Math.max(box.left, rail.left);
       const y = Math.min(box.bottom, rail.bottom) - Math.max(box.top, rail.top);
       const name = node.hasAttribute("data-hand-card") ? `card ${index}` : "bar";
-      return x > 8 && y > 1 ? [`${name}: ${Math.round(x)}x${Math.round(y)}px`] : [];
+      return x > 10 && y > 1 ? [`${name}: ${Math.round(x)}x${Math.round(y)}px`] : [];
     });
   });
 }
@@ -421,4 +423,61 @@ test("the compact stop popover closes when the bar widens past it", async ({ pag
   await expect(page.getByRole("menu")).toHaveCount(0);
   // The focus goes to the same step's control on the bar, not to the page.
   await expect(bar.getByRole("button", { name, exact: true }).filter({ visible: true })).toBeFocused();
+});
+
+// A turn cycle changes the step name, who the table waits on and what the action
+// button says. None of that may move the bar or the action panel.
+for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 900, "open", false], [1366, 1024, "open", true]] as const) test.describe(`${width}x${height} turn cycle`, () => {
+  test.use({ hasTouch: touch, isMobile: touch });
+  test(`nothing moves as a four-player turn goes on, ${width}x${height} with the log ${log}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await load(page, width, height, log, 4, 4, "reduce", 12);
+    const action = page.getByTestId("action-column").locator("> :last-child");
+
+    const read = () => page.evaluate(() => {
+      const box = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        return [rect.x, rect.y, rect.width, rect.height];
+      };
+      const row = document.querySelector('[data-testid="action-rail-status-row"]')!;
+      const status = row.querySelector('[role="status"]')!;
+      return {
+        step: document.querySelector("[data-phase-current]")?.getAttribute("aria-label") ?? "",
+        status: status.textContent ?? "",
+        boxes: {
+          bar: box(document.querySelector("[data-player-bar-layout]")!),
+          sideControls: box(document.querySelector("[data-player-hud-side-controls]")!),
+          status: box(status),
+          column: box(document.querySelector('[data-testid="action-column"]')!),
+          mode: box(document.querySelector('[data-testid="priority-control"]')!),
+        },
+      };
+    });
+
+    await expect.poll(async () => (await read()).step).not.toBe("");
+    await page.waitForTimeout(1500);
+    const seen = new Map<string, Awaited<ReturnType<typeof read>>>();
+    const steps = new Set<string>();
+    const statuses = new Set<string>();
+    await expect(async () => {
+      await page.waitForTimeout(250);
+      const now = await read();
+      seen.set(`${now.step}|${now.status}`, now);
+      steps.add(now.step);
+      statuses.add(now.status);
+      const next = action.getByRole("button").last();
+      if (await next.isEnabled()) await next.click({ timeout: 1000 });
+      expect(steps.size, "several steps were seen").toBeGreaterThanOrEqual(4);
+      expect(statuses.size, "the table waited on more than one seat").toBeGreaterThanOrEqual(3);
+    }).toPass({ timeout: 60_000, intervals: [100] });
+
+    const readings = [...seen.values()];
+    for (const name of Object.keys(readings[0].boxes) as (keyof typeof readings[0]["boxes"])[]) {
+      const spread = [0, 1, 2, 3].map((axis) => {
+        const values = readings.map((reading) => reading.boxes[name][axis]);
+        return Math.max(...values) - Math.min(...values);
+      });
+      expect(Math.max(...spread), `${name} moved: x, y, width, height by ${spread.join(", ")}`).toBeLessThanOrEqual(1);
+    }
+  });
 });

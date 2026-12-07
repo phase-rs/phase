@@ -138,7 +138,7 @@ interface PlayerBarProps {
 }
 
 /**
- * The desktop local bar (mock-up `look: 'slim'`): one 50px row docked under
+ * The desktop local bar (mock-up `look: 'slim'`): one 54px row docked under
  * the hand — avatar, turn owner over the life total and life bar, the ten
  * phase tiles, then everything the old plate showed. The bar is content-sized
  * and never wider or taller than its content.
@@ -213,6 +213,8 @@ export function PlayerBar({
       title={step.step}
       className={`flex h-7 items-center rounded-[7px] border border-cyan-300/45 bg-cyan-950/82 px-2 text-[11px] font-bold text-white ${
         tight ? "min-w-0 max-w-full" : "shrink-0 whitespace-nowrap"
+      } ${
+        layout === "full" ? "w-[4.125rem] justify-center overflow-hidden" : "w-[6.5rem] justify-center"
       }`}
     >
       <span className={tight ? "min-w-0 truncate" : undefined}>{step.step}</span>
@@ -343,8 +345,9 @@ export function PlayerBar({
         // The tone colours the border and text; the fill stays near-solid dark
         // on every turn, because hand cards run behind the bar and bright card
         // art shows through the mock-up's 90% glass, let alone a tinted 72%.
-        className={`relative flex h-[50px] min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] pr-[8px] transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
+        className={`relative flex h-[54px] min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] pr-[8px] transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
       >
+        <span className="pointer-events-none absolute -top-2 right-2 z-20 flex">{nextUp}</span>
         {underAttack && (
           <>
             <UnderAttackOverlay />
@@ -427,7 +430,7 @@ export function PlayerBar({
                 {step.turn}
               </span>
             </span>
-            {/* The mock-up's stack inside the 50px bar: 11px turn line, 25px
+            {/* The mock-up's stack inside the bar: 11px turn line, 25px
                 life, 3px gap, 4-5px bar. The shared life total carries its own
                 padding and line height, which would push past the bar. */}
             <div data-testid="bar-life" className="flex leading-none [&_span]:!py-0 [&_span]:!leading-[25px]">
@@ -525,7 +528,6 @@ export function PlayerBar({
                 >
                   {mana}
                   {trailing}
-                  {nextUp}
                 </div>
                 <div data-testid="bar-phase-stops" className="flex flex-wrap gap-[3px]">
                   <PhaseBarTiles className="flex-wrap" />
@@ -542,7 +544,6 @@ export function PlayerBar({
           >
             {mana}
             {trailing}
-            {nextUp}
           </div>
         )}
         </div>

@@ -2005,7 +2005,9 @@ function GamePageContent({
         )}
         <div
           data-mobile-action-right
-          className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full"
+          // Beside the slim bar nothing in the column may widen it (a one-time
+          // tip would, on your turn only): the bar is placed from this width.
+          className={`flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-[21.5rem] [&>*]:max-w-full" : ""} tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full`}
         >
           {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
@@ -2029,7 +2031,12 @@ function GamePageContent({
               {/* The control is as wide as the action panel under it, never wider:
                   `w-0 min-w-full` keeps it out of the column's content width, so the
                   panel sets that width and the control stretches to it. */}
-              <div className="flex min-w-[15rem] w-fit flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0">
+              <div
+                data-testid="action-column"
+                // Beside the slim bar the column is one width whatever the button
+                // says: the bar is placed from it.
+                className={`flex min-w-[15rem] ${slimBar ? "w-[21.5rem]" : "w-fit"} flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0 tight-rail:[&>:last-child_button]:!min-h-12`}
+              >
                 <PriorityControl className="w-0 min-w-full" />
                 <ActionButton />
               </div>

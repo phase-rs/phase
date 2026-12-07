@@ -170,7 +170,7 @@
      so a full fan never starts under the piles. */
   --hand-piles-reserve: 0px;
   --hand-fan-width-budget: 92vw;
-  /* Desktop slim bar: 50px docked 6px above the viewport edge. Resting hand
+  /* Desktop slim bar: 54px docked 6px above the viewport edge. Resting hand
      cards run on behind it; the hand band is lifted by exactly the bar's height
      plus its bottom gap (`--player-bar-clearance`). Zero below `lg` (the
      stacked HUD keeps today's layout). */
@@ -556,7 +556,7 @@ select.select-dark option {
    the corner column's reserve, the docked log and the pile cluster. */
 @media (min-width: 64rem) {
   :root {
-    --player-bar-height: calc(50px * var(--screen-scale));
+    --player-bar-height: calc(54px * var(--screen-scale));
     --player-bar-bottom: 6px;
     /* Bar height + the gap to the bottom edge: the band's bottom edge lands on
        the bar's top edge, so the hand is lifted exactly as far as the bar covers

@@ -52,7 +52,8 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
           PlayerHud, which are hidden on mobile. */}
       <MobilePhaseChip className="lg:hidden" compact={compact} />
-      <TurnStatusLine compact={compact} />
+      {/* One width on the desktop, so a longer name moves no chip. */}
+      <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
       <HandBadge compact={compact} />
       <DayNightBadge />
       {/* CR 117.3d: standing priority-yield summary chip, beside the

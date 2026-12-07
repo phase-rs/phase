@@ -181,9 +181,6 @@ export function PlayerHud({ ref }: PlayerHudProps) {
       )}
     </>
   );
-  // The phase controls sit over the hand: an unseen margin above and beside
-  // them keeps a pointer that just misses from zooming the card behind.
-  const phaseLeeway = "before:absolute before:-inset-x-6 before:-top-7 before:bottom-0 before:-z-10 before:content-['']";
   const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
   // On a touch tablet the buttons stay 4px apart and their tap areas meet half
   // way: the upper ones reach 44px upward, and Undo down to the screen edge.
@@ -211,7 +208,7 @@ export function PlayerHud({ ref }: PlayerHudProps) {
       data-player-hud={playerId}
       data-phased-out={isPhasedOut ? "true" : undefined}
       className={slimBar
-        ? `relative z-20 inline-flex min-w-0 max-w-full shrink-0 flex-row items-center ${phaseLeeway} ${isPhasedOut ? "opacity-40 grayscale" : ""}`
+        ? `relative z-20 inline-flex min-w-0 max-w-full shrink-0 flex-row items-center ${isPhasedOut ? "opacity-40 grayscale" : ""}`
         : `relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center ${compact ? "gap-1 px-0.5 py-0.5" : "gap-1.5 px-1 py-1 lg:gap-2 lg:px-2"} ${
             isPhasedOut ? "opacity-40 grayscale" : ""
           }`}
@@ -242,7 +239,7 @@ export function PlayerHud({ ref }: PlayerHudProps) {
           {!isMobile && (
             <div
               data-testid="hud-phase-row"
-              className={`absolute bottom-full left-1/2 z-30 mb-1 hidden -translate-x-1/2 flex-col items-center gap-1 lg:flex ${phaseLeeway}`}
+              className={`absolute bottom-full left-1/2 z-30 mb-1 hidden -translate-x-1/2 flex-col items-center gap-1 lg:flex`}
             >
               <div data-testid="hud-phase-groups" className="flex items-center gap-1.5">
                 <PhaseIndicatorLeft />
