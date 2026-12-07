@@ -26,8 +26,8 @@ const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
 const gain: GameEvent[] = [{ type: "LifeChanged", data: { player_id: 1, amount: 3, new_total: 23 } }];
 const hit: GameEvent[] = [
-  { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: true } },
   { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: 17 } },
+  { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: true } },
 ];
 
 /** Every painted copy of `amount`: floating numbers, and readout pops. */

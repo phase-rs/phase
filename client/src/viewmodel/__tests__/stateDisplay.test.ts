@@ -662,7 +662,7 @@ describe("stateDisplay turn model (CR 805.4a, CR 800.4j, CR 103.8)", () => {
 
   it("reads the viewer's side from the published owner, not from active_player", () => {
     const view = turnDisplay(
-      { players: players4, active_player: 0, derived: { turn: { owner: { type: "Individual", data: 2 } } } },
+      { players: players4, active_player: 0, derived: { turn: { owner: { type: "Individual", data: 2 } } } } as never,
       { perspective: 0 },
     );
     expect(view).toMatchObject({ turn: "theirs", turnSeats: [2] });
@@ -670,7 +670,7 @@ describe("stateDisplay turn model (CR 805.4a, CR 800.4j, CR 103.8)", () => {
   });
 
   it("keeps a spectator's bottom seat emerald and every other turn seat rose", () => {
-    const state = { players: players4, active_player: 2, derived: { turn: { owner: { type: "Individual", data: 2 } } } };
+    const state = { players: players4, active_player: 2, derived: { turn: { owner: { type: "Individual", data: 2 } } } } as never;
     const spectated = turnDisplay(state, { spectating: true, perspective: 2 });
     expect(seatTurnTone(spectated, 2)).toBe("emerald");
     const other = turnDisplay(state, { spectating: true, perspective: 0 });
@@ -681,7 +681,7 @@ describe("stateDisplay turn model (CR 805.4a, CR 800.4j, CR 103.8)", () => {
   it("resolves a controlled seat's turn against the rendered perspective", () => {
     // CR 723: the viewer controls seat 1's turn and renders seat 1 at the bottom.
     const view = turnDisplay(
-      { players: players4, active_player: 1, derived: { turn: { owner: { type: "Individual", data: 1 } } } },
+      { players: players4, active_player: 1, derived: { turn: { owner: { type: "Individual", data: 1 } } } } as never,
       { perspective: 1 },
     );
     expect(view.turn).toBe("mine");

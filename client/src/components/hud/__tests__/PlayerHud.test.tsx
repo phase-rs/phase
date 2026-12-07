@@ -84,8 +84,7 @@ describe("PlayerHud", () => {
     it("marks nobody while a beginning-of-game ability is offered (CR 103.6)", () => {
       // Captured shape: the engine begins turn 1 at the starter but publishes no
       // `turn` view (derived_views.rs `turn_view`, mulligan.rs begin-game test)
-      // and still writes `pass_destination`. The prompt is not one of the four
-      // pregame prompts, so only the engine's omission says "not yet".
+      // and still writes `pass_destination`: the omitted view says "not yet".
       const gameState = buildGameState({
         turn_number: 1,
         active_player: 0,
@@ -100,7 +99,7 @@ describe("PlayerHud", () => {
       expect(plateClass()).not.toContain(ACTIVE);
     });
 
-    it("still marks the active seat when an older wire path carries no derived views", () => {
+    it("marks nobody when a payload carries no derived views, whatever active_player says", () => {
       useGameStore.setState({
         gameState: buildGameState({
           turn_number: 1, active_player: 0, players: buildPlayers([0, 1]), derived: {},
@@ -108,7 +107,7 @@ describe("PlayerHud", () => {
         waitingFor: { type: "OptionalEffectChoice", data: { player: 0, source_id: 1 } },
       });
       render(<PlayerHud />);
-      expect(plateClass()).toContain(ACTIVE);
+      expect(plateClass()).not.toContain(ACTIVE);
     });
 
     it("leaves the plate unmarked on the opposing team's turn and on a turn with no owner", () => {
