@@ -4841,12 +4841,19 @@ export interface TurnView {
   owner: TurnOwner | null;
 }
 
+/** Why the viewer's own Resolve All run waits on the viewer's pass. */
+export type StackRunPause = "FullControl";
+
 export interface DerivedViews {
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
+  /** CR 117.1 + CR 117.4: the viewer's own Resolve All run waits on their
+   *  explicit pass at their window (absent otherwise). Visibility only:
+   *  `pass_destination` says whether the pass can be sent now. */
+  stack_run_pause?: StackRunPause;
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
