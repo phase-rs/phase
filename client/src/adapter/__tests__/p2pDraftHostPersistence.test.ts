@@ -682,16 +682,25 @@ describe("P2PDraftHost persistence disposal", () => {
 
     await privateHost.handleGuestMessage(1, deckCommand("submission-1"));
     expect(saveDraftHostSession).toHaveBeenCalledWith("shared-recovery", expect.objectContaining({
-      deckSubmissionReceipts: [{ seat: 1, submissionId: "submission-1", payloadFingerprint: expect.any(String) }],
+      deckSubmissionReceipts: [{
+        seat: 1, submissionId: "submission-1", payloadFingerprint: expect.any(String), acceptedRevision: 1,
+      }],
     }));
     expect(saveDraftHostSession).toHaveBeenCalledBefore(session.send);
     expect(session.send).toHaveBeenCalledWith(expect.objectContaining({
       type: "draft_deck_submit_ack",
       submissionId: "submission-1",
+      acceptedRevision: 1,
     }));
 
+    session.send.mockClear();
     await privateHost.handleGuestMessage(1, deckCommand("submission-1"));
     expect(privateHost.adapter.submitDeckForSeat).toHaveBeenCalledOnce();
+    expect(session.send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "draft_deck_submit_ack",
+      submissionId: "submission-1",
+      acceptedRevision: 1,
+    }));
   });
 
   it("reuses the host deck receipt after a failed immutable snapshot", async () => {

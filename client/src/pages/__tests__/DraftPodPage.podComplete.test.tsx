@@ -179,7 +179,14 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         // `catch` is bare — so it produces NO error event at all and the rows
         // would red through their reach-guards with nothing naming the cause.
         pool: Array.from({ length: stubConfig.poolSize }, (_, i) => ({
-          card_instance_id: `c${i}`,
+          instance_id: `c${i}`,
+          name: "Forest",
+          set_code: "M21",
+          collector_number: "272",
+          rarity: "common",
+          colors: [],
+          cmc: 0,
+          type_line: "Basic Land — Forest",
         })),
         standings: [],
         next_pairing_round: 1,
@@ -216,9 +223,15 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
           copySelection?: Array<string | null>,
         ) => {
           submitted.add(seat);
+          const view = viewFor(seat);
           return {
-            ...viewFor(seat),
-            accepted_deck: { mainDeck, commanders, companion: companion ?? null, printings: [], copySelection },
+            ...view,
+            accepted_deck: {
+              mainDeck, commanders, companion: companion ?? null, printings: [], copySelection,
+              sideboardCopyIds: copySelection === undefined ? undefined : view.pool
+                .map((card) => card.instance_id)
+                .filter((id) => !copySelection.includes(id)),
+            },
           };
         }),
         getViewForSeat: vi.fn(async (seat: number) => viewFor(seat)),

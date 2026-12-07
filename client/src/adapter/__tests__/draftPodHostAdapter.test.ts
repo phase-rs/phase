@@ -34,7 +34,8 @@ it("forwards seat zero's exact intent and relays the accepted owner projection",
   expect(listener).toHaveBeenCalledWith({
     type: "deckOwnerAccepted", view,
     acceptedDeckOwner: {
-      seat: 0, revision: 2, mainDeck: ["Typhoid Rats"], commanders: [], companion: null,
+      seat: 0, revision: 2, submissionId: expect.any(String),
+      mainDeck: ["Typhoid Rats"], commanders: [], companion: null,
       printings: [], copySelection: ["isd-foil"],
     },
   });

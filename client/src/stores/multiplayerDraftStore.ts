@@ -4305,7 +4305,7 @@ export const useMultiplayerDraftStore = create<
         };
       } else if (matchPairing.type === "HumanGuest") {
         // Higher seat# joins as guest.
-        const [{ joinRoom, peerIdForRoom }, { P2PGuestAdapter }] = await Promise.all([
+        const [connection, { P2PGuestAdapter }] = await Promise.all([
           import("../network/connection"),
           import("../adapter/p2p-adapter"),
         ]);
@@ -4315,7 +4315,10 @@ export const useMultiplayerDraftStore = create<
         const existing = tokenKey ? await loadP2PSessionStrict(tokenKey) : null;
         if (existing && existing.playerId !== 1) throw new Error("Retained game token does not match the draft seat");
         assertCurrent();
-        const { conn, peer, destroyPeer } = await joinRoom(endpoint?.roomId ?? matchPairing.matchRoomCode, abort.signal);
+        const { conn, peer, destroyPeer } = await connection.joinRoom(
+          endpoint?.roomId ?? matchPairing.matchRoomCode,
+          abort.signal,
+        );
         unowned = { destroy: destroyPeer };
         const { acceptedRegistration: _registration, ...deck } = matchPairing.localDeck;
         const localDeck = await submitDeckList({ ...deck, ...presentation }, artSnapshot);
@@ -4326,7 +4329,7 @@ export const useMultiplayerDraftStore = create<
             player: localDeck,
           },
           peer,
-          endpoint ? peerIdForRoom(endpoint.roomId) : conn.peer,
+          endpoint ? connection.peerIdForRoom(endpoint.roomId) : conn.peer,
           conn,
           existing?.playerToken,
           undefined,

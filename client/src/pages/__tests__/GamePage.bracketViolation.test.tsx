@@ -1721,16 +1721,18 @@ describe("GamePage — takeback on P2P seats", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it("withholds the request where the page routes no adapter events (draft-match)", () => {
-    const adapter = P2P_SEATS[0].build();
+  it.each(P2P_SEATS)("routes takeback requests and events for a draft-match $kind", ({ build }) => {
+    const { request } = mountSeat(build(), "draft-match");
 
-    mountSeat(adapter, "draft-match");
-    expect(capturedGameMenuProps).toBeDefined();
-    expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+    const onRequestTakeback = capturedGameMenuProps?.onRequestTakeback;
+    expect(onRequestTakeback).toBeTypeOf("function");
+    act(() => (onRequestTakeback as () => void)());
+    expect(request).toHaveBeenCalledExactlyOnceWith();
 
-    cleanup();
-    mountSeat(adapter, "p2p-host");
-    expect(capturedGameMenuProps?.onRequestTakeback).toBeTypeOf("function");
+    act(() => capturedOnP2PEvent?.({
+      type: "takebackRequested", requester: 1, requesterName: "opponent", voters: [0],
+    }));
+    expect(screen.getByText("opponent requests a takeback")).toBeInTheDocument();
   });
 
   const STREAMS = [
