@@ -18,6 +18,7 @@ import {
   opponentHandFanSizingStyle,
   playerHandFanSizingStyle,
 } from "../handFanPresentation.ts";
+import { spreadFactor } from "../../card/fanGeometry.ts";
 
 describe("player hand fan presentation", () => {
   it("uses the wide and shallow horizontal fan profile", () => {
@@ -34,6 +35,16 @@ describe("player hand fan presentation", () => {
         "min(calc(var(--card-w) * var(--hand-card-scale)), calc(var(--hand-fan-width-budget, 92vw) / 5.50))",
       "--hand-card-h": "calc(var(--hand-card-w) * 1.4)",
     });
+  });
+
+  it("never spreads a large hand wider than its card-width cap assumes", () => {
+    for (const cards of [8, 23, 24, 30, 40, 60]) {
+      const floor = /var\(--hand-card-w\) \* -([\d.]+)\)/.exec(String(handFanGeometry(cards).overlap));
+      const drawn = 1 + (cards - 1) * (1 - Number(floor?.[1]));
+      // The cap divides the budget by `spreadFactor`; the drawn fan, in card
+      // widths, must not exceed that divisor.
+      expect(drawn, `${cards} cards`).toBeLessThanOrEqual(spreadFactor(cards, "wide") + 0.01);
+    }
   });
 
   it("tightens the fan's overlap within the same width budget that caps the cards", () => {

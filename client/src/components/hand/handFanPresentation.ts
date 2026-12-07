@@ -8,7 +8,9 @@ import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
  *  usable). Sharing one variable keeps the fan's card-size cap in step with the
  *  hand row's insets without duplicating the arithmetic here. */
 const HAND_FAN_WIDTH_BUDGET = "var(--hand-fan-width-budget, 92vw)";
-/** The most of one card the next may cover. */
+/** The most of one card the next may be tightened to cover. A hand large
+ *  enough that the fan's own profile covers more keeps the profile's figure:
+ *  the card-width cap below is computed from it. */
 const HAND_MAX_OVERLAP = 0.8;
 
 /** Resting cards sit mostly below the viewport edge, matching Arena's shallow
@@ -53,9 +55,13 @@ export function handFanGeometry(
   verticalScale = 1,
 ) {
   const geometry = fanGeometry(totalCards, cardWidthVar, "wide");
+  const profileOverlap = totalCards > 1
+    ? 1 - (spreadFactor(totalCards, "wide") - 1) / (totalCards - 1)
+    : 0;
+  const maxOverlap = Number(Math.max(HAND_MAX_OVERLAP, profileOverlap).toFixed(4));
   // Tighten spacing within the same budget that caps the card widths.
   const overlap = cardWidthVar === "--hand-card-w" && totalCards > 1
-    ? `calc(max(calc(var(${cardWidthVar}) * -${HAND_MAX_OVERLAP}), min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - var(${cardWidthVar})) / ${totalCards - 1} - var(${cardWidthVar})))))`
+    ? `calc(max(calc(var(${cardWidthVar}) * -${maxOverlap}), min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - var(${cardWidthVar})) / ${totalCards - 1} - var(${cardWidthVar})))))`
     : geometry.overlap;
   return {
     ...geometry,
