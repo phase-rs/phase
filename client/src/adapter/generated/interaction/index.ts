@@ -217,7 +217,9 @@ export type ViewerInteraction = { waitingForKind: InteractionWaitingForKind, aut
  * ladder would keep that window. That ladder counts any meaningful action,
  * including a land play or a special action such as Foretell, so the entry
  * is the top of the stack, not necessarily an object the viewer's response
- * answers. Absent for every other request, mode and window.
+ * answers. It is also set for a recurring opposing trigger the request has
+ * come back round to and leaves to the viewer (CR 732.2b). Absent for every
+ * other request, mode and window.
  */
 passTurnResponseTo?: number, 
 /**

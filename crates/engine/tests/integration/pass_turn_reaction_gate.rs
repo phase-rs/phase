@@ -666,20 +666,20 @@ fn pass_turn_standard_seat_request_is_still_ended_by_a_mana_ability() {
     assert!(!runner.state().auto_pass.contains_key(&P0));
 }
 
-/// CR 732.2a + CR 732.2b: two turn-boundary requests are not a mutual yield to
-/// a trigger. P1 (active) casts Elvish Visionary; P0 (Fewer stops, nothing to
+/// CR 732.2a: a trigger seen for the first time is no loop, so two
+/// turn-boundary requests pass it like any other object. P1 (active) casts Elvish Visionary; P0 (Fewer stops, nothing to
 /// respond with) passes the creature spell; its "When this creature enters,
 /// draw a card." trigger goes on the stack; P1 then installs a request of its
-/// own. P0's run ends at the trigger (the batch, not the request) instead of
-/// passing it on P1's behalf.
+/// own. P0, with nothing to respond with, passes the trigger and it resolves.
 #[test]
-fn pass_turn_two_requests_are_not_a_mutual_yield_to_a_trigger() {
+fn pass_turn_two_requests_pass_a_trigger_that_has_not_come_round() {
     let Some(db) = shared_card_db() else { return };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_basic_land(P1, ManaColor::Green);
     scenario.add_basic_land(P1, ManaColor::Green);
     let visionary = scenario.add_real_card(P1, "Elvish Visionary", Zone::Hand, db);
+    scenario.add_real_card(P1, "Plains", Zone::Library, db);
     let mut runner = scenario.build();
     {
         let state = runner.state_mut();
@@ -716,21 +716,11 @@ fn pass_turn_two_requests_are_not_a_mutual_yield_to_a_trigger() {
 
     runner.act(plain()).expect("P1 installs a request");
 
-    assert!(
-        runner.state().auto_pass.contains_key(&P0),
-        "the batch ended, the request did not"
-    );
     assert_eq!(
-        waiting_player(&runner),
-        P0,
-        "P0 holds the window at the trigger"
+        runner.state().players[1].hand.len(),
+        hand_before + 1,
+        "the trigger resolved: nothing handed P0 the window"
     );
-    assert_eq!(
-        runner.state().stack.len(),
-        1,
-        "the trigger was not passed on P1's behalf"
-    );
-    assert_eq!(runner.state().players[1].hand.len(), hand_before);
 }
 
 fn view_of(runner: &mut GameRunner, viewer: PlayerId) -> ViewerInteraction {

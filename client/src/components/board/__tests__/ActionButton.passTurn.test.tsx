@@ -180,6 +180,17 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     ]);
   });
 
+  // The window the engine hands back from a loop is a priority window, with a
+  // way to pass and a way to stop, and nothing that says it is still passing.
+  it("draws the loop's handed-back window as the player's own decision", () => {
+    mountEnvelope(passWindowEnvelopes.loopHandedBack);
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
+    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+  });
+
   it("the primary button dispatches PassPriority, never CancelAutoPass", () => {
     mountEnvelope(heldOwnSeat);
     render(<ActionButton />);
@@ -422,5 +433,19 @@ describe("ActionButton at a shortened shortcut (the engine's real envelopes)", (
   it("offers it again after the different action", () => {
     mount(shortenedDiverged);
     expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+  });
+});
+
+describe("ActionButton for a teammate with no manual pass left", () => {
+  // CR 805.5a: the engine withholds the pass (`pass_destination: null`) without
+  // refusing the request, so arming stays open.
+  it("still offers Pass turn", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    seatLocalPlayer(0, priorityState(0, { derived: { pass_destination: null } }));
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+
+    await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
   });
 });

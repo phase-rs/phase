@@ -10777,6 +10777,7 @@ mod tests {
                 },
                 consumed_step: None,
                 held_for: None,
+                passed_triggers: Vec::new(),
             },
         );
         let trusted = serde_json::to_value(&state).expect("serialize trusted state");

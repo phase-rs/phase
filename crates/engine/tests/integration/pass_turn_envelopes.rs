@@ -32,7 +32,8 @@ use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, PrecastCopyShortcutResponse};
 use engine::types::game_state::{
-    AutoPassRequest, CastPaymentMode, FirstPass, PriorityPassingMode, TurnBoundary, WaitingFor,
+    AutoPassRequest, CastPaymentMode, FirstPass, PriorityPassingMode, StackEntryKind, TurnBoundary,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::InteractionSessionId;
@@ -286,7 +287,16 @@ fn envelope_of_a_window_the_loop_guard_hands_back() {
             value["viewerInteraction"]["autoPassRecommended"],
             json!(false)
         );
-        assert_eq!(response_to(&value), None);
+        let top = runner.state().stack.back().expect("a trigger is on top");
+        assert!(
+            matches!(top.kind, StackEntryKind::TriggeredAbility { .. }) && top.controller == P0,
+            "reach guard: the top is P0's triggered ability"
+        );
+        assert_eq!(
+            response_to(&value),
+            Some(top.id.0),
+            "the window reads as held for that trigger"
+        );
         value
     };
     let value = hands_back(&mut runner);

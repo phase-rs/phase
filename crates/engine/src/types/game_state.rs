@@ -31108,6 +31108,18 @@ pub struct StackResolutionSession {
     pub auto_pass_overlay: StackResolutionAutoPassOverlay,
 }
 
+/// CR 732.2a: an opposing trigger as a recurring one repeats it: the same
+/// ability text, from a source of the same name, under the same controller. A
+/// source that leaves and returns (CR 400.7) or a fresh token copy is the same
+/// trigger here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedTrigger {
+    pub controller: PlayerId,
+    pub source_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// The record behind a "Pass turn" request armed with
 /// [`FirstPass::UnlessResponse`] by a seat on the "Fewer stops" priority mode.
 ///
@@ -31133,6 +31145,10 @@ pub struct PassTurnShortcut {
     /// object's incarnation, so the same card cast again is a new entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_for: Option<ObjectIncarnationRef>,
+    /// The opposing triggers this request has already passed, so one that comes
+    /// round again can be told from one seen for the first time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed_triggers: Vec<PassedTrigger>,
 }
 
 /// What the engine stores for auto-pass (includes captured state).

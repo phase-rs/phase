@@ -11390,8 +11390,15 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
         Some(StackResolutionSessionPriorityDecision::NotActive) => {
             match auto_pass_decision_detail(state, owner) {
                 // The runner stops here, so nothing else may pass this window
-                // automatically either: the client submits what is recommended.
-                (AutoPassDecision::Pass, _) => decided(Some(!pass_turn_hands_back(state, owner))),
+                // automatically either: it is held for the trigger like a
+                // window kept for a response.
+                (AutoPassDecision::Pass, _) if pass_turn_hands_back(state, owner) => {
+                    PassAuthorization {
+                        pass: Some(false),
+                        response_to: state.stack.back().map(|top| top.id),
+                    }
+                }
+                (AutoPassDecision::Pass, _) => decided(Some(true)),
                 (AutoPassDecision::Break, Some(top)) => PassAuthorization {
                     pass: Some(false),
                     response_to: Some(top),
@@ -11407,17 +11414,23 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
 
 /// CR 732.2a + CR 732.2b: a shortcut is suggested by the player with priority
 /// and each other player may accept it, so two turn-boundary requests are not a
-/// mutual yield to a recurring trigger. A reaction-aware Pass turn that would
-/// pass an opposing, unyielded trigger whose controller also runs a
-/// turn-boundary request (or an AutoPass preference) takes a fresh decision from
-/// `seat`'s player instead. The opposing seat's own automation is read per seat:
-/// its turn-boundary request, or its own AutoPass mode.
+/// mutual yield to a recurring trigger. When a reaction-aware Pass turn would
+/// pass an opposing, unyielded trigger it has already passed once, and that
+/// trigger's controller also runs a turn-boundary request (or an AutoPass
+/// preference), `seat`'s player takes a fresh decision instead. A trigger seen
+/// for the first time passes like any other object the seat can't answer. The
+/// opposing seat's own automation is read per seat: its turn-boundary request,
+/// or its own AutoPass mode.
 fn pass_turn_hands_back(state: &GameState, seat: PlayerId) -> bool {
-    priority::pass_turn_shortcut(state, seat).is_some()
+    let Some(record) = priority::pass_turn_shortcut(state, seat) else {
+        return false;
+    };
+    let Some(trigger) = priority::opposing_trigger_on_top(state, seat) else {
+        return false;
+    };
+    record.passed_triggers.contains(&trigger)
         && state.stack.back().is_some_and(|top| {
-            matches!(&top.kind, StackEntryKind::TriggeredAbility { .. })
-                && super::topology::is_opponent(state, seat, top.controller)
-                && !state.is_priority_yielded(seat, top)
+            !state.is_priority_yielded(seat, top)
                 && (end_of_turn_active(state, top.controller)
                     || priority::holds_auto_pass(state, top.controller))
         })
@@ -14013,7 +14026,7 @@ fn apply_action(
         {
             for member in super::topology::team_members(state, *player) {
                 state.priority_passes.insert(member);
-                super::priority::release_kept_window(state, member);
+                super::priority::note_pass(state, member);
             }
         }
         // An explicit pass can be the final CR 117.4 pass. Route it through the

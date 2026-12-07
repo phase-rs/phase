@@ -10,8 +10,8 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AutoPassMode, AutoPassRequest, FirstPass, GameState, PassTurnShortcut, PriorityPassingMode,
-    StackEntry, StackEntryKind, TurnBoundary, WaitingFor,
+    AutoPassMode, AutoPassRequest, FirstPass, GameState, PassTurnShortcut, PassedTrigger,
+    PriorityPassingMode, StackEntry, StackEntryKind, TurnBoundary, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::phase::Phase;
@@ -77,13 +77,37 @@ pub(crate) fn stack_top_ref(state: &GameState) -> Option<ObjectIncarnationRef> {
 
 /// CR 117.3d: a seat's pass over the entry it kept ends the kept window. A pass
 /// over something above that entry leaves it kept.
-pub(crate) fn release_kept_window(state: &mut GameState, seat: PlayerId) {
+pub(crate) fn note_pass(state: &mut GameState, seat: PlayerId) {
     let top = stack_top_ref(state);
+    let trigger = opposing_trigger_on_top(state, seat);
     if let Some(record) = state.pass_turn_shortcuts.get_mut(&seat) {
         if record.held_for == top {
             record.held_for = None;
         }
+        if let Some(trigger) = trigger {
+            if !record.passed_triggers.contains(&trigger) {
+                record.passed_triggers.push(trigger);
+            }
+        }
     }
+}
+
+/// The opposing triggered ability on top of the stack, from `seat`'s side.
+pub(crate) fn opposing_trigger_on_top(state: &GameState, seat: PlayerId) -> Option<PassedTrigger> {
+    let top = state.stack.back()?;
+    let StackEntryKind::TriggeredAbility {
+        source_name,
+        description,
+        ..
+    } = &top.kind
+    else {
+        return None;
+    };
+    super::topology::is_opponent(state, seat, top.controller).then(|| PassedTrigger {
+        controller: top.controller,
+        source_name: source_name.clone(),
+        description: description.clone(),
+    })
 }
 
 /// The pass leaves the step's priority window open while its phase transition
@@ -107,7 +131,7 @@ pub(crate) fn handle_priority_pass_with_limit(
     // player on it wishes to act — so the tracked pass is the INDIVIDUAL
     // seat, and the team advances only when every living member has passed.
     state.priority_passes.insert(current_seat);
-    release_kept_window(state, current_seat);
+    note_pass(state, current_seat);
 
     // Also maintain legacy counter for transition period. Saturating: under
     // unanimous team pass a window legitimately accumulates one pass per
@@ -476,6 +500,7 @@ pub(crate) fn record_pass_turn_shortcut(
             mode,
             consumed_step: None,
             held_for: None,
+            passed_triggers: Vec::new(),
         },
     );
 }

@@ -34,7 +34,7 @@
           "interactionId": "pass-turn-envelopes.0.1",
           "response": {
             "data": {
-              "choiceId": "pass-turn-envelopes.0.1.pass.3"
+              "choiceId": "pass-turn-envelopes.0.1.pass.7"
             },
             "type": "choose"
           }
@@ -57,7 +57,7 @@
           "data": {
             "choices": [
               {
-                "id": "pass-turn-envelopes.0.1.pass.3",
+                "id": "pass-turn-envelopes.0.1.pass.7",
                 "status": {
                   "type": "available"
                 },
@@ -94,6 +94,7 @@
     "passTurnCancelSeats": [
       1
     ],
+    "passTurnResponseTo": 7,
     "waitingForKind": {
       "code": "choose",
       "simultaneous": null,

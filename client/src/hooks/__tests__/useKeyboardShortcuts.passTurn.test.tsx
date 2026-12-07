@@ -274,3 +274,15 @@ describe("Enter at a shortened shortcut (the engine's real envelopes)", () => {
     ]));
   });
 });
+
+describe("Enter for a teammate with no manual pass left", () => {
+  // CR 805.5a: a withheld pass is not a refused Pass turn.
+  it("still sends Pass turn", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    mountSeat(0, seatState(0, { derived: { pass_destination: null } }));
+
+    pressEnterOnBoard();
+
+    await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+  });
+});
