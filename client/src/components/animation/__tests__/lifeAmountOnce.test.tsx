@@ -167,12 +167,19 @@ const replacedFlurry: GameEvent[] = [
   ...flurry.slice(23),
 ];
 
+/** Lightning Helix aimed at its own caster: 3 damage, then 3 life gained. */
+const damageThenGain: GameEvent[] = [
+  lose(3, 17),
+  { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: false } },
+  { type: "LifeChanged", data: { player_id: 1, amount: 3, new_total: { total: 20 } } },
+];
+
 /** Plays `events` to the end, recording when each painted amount first appeared
  *  and what the seat had landed on at that moment. */
-function record(events: GameEvent[], amounts: string[]) {
+function record(events: GameEvent[], amounts: string[], readoutOnHud = true) {
   const steps = normalizeEvents(events);
   const seen = new Map<Element, { amount: string; at: number; total: number | undefined }>();
-  play(events, true, false, 0);
+  play(events, readoutOnHud, false, 0);
   const end = steps.reduce((sum, step) => sum + step.duration, 0) + 200;
   for (let at = 0; at <= end; at += 10) {
     const total = useAnimationStore.getState().displayedLife?.totals.get(1)?.total;
@@ -232,6 +239,14 @@ describe("each hit paints its own amount at its own impact", () => {
         expect(paints.map(({ amount }) => amount)).toEqual(["-12"]);
         expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(8);
       });
+
+      for (const readoutOnHud of [true, false]) {
+        it(`damage then a gain on one seat paints each amount once, ${readoutOnHud ? "with" : "without"} a readout`, () => {
+          const { paints } = record(damageThenGain, ["-3", "+3"], readoutOnHud);
+          expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-3"]);
+          expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
+        });
+      }
     });
   }
 });

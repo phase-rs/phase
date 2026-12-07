@@ -4,7 +4,7 @@ import {
   buildGameState,
   buildPlayers,
 } from "../../test/factories/gameStateFactory.ts";
-import { lifeReadout } from "../../hooks/useDisplayedLife.ts";
+import { formatLifeReadout, lifeReadout } from "../../hooks/useDisplayedLife.ts";
 import { lifeBarModel } from "../lifeBar.ts";
 import { seatTurnTone, stateDisplayFor } from "../stateDisplay.ts";
 
@@ -75,6 +75,9 @@ const REAL = {
   twoHeadedGiantSideGone: {
     seats: 4,
     active: 0,
+    // The stored shares of that Rust table; seats 2 and 3 are out of the game.
+    eliminated: [2, 3],
+    lives: [15, 7, 4, 4],
     derived: {
       pass_destination: null,
       turn: { owner: { type: "Team", data: [0, 1] } },
@@ -89,7 +92,12 @@ function viewFor(table: (typeof REAL)[keyof typeof REAL], perspective: number) {
   const gameState = buildGameState({
     turn_number: 3,
     stack: [],
-    players: buildPlayers(Array.from({ length: table.seats }, (_, i) => i)),
+    players: buildPlayers(Array.from({ length: table.seats }, (_, i) => (
+      "lives" in table
+        ? { id: i, life: table.lives[i], is_eliminated: (table.eliminated as readonly number[]).includes(i) }
+        : { id: i }
+    ))),
+    eliminated_players: "eliminated" in table ? [...table.eliminated] : [],
     active_player: table.active,
     // The real engine's derived object is the value under test, cast only at
     // this one boundary because the factory types the rest of `derived`.
@@ -168,10 +176,16 @@ describe("entry 13 against derived views captured from the engine", () => {
 
   it("a departed pooled side publishes no total: its seats draw no bar, the survivors keep theirs", () => {
     const hg = viewFor(REAL.twoHeadedGiantSideGone, 0).gameState;
-    // Survivors read the side's published projection; departed seats a tier only.
-    expect(lifeReadout(hg, 2).projection).toEqual({ tier: "Low" });
-    expect(lifeReadout(hg, 3).projection).toEqual({ tier: "Low" });
-    expect(lifeBarModel(lifeReadout(hg, 3))).toBeNull();
-    expect(lifeBarModel(lifeReadout(hg, 0))?.fillPercent).toBeCloseTo(73.333, 2);
+    // Number, tier and bar of one plate: survivors read the side's 22 and its
+    // projection, departed seats their stored share with a tier and no bar.
+    expect([0, 1, 2, 3].map((seat) => {
+      const readout = lifeReadout(hg, seat);
+      return [formatLifeReadout(readout), readout.projection?.tier, lifeBarModel(readout)?.fillPercent.toFixed(1) ?? null];
+    })).toEqual([
+      ["22", "High", "73.3"],
+      ["22", "High", "73.3"],
+      ["4", "Low", null],
+      ["4", "Low", null],
+    ]);
   });
 });
