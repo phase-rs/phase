@@ -18,14 +18,8 @@ fn black_market_adds_black_for_each_charge_counter_at_first_main() {
     scenario.with_library_top(P0, &["Swamp", "Swamp"]);
     let db = crate::support::shared_card_db().expect("the committed card fixture loads");
     let market = scenario.add_real_card(P0, "Black Market", Zone::Battlefield, db);
+    scenario.with_counter(market, CounterType::Generic("charge".to_string()), 7);
     let mut runner = scenario.build();
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&market)
-        .unwrap()
-        .counters
-        .insert(CounterType::Generic("charge".to_string()), 7);
 
     runner.advance_to_phase(Phase::PreCombatMain);
     runner.advance_until_stack_empty();
