@@ -1412,21 +1412,16 @@ test("4-seat split: a first-run hint shows over an opponent's staggered pair of 
   const hint = rail.locator("[data-rail-nudge]");
   const area = page.getByTestId("player-area-3");
   // Seat 3's two Grizzly Bears, grouped and drawn staggered: both faces
-  // positioned over the group, an empty layout spacer its one child in the flow.
+  // positioned over the group, which the spacer under them sizes.
   const faces = [104, 173].map((id) => area.locator(`[data-permanent-card="${id}"]`));
   // `has` is matched inside each candidate, so its locators must not start from the area.
   const group = area.locator("[data-board-surface]")
     .filter({ has: page.locator('[data-permanent-card="104"]') })
     .filter({ has: page.locator('[data-permanent-card="173"]') })
     .last();
-  const spacer = group.locator(":scope > [data-layout-spacer]");
   const count = group.getByRole("button", { name: "Expand Grizzly Bears group" });
   await expect(hint).toHaveCount(1);
   for (const face of faces) await expect(face).toBeVisible();
-  await expect(spacer).toHaveCount(1);
-  expect(await group.evaluate((element) => Array.from(element.children)
-    .filter((child) => !["absolute", "fixed"].includes(getComputedStyle(child).position))
-    .map((child) => child.hasAttribute("data-layout-spacer"))), "premise: the spacer is the group's only child in the flow").toEqual([true]);
   await openCustomizeLayout(page);
   await expect(hint).toHaveCount(1);
   const hintBox = (await hint.boundingBox())!;
@@ -1448,11 +1443,9 @@ test("4-seat split: a first-run hint shows over an opponent's staggered pair of 
   expect(new Set(await railHintCountsOverFrames(page)), "the hint stays over the veiled pair").toEqual(new Set([1]));
   const over = (await hint.boundingBox())!;
   const countBox = (await count.boundingBox())!;
-  const spacerBox = (await spacer.boundingBox())!;
   expect(over.y, "premise: the shown hint covers the group's centre").toBeLessThan(centre.y);
   expect(over.y + over.height).toBeGreaterThan(centre.y);
   expect(over.y, "premise: the count button is clear of the hint").toBeGreaterThan(countBox.y + countBox.height);
-  expect(over.y, "premise: the hint covers the spacer").toBeLessThan(spacerBox.y + spacerBox.height);
 
   // The top face is revealed where it was: the hint yields.
   await faces[1].evaluate((element) => {

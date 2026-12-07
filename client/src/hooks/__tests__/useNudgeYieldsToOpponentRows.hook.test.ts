@@ -480,7 +480,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
   it("does not count a staggered group's layout spacer while its cards are veiled, and yields once one is revealed", async () => {
     // A staggered group as GroupedPermanent draws it (GroupedPermanent.tsx:355):
     // a surface padded for the stagger, its two faces positioned (absolute) 12 px
-    // apart, an empty marked spacer sized to one card as its only child in the
+    // apart, an `invisible` spacer sized to one card as its only child in the
     // flow, and its ×N button positioned at the top left, clear of the band.
     rows.removeAttribute("data-opponent-rows");
     rows.setAttribute("data-opponent-cards", "");
@@ -493,7 +493,8 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
       card.style.visibility = "hidden";
       return card;
     });
-    const spacer = element({ "aria-hidden": "true", "data-layout-spacer": "" }, group);
+    const spacer = element({ "aria-hidden": "true" }, group);
+    spacer.style.visibility = "hidden";
     const expand = document.createElement("button");
     expand.textContent = "2";
     expand.style.position = "absolute";
@@ -505,34 +506,6 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(false);
     // The top face is revealed where it was: the hint yields.
     faces[1].style.visibility = "";
-    await flushMutations();
-    expect(result.current).toBe(true);
-  });
-
-  it.each<[string, (spacer: HTMLElement) => HTMLElement]>([
-    ["holds text of its own", (spacer) => {
-      spacer.textContent = "2";
-      return spacer;
-    }],
-    ["is something a player can press", (spacer) => {
-      const button = document.createElement("button");
-      button.setAttribute("data-layout-spacer", "");
-      spacer.replaceWith(button);
-      return button;
-    }],
-  ])("counts an element marked as a layout spacer that %s", async (_kind, change) => {
-    // The mark only lets an empty box through: a marked box under the band
-    // that shows text or takes a press still counts.
-    rows.removeAttribute("data-opponent-rows");
-    rows.setAttribute("data-opponent-cards", "");
-    const group = element({ "data-board-surface": "" }, rows);
-    const spacer = element({ "data-layout-spacer": "" }, group);
-    rects.set(group, { left: 1400, right: 1460, top: 126, bottom: 210 });
-    rects.set(spacer, { left: 1400, right: 1460, top: 126, bottom: 210 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
-    expect(result.current).toBe(false);
-    const changed = change(spacer);
-    rects.set(changed, { left: 1400, right: 1460, top: 126, bottom: 210 });
     await flushMutations();
     expect(result.current).toBe(true);
   });
