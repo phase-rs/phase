@@ -5006,6 +5006,8 @@ pub enum ProhibitedActivity {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protected_scope: Option<RestrictionPlayerScope>,
     },
+    /// CR 509.1b: Limit how many distinct creatures an affected player can declare as blockers.
+    BlockWithMoreThan { max: u32 },
     /// CR 116.2a + CR 305.1 + CR 601.2a: Prohibit *playing* (casting a spell OR
     /// playing a land) cards located in `zone` for the affected players.
     ///

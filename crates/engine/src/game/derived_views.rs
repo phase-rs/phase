@@ -3547,7 +3547,9 @@ fn player_status_views(state: &GameState) -> Vec<PlayerStatusView> {
             // CR 508.1c: a "can't attack" prohibition is enforced only at the
             // declare-attackers gate; it has no cast/activate HUD badge, so no
             // player-status row is produced for it.
-            ProhibitedActivity::Attack { .. } => continue,
+            ProhibitedActivity::Attack { .. } | ProhibitedActivity::BlockWithMoreThan { .. } => {
+                continue
+            }
             // CR 116.2a: "can't play cards from <zone>" is enforced at the cast
             // and play-land gates; no dedicated HUD badge yet, so no status row.
             ProhibitedActivity::ProhibitPlayFromZone { .. } => continue,

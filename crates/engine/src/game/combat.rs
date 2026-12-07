@@ -10,6 +10,7 @@ use crate::game::functioning_abilities::{battlefield_active_statics, static_kind
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AttackRelationReading, AttackerBlockStatus, ContinuousModification, ControllerRef,
+    GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
     StaticCondition, StaticDefinition, TargetFilter, TargetRef,
 };
 use crate::types::card_type::{CoreType, Supertype};
@@ -4233,6 +4234,24 @@ fn validate_blockers_core(
             .or_default()
             .push(blocker_id);
         *attackers_per_blocker.entry(blocker_id).or_default() += 1;
+    }
+
+    // CR 509.1b + CR 805.10d: Count distinct blockers under their controller's
+    // cap, including creatures blocking attackers aimed at a teammate.
+    for restriction in &state.restrictions {
+        if let GameRestriction::ProhibitActivity {
+            affected_players: RestrictionPlayerScope::SpecificPlayer(affected),
+            expiry: RestrictionExpiry::EndOfCombat,
+            activity: ProhibitedActivity::BlockWithMoreThan { max },
+            ..
+        } = restriction
+        {
+            if *affected == player && attackers_per_blocker.len() > *max as usize {
+                return Err(format!(
+                    "You can't block with more than {max} creature(s) this combat"
+                ));
+            }
+        }
     }
 
     // CR 506.5 + CR 509.1b: CombatAlone(Block, NeedsCompanion) — creature must

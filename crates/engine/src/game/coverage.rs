@@ -4930,11 +4930,27 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             // as "no changes". Same key as the trigger projection of the
             // same axis ("attack target", not "target").
             if let GameRestriction::ProhibitActivity {
-                activity: ProhibitedActivity::Attack { defended, .. },
+                activity,
+                affected_players,
+                expiry,
                 ..
             } = restriction
             {
-                d.push(("attack target".into(), fmt_attack_target_filter(defended)));
+                match activity {
+                    ProhibitedActivity::Attack { defended, .. } => {
+                        d.push(("attack target".into(), fmt_attack_target_filter(defended)));
+                    }
+                    ProhibitedActivity::BlockWithMoreThan { max } => {
+                        d.push(("maximum blockers".into(), max.to_string()));
+                        d.push(("affected players".into(), format!("{affected_players:?}")));
+                        d.push(("expiry".into(), format!("{expiry:?}")));
+                    }
+                    ProhibitedActivity::CastOnlyFromZones { .. }
+                    | ProhibitedActivity::CastSpells { .. }
+                    | ProhibitedActivity::ActivateAbilities { .. }
+                    | ProhibitedActivity::ProhibitPlayFromZone { .. }
+                    | ProhibitedActivity::PlayLands { .. } => {}
+                }
             }
         }
         // Effects with no interesting parameters
