@@ -199,6 +199,7 @@ const FORMS = [
   { name: "iPad mini portrait", viewport: { width: 744, height: 1133 }, glyphs: true, touch: true },
   { name: "iPad Air portrait", viewport: { width: 820, height: 1180 }, glyphs: true, touch: true },
   { name: "iPad Pro portrait", viewport: { width: 1024, height: 1366 }, glyphs: true, touch: true },
+  { name: "1024x1366 portrait with a mouse", viewport: { width: 1024, height: 1366 }, glyphs: false, touch: false },
   { name: "iPad Pro landscape", viewport: { width: 1366, height: 1024 }, glyphs: false, touch: true },
   { name: "iPad Air landscape", viewport: { width: 1180, height: 820 }, glyphs: false, touch: true },
   { name: "1024x768", viewport: { width: 1024, height: 768 }, glyphs: false, touch: true },
@@ -231,8 +232,10 @@ for (const form of FORMS) test.describe(form.name, () => {
       expect(shown).toEqual(MODE_NAMES.map((name) => (
         { name, tooltip: name, glyph: form.glyphs, text: !form.glyphs }
       )));
-      // The tap target is the tile plus its ::after hit area: walking across and
-      // down the tile's centre lines, presses land on that tile for at least 44px.
+      // The tap target is the tile plus its ::after hit area. From the tile's
+      // centre, walk outward along each axis until a press stops landing on the
+      // tile, then bisect that last pixel: the unbroken span is at least 44px
+      // (to within 1/256 px).
       const reach = await tiles.evaluateAll((buttons) => buttons.map((button) => {
         const box = button.getBoundingClientRect();
         const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
@@ -240,12 +243,24 @@ for (const form of FORMS) test.describe(form.name, () => {
           const hit = document.elementFromPoint(x, y);
           return !!hit && (hit === button || button.contains(hit));
         };
-        let wide = 0, tall = 0;
-        for (let x = Math.floor(box.left) - 30; x <= Math.ceil(box.right) + 30; x += 1) if (lands(x, cy)) wide += 1;
-        for (let y = Math.floor(box.top) - 30; y <= Math.ceil(box.bottom) + 30; y += 1) if (lands(cx, y)) tall += 1;
-        return { wide: wide >= 44, tall: tall >= 44 };
+        const run = (dx: number, dy: number) => {
+          const at = (d: number) => lands(cx + dx * d, cy + dy * d);
+          let d = 0;
+          while (d < 200 && at(d + 1)) d += 1;
+          let miss = d + 1;
+          for (let i = 0; i < 8; i += 1) {
+            const mid = (d + miss) / 2;
+            if (at(mid)) d = mid; else miss = mid;
+          }
+          return miss;
+        };
+        return {
+          centre: lands(cx, cy),
+          wide: run(-1, 0) + run(1, 0) >= 44,
+          tall: run(0, -1) + run(0, 1) >= 44,
+        };
       }));
-      expect(reach).toEqual(MODE_NAMES.map(() => ({ wide: true, tall: true })));
+      expect(reach).toEqual(MODE_NAMES.map(() => ({ centre: true, wide: true, tall: true })));
     });
   }
 });
