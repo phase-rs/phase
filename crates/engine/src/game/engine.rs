@@ -11832,6 +11832,14 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     let teammate_on_standing_auto_pass = candidates
         .iter()
         .any(|member| standing_auto_pass_passes(state, *member));
+    // Read ahead of the scan: a drive can precede the stopped member in it.
+    let standing_request_stops_here = candidates.iter().any(|member| {
+        standing_auto_pass_passes(state, *member)
+            && matches!(
+                priority_auto_pass_decision(state, *member),
+                AutoPassDecision::Finish
+            )
+    });
     let mut behind_held_window = false;
     // Standing members whose phase stop ends their Pass turn request on this window.
     let mut stopped_standing = Vec::new();
@@ -11853,9 +11861,10 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
             }
             AutoPassDecision::Pass => {
                 // A finished resolve-the-stack request would end the run after
-                // this pass (CR 508.1a: the stopped request must not outlive it),
-                // so sweep first.
-                if !stopped_standing.is_empty() {
+                // this pass (CR 508.1a: a stopped request must not outlive it),
+                // so sweep first when a standing member's request stops on this
+                // window, wherever that member sits in the scan.
+                if standing_request_stops_here {
                     finish_completed_or_interrupted_until_stack_empty_sessions(state);
                 }
                 // CR 117.4: one seat per boundary. The drive carries no

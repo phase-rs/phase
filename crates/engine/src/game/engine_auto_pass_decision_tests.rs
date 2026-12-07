@@ -5094,6 +5094,68 @@ fn a_stopped_standing_request_does_not_outlive_a_pass_that_completes_a_teammates
     assert!(!state.auto_pass.contains_key(&PlayerId(1)));
 }
 
+/// CR 805.5b + CR 508.1a: the same outcome when the completed request is scanned
+/// before the stopped one. On a side of three (Archenemy's heroes), all on
+/// standing Auto-pass, P1's resolve-the-stack request is complete, P2's Pass turn
+/// request stops here and P3 has none. P1 and P3 pass and P2 keeps priority.
+#[test]
+fn a_completed_request_scanned_first_does_not_strand_a_stopped_standing_request() {
+    let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+    state.turn_number = 1;
+    state.phase = Phase::PreCombatMain;
+    state.active_player = PlayerId(1);
+    state.priority_player = PlayerId(1);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(1),
+    };
+    for seat in [PlayerId(1), PlayerId(2), PlayerId(3)] {
+        state
+            .priority_passing_modes
+            .insert(seat, PriorityPassingMode::AutoPass);
+    }
+    state.auto_pass.insert(
+        PlayerId(1),
+        AutoPassMode::UntilStackEmpty {
+            initial_stack_len: 0,
+            policy: StackResolutionPolicy::Committed,
+        },
+    );
+    state.auto_pass.insert(
+        PlayerId(2),
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    state.phase_stops.insert(
+        PlayerId(2),
+        vec![stop(Phase::PreCombatMain, PhaseStopScope::AllTurns)],
+    );
+    assert!(state.stack.is_empty(), "P1's request is already complete");
+    assert_eq!(
+        side_pass_candidates(&state, PlayerId(1)),
+        vec![PlayerId(1), PlayerId(2), PlayerId(3)],
+        "reach guard: the holder is scanned before the stopped member"
+    );
+    assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(1))));
+    assert!(is_finish(&priority_auto_pass_decision(&state, PlayerId(2))));
+    assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(3))));
+
+    let waiting_for = state.waiting_for.clone();
+    let mut result = ActionResult::applied(Vec::new(), waiting_for);
+    run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+
+    let passed: Vec<PlayerId> = state.priority_passes.iter().copied().collect();
+    assert_eq!(passed, vec![PlayerId(1), PlayerId(3)]);
+    assert!(!state.auto_pass.contains_key(&PlayerId(1)));
+    assert!(!state.auto_pass.contains_key(&PlayerId(2)));
+    assert!(matches!(
+        result.waiting_for,
+        WaitingFor::Priority {
+            player: PlayerId(2)
+        }
+    ));
+}
+
 /// CR 508.1a: a phase stop still ends an Auto-pass player's Pass turn request, so
 /// the player is asked for attackers instead of having none declared for them.
 #[test]
