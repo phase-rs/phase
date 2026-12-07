@@ -11,12 +11,14 @@ import deMultiplayer from "../../i18n/locales/de/multiplayer.json";
 
 import { EMPTY_DRAFT_POOL_GROUPS } from "../draft-adapter";
 import {
+  REPLACE_WAITS_FOR_THE_SEATS_GAME,
   ServerDraftAdapter,
   type DraftCommandRefusal,
   type DraftCommandResult,
   type ServerDraftAdapterEvent,
 } from "../server-draft-adapter";
 import { Draft27IncompatibilityError } from "../draft-compatibility";
+import { repoRoot } from "./rustEnumVariants";
 import { PROTOCOL_VERSION } from "../ws-adapter";
 import { AdapterError, AdapterErrorCode } from "../types";
 import type { DraftPlayerView, DraftPlayerViewFields, FifoPlayerView, FifoPromptId } from "../draft-adapter";
@@ -9907,6 +9909,12 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
     ],
     ["submitSharedStackDecision", (adapter: ServerDraftAdapter) => adapter.submitSharedStackDecision(0, "Take"), null],
     ["submitDeck", (adapter: ServerDraftAdapter) => adapter.submitDeck(["Plains"], []), null],
+    ["replaceSeatWithBot", (adapter: ServerDraftAdapter) => adapter.replaceSeatWithBot(2), null],
+    ["advanceRound", (adapter: ServerDraftAdapter) => adapter.advanceRound(), null],
+    ["overrideMatchResult (a draw)", (adapter: ServerDraftAdapter) => adapter.overrideMatchResult("m1", null), null],
+    ["overrideMatchResult (a winner)", (adapter: ServerDraftAdapter) => adapter.overrideMatchResult("m1", 3), null],
+    ["requestPause", (adapter: ServerDraftAdapter) => adapter.requestPause(), null],
+    ["requestResume", (adapter: ServerDraftAdapter) => adapter.requestResume(), null],
   ] as const)("saves and sends %s on a granted seat", async (_method, act, prompt) => {
     const { adapter, ws } = await joined(3);
     const acting = act(adapter);
@@ -9914,6 +9922,10 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
     expect(commandStore.save).toHaveBeenCalledTimes(1);
     const record = await storedCommand();
     expect(actionTexts(ws)).toEqual([record?.frame]);
+    if (_method in HOST_COMMAND_ACTIONS) {
+      expect((JSON.parse(record!.frame) as { data: { action: unknown } }).data.action)
+        .toEqual(HOST_COMMAND_ACTIONS[_method as keyof typeof HOST_COMMAND_ACTIONS]);
+    }
     if (_method === "submitPickWithDraftEffect") {
       expect((JSON.parse(record!.frame) as { data: { action: unknown } }).data.action).toEqual({
         type: "PickWithDraftEffect",
@@ -9922,6 +9934,92 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
     }
     acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: prompt, view: Q } });
     await expect(acting).resolves.toEqual(Q);
+  });
+
+  /** The host commands' actions, verbatim in draft-core's serde shapes. */
+  const HOST_COMMAND_ACTIONS = {
+    replaceSeatWithBot: { type: "ReplaceSeatWithBot", data: { seat: 2 } },
+    advanceRound: { type: "AdvanceRound" },
+    "overrideMatchResult (a draw)": { type: "ReportMatchResult", data: { match_id: "m1", winner_seat: null } },
+    "overrideMatchResult (a winner)": { type: "ReportMatchResult", data: { match_id: "m1", winner_seat: 3 } },
+    requestPause: { type: "Control", data: { control: { type: "Pause", reason: "PausedByHost" } } },
+    requestResume: { type: "Control", data: { control: { type: "Resume" } } },
+  } as const;
+
+  /** A lobby view whose seat 1 is open, or a published bot. */
+  function lobbyView(seat1Bot: boolean): DraftPlayerView {
+    const seat = (index: number, name: string, isBot = false) => ({
+      seat_index: index, display_name: name, is_bot: isBot, connected: name !== "", has_submitted_deck: false,
+      pick_status: "NotDrafting" as const, active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [],
+    });
+    return createMockDraftView({
+      status: "Lobby",
+      seats: [seat(0, "Host"), seat1Bot ? seat(1, "Seat 2", true) : seat(1, ""), seat(2, "Cara")],
+    });
+  }
+
+  it("writes the native host's commands as draft actions", async () => {
+    const { adapter, ws } = await joined(undefined, lobbyView(false));
+    const commands: [string, () => Promise<DraftPlayerView>][] = [
+      ["replaceSeatWithBot", () => adapter.replaceSeatWithBot(2)],
+      ["advanceRound", () => adapter.advanceRound()],
+      ["overrideMatchResult (a draw)", () => adapter.overrideMatchResult("m1", null)],
+      ["overrideMatchResult (a winner)", () => adapter.overrideMatchResult("m1", 3)],
+      ["requestPause", () => adapter.requestPause()],
+      ["requestResume", () => adapter.requestResume()],
+    ];
+    for (const [index, [name, act]] of commands.entries()) {
+      const acting = trackRejection(act());
+      // A legacy seat writes it within the call, in these bytes, and saves nothing.
+      const requestId = sentRequestId(ws as MockWebSocket, "DraftAction");
+      expect(actionTexts(ws)[index]).toBe(JSON.stringify({
+        type: "DraftAction",
+        data: {
+          draft_code: CODE,
+          action: HOST_COMMAND_ACTIONS[name as keyof typeof HOST_COMMAND_ACTIONS],
+          request_id: requestId,
+        },
+      }));
+      // Another command's result settles nothing.
+      acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view: lobbyView(false) } }, requestId + 100);
+      expect(await acting()).toBe("never settled");
+      acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view: lobbyView(false) } }, requestId);
+      expect(await acting()).toEqual({ resolvedWith: expect.objectContaining({ status: "Lobby" }) });
+    }
+    expect(commandStore.save).not.toHaveBeenCalled();
+  });
+
+  it("a lobby publication settles no pending host command", async () => {
+    const { adapter, ws } = await joined(undefined, lobbyView(false));
+    const replacing = trackRejection(adapter.replaceSeatWithBot(1));
+    expect(actionTexts(ws)).toHaveLength(1);
+    // Reach: the publication is admitted and displayed.
+    await receiveDraftView(adapter, ws as MockWebSocket, lobbyView(true));
+    expect(adapter.currentDraftView?.seats[1]?.is_bot).toBe(true);
+    expect(await replacing()).toBe("never settled");
+    answerApplied(ws as MockWebSocket, lobbyView(true));
+    expect(await replacing()).toEqual({ resolvedWith: expect.objectContaining({ status: "Lobby" }) });
+  });
+
+  it("translates the server's refusal of a replacement whose game is running", async () => {
+    // The server's own text, read from its source: a rewording there fails here.
+    const source = readFileSync(resolve(repoRoot(), "crates/server-core/src/draft_session.rs"), "utf8");
+    const reason = /pub const REPLACE_WAITS_FOR_THE_SEATS_GAME: &str =\s*"([^"]*)";/.exec(source)?.[1];
+    expect(reason).toBe(REPLACE_WAITS_FOR_THE_SEATS_GAME);
+
+    const { adapter, ws } = await joined(undefined, lobbyView(false));
+    const replacing = adapter.replaceSeatWithBot(2);
+    // Reach: the frame was written.
+    expect(actionTexts(ws)).toHaveLength(1);
+    answerRejected(ws as MockWebSocket, "DraftAction", reason!);
+    await expect(replacing).rejects.toMatchObject({
+      code: AdapterErrorCode.ACTION_REJECTED, message: "Waiting for match results...",
+    });
+
+    // Another reason is shown as written.
+    const advancing = adapter.advanceRound();
+    answerRejected(ws as MockWebSocket, "DraftAction", "refused by core");
+    await expect(advancing).rejects.toMatchObject({ code: AdapterErrorCode.ACTION_REJECTED, message: "refused by core" });
   });
 
   it("a legacy seat sends at once and stores nothing", async () => {

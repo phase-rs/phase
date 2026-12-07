@@ -27,6 +27,7 @@ import type {
 } from "../adapter/draft-adapter";
 import { draftSelectionPickCount, draftViewPresentation, draftViewPrompt, sameDraftPrompt } from "../adapter/draft-adapter";
 import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, PlayerId, SubmitResult } from "../adapter/types";
+import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import type { DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/types";
 import type { DraftCardPlacement, DraftWorkspaceState } from "../components/draft/workspace/types";
@@ -145,7 +146,44 @@ export type DraftRole = "host" | "guest";
 /** Which transport carries the published session: a P2P pod or a server-hosted draft. */
 export type DraftTransport = "p2p" | "native";
 
+/**
+ * What a seat holds, read from its published projection exactly as the
+ * server's start check reads it.
+ */
+// @sync-with: crates/server-core/src/draft_session.rs `SeatOccupancy`
+export type PublishedSeatOccupancy =
+  | { readonly kind: "open" }
+  | { readonly kind: "human"; readonly connected: boolean }
+  | { readonly kind: "bot" };
+
+/** A published bot seat is a bot; an unnamed seat is open; any other seat is its human, connected or not. */
+export function publishedSeatOccupancy(seat: SeatPublicView): PublishedSeatOccupancy {
+  if (seat.is_bot) return { kind: "bot" };
+  if (seat.display_name === "") return { kind: "open" };
+  return { kind: "human", connected: seat.connected };
+}
+
+/** A bot seat, or a claimed human seat that is connected. */
+export function isPublishedSeatFilled(seat: SeatPublicView): boolean {
+  const occupancy = publishedSeatOccupancy(seat);
+  switch (occupancy.kind) {
+    case "bot":
+      return true;
+    case "human":
+      return occupancy.connected;
+    case "open":
+      return false;
+    default:
+      return assertNever(occupancy);
+  }
+}
+
 export const DRAFT_OFFLINE_ERROR = "offline.startUnavailable";
+/**
+ * A native start the server refused while the displayed view holds a seat
+ * that is not filled: the lobby reads it as the published seat count.
+ */
+export const DRAFT_START_SEATS_UNFILLED = "lobby.seatsFilled";
 /** The pod store's error key for a saved pod the draft engine refuses. */
 export const DRAFT_RECOVERY_INCOMPATIBLE_ERROR = "podError.incompatible";
 /** The pod store's error key for a recovery that could not connect or start. */
@@ -611,9 +649,9 @@ interface MultiplayerDraftActions {
   reportActiveMatchConcession: (concedingGamePlayer?: number) => Promise<void>;
   /** Host: advance to the next round (Casual mode). */
   advanceRound: () => void;
-  /** Host: override a match result (Casual mode). */
+  /** Host: override a match result (a Casual pod's pairings; natively also a pairing that holds a bot seat). */
   overrideMatchResult: (matchId: string, winnerSeat: number | null) => void;
-  /** Host: replace a disconnected player with a bot (Casual mode). */
+  /** Host: replace a seat's player with a bot (natively, any seat but the host's own). */
   replaceSeatWithBot: (seat: number) => void;
   /** Both: submit sideboard between Bo3 games. */
   submitSideboard: (matchId: string, mainDeck: string[], sideboard: Array<{ name: string; count: number }>) => void;
@@ -3373,7 +3411,15 @@ export const useMultiplayerDraftStore = create<
       try {
         await native.adapter.startDraft();
       } catch (error) {
-        if (isCurrentNativeOwner(native)) set({ error: error instanceof Error ? error.message : String(error) });
+        // The server publishes a departure before it refuses the start that
+        // departure stops, so a refused start whose view holds an unfilled
+        // seat reads as the seat count; the view, not the reason's text, decides.
+        if (isCurrentNativeOwner(native)) {
+          const unfilled = error instanceof AdapterError
+            && error.code === AdapterErrorCode.ACTION_REJECTED
+            && (get().view?.seats.some((seat) => !isPublishedSeatFilled(seat)) ?? false);
+          set({ error: unfilled ? DRAFT_START_SEATS_UNFILLED : error instanceof Error ? error.message : String(error) });
+        }
       }
       installSettledNativeView(native);
       return;
@@ -3608,10 +3654,23 @@ export const useMultiplayerDraftStore = create<
   },
 
   requestPause: () => {
+    const native = installedNative();
+    if (native) {
+      // A native pod pauses only on its FIFO flow, as core's `Control`.
+      if (native.participant !== "host" || get().view?.flow !== "FifoAsync") return;
+      void runNativeHostCommand(set, native, () => native.adapter.requestPause());
+      return;
+    }
     installedHost()?.requestPause();
   },
 
   requestResume: () => {
+    const native = installedNative();
+    if (native) {
+      if (native.participant !== "host" || get().view?.flow !== "FifoAsync") return;
+      void runNativeHostCommand(set, native, () => native.adapter.requestResume());
+      return;
+    }
     installedHost()?.requestResume();
   },
 
@@ -4510,18 +4569,36 @@ export const useMultiplayerDraftStore = create<
   },
 
   advanceRound: () => {
+    const native = installedNative();
+    if (native) {
+      if (native.participant !== "host") return;
+      void runNativeHostCommand(set, native, () => native.adapter.advanceRound());
+      return;
+    }
     const host = installedHost();
     if (!host) return;
     void host.advanceRound();
   },
 
   overrideMatchResult: (matchId, winnerSeat) => {
+    const native = installedNative();
+    if (native) {
+      if (native.participant !== "host") return;
+      void runNativeHostCommand(set, native, () => native.adapter.overrideMatchResult(matchId, winnerSeat));
+      return;
+    }
     const host = installedHost();
     if (!host) return;
     void host.overrideMatchResult(matchId, winnerSeat);
   },
 
   replaceSeatWithBot: (seat) => {
+    const native = installedNative();
+    if (native) {
+      if (native.participant !== "host") return;
+      void runNativeHostCommand(set, native, () => native.adapter.replaceSeatWithBot(seat));
+      return;
+    }
     const host = installedHost();
     if (!host) return;
     void host.replaceSeatWithBot(seat);
@@ -4825,6 +4902,24 @@ function installSettledNativeView(owner: InstalledNativeOwner): void {
   const displayed = owner.adapter.currentDraftView;
   if (displayed === null || displayed === useMultiplayerDraftStore.getState().view) return;
   installNativeDraftView(displayed);
+}
+
+/**
+ * One native host command: a refusal is recorded as its message while the
+ * owner is current, and either way the adapter's displayed view is installed,
+ * never the command's own result, so a later view is not replaced by it.
+ */
+async function runNativeHostCommand(
+  set: SetFn,
+  owner: InstalledNativeOwner,
+  send: () => Promise<DraftPlayerView>,
+): Promise<void> {
+  try {
+    await send();
+  } catch (error) {
+    if (isCurrentNativeOwner(owner)) set({ error: error instanceof Error ? error.message : String(error) });
+  }
+  installSettledNativeView(owner);
 }
 
 function installEventView(view: DraftPlayerView): void {

@@ -179,10 +179,18 @@ function commandSaveError(): AdapterError {
 }
 
 /**
+ * The server's refusal of a replacement whose seat's match game has not
+ * reported its result yet.
+ */
+// @sync-with: crates/server-core/src/draft_session.rs `REPLACE_WAITS_FOR_THE_SEATS_GAME`
+export const REPLACE_WAITS_FOR_THE_SEATS_GAME = "this seat's match game has not reported its result yet";
+
+/**
  * The player-visible error for a refused native draft command: the protected
- * pod's password text through `t()`, or the server's reason as written. A
- * seat's durable action answered `ResultUnsaved` is resent, not refused; any
- * other command answered so reports that its result was not saved.
+ * pod's password text through `t()`, a replacement refused while its seat's
+ * game runs as the pod's waiting-for-results text, or the server's reason as
+ * written. A seat's durable action answered `ResultUnsaved` is resent, not
+ * refused; any other command answered so reports that its result was not saved.
  */
 function draftCommandRefusalError(refusal: DraftCommandRefusal): AdapterError {
   switch (refusal.type) {
@@ -193,6 +201,9 @@ function draftCommandRefusalError(refusal: DraftCommandRefusal): AdapterError {
         true,
       );
     case "Rejected":
+      if (refusal.data.reason === REPLACE_WAITS_FOR_THE_SEATS_GAME) {
+        return new AdapterError("ACTION_REJECTED", i18n.t("podPhaseView.waitingResults", { ns: "draft" }), true);
+      }
       return new AdapterError("ACTION_REJECTED", refusal.data.reason, true);
     case "ResultUnsaved":
       return commandSaveError();
@@ -546,8 +557,10 @@ export interface ServerDraftAdapterOptions {
  * handles match result reporting automatically.
  *
  * Every native draft command (create, join, reconnect, each draft action --
- * `StartDraft`, `Pick`, `PickWithDraftEffect`, `Select`, `SharedStackDecision`
- * and `SubmitDeck` -- and a match transition's reattach) carries a request id
+ * `StartDraft`, `Pick`, `PickWithDraftEffect`, `Select`, `SharedStackDecision`,
+ * `SubmitDeck` and the host's `ReplaceSeatWithBot`, `AdvanceRound`,
+ * `ReportMatchResult` and `Control` (pause, resume) -- and a match
+ * transition's reattach) carries a request id
  * this adapter mints, and settles only on the `DraftCommandAccepted` or
  * `DraftCommandRefused` that carries that id, on the socket the command was
  * written on, and only with the result kind the command expects; a `Select`
@@ -1169,6 +1182,49 @@ export class ServerDraftAdapter implements EngineAdapter {
     return new Promise<DraftPlayerView>((resolve, reject) => {
       if (!this.claimDraftAction("StartDraft", resolve, reject)) return;
       this.sendDraftAction(this.draftCode, { type: "StartDraft" });
+    });
+  }
+
+  /**
+   * Seats a bot in `seat`. The server authorizes its creator's seat only;
+   * core names the bot seat, so no name is sent.
+   */
+  async replaceSeatWithBot(seat: number): Promise<DraftPlayerView> {
+    return this.sendHostCommand("ReplaceSeatWithBot", { type: "ReplaceSeatWithBot", data: { seat } });
+  }
+
+  /** Opens the next round of a Casual pod. */
+  async advanceRound(): Promise<DraftPlayerView> {
+    return this.sendHostCommand("AdvanceRound", { type: "AdvanceRound" });
+  }
+
+  /** Records `winnerSeat` (null for a draw) as the result of `matchId`. */
+  async overrideMatchResult(matchId: string, winnerSeat: number | null): Promise<DraftPlayerView> {
+    return this.sendHostCommand("ReportMatchResult", {
+      type: "ReportMatchResult",
+      data: { match_id: matchId, winner_seat: winnerSeat },
+    });
+  }
+
+  /** Pauses a FIFO pod, as core's `Control`. */
+  async requestPause(): Promise<DraftPlayerView> {
+    return this.sendHostCommand("Control", {
+      type: "Control",
+      data: { control: { type: "Pause", reason: "PausedByHost" } },
+    });
+  }
+
+  /** Resumes a paused FIFO pod, as core's `Control`. */
+  async requestResume(): Promise<DraftPlayerView> {
+    return this.sendHostCommand("Control", { type: "Control", data: { control: { type: "Resume" } } });
+  }
+
+  /** One host command on the draft action slot, with no prompt. */
+  private sendHostCommand(name: string, action: unknown): Promise<DraftPlayerView> {
+    this.assertDraftActionReady();
+    return new Promise<DraftPlayerView>((resolve, reject) => {
+      if (!this.claimDraftAction(name, resolve, reject)) return;
+      this.sendDraftAction(this.draftCode, action);
     });
   }
 

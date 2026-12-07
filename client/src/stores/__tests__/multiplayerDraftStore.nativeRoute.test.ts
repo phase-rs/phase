@@ -82,7 +82,8 @@ class MockWebSocket extends EventTarget {
 
 vi.stubGlobal("WebSocket", MockWebSocket);
 
-import type { DraftCardInstance, DraftPlayerView, FifoPlayerView, FifoPromptId } from "../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPlayerView, FifoPlayerView, FifoPromptId, SeatPublicView } from "../../adapter/draft-adapter";
+import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
 import type { ServerDraftAdapter } from "../../adapter/server-draft-adapter";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
@@ -93,7 +94,7 @@ import {
   saveNativeDraftCapability,
   savePendingNativeDraftCommand,
 } from "../../services/draftPersistence";
-import { currentDraftOwnerGeneration, useMultiplayerDraftStore } from "../multiplayerDraftStore";
+import { currentDraftOwnerGeneration, DRAFT_START_SEATS_UNFILLED, useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { useGameStore } from "../gameStore";
 
 const ENDPOINT = "wss://native.example/ws";
@@ -870,5 +871,214 @@ describe("a reload's native resume", () => {
     await expect(resuming).resolves.toEqual({ status: "resumed" });
     expect(revisionOf(store().view)).toBe(revision);
     await vi.waitFor(async () => expect(await loadPendingNativeDraftCommand(RELOADED_SEAT)).toEqual({ type: "absent" }));
+  });
+});
+
+describe("the native host's controls", () => {
+  /** A seat spelled as core publishes it: an open seat is unnamed and disconnected. */
+  function seat(seatIndex: number, displayName: string, overrides: Partial<SeatPublicView> = {}): SeatPublicView {
+    return {
+      seat_index: seatIndex,
+      display_name: displayName,
+      is_bot: false,
+      connected: displayName !== "",
+      has_submitted_deck: false,
+      pick_status: "NotDrafting",
+      active_pack_count: 0,
+      drafted_card_count: 0,
+      face_up_draft_cards: [],
+      ...overrides,
+    };
+  }
+
+  function lobby(seats: SeatPublicView[]): DraftPlayerView {
+    return legacyView({ status: "Lobby", seats });
+  }
+
+  /** A server-core constant's text, read from the Rust source. */
+  function serverReason(name: string): string {
+    const source = readFileSync(resolve(repoRoot(), "crates/server-core/src/draft_session.rs"), "utf8");
+    const match = new RegExp(`pub const ${name}: &str =\\s*"([^"]*)";`).exec(source);
+    if (!match) throw new Error(`${name} was not found in draft_session.rs`);
+    return match[1]!;
+  }
+
+  /** Lets a settled command's continuation run. */
+  async function settle(): Promise<void> {
+    await new Promise((done) => setTimeout(done, 0));
+  }
+
+  const FILLED = [seat(0, "Host"), seat(1, "Alice"), seat(2, "Bob"), seat(3, "Seat 4", { is_bot: true })];
+  const WITH_OPEN = [seat(0, "Host"), seat(1, "Alice"), seat(2, ""), seat(3, "Seat 4", { is_bot: true })];
+
+  it("routes the native host's controls through its adapter", async () => {
+    const ws = await createdSeat();
+    // The host's own FIFO view (seat 0 holds no prompt here).
+    const hostView = (revision: number) => fifoView({ revision, status: "Lobby", prompt: null, pack: null });
+    push(ws, hostView(2));
+    expect(store().view?.flow).toBe("FifoAsync");
+
+    const commands: [() => void, unknown][] = [
+      [() => store().replaceSeatWithBot(1), { type: "ReplaceSeatWithBot", data: { seat: 1 } }],
+      [() => store().advanceRound(), { type: "AdvanceRound" }],
+      [() => store().overrideMatchResult("m1", 2), { type: "ReportMatchResult", data: { match_id: "m1", winner_seat: 2 } }],
+      [() => store().requestPause(), { type: "Control", data: { control: { type: "Pause", reason: "PausedByHost" } } }],
+      [() => store().requestResume(), { type: "Control", data: { control: { type: "Resume" } } }],
+    ];
+    for (const [index, [act, action]] of commands.entries()) {
+      act();
+      expect(draftActions(ws)).toHaveLength(index + 1);
+      expect(draftActions(ws)[index]?.action).toEqual(action);
+      applied(ws, hostView(3 + index));
+      await settle();
+    }
+    expect(store().error).toBeNull();
+
+    // Kick is never sent on the native route; the Replace frame above is its reach.
+    store().kickPlayer(1);
+    expect(actionTypes(ws)).toHaveLength(commands.length);
+
+  });
+
+  it("pauses only a FIFO view", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "Drafting", current_pack: [card("a")], required_pick_count: 1 }));
+    // Reach: the legacy view is the store's.
+    expect(store().view?.flow).toBeUndefined();
+    expect(store().phase).toBe("drafting");
+    store().requestPause();
+    store().requestResume();
+    expect(actionTypes(ws)).toEqual([]);
+    // The same host's other control is sent.
+    store().replaceSeatWithBot(1);
+    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+  });
+
+  it("sends none of the host's controls for a native guest", async () => {
+    const ws = await joinedSeat();
+    push(ws, fifoView({ revision: 2, prompt: prompt(3) }));
+    store().replaceSeatWithBot(1);
+    store().advanceRound();
+    store().overrideMatchResult("m1", 2);
+    store().requestPause();
+    store().requestResume();
+    expect(actionTypes(ws)).toEqual([]);
+    // Reach: the same seat's own selection is sent.
+    void store().submitPick("a");
+    expect(actionTypes(ws)).toEqual(["Select"]);
+  });
+
+  it("records a start refused for an unfilled seat as the seat count", async () => {
+    const reason = serverReason("START_NEEDS_EVERY_SEAT_FILLED");
+
+    // A published open seat: the refusal reads as the seat count.
+    const ws = await createdSeat();
+    push(ws, lobby(WITH_OPEN));
+    const starting = store().startDraft();
+    expect(actionTypes(ws)).toEqual(["StartDraft"]);
+    refused(ws, reason);
+    await starting;
+    expect(store().error).toBe(DRAFT_START_SEATS_UNFILLED);
+
+    // Every published seat filled: the refusal's own message.
+    push(ws, lobby(FILLED));
+    const filled = store().startDraft();
+    refused(ws, reason);
+    await filled;
+    expect(store().error).toBe(reason);
+
+    // The server's order: the departure is published, then the start refused.
+    const departing = store().startDraft();
+    expect(actionTypes(ws)).toEqual(["StartDraft", "StartDraft", "StartDraft"]);
+    push(ws, lobby([seat(0, "Host"), seat(1, "Alice"), seat(2, "Bob", { connected: false }), seat(3, "Seat 4", { is_bot: true })]));
+    refused(ws, reason);
+    await departing;
+    expect(store().error).toBe(DRAFT_START_SEATS_UNFILLED);
+  });
+
+  it("keeps a start that could not be sent as its own error", async () => {
+    const ws = await createdSeat();
+    push(ws, lobby(WITH_OPEN));
+    ws.readyState = MockWebSocket.CLOSED;
+    await store().startDraft();
+    expect(store().error).toBe("Failed to send draft action");
+  });
+
+  it("records a replacement refused while its seat's game runs", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "MatchInProgress", current_round: 1, seats: FILLED }));
+    store().replaceSeatWithBot(1);
+    // Reach: the frame was written.
+    expect(draftActions(ws)[0]?.action).toEqual({ type: "ReplaceSeatWithBot", data: { seat: 1 } });
+    refused(ws, serverReason("REPLACE_WAITS_FOR_THE_SEATS_GAME"));
+    await settle();
+    expect(store().error).toBe("Waiting for match results...");
+  });
+
+  it("records a refused host control and keeps the displayed view", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "MatchInProgress", current_round: 1, seats: FILLED }));
+    const before = store().view;
+    store().advanceRound();
+    expect(actionTypes(ws)).toEqual(["AdvanceRound"]);
+    refused(ws, "the round is not complete");
+    await settle();
+    expect(store().error).toBe("the round is not complete");
+    expect(store().view).toBe(before);
+  });
+
+  it("writes nothing once the route ends while a host control is pending", async () => {
+    const route = new AbortController();
+    const ws = await createdSeat(route.signal);
+    push(ws, legacyView({ status: "MatchInProgress", current_round: 1, seats: FILLED }));
+    store().advanceRound();
+    // Reach: the AdvanceRound frame was written.
+    expect(actionTypes(ws)).toEqual(["AdvanceRound"]);
+    route.abort();
+    const afterAbort = { ...store() };
+    await settle();
+    expect(store().error).toBeNull();
+    expect({ ...store() }).toEqual(afterAbort);
+  });
+
+  it("keeps a newer view over a host command's own result", async () => {
+    const ws = await createdSeat();
+    push(ws, fifoView({ revision: 3, status: "Lobby", prompt: null, pack: null }));
+    store().replaceSeatWithBot(1);
+    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    push(ws, fifoView({ revision: 5, status: "Lobby", prompt: null, pack: null }));
+    expect(revisionOf(store().view)).toBe(5);
+    applied(ws, fifoView({ revision: 4, status: "Lobby", prompt: null, pack: null }));
+    await settle();
+    expect(revisionOf(store().view)).toBe(5);
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+  });
+
+  it("refuses a host control while the host's own pick is pending", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1 }));
+    const picking = store().submitPick("a");
+    // Reach: the pick's frame.
+    expect(actionTypes(ws)).toEqual(["Pick"]);
+    store().replaceSeatWithBot(1);
+    await settle();
+    expect(actionTypes(ws)).toEqual(["Pick"]);
+    expect(store().error).toBe("Another draft action is still in flight; ReplaceSeatWithBot was not sent");
+    applied(ws, legacyView({ pick_number: 1, pool: [card("a")] }));
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+  });
+
+  it("records the displaced tab's refusal", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "MatchInProgress", current_round: 1, seats: FILLED }));
+    const before = store().view;
+    store().replaceSeatWithBot(2);
+    // Reach: the frame was written before the refusal.
+    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    refused(ws, "This socket's draft session identity is no longer current");
+    await settle();
+    expect(store().error).toBe("This socket's draft session identity is no longer current");
+    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    expect(store().view).toBe(before);
   });
 });

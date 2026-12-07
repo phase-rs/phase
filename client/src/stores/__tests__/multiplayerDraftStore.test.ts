@@ -132,6 +132,8 @@ const mockHostAdapter = {
   requestPause: vi.fn(),
   requestResume: vi.fn(),
   overrideMatchResult: vi.fn(async () => {}),
+  advanceRound: vi.fn(async () => {}),
+  replaceSeatWithBot: vi.fn(async () => {}),
   submitMatchSettlement: vi.fn(async () => {}),
   submitAuthorized: vi.fn(),
   dispose: vi.fn(async () => {}),
@@ -408,6 +410,27 @@ describe("multiplayerDraftStore", () => {
       expect(isMultiplayerDraftPodLive({ role: "host", phase: "roundComplete" })).toBe(true);
       expect(isMultiplayerDraftPodLive({ role: null, phase: "lobby" })).toBe(false);
       expect(isMultiplayerDraftPodLive({ role: "guest", phase: "complete" })).toBe(false);
+    });
+  });
+
+  describe("P2P host controls", () => {
+    it("routes a P2P host's controls to its host adapter", async () => {
+      await enterPodRole("host");
+      // Reach: a P2P host is installed.
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", transport: "p2p" });
+      const store = useMultiplayerDraftStore.getState();
+      store.replaceSeatWithBot(2);
+      store.advanceRound();
+      store.overrideMatchResult("m1", 3);
+      store.requestPause();
+      store.requestResume();
+      store.kickPlayer(4);
+      expect(mockHostAdapter.replaceSeatWithBot).toHaveBeenCalledWith(2);
+      expect(mockHostAdapter.advanceRound).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.overrideMatchResult).toHaveBeenCalledWith("m1", 3);
+      expect(mockHostAdapter.requestPause).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.requestResume).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.kickPlayer).toHaveBeenCalledWith(4, undefined);
     });
   });
 

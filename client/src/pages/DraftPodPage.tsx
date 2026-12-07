@@ -128,6 +128,9 @@ function subscribePickInteraction(listener: () => void): () => void {
 /** Any entry of this length fits the lobby's byte bound for a password. */
 const POD_PASSWORD_MAX_LENGTH = 32;
 
+/** On compact layouts Pause/Resume is the shell's top row's, so the compact panel repeats no top action. */
+const NO_COMPACT_HOST_TOP_ACTIONS: readonly DraftShellTopAction[] = [];
+
 /** The offline key `DRAFT_OFFLINE_ERROR` and the recovery keys
  *  `DRAFT_RECOVERY_INCOMPATIBLE_ERROR`, `DRAFT_RECOVERY_CONNECTION_ERROR`,
  *  `DRAFT_RECOVERY_UNREADABLE_ERROR` and `DRAFT_RECOVERY_SAVE_ERROR` are
@@ -1881,6 +1884,7 @@ function DraftPodPageContent() {
   const phoneLayout = responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape";
   const tabletLayout = responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape";
   const compactHostControlsLayout = phoneLayout || tabletLayout;
+  const nativeTransport = useMultiplayerDraftStore((s) => s.transport === "native");
   const workspacePhase = isDraftPodWorkspacePhase(phase);
   const phoneDrafting = workspacePhase && phoneLayout;
   const responsiveDrafting = workspacePhase && (phoneLayout || tabletLayout);
@@ -2175,10 +2179,16 @@ function DraftPodPageContent() {
         </DialogShell>
       )}
 
-      {!((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) && (
+      {!((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) ? (
         <HostControls
           draftTopActions={hostDraftTopActions}
           endDraftAction={endDraftAction}
+        />
+      ) : nativeTransport && (
+        <HostControls
+          draftTopActions={NO_COMPACT_HOST_TOP_ACTIONS}
+          endDraftAction={endDraftAction}
+          placement="compact"
         />
       )}
     </div>

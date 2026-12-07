@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PackDistribution } from "../../../adapter/draft-adapter";
+import type { DraftPlayerView, PackDistribution, SeatPublicView } from "../../../adapter/draft-adapter";
 import { useConnectivityStore } from "../../../stores/connectivityStore";
-import { DRAFT_OFFLINE_ERROR } from "../../../stores/multiplayerDraftStore";
+import { DRAFT_OFFLINE_ERROR, DRAFT_START_SEATS_UNFILLED, type DraftTransport } from "../../../stores/multiplayerDraftStore";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
   startDraft: vi.fn(async () => {}),
   toggleBotFill: vi.fn(),
   kickPlayer: vi.fn(),
+  replaceSeatWithBot: vi.fn(),
   leave: vi.fn(async () => {}),
   copyText: vi.fn(),
   multiplayerState: {
@@ -28,6 +29,8 @@ const mocks = vi.hoisted(() => ({
     roomCode: "ABCDE",
     seatIndex: 0,
     error: null as string | null,
+    transport: "p2p" as DraftTransport | null,
+    view: null as DraftPlayerView | null,
   },
   podState: {
     botFillEnabled: true,
@@ -48,6 +51,7 @@ const mocks = vi.hoisted(() => ({
 
 type MultiplayerMockState = typeof mocks.multiplayerState & {
   kickPlayer: typeof mocks.kickPlayer;
+  replaceSeatWithBot: typeof mocks.replaceSeatWithBot;
   leave: typeof mocks.leave;
   startDraft: typeof mocks.startDraft;
 };
@@ -62,6 +66,7 @@ vi.mock("../../../stores/multiplayerDraftStore", async (importOriginal) => {
   const state = (): MultiplayerMockState => ({
       ...mocks.multiplayerState,
       kickPlayer: mocks.kickPlayer,
+      replaceSeatWithBot: mocks.replaceSeatWithBot,
       leave: mocks.leave,
       startDraft: mocks.startDraft,
     });
@@ -100,6 +105,7 @@ describe("DraftPodLobby", () => {
     mocks.startDraft.mockResolvedValue(undefined);
     mocks.toggleBotFill.mockClear();
     mocks.kickPlayer.mockClear();
+    mocks.replaceSeatWithBot.mockClear();
     mocks.leave.mockReset();
     mocks.leave.mockResolvedValue(undefined);
     mocks.copyText.mockClear();
@@ -459,5 +465,188 @@ describe("DraftPodLobby", () => {
 
       expect(screen.queryByText("Fill empty seats with bots")).toBeInTheDocument();
     });
+  });
+});
+
+describe("DraftPodLobby on a native pod", () => {
+  const baseState = { ...mocks.multiplayerState };
+  const basePod = { ...mocks.podState, config: { ...mocks.podState.config } };
+
+  /** A seat spelled as core publishes it: an open seat is unnamed and disconnected. */
+  function seat(seatIndex: number, displayName: string, overrides: Partial<SeatPublicView> = {}): SeatPublicView {
+    return {
+      seat_index: seatIndex,
+      display_name: displayName,
+      is_bot: false,
+      connected: displayName !== "",
+      has_submitted_deck: false,
+      pick_status: "NotDrafting",
+      active_pack_count: 0,
+      drafted_card_count: 0,
+      face_up_draft_cards: [],
+      ...overrides,
+    };
+  }
+
+  /** A bot seat: core names a replaced seat "Seat N" and reports it connected. */
+  function bot(seatIndex: number): SeatPublicView {
+    return seat(seatIndex, `Seat ${seatIndex + 1}`, { is_bot: true, connected: true });
+  }
+
+  function lobbyView(seats: SeatPublicView[]): DraftPlayerView {
+    return { status: "Lobby", seats } as DraftPlayerView;
+  }
+
+  function show(seats: SeatPublicView[] | null) {
+    mocks.multiplayerState.view = seats === null ? null : lobbyView(seats);
+    cleanup();
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+  }
+
+  const startButton = () => screen.getByRole("button", { name: "Start Draft" });
+  const seatCards = () => screen.queryAllByText(/^Seat \d+$/).filter((node) => node.className.includes("text-white/40"));
+
+  beforeEach(() => {
+    Object.assign(mocks.multiplayerState, {
+      role: "host",
+      transport: "native",
+      seatIndex: 0,
+      error: null,
+      // The lobby-event fields a native route never writes stay as the P2P
+      // fixture left them: the native lobby must not read them.
+      seats: baseState.seats,
+      joined: 1,
+      total: 4,
+    });
+    mocks.podState.botFillEnabled = true;
+    mocks.podState.config.podSize = 8;
+    mocks.startDraft.mockClear();
+    mocks.replaceSeatWithBot.mockClear();
+    useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+    Object.assign(mocks.multiplayerState, baseState);
+    Object.assign(mocks.podState, basePod, { config: { ...basePod.config } });
+  });
+
+  it("shows a native pod's published seats and starts it only when every seat is filled", () => {
+    // An open seat and a named seat that is not connected (a restored guest's
+    // shape): neither is filled, though bot fill is on in the pod store.
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, ""), seat(3, "Bob", { connected: false })]);
+    expect(seatCards()).toHaveLength(4);
+    expect(screen.getByText("2 / 4 seats filled")).toBeInTheDocument();
+    expect(startButton()).toBeDisabled();
+    // The open seat waits, and nothing is labelled a bot before core publishes one.
+    expect(screen.getByText("Waiting...")).toBeInTheDocument();
+    expect(screen.queryAllByTitle("Bot")).toHaveLength(0);
+    // No bot fill and no Kick on a native pod; Start is there to read.
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Kick" })).toBeNull();
+
+    // Every seat but the host's own is replaceable; the open seat goes by its number.
+    expect(screen.queryByRole("button", { name: "Replace Host with Bot" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Replace Alice with Bot" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Replace Bob with Bot" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Replace Seat 3 with Bot" }));
+    expect(mocks.replaceSeatWithBot).toHaveBeenCalledWith(2);
+
+    // The open seat published as a bot, the departed seat still disconnected.
+    show([seat(0, "Host"), seat(1, "Alice"), bot(2), seat(3, "Bob", { connected: false })]);
+    expect(screen.getByText("3 / 4 seats filled")).toBeInTheDocument();
+    expect(startButton()).toBeDisabled();
+    expect(screen.queryAllByTitle("Bot")).toHaveLength(1);
+    // The bot seat carries core's name beside its number, and is not replaceable.
+    expect(screen.getAllByText("Seat 3")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Replace Seat 3 with Bot" })).toBeNull();
+
+    // Every seat filled: Start opens and reaches the pod store's start.
+    show([seat(0, "Host"), seat(1, "Alice"), bot(2), seat(3, "Bob")]);
+    expect(screen.getByText("4 / 4 seats filled")).toBeInTheDocument();
+    expect(startButton()).toBeEnabled();
+    fireEvent.click(startButton());
+    expect(mocks.startDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no seats and keeps Start closed before any view is admitted", () => {
+    show(null);
+    expect(screen.getByText("Draft Pod Lobby")).toBeInTheDocument();
+    expect(seatCards()).toHaveLength(0);
+    expect(screen.queryByText(/seats filled/)).toBeNull();
+    expect(startButton()).toBeDisabled();
+  });
+
+  it("replaces the seat the host pressed when two seats share a name", () => {
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara"), seat(3, "Alice")]);
+    const alices = screen.getAllByRole("button", { name: "Replace Alice with Bot" });
+    expect(alices).toHaveLength(2);
+    fireEvent.click(alices[1]!);
+    expect(mocks.replaceSeatWithBot).toHaveBeenCalledWith(3);
+  });
+
+  it("keeps a full native pod's Start closed while offline", () => {
+    useConnectivityStore.setState({ forcedOffline: true });
+    show([seat(0, "Host"), seat(1, "Alice")]);
+    expect(screen.getByText("2 / 2 seats filled")).toBeInTheDocument();
+    expect(startButton()).toBeDisabled();
+  });
+
+  it("offers a native guest no host control", () => {
+    mocks.multiplayerState.role = "guest";
+    mocks.multiplayerState.seatIndex = 1;
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "")]);
+    expect(screen.getByText("Waiting for host to start the draft...")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Leave" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Replace / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start Draft" })).toBeNull();
+  });
+
+  it("reads a refused native start as the seat count", () => {
+    mocks.multiplayerState.error = DRAFT_START_SEATS_UNFILLED;
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara"), seat(3, "Bob", { connected: false })]);
+    // The count line and the error box both read the published count.
+    expect(screen.getAllByText("3 / 4 seats filled")).toHaveLength(2);
+    expect(screen.queryByText(DRAFT_START_SEATS_UNFILLED)).toBeNull();
+  });
+
+  it("labels a seat a bot only once a view publishes it", () => {
+    show([seat(0, "Host"), seat(1, ""), seat(2, "Cara")]);
+    fireEvent.click(screen.getByRole("button", { name: "Replace Seat 2 with Bot" }));
+    expect(mocks.replaceSeatWithBot).toHaveBeenCalledWith(1);
+    // Pressed, with no view since: no bot label.
+    expect(screen.queryAllByTitle("Bot")).toHaveLength(0);
+    expect(screen.getByText("Waiting...")).toBeInTheDocument();
+
+    // A join claims the seat first, then the replacement's result shows it a bot.
+    show([seat(0, "Host"), seat(1, "Dana"), seat(2, "Cara")]);
+    expect(screen.getByText("Dana")).toBeInTheDocument();
+    expect(screen.queryAllByTitle("Bot")).toHaveLength(0);
+    show([seat(0, "Host"), bot(1), seat(2, "Cara")]);
+    expect(screen.queryAllByTitle("Bot")).toHaveLength(1);
+    expect(screen.queryByText("Dana")).toBeNull();
+  });
+
+  it("keeps the P2P lobby's bot fill, Kick and seat-count gate", () => {
+    mocks.multiplayerState.transport = "p2p";
+    mocks.multiplayerState.seats = [
+      seat(0, "Host"),
+      seat(1, "Guest"),
+    ];
+    mocks.multiplayerState.joined = 2;
+    mocks.multiplayerState.total = 4;
+    // A view holding other seats: the P2P lobby does not read it.
+    show([seat(0, "Zed"), seat(1, "Yan"), seat(2, "Xia"), seat(3, "Wen"), seat(4, "Vic"), seat(5, "Uma")]);
+    expect(screen.queryByText("Zed")).toBeNull();
+    expect(seatCards()).toHaveLength(4);
+    expect(screen.getByText("2 / 4 seats filled")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Fill empty seats with bots" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Kick" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Replace / })).toBeNull();
+    // Bot fill pads the pod, so Start opens with two empty seats; the empty
+    // seats read as bots, as bot fill promises them.
+    expect(startButton()).toBeEnabled();
+    expect(screen.queryAllByText("Bot")).toHaveLength(2);
   });
 });

@@ -14,6 +14,13 @@
  * Guest view:
  * - Read-only seat grid with their seat highlighted
  * - Waiting for host to start
+ *
+ * A server-hosted (native) pod reads every seat from the store's admitted
+ * view instead: the grid is the published seats, a seat is labelled a bot
+ * only once published as one, and Start opens only when every published seat
+ * holds a bot or a connected player, the reading the server's start check
+ * makes. Its host has no bot fill and no Kick; it may replace any seat but
+ * its own and a bot's with a bot. The P2P pod keeps the rules above.
  */
 
 import { useCallback } from "react";
@@ -21,7 +28,13 @@ import { useTranslation } from "react-i18next";
 
 import type { SeatPublicView } from "../../adapter/draft-adapter";
 import { menuButtonClass } from "../menu/buttonStyles";
-import { DRAFT_OFFLINE_ERROR, useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
+import {
+  DRAFT_OFFLINE_ERROR,
+  DRAFT_START_SEATS_UNFILLED,
+  isPublishedSeatFilled,
+  publishedSeatOccupancy,
+  useMultiplayerDraftStore,
+} from "../../stores/multiplayerDraftStore";
 import { useDraftPodStore } from "../../stores/draftPodStore";
 import { useEffectiveOffline } from "../../stores/connectivityStore";
 import { draftKindLabels } from "./draftKind";
@@ -45,6 +58,8 @@ interface SeatCardProps {
   botFillWillSeatBots: boolean;
   canKick: boolean;
   onKick: () => void;
+  /** A native host's replacement of this seat with a bot; absent where none is offered. */
+  replace?: { label: string; onReplace: () => void };
 }
 
 function SeatCard({
@@ -54,6 +69,7 @@ function SeatCard({
   botFillWillSeatBots,
   canKick,
   onKick,
+  replace,
 }: SeatCardProps) {
   const { t } = useTranslation("draft");
   const isEmpty = !seat.display_name;
@@ -128,11 +144,22 @@ function SeatCard({
           {t("lobby.kick")}
         </button>
       )}
+
+      {replace && (
+        <button
+          onClick={replace.onReplace}
+          className="rounded px-2 py-0.5 text-[11px] text-red-300/70 transition-colors hover:bg-red-400/10 hover:text-red-300"
+        >
+          {replace.label}
+        </button>
+      )}
     </div>
   );
 }
 
 // ── DraftPodLobby ─────────────────────────────────────────────────────
+
+const NO_PUBLISHED_SEATS: readonly SeatPublicView[] = [];
 
 interface DraftPodLobbyProps {
   /** The page's exit. It leaves the session once, and goes home only if no successor took the tab while it waited. */
@@ -150,6 +177,9 @@ export function DraftPodLobby({ onLeave }: DraftPodLobbyProps) {
   const seatIndex = useMultiplayerDraftStore((s) => s.seatIndex);
   const error = useMultiplayerDraftStore((s) => s.error);
   const kickPlayer = useMultiplayerDraftStore((s) => s.kickPlayer);
+  const native = useMultiplayerDraftStore((s) => s.transport === "native");
+  const publishedSeats = useMultiplayerDraftStore((s) => s.view?.seats ?? NO_PUBLISHED_SEATS);
+  const replaceSeatWithBot = useMultiplayerDraftStore((s) => s.replaceSeatWithBot);
 
   const botFillEnabled = useDraftPodStore((s) => s.botFillEnabled);
   const toggleBotFill = useDraftPodStore((s) => s.toggleBotFill);
@@ -196,26 +226,56 @@ export function DraftPodLobby({ onLeave }: DraftPodLobbyProps) {
   // tournament format. No client-side floor or fallback: `null` disables the
   // button until the engine answers, while bot fill remains an explicit path
   // that pads the pod before draft creation.
-  const canStart =
+  const p2pCanStart =
     !effectiveOffline
     && isHost
     && (botFillPadsThePod || (allowedPodSizes?.includes(filledSeats) ?? false));
-  const errorMessage = error === DRAFT_OFFLINE_ERROR ? t("offline.startUnavailable") : error;
+
+  // A native pod: the admitted view's published seats alone, in published
+  // order, read as the server's start check reads them. No lobby-event count,
+  // pod size or bot-fill request stands in for them.
+  const publishedFilled = publishedSeats.filter(isPublishedSeatFilled).length;
+  const nativeCanStart =
+    !effectiveOffline
+    && isHost
+    && publishedSeats.length > 0
+    && publishedSeats.every(isPublishedSeatFilled);
+  const canStart = native ? nativeCanStart : p2pCanStart;
+  const errorMessage = error === DRAFT_OFFLINE_ERROR
+    ? t("offline.startUnavailable")
+    : native && error === DRAFT_START_SEATS_UNFILLED
+      ? t("lobby.seatsFilled", { current: publishedFilled, total: publishedSeats.length })
+      : error;
 
   // Build a full 8-seat grid (pad with empty seats if the adapter
   // hasn't sent all seats yet)
   const displaySeats: SeatPublicView[] = [];
-  for (let i = 0; i < (total || config.podSize); i++) {
-    displaySeats.push(
-      seats[i] ?? {
-        seat_index: i,
-        display_name: "",
-        is_bot: false,
-        connected: false,
-        has_submitted_deck: false,
-      },
-    );
+  if (native) {
+    displaySeats.push(...publishedSeats);
+  } else {
+    for (let i = 0; i < (total || config.podSize); i++) {
+      displaySeats.push(
+        seats[i] ?? {
+          seat_index: i,
+          display_name: "",
+          is_bot: false,
+          connected: false,
+          has_submitted_deck: false,
+        },
+      );
+    }
   }
+
+  // A native host may replace any seat but its own and a published bot's.
+  const replaceFor = (seat: SeatPublicView): SeatCardProps["replace"] => {
+    if (!native || !isHost || seat.seat_index === seatIndex) return undefined;
+    if (publishedSeatOccupancy(seat).kind === "bot") return undefined;
+    const name = seat.display_name || t("lobby.seatNumber", { number: seat.seat_index + 1 });
+    return {
+      label: t("hostControls.replaceWithBot", { name }),
+      onReplace: () => replaceSeatWithBot(seat.seat_index),
+    };
+  };
 
   const handleStart = useCallback(async () => {
     await startDraft();
@@ -260,27 +320,38 @@ export function DraftPodLobby({ onLeave }: DraftPodLobbyProps) {
       </div>
 
       {/* Seat count */}
-      <div className="text-sm text-white/60">
-        {t("lobby.seatsFilled", {
-          current: joined || filledSeats,
-          total: total || config.podSize,
-        })}
-      </div>
+      {native ? (
+        publishedSeats.length > 0 && (
+          <div className="text-sm text-white/60">
+            {t("lobby.seatsFilled", { current: publishedFilled, total: publishedSeats.length })}
+          </div>
+        )
+      ) : (
+        <div className="text-sm text-white/60">
+          {t("lobby.seatsFilled", {
+            current: joined || filledSeats,
+            total: total || config.podSize,
+          })}
+        </div>
+      )}
 
       {/* Seat grid — 4x2 for 8 seats */}
-      <div className="grid grid-cols-4 gap-3">
-        {displaySeats.map((seat) => (
-          <SeatCard
-            key={seat.seat_index}
-            seat={seat}
-            isHost={isHost}
-            isLocalSeat={seat.seat_index === seatIndex}
-            botFillWillSeatBots={botFillPadsThePod}
-            canKick={isHost && seat.seat_index !== 0}
-            onKick={() => kickPlayer(seat.seat_index)}
-          />
-        ))}
-      </div>
+      {(!native || displaySeats.length > 0) && (
+        <div className="grid grid-cols-4 gap-3">
+          {displaySeats.map((seat) => (
+            <SeatCard
+              key={seat.seat_index}
+              seat={seat}
+              isHost={isHost}
+              isLocalSeat={seat.seat_index === seatIndex}
+              botFillWillSeatBots={!native && botFillPadsThePod}
+              canKick={!native && isHost && seat.seat_index !== 0}
+              onKick={() => kickPlayer(seat.seat_index)}
+              replace={replaceFor(seat)}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Error display */}
       {effectiveOffline && (
@@ -305,16 +376,19 @@ export function DraftPodLobby({ onLeave }: DraftPodLobbyProps) {
               would be the mirror of the old defect — withholding a capability
               the engine does have. Nothing per-kind is asked here at all, which
               is why there is no predicate left to keep in step with
-              `botFillPadsThePod`. */}
-          <label className="flex cursor-pointer items-center gap-2 text-sm text-white/70">
-            <input
-              type="checkbox"
-              checked={botFillEnabled}
-              onChange={toggleBotFill}
-              className="accent-emerald-400"
-            />
-            {t("lobby.fillWithBots")}
-          </label>
+              `botFillPadsThePod`. A native pod has no bot fill: its host
+              seats a bot by replacing a published seat. */}
+          {!native && (
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-white/70">
+              <input
+                type="checkbox"
+                checked={botFillEnabled}
+                onChange={toggleBotFill}
+                className="accent-emerald-400"
+              />
+              {t("lobby.fillWithBots")}
+            </label>
+          )}
 
           <div className="flex-1" />
 

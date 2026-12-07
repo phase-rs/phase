@@ -1,0 +1,596 @@
+import "fake-indexeddb/auto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { clear as idbClear } from "idb-keyval";
+import type { ReactNode } from "react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/*
+ * A server-hosted pod's creator on the real page: the real `DraftPodPage`,
+ * `DraftPodLobby` and `HostControls`, the real lifecycle and pod stores,
+ * storage on fake-indexeddb, and the real `ServerDraftAdapter` over a scripted
+ * socket (the module boundary only records each instance). The compact rows
+ * also render the real `AppShell` around the page. The doubles, each stated
+ * here:
+ * - the shared engine answers no codec session, and deck art decoration finds
+ *   no printings;
+ * - `fetch` never settles, so card images stay on their name placeholder;
+ * - the page chrome: `ScreenChrome` renders nothing, `MenuShell` its children;
+ * - the shell's leaves that read the network or the device (changelog, scene
+ *   particles, the What's New modal, the card-data bar, the fixed chrome
+ *   controls, the rail, the tab bar and the social bar) render stand-ins.
+ */
+
+const recorded = vi.hoisted(() => ({ adapters: [] as unknown[] }));
+
+vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../adapter/server-draft-adapter")>();
+  class RecordedServerDraftAdapter extends actual.ServerDraftAdapter {
+    constructor(...args: ConstructorParameters<typeof actual.ServerDraftAdapter>) {
+      super(...args);
+      recorded.adapters.push(this);
+    }
+  }
+  return { ...actual, ServerDraftAdapter: RecordedServerDraftAdapter };
+});
+
+vi.mock("../../adapter/wasm-adapter", () => ({
+  WasmAdapter: class {},
+  getSharedAdapter: () => ({
+    openStateCodecSession: async () => null,
+    getCardFaceData: async (name: string) => ({ scryfall_oracle_id: name }),
+    checkDeckPrintingsBounds: async () => undefined,
+    resolveDeckPrintingFinishes: async () => undefined,
+  }),
+}));
+
+vi.mock("../../services/scryfall", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../services/scryfall")>(),
+  getCardPrintings: async () => [],
+}));
+
+vi.mock("../../components/chrome/ScreenChrome", () => ({ ScreenChrome: () => null }));
+vi.mock("../../components/menu/MenuShell", () => ({
+  MenuShell: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
+vi.mock("../../hooks/useChangelog", () => ({
+  useChangelog: () => ({ hasUnread: false, entries: [], loading: false, failed: false, openAndLoad: vi.fn() }),
+}));
+vi.mock("../../components/menu/MenuParticles", () => ({ SceneParticles: () => null }));
+vi.mock("../../components/modal/WhatsNewModal", () => ({ WhatsNewModal: () => null }));
+vi.mock("../../components/chrome/CardDataLoadingBar", () => ({ CardDataLoadingBar: () => null }));
+vi.mock("../../components/chrome/ChromeControls", () => ({ ChromeControls: () => <div data-testid="chrome-controls" /> }));
+vi.mock("../../components/chrome/Rail", () => ({ Rail: () => <nav aria-label="Desktop navigation" /> }));
+vi.mock("../../components/chrome/TabBar", () => ({ TabBar: () => <nav aria-label="Mobile navigation" /> }));
+vi.mock("../../components/chrome/SocialBar", () => ({ SocialBar: () => <div data-testid="social-bar" /> }));
+
+class MockWebSocket extends EventTarget {
+  static OPEN = 1;
+  static CLOSED = 3;
+  static last: MockWebSocket | null = null;
+  readyState = MockWebSocket.OPEN;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  send = vi.fn();
+  close = vi.fn();
+  constructor(public url: string) {
+    super();
+    MockWebSocket.last = this;
+  }
+}
+
+vi.stubGlobal("WebSocket", MockWebSocket);
+
+import type {
+  DraftCardInstance, DraftPlayerView, FifoPausedState, FifoPlayerView, FifoPromptId, PairingView, SeatPublicView,
+} from "../../adapter/draft-adapter";
+import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
+import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
+import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
+import { AppShell } from "../../components/chrome/AppShell";
+import { getDraftStore } from "../../services/draftPersistence";
+import { useConnectivityStore } from "../../stores/connectivityStore";
+import { useDraftPodStore } from "../../stores/draftPodStore";
+import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
+import { DraftPodPage } from "../DraftPodPage";
+
+const ENDPOINT = "wss://native.example/ws";
+const SESSION = "native-session-1";
+
+const store = () => useMultiplayerDraftStore.getState();
+
+// ── Socket script ─────────────────────────────────────────────────────
+
+interface Frame {
+  type: string;
+  data?: { request_id?: number; action?: { type: string; data?: Record<string, unknown> }; [key: string]: unknown };
+}
+
+function frames(ws: MockWebSocket): Frame[] {
+  return ws.send.mock.calls.map(([raw]) => JSON.parse(raw as string) as Frame);
+}
+
+function draftActions(ws: MockWebSocket): unknown[] {
+  return frames(ws).filter(({ type }) => type === "DraftAction").map(({ data }) => data?.action);
+}
+
+function receive(ws: MockWebSocket, type: string, data: unknown): void {
+  act(() => {
+    ws.onmessage?.({ data: JSON.stringify({ type, data }) });
+  });
+}
+
+function lastRequestId(ws: MockWebSocket, type: string): number {
+  const id = frames(ws).filter((frame) => frame.type === type).map((frame) => frame.data?.request_id).at(-1);
+  if (typeof id !== "number") throw new Error(`No ${type} was written`);
+  return id;
+}
+
+function accept(ws: MockWebSocket, type: string, result: unknown): void {
+  receive(ws, "DraftCommandAccepted", { request_id: lastRequestId(ws, type), result });
+}
+
+function applied(ws: MockWebSocket, view: DraftPlayerView): void {
+  accept(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view } });
+}
+
+function refused(ws: MockWebSocket, reason: string): void {
+  receive(ws, "DraftCommandRefused", {
+    request_id: lastRequestId(ws, "DraftAction"),
+    refusal: { type: "Rejected", data: { reason } },
+  });
+}
+
+function push(ws: MockWebSocket, view: DraftPlayerView): void {
+  receive(ws, "DraftStateUpdate", { view });
+}
+
+async function openSocket(setupType: string): Promise<MockWebSocket> {
+  await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+  const ws = MockWebSocket.last!;
+  ws.onmessage?.({ data: JSON.stringify({
+    type: "ServerHello",
+    data: { server_version: "0.0.0-test", build_commit: "test", protocol_version: PROTOCOL_VERSION, mode: "Full" },
+  }) });
+  await vi.waitFor(() => expect(frames(ws).map(({ type }) => type)).toContain(setupType));
+  return ws;
+}
+
+/** A server-core constant's text, read from the Rust source. */
+function serverReason(name: string): string {
+  const source = readFileSync(resolve(repoRoot(), "crates/server-core/src/draft_session.rs"), "utf8");
+  const match = new RegExp(`pub const ${name}: &str =\\s*"([^"]*)";`).exec(source);
+  if (!match) throw new Error(`${name} was not found in draft_session.rs`);
+  return match[1]!;
+}
+
+// ── Views ─────────────────────────────────────────────────────────────
+
+function card(instanceId: string, name: string): DraftCardInstance {
+  return {
+    instance_id: instanceId, name, set_code: "TST", collector_number: instanceId,
+    rarity: "common", colors: [], cmc: 2, type_line: "Creature",
+  };
+}
+
+const ALPHA = card("alpha", "Alpha Card");
+const BETA = card("beta", "Beta Card");
+
+/** A seat spelled as core publishes it: an open seat is unnamed and disconnected. */
+function seat(seatIndex: number, displayName: string, overrides: Partial<SeatPublicView> = {}): SeatPublicView {
+  return {
+    seat_index: seatIndex,
+    display_name: displayName,
+    is_bot: false,
+    connected: displayName !== "",
+    has_submitted_deck: false,
+    pick_status: "NotDrafting",
+    active_pack_count: 0,
+    drafted_card_count: 0,
+    face_up_draft_cards: [],
+    ...overrides,
+  };
+}
+
+/** A bot seat: core names a replaced seat "Seat N" and reports it connected. */
+function bot(seatIndex: number): SeatPublicView {
+  return seat(seatIndex, `Seat ${seatIndex + 1}`, { is_bot: true, connected: true });
+}
+
+function legacyView(overrides: Partial<DraftPlayerView> = {}): DraftPlayerView {
+  return {
+    status: "Drafting",
+    kind: "Premier",
+    launch_capability: "None",
+    distribution: "PickAndPass",
+    commanders_required: 0,
+    current_pack_number: 0,
+    pick_number: 0,
+    pass_direction: "Left",
+    current_pack: null,
+    required_pick_count: 0,
+    pick_selection_mode: "Direct",
+    pool: [],
+    draft_effects: [],
+    pool_groups: EMPTY_DRAFT_POOL_GROUPS,
+    seats: [],
+    cards_per_pack: 14,
+    pack_sizes: [14, 14, 14],
+    pack_set_codes: ["TST", "TST", "TST"],
+    pack_pick_steps: [14, 14, 14],
+    pick_steps_per_pack: 14,
+    pack_count: 3,
+    min_deck_size: 40,
+    addable_cards: ["Plains", "Island", "Swamp", "Mountain", "Forest"],
+    timer_remaining_ms: null,
+    standings: [],
+    current_round: 0,
+    next_pairing_round: 1,
+    tournament_format: "Swiss",
+    pod_policy: "Competitive",
+    pairings: [],
+    match_config: { match_type: "Bo1" },
+    ...overrides,
+  } as DraftPlayerView;
+}
+
+/** A complete FIFO view for `viewer`, spelled as core publishes it. */
+function fifoView(options: {
+  revision: number;
+  viewer: number;
+  seats: SeatPublicView[];
+  status?: DraftPlayerView["status"];
+  generation?: number | null;
+  paused?: FifoPausedState | null;
+  pool?: DraftCardInstance[];
+}): DraftPlayerView {
+  const generation = options.generation === undefined ? 3 : options.generation;
+  const promptId: FifoPromptId | null = generation === null
+    ? null
+    : { session_id: SESSION, seat: options.viewer, generation };
+  const fifo: FifoPlayerView = {
+    state: { session_id: SESSION, revision: options.revision, paused: options.paused ?? null, review_clock: null },
+    progress: { completed_steps: 0, round_completed_steps: 0 },
+    queue_count: generation === null ? 0 : 1,
+    head: generation === null ? null : { pack_id: 7, opening_seat: options.viewer, round: 1, original_size: 14 },
+    prompt_id: promptId,
+    requirements: { picks: 1, burns: 0 },
+    effects: null,
+    clock: null,
+  };
+  return {
+    ...legacyView({
+      status: options.status ?? "Drafting",
+      seats: options.seats,
+      pool: options.pool ?? [],
+      current_pack: generation === null ? null : [ALPHA, BETA],
+      deck_submission_open: options.status === "Deckbuilding" ? true : undefined,
+    }),
+    flow: "FifoAsync",
+    fifo,
+  } as DraftPlayerView;
+}
+
+function pairing(matchId: string, a: SeatPublicView, b: SeatPublicView): PairingView {
+  return {
+    round: 1, table: 1, seat_a: a.seat_index, name_a: a.display_name, seat_b: b.seat_index, name_b: b.display_name,
+    match_id: matchId, status: "Pending", winner_seat: null, score_a: null, score_b: null,
+  };
+}
+
+// ── Seats and the page ────────────────────────────────────────────────
+
+/** A native creator (seat 0). */
+async function createdSeat(): Promise<MockWebSocket> {
+  MockWebSocket.last = null;
+  const opening = store().createNativeDraft({
+    endpoint: ENDPOINT,
+    settings: {
+      displayName: "Host", setCodes: ["TST"], kind: "Premier", public: false,
+      tournamentFormat: "Swiss", podPolicy: "Competitive", podSize: 8,
+    },
+  });
+  const ws = await openSocket("CreateDraftWithSettings");
+  accept(ws, "CreateDraftWithSettings", {
+    type: "Created", data: { draft_code: "NAT001", player_token: "tok-host", seat_index: 0 },
+  });
+  await expect(opening).resolves.toEqual({ status: "opened" });
+  return ws;
+}
+
+/** A native guest holding seat 3, joined on a FIFO lobby view. */
+async function joinedSeat(seats: SeatPublicView[]): Promise<MockWebSocket> {
+  MockWebSocket.last = null;
+  const opening = store().joinNativeDraft({ endpoint: ENDPOINT, draftCode: "NAT001", displayName: "Cara" });
+  const ws = await openSocket("JoinDraftWithPassword");
+  accept(ws, "JoinDraftWithPassword", {
+    type: "Joined",
+    data: {
+      draft_code: "NAT001", player_token: "tok-seat-3", seat_index: 3,
+      view: fifoView({ revision: 1, viewer: 3, seats, status: "Lobby", generation: null }),
+    },
+  });
+  await expect(opening).resolves.toEqual({ status: "opened" });
+  return ws;
+}
+
+let pathname = "";
+function Where() {
+  const location = useLocation();
+  pathname = location.pathname + location.search;
+  return null;
+}
+
+/** The pod page on the native entry, which keeps the seat this tab holds; with `shell`, inside the real shell. */
+async function renderPage(options: { shell?: boolean } = {}): Promise<void> {
+  const page = <Route path="/draft-pod" element={<DraftPodPage />} />;
+  render(
+    <MemoryRouter initialEntries={["/draft-pod?entry=native"]}>
+      <Where />
+      <Routes>
+        {options.shell ? <Route element={<AppShell />}>{page}</Route> : page}
+        <Route path="/" element={<div data-testid="home" />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+}
+
+function setViewport(width: number, height: number): void {
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+  Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
+}
+
+async function enterDrafting(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: "Start Drafting" }));
+}
+
+const replaceButtons = () => screen.queryAllByRole("button", { name: /^Replace .* with Bot$/ }).map((button) => button.textContent);
+const topActionIds = () => Array.from(document.querySelectorAll("[data-draft-top-action]"))
+  .map((node) => node.getAttribute("data-draft-top-action"));
+
+const HOST = seat(0, "Host");
+const ALICE = seat(1, "Alice");
+
+const initialViewport = { width: window.innerWidth, height: window.innerHeight };
+
+beforeEach(async () => {
+  localStorage.clear();
+  await idbClear(getDraftStore());
+  recorded.adapters.length = 0;
+  MockWebSocket.last = null;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+  useDraftPodStore.getState().reset();
+});
+
+afterEach(async () => {
+  cleanup();
+  setViewport(initialViewport.width, initialViewport.height);
+  await store().leave(true);
+  vi.restoreAllMocks();
+});
+
+// ── Rows ──────────────────────────────────────────────────────────────
+
+describe("the native host's lobby", () => {
+  it("starts a native pod from its lobby once every published seat is filled", async () => {
+    const ws = await createdSeat();
+    // Bot fill is on in the pod store: the native lobby neither reads nor sends it.
+    useDraftPodStore.setState({ botFillEnabled: true });
+    push(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, seat(2, ""), seat(3, "Bob", { connected: false })] }));
+    await renderPage();
+
+    expect(screen.getByText("2 / 4 seats filled")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start Draft" })).toBeDisabled();
+    expect(screen.queryByText("Fill empty seats with bots")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Kick" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "End Draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Replace Host with Bot" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Replace Seat 3 with Bot" }));
+    expect(draftActions(ws)).toEqual([{ type: "ReplaceSeatWithBot", data: { seat: 2 } }]);
+    applied(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob", { connected: false })] }));
+    await waitFor(() => expect(screen.getByText("3 / 4 seats filled")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Start Draft" })).toBeDisabled();
+    push(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob")] }));
+    expect(screen.getByText("4 / 4 seats filled")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start Draft" }));
+    await waitFor(() => expect(draftActions(ws)).toHaveLength(2));
+    expect(draftActions(ws)[1]).toEqual({ type: "StartDraft" });
+  });
+
+  it("shows a start refused for a departed seat as the seat count", async () => {
+    const reason = serverReason("START_NEEDS_EVERY_SEAT_FILLED");
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob")] }));
+    await renderPage();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start Draft" }));
+    // Reach: the frame.
+    await waitFor(() => expect(draftActions(ws)).toEqual([{ type: "StartDraft" }]));
+    // The server publishes the departure, then refuses the start.
+    push(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob", { connected: false })] }));
+    refused(ws, reason);
+    // The count line and the error box both read the published count.
+    await waitFor(() => expect(screen.getAllByText("3 / 4 seats filled")).toHaveLength(2));
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.getByRole("button", { name: "Start Draft" })).toBeDisabled();
+
+    // The native creator leaves as every native seat does.
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    expect(await screen.findByTestId("home")).toBeInTheDocument();
+    expect(pathname).toBe("/");
+  });
+});
+
+describe("the native host between matches", () => {
+  it("replaces a seat between matches and shows a running game's refusal", async () => {
+    setViewport(1440, 900);
+    const BOB = seat(3, "Bob");
+    const seats = [HOST, ALICE, bot(2), BOB];
+    const ws = await createdSeat();
+    push(ws, legacyView({
+      status: "MatchInProgress", current_round: 1, seats,
+      pairings: [pairing("m1", HOST, ALICE), pairing("m2", seats[2]!, BOB)],
+    }));
+    await renderPage();
+
+    const panel = () => screen.getByText("Host Controls").parentElement!;
+    // The list is open between matches: no disclosure to press.
+    expect(screen.queryByRole("button", { name: "Host Controls" })).toBeNull();
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot", "Replace Bob with Bot"]);
+    fireEvent.click(screen.getByRole("button", { name: "Replace Alice with Bot" }));
+    expect(draftActions(ws)).toEqual([{ type: "ReplaceSeatWithBot", data: { seat: 1 } }]);
+
+    const reason = serverReason("REPLACE_WAITS_FOR_THE_SEATS_GAME");
+    refused(ws, reason);
+    const banner = await screen.findByTestId("pod-error-banner");
+    expect(within(banner).getByText("Waiting for match results...")).toBeInTheDocument();
+    expect(screen.queryByText(reason)).toBeNull();
+
+    // The override, on a Competitive pod, for the pairing that holds a bot seat only.
+    expect(within(panel()).queryByText(/^m1 - /)).toBeNull();
+    expect(within(panel()).getByText("m2 - Pending")).toBeInTheDocument();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Bob" }));
+    await waitFor(() => expect(draftActions(ws)).toHaveLength(2));
+    expect(draftActions(ws)[1]).toEqual({ type: "ReportMatchResult", data: { match_id: "m2", winner_seat: 3 } });
+
+    expect(screen.queryByRole("button", { name: "Replace Host with Bot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "End Draft" })).toBeNull();
+  });
+});
+
+describe("the native host's workspace on desktop", () => {
+  beforeEach(() => setViewport(1440, 900));
+
+  it("offers a native host pause and replacement while drafting", async () => {
+    const seats = [HOST, ALICE, bot(2)];
+    const ws = await createdSeat();
+    push(ws, fifoView({ revision: 2, viewer: 0, seats }));
+    await renderPage();
+    await enterDrafting();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause Draft" }));
+    expect(draftActions(ws)).toEqual([{ type: "Control", data: { control: { type: "Pause", reason: "PausedByHost" } } }]);
+    applied(ws, fifoView({
+      revision: 3, viewer: 0, seats, status: "Paused", paused: { phase: "Drafting", reason: "PausedByHost" },
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume Draft" }));
+    expect(draftActions(ws)[1]).toEqual({ type: "Control", data: { control: { type: "Resume" } } });
+    applied(ws, fifoView({ revision: 4, viewer: 0, seats }));
+    await screen.findByRole("button", { name: "Pause Draft" });
+
+    const disclosure = screen.getByRole("button", { name: "Host Controls" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(replaceButtons()).toEqual([]);
+    fireEvent.click(disclosure);
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot"]);
+    fireEvent.click(screen.getByRole("button", { name: "Replace Alice with Bot" }));
+    expect(draftActions(ws)[2]).toEqual({ type: "ReplaceSeatWithBot", data: { seat: 1 } });
+    expect(screen.queryByRole("button", { name: "End Draft" })).toBeNull();
+  });
+
+  it("offers no pause on a legacy view", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ seats: [HOST, ALICE], current_pack: [ALPHA, BETA], required_pick_count: 1 }));
+    await renderPage();
+    await enterDrafting();
+    // Reach: the disclosure and its list.
+    fireEvent.click(screen.getByRole("button", { name: "Host Controls" }));
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot"]);
+    expect(screen.queryByRole("button", { name: "Pause Draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "End Draft" })).toBeNull();
+    expect(draftActions(ws)).toEqual([]);
+  });
+
+  it("offers a native host replacement while building decks", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({
+      status: "Deckbuilding", seats: [HOST, ALICE, bot(2)], pool: [ALPHA], deck_submission_open: true,
+    }));
+    await renderPage();
+    // Reach: the deck builder rendered.
+    expect(await screen.findByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Host Controls" }));
+    fireEvent.click(screen.getByRole("button", { name: "Replace Alice with Bot" }));
+    expect(draftActions(ws)).toEqual([{ type: "ReplaceSeatWithBot", data: { seat: 1 } }]);
+    expect(screen.queryByRole("button", { name: "End Draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pause Draft" })).toBeNull();
+  });
+});
+
+describe("the native host on compact layouts", () => {
+  /** Host, Alice, Bob departed, a bot, and Cara. */
+  const SEATS = [HOST, ALICE, seat(2, "Bob", { connected: false }), bot(3), seat(4, "Cara")];
+
+  it.each([
+    [390, "Drafting"],
+    [390, "Deckbuilding"],
+    [1024, "Drafting"],
+    [1024, "Deckbuilding"],
+  ] as const)("offers every replaceable seat's replacement on compact layouts: %s px, %s", async (width, status) => {
+    setViewport(width, 768);
+    const ws = await createdSeat();
+    push(ws, status === "Drafting"
+      ? fifoView({ revision: 2, viewer: 0, seats: SEATS })
+      : fifoView({ revision: 2, viewer: 0, seats: SEATS, status: "Deckbuilding", generation: null, pool: [ALPHA] }));
+    await renderPage({ shell: true });
+    if (status === "Drafting") await enterDrafting();
+    else expect(await screen.findAllByRole("button", { name: "Submit Deck" })).not.toHaveLength(0);
+
+    // The shell's top row keeps only Pause/Resume.
+    expect(topActionIds()).toEqual(status === "Drafting" ? ["pause-resume"] : []);
+
+    const disclosure = screen.getByRole("button", { name: "Host Controls" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(replaceButtons()).toEqual([]);
+    fireEvent.click(disclosure);
+    expect(screen.getByRole("button", { name: "Host Controls" })).toHaveAttribute("aria-expanded", "true");
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot", "Replace Bob with Bot", "Replace Cara with Bot"]);
+    fireEvent.click(screen.getByRole("button", { name: "Replace Cara with Bot" }));
+    expect(draftActions(ws)).toEqual([{ type: "ReplaceSeatWithBot", data: { seat: 4 } }]);
+
+    expect(screen.queryByRole("button", { name: "Replace Host with Bot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Replace Seat 4 with Bot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "End Draft" })).toBeNull();
+  });
+
+  it("shows the seat list collapsed again once the pod moves on to deck building", async () => {
+    setViewport(390, 768);
+    const ws = await createdSeat();
+    push(ws, fifoView({ revision: 2, viewer: 0, seats: SEATS }));
+    await renderPage({ shell: true });
+    await enterDrafting();
+    fireEvent.click(screen.getByRole("button", { name: "Host Controls" }));
+    // Reach: the list opened while drafting.
+    expect(screen.getByRole("button", { name: "Host Controls" })).toHaveAttribute("aria-expanded", "true");
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot", "Replace Bob with Bot", "Replace Cara with Bot"]);
+
+    push(ws, fifoView({ revision: 3, viewer: 0, seats: SEATS, status: "Deckbuilding", generation: null, pool: [ALPHA] }));
+    // Reach: the deck builder rendered and the store moved on.
+    expect(await screen.findAllByRole("button", { name: "Submit Deck" })).not.toHaveLength(0);
+    expect(store().phase).toBe("deckbuilding");
+    expect(screen.getByRole("button", { name: "Host Controls" })).toHaveAttribute("aria-expanded", "false");
+    expect(replaceButtons()).toEqual([]);
+  });
+
+  it("offers a native guest no host controls on a compact layout", async () => {
+    setViewport(390, 768);
+    const seats = [HOST, ALICE, seat(2, "Bob"), seat(3, "Cara")];
+    const ws = await joinedSeat(seats);
+    push(ws, fifoView({ revision: 2, viewer: 3, seats }));
+    await renderPage({ shell: true });
+    await enterDrafting();
+    // Reach: the guest's pack is shown.
+    expect(screen.getAllByText("Alpha Card").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Host Controls" })).toBeNull();
+    expect(topActionIds()).toEqual([]);
+  });
+});
