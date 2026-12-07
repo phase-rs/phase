@@ -889,14 +889,15 @@ export class P2PDraftGuest {
             if (acceptedRevision === undefined) break;
             const submissionOrder = this.deckSubmissionOrder.get(msg.submissionId);
             const matchesReceipt = (record: AcceptedDraftDeckOwner) => {
-              if (record.seat !== projection.seat) return false;
+              if (record.seat !== projection.seat
+                || record.copySelection === undefined || record.sideboardCopyIds === undefined) return false;
               if (record.submissionId === msg.submissionId) {
-                return record.revision === acceptedRevision
-                  && record.copySelection !== undefined && record.sideboardCopyIds !== undefined;
+                return record.revision === acceptedRevision;
               }
               const recordOrder = record.submissionId === undefined
                 ? undefined : this.deckSubmissionOrder.get(record.submissionId);
-              return submissionOrder !== undefined && recordOrder !== undefined && recordOrder > submissionOrder;
+              return submissionOrder !== undefined && recordOrder !== undefined && recordOrder > submissionOrder
+                && record.revision > acceptedRevision;
             };
             if (sameSubmission ? projection.revision !== acceptedRevision : !matchesReceipt(projection)) break;
             confirmation = {

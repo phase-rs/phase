@@ -64,6 +64,7 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => {
 import { useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { useConnectivityStore } from "../connectivityStore";
 import {
+  clearDraftDeckSubmission,
   draftMatchGameId,
   getDraftStore,
   inspectActiveDraftGuest,
@@ -366,7 +367,79 @@ describe("guest recovery pointer publication", () => {
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
   });
 
-  it("uses the guest's queue order to settle older receipts while retaining a newer installed deck", async () => {
+  it.each(
+    (["own", "earlier", "later", "names-only", "missing", "bad sideboard IDs"] as const).flatMap((kind) =>
+      ([["lower", 1], ["equal", 2], ["higher", 3]] as const).map(([relative, revision]) => ({
+        kind, relative, revision,
+        settles: (kind === "own" && relative === "equal") || (kind === "later" && relative === "higher"),
+      })),
+    ),
+  )("checks exact receipt settlement: $kind record, $relative revision", async ({ kind, revision, settles }) => {
+    const { joined } = await startNewJoin();
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+    const hostPeerId = hostPeerIdFor("ABCDE");
+    const identity = { roomCode: "ABCDE", draftToken: "guest-token" };
+    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true };
+    await conn.receiveRaw(rawMessage({ type: "draft_state_update", view }));
+    const store = useMultiplayerDraftStore.getState();
+
+    async function queue(name: string) {
+      // Fail the send after observing it, leaving the durable command and queue
+      // order without installing an owner or keeping a caller in flight.
+      const send = conn.send.bind(conn);
+      const failSend = vi.spyOn(conn, "send").mockImplementation((bytes) => {
+        send(bytes);
+        throw new Error("Lost submission");
+      });
+      store.addBasicLand(name);
+      const start = conn.sentRaw.length;
+      try {
+        await expect(store.submitDeck()).rejects.toThrow("Lost submission");
+      } finally {
+        failSend.mockRestore();
+      }
+      const pending = await loadDraftDeckSubmission(hostPeerId, identity);
+      if (!pending) throw new Error("Expected a durable deck command");
+      const messages = await Promise.all(conn.sentRaw.slice(start).map(decodeDraftWireMessage));
+      expect(messages).toContainEqual(expect.objectContaining({
+        type: "draft_submit_deck", submissionId: pending.submissionId, mainDeck: [name], copySelection: [null],
+      }));
+      await clearDraftDeckSubmission({ hostPeerId, ...identity }, pending.submissionId);
+      store.removeBasicLand(name);
+      return pending;
+    }
+
+    const earlier = await queue("Island");
+    const own = await queue("Forest");
+    const later = await queue("Mountain");
+    await saveDraftDeckSubmission(hostPeerId, own);
+
+    const record = kind === "own" ? own : kind === "earlier" ? earlier : later;
+    const names = {
+      seat: 2, revision, submissionId: record.submissionId, mainDeck: record.mainDeck, commanders: [],
+      companion: null,
+    };
+    const projection: AcceptedDraftDeckOwner | undefined = kind === "missing" ? undefined
+      : kind === "names-only" ? names
+      : { ...names, copySelection: [null], sideboardCopyIds: kind === "bad sideboard IDs" ? ["missing-card"] : [] };
+    if (projection) {
+      await conn.receiveRaw(rawMessage({ type: "draft_state_update", acceptedDeckOwner: projection, view }));
+    }
+    const expectedDeck = kind === "missing" || kind === "bad sideboard IDs" ? [] : record.mainDeck;
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(expectedDeck);
+    const pending = await loadDraftDeckSubmission(hostPeerId, identity);
+    expect(pending).toMatchObject({ submissionId: own.submissionId, copySelection: [null] });
+    await conn.receiveRaw(rawMessage({
+      type: "draft_deck_submit_ack", submissionId: own.submissionId, acceptedDeckOwner: projection,
+      acceptedRevision: 2, view,
+    }));
+    await expect(loadDraftDeckSubmission(hostPeerId, identity)).resolves.toEqual(settles ? null : pending);
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(expectedDeck);
+  });
+
+  it("settles older receipts while retaining a newer installed deck", async () => {
     const { joined } = await startNewJoin();
     const conn = connFor("ABCDE");
     await conn.receiveRaw(rawMessage(welcome()));
