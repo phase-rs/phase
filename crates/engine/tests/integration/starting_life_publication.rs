@@ -625,9 +625,10 @@ fn no_life_gain_and_loss_are_isolated_from_survivor_events_and_departed_sides() 
     assert_eq!(displayed_life_total(&state, P0), Some(0));
     assert_eq!(displayed_life_total(&state, PlayerId(99)), None);
     assert_eq!(team_life_total(&state, PlayerId(2)), 30);
-    // The departed side keeps its tier colour and draws no bar.
+    // The departed side's seats show their stored 15 of 30: tiered, with no bar.
+    assert_eq!((state.players[0].life, state.players[1].life), (15, 15));
     let departed = LifeProjection {
-        tier: LifeTier::Low,
+        tier: LifeTier::Mid,
         bar: None,
     };
     let living = high(30, 30, 0, 0, 0);
@@ -643,7 +644,7 @@ fn no_life_gain_and_loss_are_isolated_from_survivor_events_and_departed_sides() 
         reported_life(&state, P0),
         Some(ReportedLife {
             total: 0,
-            projection: Some(departed),
+            projection: None,
         })
     );
     let legacy: DerivedViews = serde_json::from_str("{}").unwrap();

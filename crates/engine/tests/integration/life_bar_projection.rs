@@ -297,5 +297,12 @@ fn client_display_tables_publish_these_projections() {
         },
     )
     .unwrap();
-    assert_eq!(published(&state), [(P0, ahead), (P1, ahead)]);
+    let departed = LifeProjection {
+        tier: LifeTier::Low,
+        bar: None,
+    };
+    assert_eq!(
+        published(&state),
+        seats(&[ahead, ahead, departed, departed])
+    );
 }

@@ -854,26 +854,17 @@ pub fn displayed_life_total(state: &GameState, player: PlayerId) -> Option<i32> 
 }
 
 /// CR 119.3 + CR 810.9a: the displayed total and its projection against the
-/// seat's (or shared side's) starting life total. A seat with no life total has no
-/// projection; a departed seat of a shared side has the tier and no bar.
+/// seat's (or shared side's) starting life total. A seat with no life total, and
+/// a departed seat of a shared side, has no projection.
 pub fn reported_life(state: &GameState, player: PlayerId) -> Option<ReportedLife> {
     let seat = state.players.iter().find(|p| p.id == player)?;
     let total = displayed_life_total(state, player)?;
     let departed_from_pool =
         super::topology::has_shared_life(state, player) && !is_alive(state, player);
-    let projection = if seat.has_no_life_total {
+    let projection = if seat.has_no_life_total || departed_from_pool {
         None
     } else {
-        LifeProjection::of(total, state.starting_life_total(player)).map(|projection| {
-            if departed_from_pool {
-                LifeProjection {
-                    bar: None,
-                    ..projection
-                }
-            } else {
-                projection
-            }
-        })
+        LifeProjection::of(total, state.starting_life_total(player))
     };
     Some(ReportedLife { total, projection })
 }

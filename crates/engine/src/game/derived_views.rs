@@ -2019,7 +2019,16 @@ fn life_projections(
         .players
         .iter()
         .filter_map(|player| {
-            let finite = crate::game::players::reported_life(state, player.id)?.projection?;
+            let finite = match crate::game::players::reported_life(state, player.id)?.projection {
+                Some(projection) => projection,
+                // A departed seat of a shared side has no `shared_life` entry, so
+                // its plate shows the seat's stored life: tier that number, no bar.
+                None if !player.has_no_life_total => LifeProjection {
+                    bar: None,
+                    ..LifeProjection::of(player.life, state.starting_life_total(player.id))?
+                },
+                None => return None,
+            };
             let projection = match life_magnitude.get(&player.id) {
                 Some(DisplayMagnitude::Unbounded) => LifeProjection::UNBOUNDED,
                 Some(DisplayMagnitude::Finite) | None => finite,

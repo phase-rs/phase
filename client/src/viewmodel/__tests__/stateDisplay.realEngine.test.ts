@@ -70,8 +70,8 @@ const REAL = {
   },
   // Side [2,3] has been eliminated (CR 810.8). `life_views` skips dead seats
   // (derived_views.rs `is_alive`) and `shared_life_members` lists living seats only
-  // (topology.rs), so the engine publishes ONLY the surviving side: no entry for the
-  // departed seats anywhere, and no per-seat starting_life for pooled seats.
+  // (topology.rs), so only the surviving side has a `shared_life` entry. A departed
+  // seat's projection is a tier with no bar, and pooled seats have no starting_life.
   twoHeadedGiantSideGone: {
     seats: 4,
     active: 0,
@@ -80,7 +80,7 @@ const REAL = {
       turn: { owner: { type: "Team", data: [0, 1] } },
       shared_life: [{ current: 22, starting: 30, members: [0, 1] }],
       starting_life: null,
-      life_projections: { "0": AHEAD, "1": AHEAD },
+      life_projections: { "0": AHEAD, "1": AHEAD, "2": { tier: "Low" }, "3": { tier: "Low" } },
     },
   },
 } as const;
@@ -168,9 +168,9 @@ describe("entry 13 against derived views captured from the engine", () => {
 
   it("a departed pooled side publishes no total: its seats draw no bar, the survivors keep theirs", () => {
     const hg = viewFor(REAL.twoHeadedGiantSideGone, 0).gameState;
-    // Survivors read the side's published projection; departed seats appear nowhere.
-    expect(lifeReadout(hg, 2).projection).toBeUndefined();
-    expect(lifeReadout(hg, 3).projection).toBeUndefined();
+    // Survivors read the side's published projection; departed seats a tier only.
+    expect(lifeReadout(hg, 2).projection).toEqual({ tier: "Low" });
+    expect(lifeReadout(hg, 3).projection).toEqual({ tier: "Low" });
     expect(lifeBarModel(lifeReadout(hg, 3))).toBeNull();
     expect(lifeBarModel(lifeReadout(hg, 0))?.fillPercent).toBeCloseTo(73.333, 2);
   });

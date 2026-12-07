@@ -568,7 +568,7 @@ describe("DamageDealt under reduced motion", () => {
 
     vi.runAllTimers();
     expect(calls).toContain("landDamageHit:3:true");
-    expect(useAnimationStore.getState().displayedLife?.totals.get(1)).toBe(17);
+    expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(17);
   });
 });
 
