@@ -12543,7 +12543,7 @@ pub(crate) fn prompt_source_display_name(
     source_id: ObjectId,
     ability: &ResolvedAbility,
     description: Option<&str>,
-) -> String {
+) -> Option<String> {
     if let Some(entry) = state
         .resolving_stack_entry
         .as_ref()
@@ -12551,11 +12551,12 @@ pub(crate) fn prompt_source_display_name(
     {
         if let StackEntryKind::TriggeredAbility { source_name, .. } = &entry.kind {
             if !source_name.is_empty() {
-                return source_name.clone();
+                return Some(source_name.clone());
             }
         }
     }
-    trigger_source_display_name(state, source_id, ability, description)
+    let fallback = trigger_source_display_name(state, source_id, ability, description);
+    (!fallback.is_empty()).then_some(fallback)
 }
 
 fn build_next_order_triggers_prompt(

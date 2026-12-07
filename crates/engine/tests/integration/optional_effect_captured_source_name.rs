@@ -9,14 +9,15 @@
 //! Conversion while its enters trigger is on the stack; the live name is then
 //! empty (CR 708.2), but the stack still belongs to Solemn Simulacrum.
 
+use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
 use engine::game::mulligan::start_mulligan;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::types::ability::TargetRef;
-use engine::types::actions::{GameAction, MulliganChoice};
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::actions::{AlternativeCastDecision, GameAction, MulliganChoice};
+use engine::types::game_state::{CastingVariant, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -426,5 +427,78 @@ fn begin_game_prompt_source_display_name_is_hidden_from_opponents() {
     assert_eq!(
         opponent_view.objects[&leyline].name, HIDDEN_CARD_NAME,
         "CR 400.2: the projected object is hidden too"
+    );
+}
+
+#[test]
+fn a_face_down_aura_trigger_publishes_no_empty_prompt_name() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island"; 5]);
+    scenario.with_library_top(P1, &["Island"; 5]);
+    scenario.with_mana_pool(P0, mana(3, &[ManaType::Green]));
+    let willbender = scenario.add_real_card(P0, "Willbender", Zone::Hand, db);
+    let sixth_sense = scenario.add_real_card(P0, "Sixth Sense", Zone::Hand, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    runner
+        .cast(willbender)
+        .casting_variant(CastingVariant::FaceDown)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .resolve();
+    assert!(runner.state().objects[&willbender].face_down);
+    assert_eq!(
+        runner.state().objects[&willbender].name,
+        "",
+        "CR 708.2: a face-down permanent has no name"
+    );
+
+    runner.cast(sixth_sense).target_object(willbender).resolve();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(willbender, AttackTarget::Player(P1))])
+        .expect("the face-down 2/2 attacks unblocked");
+
+    for _ in 0..80 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ) {
+            break;
+        }
+        let _ = runner.act(GameAction::PassPriority);
+    }
+    let WaitingFor::OptionalEffectChoice {
+        source_id,
+        source_display_name,
+        description,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the Sixth Sense draw offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*source_id, willbender);
+    assert!(
+        source_display_name.get().is_none(),
+        "an empty captured/live name is absent, not Some(\"\")"
+    );
+    assert!(
+        description
+            .as_deref()
+            .is_some_and(|text| text.contains("draw")),
+        "the prompt describes the optional draw, found {description:?}"
+    );
+
+    let controller_view = filter_state_for_viewer(runner.state(), P0);
+    assert_eq!(
+        controller_view.objects[&willbender].name, "Willbender",
+        "CR 708.5: the controller may look at the card, so its projection names it"
     );
 }

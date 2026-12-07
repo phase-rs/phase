@@ -520,14 +520,14 @@ fn offer_acceptance(state: &mut GameState, player: PlayerId) -> Result<(), Effec
             pending.ability.clone(),
         )
     };
-    let source_display_name = crate::types::display_only::DisplayOnly::new(Some(
+    let source_display_name = crate::types::display_only::DisplayOnly::new(
         crate::game::triggers::prompt_source_display_name(
             state,
             source_id,
             &ability,
             description.as_deref(),
         ),
-    ));
+    );
     let prompt = WaitingFor::OptionalEffectChoice {
         player,
         decision_subject_id: None,
