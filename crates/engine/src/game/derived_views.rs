@@ -2074,7 +2074,8 @@ fn derive_views_with_authority(
         pass_submission: viewer
             .filter(|_| pass_destination.is_some())
             .and_then(|actor| super::interaction::pass_submission(authority, actor)),
-        stack_run_pause: None,
+        stack_run_pause: viewer
+            .and_then(|viewer| super::engine::stack_run_pause(authority, viewer)),
         scry_prompt_id: viewer
             .and_then(|viewer| crate::game::interaction::scry_prompt_id_for_viewer(state, viewer)),
         blocker_assignment_pairs: blocker_assignment_pairs(state),

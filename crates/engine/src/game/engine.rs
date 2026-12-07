@@ -11200,6 +11200,27 @@ fn stack_resolution_session_priority_decision(
     })
 }
 
+/// Why a stack-resolution session never auto-passes its holder's own window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionHolderStop {
+    FullControl,
+    Interrupted,
+}
+
+/// The first gate of [`inspect_stack_resolution_session`], the single read of
+/// both reasons. CR 117.1: a Full Control holder is never auto-passed.
+/// CR 117.3d: an interrupted Auto-pass holder keeps the window for a fresh
+/// decision. Full Control is checked first.
+fn session_holder_stop(state: &GameState, holder: PlayerId) -> Option<SessionHolderStop> {
+    if priority::holds_full_control(state, holder) {
+        Some(SessionHolderStop::FullControl)
+    } else if priority::auto_pass_interrupted(state, holder) {
+        Some(SessionHolderStop::Interrupted)
+    } else {
+        None
+    }
+}
+
 /// The decision of [`stack_resolution_session_priority_decision`] without its
 /// teardown. `None` is an expired fence; only the executing caller may tear it
 /// down, so a recommendation or a candidate scan can ask without side effects.
@@ -11224,8 +11245,7 @@ fn inspect_stack_resolution_session(
         // representative's older consent nor another seat's session covers a
         // new opposing object (CR 117.3d).
         if matches!(pass_kind, StackResolutionSessionPassKind::Automatic)
-            && (priority::holds_full_control(state, holder)
-                || priority::auto_pass_interrupted(state, holder))
+            && session_holder_stop(state, holder).is_some()
         {
             return Some(StackResolutionSessionPriorityDecision::Pause);
         }
@@ -11259,6 +11279,50 @@ fn inspect_stack_resolution_session(
     };
 
     decision.map(|limit| StackResolutionSessionPriorityDecision::Resolve { limit })
+}
+
+/// CR 117.1 + CR 117.4: whether `viewer`'s own committed Resolve All run waits
+/// on `viewer`'s explicit pass at the live window, read from
+/// `session_holder_stop`, the first gate of the decision the session runner
+/// applies there (`inspect_stack_resolution_session`). Only the
+/// viewer's own seat qualifies: the run's overlay is keyed by its
+/// representative seat and each viewer's snapshot keeps only its own overlay,
+/// so a run submitted for a controlled seat (CR 723.5) or a teammate's
+/// seat-local request (CR 805.5b) has no overlay of the viewer's to pair with.
+/// Whether the pass can be sent now is the separate pass offer.
+pub(crate) fn stack_run_pause(
+    state: &GameState,
+    viewer: PlayerId,
+) -> Option<crate::game::derived_views::StackRunPause> {
+    if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        return None;
+    }
+    let session = state.stack_resolution_session.as_ref()?;
+    let viewer_owns_run = session.policy == StackResolutionPolicy::Committed
+        && session.representatives.contains(&viewer)
+        && matches!(
+            state.auto_pass.get(&viewer),
+            Some(AutoPassMode::UntilStackEmpty {
+                policy: StackResolutionPolicy::Committed,
+                ..
+            })
+        );
+    let viewer_answers_own_seat = super::turn_control::pending_decision_bindings(state)
+        .iter()
+        .any(|binding| binding.semantic_owner == viewer && binding.authorized_actor == viewer);
+    if !viewer_owns_run || !viewer_answers_own_seat {
+        return None;
+    }
+    // CR 117.1: the session's first gate (`session_holder_stop`, the one
+    // `inspect_stack_resolution_session` applies to an automatic pass) stops
+    // the run at a Full Control owner's own window. The interruption latch is
+    // the gate's other reason and publishes no run pause.
+    match session_holder_stop(state, viewer)? {
+        SessionHolderStop::FullControl => {
+            Some(crate::game::derived_views::StackRunPause::FullControl)
+        }
+        SessionHolderStop::Interrupted => None,
+    }
 }
 
 /// A fence, a bounded session or a standing mode can decide a window before the
