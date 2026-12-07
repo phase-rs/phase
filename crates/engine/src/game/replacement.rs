@@ -11,8 +11,8 @@ use crate::types::ability::{
     CombatDamageScope, ContinuousModification, ControllerRef, CopyTargetPurpose,
     DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
     DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
-    EffectScope, EntryAttackDestination, ManaSpendPermission, PermissionGrantee, PlayerFilter,
-    PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
+    EffectScope, EntryAttackDestination, LibraryPosition, ManaSpendPermission, PermissionGrantee,
+    PlayerFilter, PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
     QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
     ReplacementCondition, ReplacementDefinition, ReplacementMode, ResolvedAbility, RoundingMode,
     ShieldKind, SplitDamagePortion, TapStateChange, TargetFilter, TargetRef,
@@ -1220,6 +1220,7 @@ fn mandatory_post_drain(
         // `active_player` here would stamp a confident wrong answer in
         // place of that fallback.
         controller,
+        enclosing_discard_receipt: None,
         parked_entrants: Vec::new(),
     }
 }
@@ -3065,6 +3066,32 @@ fn moved_applier(
 
 fn discard_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState) -> bool {
     matches!(event, ProposedEvent::Discard { .. })
+}
+
+/// CR 614.6 + CR 701.9c: Putting the discarded card in a library specifies
+/// the destination of the discard itself.
+fn discard_library_placement<'a>(
+    event: &ProposedEvent,
+    ability: Option<&'a AbilityDefinition>,
+) -> Option<&'a LibraryPosition> {
+    let ability = ability?;
+    if !matches!(event, ProposedEvent::Discard { .. })
+        || ability.sub_ability.is_some()
+        || ability.else_ability.is_some()
+        || ability.condition.is_some()
+        || ability.optional
+    {
+        return None;
+    }
+    match ability.effect.as_ref() {
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::ParentTarget,
+            count: QuantityExpr::Fixed { value: 1 },
+            position: position @ LibraryPosition::Top,
+            arranger: None,
+        } => Some(position),
+        _ => None,
+    }
 }
 
 fn discard_applier(
@@ -9707,24 +9734,31 @@ fn evaluate_replacement_condition(
         ReplacementCondition::EventSourceControlledBy {
             controller: ctrl_ref,
         } => {
-            let event_source = match event {
-                ProposedEvent::Discard {
-                    source_id: Some(source_id),
-                    ..
-                } => *source_id,
-                _ => return false,
+            let ProposedEvent::Discard {
+                source_id: Some(source_id),
+                source_controller,
+                ..
+            } = event
+            else {
+                return false;
             };
-            let event_source_controller = state
-                .objects
-                .get(&event_source)
-                .map(|o| o.controller)
-                .or_else(|| state.lki_cache.get(&event_source).map(|lki| lki.controller));
+            // CR 603.3a: Prefer the resolving ability's controller to its source's.
+            let event_source_controller = source_controller.or_else(|| {
+                state
+                    .objects
+                    .get(source_id)
+                    .map(|o| o.controller)
+                    .or_else(|| state.lki_cache.get(source_id).map(|lki| lki.controller))
+            });
             let Some(event_source_controller) = event_source_controller else {
                 return false;
             };
             match ctrl_ref {
                 ControllerRef::You => event_source_controller == controller,
-                ControllerRef::Opponent => event_source_controller != controller,
+                // CR 102.3: a teammate is not an opponent.
+                ControllerRef::Opponent => {
+                    super::topology::is_opponent(state, controller, event_source_controller)
+                }
                 ControllerRef::ScopedPlayer
                 | ControllerRef::TargetPlayer
                 | ControllerRef::TargetOpponent
@@ -14316,6 +14350,13 @@ fn apply_single_replacement(
     }
 
     let repl_def_ref = stored_replacement_definition(state, rid);
+    let discard_placement = repl_def_ref
+        .and_then(|def| match branch {
+            ReplacementBranch::Execute => def.execute.as_deref(),
+            ReplacementBranch::Decline => replacement_mode_decline(&def.mode),
+        })
+        .and_then(|ability| discard_library_placement(&proposed, Some(ability)))
+        .cloned();
     let unpreventable_removal_host = if branch == ReplacementBranch::Execute
         && is_prevention_disabled(state, &proposed)
     {
@@ -14436,7 +14477,8 @@ fn apply_single_replacement(
                     // Delivery owns both steps (including a paused zone move), so
                     // the generic continuation must not resolve the grant twice.
                     (ReplacementBranch::Execute, ReplacementMode::Mandatory)
-                        if matches!(proposed, ProposedEvent::SearchFound { .. }) =>
+                        if matches!(proposed, ProposedEvent::SearchFound { .. })
+                            || discard_placement.is_some() =>
                     {
                         None
                     }
@@ -14948,6 +14990,18 @@ fn apply_single_replacement(
         };
         match applier_result {
             ApplyResult::Modified(mut new_event) => {
+                if let (
+                    Some(position),
+                    ProposedEvent::ZoneChange {
+                        to,
+                        library_placement,
+                        ..
+                    },
+                ) = (discard_placement, &mut new_event)
+                {
+                    *to = Zone::Library;
+                    *library_placement = Some(Box::new(position));
+                }
                 if modifiers.etb_tap_state != EtbTapState::Unspecified {
                     if let Some(enter_tapped) = new_event.battlefield_entry_tap_state_mut() {
                         *enter_tapped = modifiers.etb_tap_state;
@@ -20899,7 +20953,26 @@ fn continue_replacement_impl(
             }
         }
 
-        let (branch, post_effect) = if chosen_index == 0 && paid_may_cost {
+        let accept = chosen_index == 0 && paid_may_cost;
+        let folds_discard_placement = discard_library_placement(
+            &proposed,
+            if accept {
+                accept_effect.as_deref()
+            } else {
+                decline_effect.as_deref()
+            },
+        )
+        .is_some();
+        let (branch, post_effect) = if folds_discard_placement {
+            (
+                if accept {
+                    ReplacementBranch::Execute
+                } else {
+                    ReplacementBranch::Decline
+                },
+                None,
+            )
+        } else if accept {
             // CR 614.1c: Accept path — walk past modifier-only effects (already
             // applied to ProposedEvent by event_modifiers_for_ability) to find the
             // first non-modifier as the real post-replacement work. Covers composed
@@ -21025,6 +21098,7 @@ fn continue_replacement_impl(
                     // zone-change drain rebinds `source` to the entering /
                     // moving object, so the branch's "you" needs its own slot.
                     controller: branch_controller,
+                    enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
                 };
                 // CR 616.1: a damage batch settling its original choices holds the branch's
@@ -21057,6 +21131,7 @@ fn continue_replacement_impl(
             // `CallerEpilogue` drain; a Paused one is retired by its own
             // dispatch lifecycle.
             (ReplacementBranch::Decline, None) => {}
+            (ReplacementBranch::Execute, None) if folds_discard_placement => {}
             // Accept with no post-effect (Obstinate Familiar's skip, a shock
             // land's paid life): unchanged, it still abandons the resident
             // drains. (A MayCost life payment first runs
@@ -22805,6 +22880,7 @@ mod tests {
                 player_id: PlayerId(0),
                 object_id: ObjectId(10),
                 source_id: None,
+                source_controller: None,
                 caused_by_effect: false,
                 discard_frame: None,
                 applied: HashSet::new(),
@@ -23490,6 +23566,7 @@ mod tests {
                     player_id: PlayerId(0),
                     object_id: ObjectId(1),
                     source_id: None,
+                    source_controller: None,
                     caused_by_effect: false,
                     discard_frame: None,
                     applied: HashSet::new(),
@@ -28246,6 +28323,7 @@ mod tests {
                     event_target: Some(TargetRef::Player(PlayerId(0))),
                     event_amount: None,
                     controller: Some(PlayerId(0)),
+                    enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
                 },
                 ResidentDrainPolicy::KeepResident,
@@ -30050,6 +30128,7 @@ mod tests {
                 player_id: PlayerId(1),
                 object_id: ObjectId(40),
                 source_id: None,
+                source_controller: None,
                 caused_by_effect: true,
                 discard_frame: None,
                 applied: HashSet::new(),

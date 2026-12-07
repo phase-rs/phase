@@ -3906,8 +3906,10 @@ fn staged_cleanup_delivery(state: &GameState) -> bool {
     state.resolution_stack.staged_batch_owners().any(|owner| {
         owner.staged.as_ref().is_some_and(|batch| {
             batch.members.iter().any(|member| {
-                member.request.cause
-                    == crate::types::game_state::PendingBatchZoneChangeCause::CleanupDiscard
+                matches!(
+                    member.request.cause,
+                    PendingBatchZoneChangeCause::Discard { source: None, .. }
+                )
             })
         })
     })
@@ -3991,8 +3993,10 @@ pub(super) fn validate_cleanup_selection(
                     // those too, without requiring the old object to remain present.
                     !staged.members.is_empty()
                         && staged.members.iter().all(|member| {
-                            member.request.cause == PendingBatchZoneChangeCause::CleanupDiscard
-                                && member.operation == StagedMemberOperation::ZoneMove
+                            matches!(
+                                member.request.cause,
+                                PendingBatchZoneChangeCause::Discard { source: None, .. }
+                            ) && member.operation == StagedMemberOperation::ZoneMove
                                 && member.expected_origin == Some(crate::types::zones::Zone::Hand)
                                 && member.request.destination
                                     == crate::types::zones::Zone::Graveyard
@@ -4112,6 +4116,24 @@ pub(super) fn next_cleanup_prompt(
     } else {
         team_order_prompt(state, player, choices.iter().map(|(seat, _)| *seat))
     }
+}
+
+/// CR 805.6: the first unfinished APNAP group orders its eligible members.
+pub(super) fn apnap_team_order_prompt(
+    state: &GameState,
+    eligible: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = eligible.first()?;
+    if !super::topology::side_takes_shared_turn(state, first) {
+        return None;
+    }
+    let members = super::topology::team_members(state, first);
+    let candidates: Vec<_> = eligible
+        .iter()
+        .copied()
+        .filter(|seat| members.contains(seat))
+        .collect();
+    (candidates.len() > 1).then(|| team_order_prompt(state, first, candidates.into_iter()))
 }
 
 pub(super) fn team_order_prompt(
@@ -4971,7 +4993,7 @@ pub(super) fn deliver_cleanup_discards_before_sba(
         .selected
         .into_iter()
         .filter(|(seat, card)| super::players::is_alive(state, *seat) && card.is_current(state))
-        .map(|(_, card)| ZoneMoveRequest::cleanup_discard(card.object_id))
+        .map(|(_, card)| ZoneMoveRequest::discard(card.object_id, None))
         .collect();
     if !requests.is_empty() {
         state.waiting_for = active_player_priority(state);
