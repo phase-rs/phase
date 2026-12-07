@@ -163,7 +163,7 @@ pub fn resolve(
         let tracked_pool = (candidate_source == ZoneChoiceCandidateSource::Tracked)
             .then_some(state.chain_tracked_set_id)
             .flatten();
-        let explicit_first = match chooser {
+        let anchor = match chooser {
             ZoneChoiceChooser::Each(_) => players::explicit_apnap_anchor(
                 state,
                 ability.starting_with.clone(),
@@ -175,11 +175,16 @@ pub fn resolve(
             | ZoneChoiceChooser::ImmediatePriorSelectedCardOwner { .. }
             | ZoneChoiceChooser::DeclaredPlayer { .. } => None,
         };
-        let mut remaining = per_player_iteration_population(state, ability, scope, explicit_first);
+        let start_seat = anchor.map(players::ResolvedTurnOrderAnchor::start_seat);
+        let mut remaining = per_player_iteration_population(state, ability, scope, start_seat);
         // CR 101.1: an eligible player named by "starting with" personally
         // chooses before their side decides the order of its other choices.
+        // CR 805.6: a side anchor only starts the walk; that team still
+        // orders its own members' choices.
         let mut current = None;
-        if let Some(first) = explicit_first.filter(|first| remaining.contains(first)) {
+        if let Some(players::ResolvedTurnOrderAnchor::Personal(first)) =
+            anchor.filter(|anchor| remaining.contains(&anchor.start_seat()))
+        {
             let spec = PerPlayerSpec::of(ability)?;
             if !spec
                 .reduced_pool(
@@ -2476,9 +2481,9 @@ fn per_player_iteration_population(
     state: &GameState,
     ability: &ResolvedAbility,
     scope: PerPlayerScope,
-    explicit_first: Option<PlayerId>,
+    start_seat: Option<PlayerId>,
 ) -> Vec<PlayerId> {
-    let apnap = topology::apnap_order_from(state, explicit_first.unwrap_or(state.active_player));
+    let apnap = topology::apnap_order_from(state, start_seat.unwrap_or(state.active_player));
     match scope {
         PerPlayerScope::AllPlayers => apnap,
         // CR 102.3: "each OTHER player" is every player but the controller.

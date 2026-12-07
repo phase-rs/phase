@@ -389,16 +389,35 @@ pub fn apnap_order_from(
     starting_with: Option<TurnOrderAnchor>,
     controller: PlayerId,
 ) -> Vec<PlayerId> {
-    let anchor =
-        explicit_apnap_anchor(state, starting_with, controller).unwrap_or(state.active_player);
+    let anchor = explicit_apnap_anchor(state, starting_with, controller)
+        .map(ResolvedTurnOrderAnchor::start_seat)
+        .unwrap_or(state.active_player);
     super::topology::apnap_order_from(state, anchor)
+}
+
+/// Where a "starting with" walk begins, and whether that seat chooses first.
+#[derive(Clone, Copy)]
+pub(crate) enum ResolvedTurnOrderAnchor {
+    /// CR 101.1: the named player personally makes the first choice.
+    Personal(PlayerId),
+    /// CR 805.6: the walk starts at this seat's side, and a shared-turn team
+    /// orders its own members' choices.
+    Side(PlayerId),
+}
+
+impl ResolvedTurnOrderAnchor {
+    pub(crate) fn start_seat(self) -> PlayerId {
+        match self {
+            Self::Personal(seat) | Self::Side(seat) => seat,
+        }
+    }
 }
 
 pub(crate) fn explicit_apnap_anchor(
     state: &GameState,
     starting_with: Option<TurnOrderAnchor>,
     controller: PlayerId,
-) -> Option<PlayerId> {
+) -> Option<ResolvedTurnOrderAnchor> {
     // CR 101.4 + CR 800.4: Resolve the start anchor. Each `ControllerRef`
     // variant is listed explicitly so introducing a new variant produces a
     // compile error here rather than a silent fall-back to APNAP.
@@ -407,13 +426,17 @@ pub(crate) fn explicit_apnap_anchor(
             return super::topology::apnap_order_from(state, controller)
                 .into_iter()
                 .find(|&seat| is_opponent(state, controller, seat))
-                .map(|seat| super::topology::normalize_shared_turn_recipient(state, seat));
+                .map(|seat| {
+                    ResolvedTurnOrderAnchor::Side(super::topology::normalize_shared_turn_recipient(
+                        state, seat,
+                    ))
+                });
         }
         Some(TurnOrderAnchor::Player(reference)) => reference,
         None => return None,
     };
     match reference {
-        ControllerRef::You => Some(controller),
+        ControllerRef::You => Some(ResolvedTurnOrderAnchor::Personal(controller)),
         // CR 101.4 + CR 109.4: a resolution-time snapshot names the anchor
         // outright, so it anchors AT that id. Folding it into the default arm
         // below would silently order from the active player whenever the
@@ -421,7 +444,7 @@ pub(crate) fn explicit_apnap_anchor(
         // exists to represent. Unlike its dynamic siblings there is nothing to
         // resolve and no context to be missing, so there is no reason to fail
         // closed here.
-        ControllerRef::SpecificPlayer { id } => Some(id),
+        ControllerRef::SpecificPlayer { id } => Some(ResolvedTurnOrderAnchor::Personal(id)),
         ControllerRef::Opponent
             | ControllerRef::ScopedPlayer
             | ControllerRef::TargetPlayer

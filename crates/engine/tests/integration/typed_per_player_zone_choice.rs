@@ -1353,7 +1353,7 @@ fn saved_explicit_anchor_keeps_the_legacy_controller_reference_wire_shape() {
 
 #[test]
 fn rejoin_starts_at_the_opposing_side_and_skips_exhausted_pools() {
-    for have_second_card in [false, true] {
+    for (first_chooser, have_second_card) in [(P3, false), (P2, true)] {
         let mut scene = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 53);
         let first = grave(&mut scene, P1, "First candidate");
         let second = have_second_card.then(|| grave(&mut scene, P1, "Second candidate"));
@@ -1361,8 +1361,11 @@ fn rejoin_starts_at_the_opposing_side_and_skips_exhausted_pools() {
             begin_printed_choice(scene, P1, P0, TurnDirection::Normal, "Rejoin the Fight");
         let state = runner.state_mut();
         let pool = std::iter::once(first).chain(second).collect();
-        prompt(state, P2, pool);
-        pick(state, P2, &[first]);
+        // CR 805.6: the opposing team picks which teammate chooses first.
+        election(state, P2, &[P2, P3]);
+        elect(state, P2, first_chooser);
+        prompt(state, first_chooser, pool);
+        pick(state, first_chooser, &[first]);
         if let Some(second) = second {
             assert_eq!(state.objects[&first].zone, Zone::Graveyard);
             prompt(state, P3, vec![second]);
@@ -1428,11 +1431,16 @@ fn sadistic_allows_repeats_and_destroys_only_after_every_player_chooses() {
     let state = runner.state_mut();
     let pool = vec![teammate, resistant, second];
 
-    for (actor, chosen) in [(P2, teammate), (P3, teammate)] {
-        prompt(state, actor, pool.clone());
-        pick(state, actor, &[chosen]);
-        assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
-    }
+    // CR 805.6: the opposing team can elect its nonrepresentative first.
+    election(state, P2, &[P2, P3]);
+    elect(state, P2, P3);
+    prompt(state, P3, pool.clone());
+    pick(state, P3, &[teammate]);
+    assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
+    prompt(state, P2, pool.clone());
+    assert_public_history(state, &[answer(P3, teammate, Some("Teammate's creature"))]);
+    pick(state, P2, &[teammate]);
+    assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
     election(state, P0, &[P0, P1]);
     elect(state, P0, P1);
     prompt(state, P1, pool.clone());
