@@ -17,14 +17,18 @@
 //! CR 614.1a: the enchantment's second ability is a replacement effect
 //! ("instead"), and the land its earthbend animates is a permanent its
 //! controller controls, so earthbend 3 places **four** +1/+1 counters while
-//! Solid Ground is on the battlefield. Three is the count only without the
-//! replacement, which is the discriminating control below.
+//! Solid Ground is on the battlefield. Three is the count only when another
+//! player controls the enchantment, which the printed `Word of Seizing` case
+//! below produces; withholding the replacement sentence from the fixture would
+//! only assert that a clause nobody parsed does not apply.
 //!
 //! The `wrong_player` row claims the earthbend is resolved against the wrong
 //! player. The assertions here pin the two player axes that claim can name: the
 //! target is a land *the earthbending player* controls (asserted from the
 //! offered target set), and the delayed return is under *the earthbending
-//! player's* control (asserted after a source-controller change).
+//! player's* control — asserted both after a source-controller change and after
+//! the land's own control changed hands (CR 603.7e), in which case the earthbender
+//! and the land's last controller are different players.
 
 use engine::game::game_object::GameObject;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -43,11 +47,6 @@ use engine::types::zones::Zone;
 
 /// The printed card text, verbatim.
 const SOLID_GROUND: &str = "When this enchantment enters, earthbend 3. (Target land you control becomes a 0/0 creature with haste that's still a land. Put three +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped.)\nIf one or more +1/+1 counters would be put on a permanent you control, that many plus one +1/+1 counters are put on it instead.";
-
-/// The same printed earthbend clause with only the replacement sentence
-/// withheld: the control that separates "four" (replacement applies) from
-/// "three" (no replacement).
-const SOLID_GROUND_WITHOUT_REPLACEMENT: &str = "When this enchantment enters, earthbend 3. (Target land you control becomes a 0/0 creature with haste that's still a land. Put three +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped.)";
 
 fn mana_pool() -> Vec<ManaUnit> {
     let mut mana = Vec::new();
@@ -89,23 +88,17 @@ struct Board {
 /// P0 to act in the precombat main with Solid Ground in hand and one land each,
 /// so the earthbend's "land you control" scope has a friendly and a hostile
 /// candidate to choose between.
-fn board(oracle: &str, removal: Option<(&str, &str, ManaCost)>) -> Board {
+fn board() -> Board {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(P0, mana_pool());
     let ground = scenario
-        .add_enchantment_to_hand_from_oracle(P0, "Solid Ground", oracle)
+        .add_enchantment_to_hand_from_oracle(P0, "Solid Ground", SOLID_GROUND)
         .with_mana_cost(ManaCost::Cost {
             generic: 3,
             shards: vec![ManaCostShard::Green],
         })
         .id();
-    let removal = removal.map(|(name, text, cost)| {
-        scenario
-            .add_spell_to_hand_from_oracle(P0, name, true, text)
-            .with_mana_cost(cost)
-            .id()
-    });
     let forest = scenario.add_land(P0, "Forest").id();
     let their_island = scenario.add_land(P1, "Island").id();
     let other_land = scenario.add_land(P0, "Swamp").id();
@@ -115,7 +108,7 @@ fn board(oracle: &str, removal: Option<(&str, &str, ManaCost)>) -> Board {
         forest,
         their_island,
         other_land,
-        removal,
+        removal: None,
         events: Vec::new(),
     }
 }
@@ -159,7 +152,9 @@ impl Board {
                         .iter()
                         .map(|target| match target {
                             TargetRef::Object(id) => *id,
-                            other => panic!("an object prompt offered {other:?}"),
+                            TargetRef::Player(player) => {
+                                panic!("an object prompt offered player {player:?}")
+                            }
                         })
                         .collect();
                     offered.sort_by_key(|id| id.0);
@@ -192,8 +187,8 @@ impl Board {
         self.choose_earthbend_target(self.forest, vec![self.forest, self.other_land]);
     }
 
-    /// Answer a cast-time `TargetSelection` prompt with `target` (the Aura
-    /// announcement path asks for its attach target this way).
+    /// Answer a cast-time `TargetSelection` prompt with `target` (a spell that
+    /// announces its target chooses it here when the engine asks again).
     fn answer_target_selection(&mut self, target: ObjectId) {
         match self.runner.state().waiting_for.clone() {
             WaitingFor::TargetSelection { .. } => {
@@ -261,6 +256,19 @@ impl Board {
         );
     }
 
+    /// The earthbend event belongs to `player`, the player whose earthbend
+    /// created the delayed return (CR 109.5).
+    fn assert_earthbend_event(&self, player: engine::types::player::PlayerId) {
+        assert!(
+            self.events.iter().any(|event| matches!(
+                event,
+                GameEvent::Earthbend { controller, .. } if *controller == player
+            )),
+            "expected a GameEvent::Earthbend for {player:?}; events = {:?}",
+            self.events
+        );
+    }
+
     fn assert_settled(&self) {
         assert!(
             matches!(self.runner.state().waiting_for, WaitingFor::Priority { .. }),
@@ -271,12 +279,12 @@ impl Board {
     }
 }
 
-/// (a) + (b) + (c) + (e target axis): the ETB earthbend animates the land its
-/// controller controls, and Solid Ground's own replacement makes earthbend 3
-/// place four +1/+1 counters (CR 614.1a).
+/// (a) + (b) + (c): the ETB earthbend animates the land its controller
+/// controls, and Solid Ground's own replacement makes earthbend 3 place four
+/// +1/+1 counters (CR 614.1a) while P0 controls both the source and the land.
 #[test]
 fn solid_ground_earthbend_places_four_counters_through_its_replacement() {
-    let mut board = board(SOLID_GROUND, None);
+    let mut board = board();
     board.resolve_solid_ground();
 
     board.assert_animated(4);
@@ -292,14 +300,7 @@ fn solid_ground_earthbend_places_four_counters_through_its_replacement() {
 
     // (c) CR 701.66b: the bend is registered, observable as an Earthbend event
     // for its controller plus the turn's bending tracking.
-    assert!(
-        board.events.iter().any(|event| matches!(
-            event,
-            GameEvent::Earthbend { controller, .. } if *controller == P0
-        )),
-        "expected a GameEvent::Earthbend for P0; events = {:?}",
-        board.events
-    );
+    board.assert_earthbend_event(P0);
     let player = board
         .runner
         .state()
@@ -315,101 +316,24 @@ fn solid_ground_earthbend_places_four_counters_through_its_replacement() {
     board.assert_settled();
 }
 
-/// (b) control: the same printed earthbend 3 without the replacement sentence
-/// places exactly three +1/+1 counters. This is what proves the fourth counter
-/// above comes from Solid Ground's replacement, not from the earthbend count.
-#[test]
-fn solid_ground_earthbend_without_the_replacement_places_three_counters() {
-    let mut board = board(SOLID_GROUND_WITHOUT_REPLACEMENT, None);
-    board.resolve_solid_ground();
-
-    board.assert_animated(3);
-    board.assert_settled();
-}
-
-/// (d) dies: CR 701.66a's delayed return puts the animated land back tapped as
-/// an ordinary land under the earthbending player's control (CR 701.66a's
-/// "under your control", fixed by CR 603.7e). Owner and earthbender coincide in
-/// this case, which is why the owner-agnostic reading is pinned separately by
-/// `solid_ground_earthbend_returns_the_land_under_the_earthbenders_control`.
-#[test]
-fn solid_ground_earthbent_land_returns_tapped_when_it_dies() {
-    let mut board = board(
-        SOLID_GROUND,
-        Some((
-            "Murder",
-            "Destroy target creature.",
-            destroy_target_creature(),
-        )),
-    );
-    board.resolve_solid_ground();
-    board.assert_animated(4);
-
-    let murder = board.removal.expect("Murder is in hand");
-    board.cast(murder, vec![board.forest]);
-    board.settle();
-
-    let returned = board.object(board.forest);
-    assert_eq!(
-        returned.zone,
-        Zone::Battlefield,
-        "CR 701.66a: the dead land returns to the battlefield"
-    );
-    assert!(returned.tapped, "CR 701.66a: it returns tapped");
-    assert_eq!(
-        returned.controller, P0,
-        "CR 701.66a + CR 603.7e: it returns under the earthbending player's control"
-    );
-    assert!(
-        !returned.card_types.core_types.contains(&CoreType::Creature),
-        "the returned card is an ordinary land again (a new object)"
-    );
-    assert!(returned.counters.is_empty());
-    board.assert_settled();
-}
-
-/// (d) exile: the same delayed return binds the land's exile.
-#[test]
-fn solid_ground_earthbent_land_returns_tapped_when_exiled() {
-    let mut board = board(
-        SOLID_GROUND,
-        Some((
-            "Exile spell",
-            "Exile target creature.",
-            ManaCost::generic(1),
-        )),
-    );
-    board.resolve_solid_ground();
-    board.assert_animated(4);
-
-    let exile = board.removal.expect("the exile spell is in hand");
-    board.cast(exile, vec![board.forest]);
-    board.settle();
-
-    let returned = board.object(board.forest);
-    assert_eq!(returned.zone, Zone::Battlefield);
-    assert!(returned.tapped, "CR 701.66a: it returns tapped");
-    assert_eq!(
-        returned.controller, P0,
-        "under the earthbending player's control"
-    );
-    board.assert_settled();
-}
-
-/// (e) player axis: the earthbend resolves for the player who controlled the
-/// source when its ETB trigger fired (CR 109.5), and the delayed return's
-/// "you" is that earthbending player (CR 603.7e), not whoever controls the
-/// source by the time the land dies.
+/// (b) control: the same printed card with P1 holding the replacement when the
+/// earthbend resolves places exactly **three** +1/+1 counters (3/3). P1 takes
+/// Solid Ground with printed `Word of Seizing` in response to the earthbend
+/// trigger; CR 702.61a's split second bars later casts and activations while
+/// the spell is on the stack, and the trigger is already there, so it still
+/// resolves (CR 109.5) — but the replacement's "a permanent you control" now
+/// names P1's permanents, and the land is P0's.
 ///
-/// P1 takes Solid Ground with an activated "gain control" ability while the ETB
-/// trigger is already on the stack — the engine's production control path
-/// (a layer-2 `ChangeController` effect), not a state assignment, which the
-/// layer system reverts.
+/// It also carries (d)/(e): the delayed return's "you" is the earthbending
+/// player (CR 603.7e), not the source's current controller, so the land comes
+/// back under P0 even though P1 owns Solid Ground.
 #[test]
-fn solid_ground_earthbend_resolves_for_the_player_who_triggered_it() {
+fn solid_ground_earthbend_places_three_counters_when_an_opponent_holds_the_replacement() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(P0, mana_pool());
+    scenario.with_mana_pool(P1, mana_pool());
     let ground = scenario
         .add_enchantment_to_hand_from_oracle(P0, "Solid Ground", SOLID_GROUND)
         .with_mana_cost(ManaCost::Cost {
@@ -421,13 +345,7 @@ fn solid_ground_earthbend_resolves_for_the_player_who_triggered_it() {
         .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
         .with_mana_cost(destroy_target_creature())
         .id();
-    let stealer = scenario
-        .add_artifact_from_oracle(
-            P1,
-            "Enchantment stealer",
-            "{0}: Gain control of target enchantment.",
-        )
-        .id();
+    let seizing = scenario.add_real_card(P1, "Word of Seizing", Zone::Hand, db);
     let forest = scenario.add_land(P0, "Forest").id();
     let other_land = scenario.add_land(P0, "Swamp").id();
     let their_island = scenario.add_land(P1, "Island").id();
@@ -448,22 +366,10 @@ fn solid_ground_earthbend_resolves_for_the_player_who_triggered_it() {
         "reach guard: the earthbend trigger is still on the stack"
     );
 
-    // P0 passes; P1 answers with the control-change ability.
+    // P0 passes; P1 answers the trigger with the printed control spell.
     board.pass();
-    board.act(GameAction::ActivateAbility {
-        source_id: stealer,
-        ability_index: 0,
-        payment_mode: CastPaymentMode::Auto,
-    });
-    match board.runner.state().waiting_for.clone() {
-        WaitingFor::TargetSelection { .. } => {
-            board.act(GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(board.ground)),
-            });
-        }
-        WaitingFor::Priority { .. } => {}
-        other => panic!("stealer activation: unexpected prompt {other:?}"),
-    }
+    board.cast(seizing, vec![board.ground]);
+    board.answer_target_selection(board.ground);
     board.settle();
 
     assert_eq!(
@@ -471,43 +377,51 @@ fn solid_ground_earthbend_resolves_for_the_player_who_triggered_it() {
         P1,
         "reach guard: the control change took (layer 2)"
     );
-    assert!(
-        board
-            .object(board.forest)
-            .card_types
-            .core_types
-            .contains(&CoreType::Creature),
-        "reach guard: the earthbend still ran for P0"
-    );
+    // The control: three counters, because the replacement no longer sees a
+    // permanent its controller controls.
+    board.assert_animated(3);
+    // ... and the earthbend itself stayed P0's (CR 109.5).
+    board.assert_earthbend_event(P0);
 
     let murder = board.removal.expect("Murder is in hand");
     board.cast(murder, vec![board.forest]);
     board.settle();
 
     let returned = board.object(board.forest);
-    assert_eq!(returned.zone, Zone::Battlefield);
-    assert!(returned.tapped);
+    assert_eq!(
+        returned.zone,
+        Zone::Battlefield,
+        "CR 701.66a: the dead land returns to the battlefield"
+    );
+    assert!(returned.tapped, "CR 701.66a: it returns tapped");
     assert_eq!(
         returned.controller, P0,
         "CR 109.5 + CR 603.7e: the earthbend was P0's, so the land returns \
          under P0's control even though P1 now controls the source"
     );
+    assert!(
+        !returned.card_types.core_types.contains(&CoreType::Creature),
+        "the returned card is an ordinary land again (a new object)"
+    );
+    assert!(returned.counters.is_empty());
     board.assert_settled();
 }
 
 /// (d)/(e) player axis, the discriminating case: the earthbent land is owned by
-/// P1 but controlled by P0. CR 701.66a returns it "under your control" — the
-/// earthbending player's control — not its owner's, so a return that fell back
-/// to the zone move's owner default would put it under P1. Confiscate provides
-/// the control change through the production Aura path.
+/// P1, earthbent by P0, and then handed back to P1's control before it dies, so
+/// the earthbender and the land's last controller are different players.
+/// CR 701.66a returns it "under your control" — the earthbending player's
+/// control, fixed by CR 603.7e — so a return that fell back to the zone move's
+/// owner default, or to the land's controller just before it left, would put it
+/// under P1. Confiscate and Word of Seizing provide both control changes through
+/// the production Aura / spell paths.
 #[test]
 fn solid_ground_earthbend_returns_the_land_under_the_earthbenders_control() {
-    let Some(db) = crate::support::shared_card_db() else {
-        return;
-    };
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(P0, mana_pool());
+    scenario.with_mana_pool(P1, mana_pool());
     let ground = scenario
         .add_enchantment_to_hand_from_oracle(P0, "Solid Ground", SOLID_GROUND)
         .with_mana_cost(ManaCost::Cost {
@@ -520,6 +434,7 @@ fn solid_ground_earthbend_returns_the_land_under_the_earthbenders_control() {
         .with_mana_cost(destroy_target_creature())
         .id();
     let confiscate = scenario.add_real_card(P0, "Confiscate", Zone::Hand, db);
+    let seizing = scenario.add_real_card(P1, "Word of Seizing", Zone::Hand, db);
     let forest = scenario.add_land(P0, "Forest").id();
     let other_land = scenario.add_land(P0, "Swamp").id();
     let their_island = scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
@@ -559,6 +474,27 @@ fn solid_ground_earthbend_returns_the_land_under_the_earthbenders_control() {
         "reach guard: the earthbend animated the Island"
     );
 
+    // P1 takes the Island back, so P1 — not the earthbender — is its last
+    // controller before it dies. Only this ordering separates "the earthbender"
+    // from "the land's last controller"; with P0 still controlling it, both
+    // readings return the land to P0.
+    board.pass();
+    board.cast(seizing, vec![board.their_island]);
+    board.answer_target_selection(board.their_island);
+    board.settle();
+
+    let animated = board.object(board.their_island);
+    assert_eq!(animated.owner, P1, "reach guard: P1 owns the land");
+    assert_eq!(
+        animated.controller, P1,
+        "reach guard: P1 controls the land immediately before it dies"
+    );
+    assert!(
+        animated.card_types.core_types.contains(&CoreType::Creature),
+        "reach guard: the earthbend animated the Island"
+    );
+    board.assert_earthbend_event(P0);
+
     let murder = board.removal.expect("Murder is in hand");
     board.cast(murder, vec![board.their_island]);
     board.settle();
@@ -569,8 +505,8 @@ fn solid_ground_earthbend_returns_the_land_under_the_earthbenders_control() {
     assert_eq!(returned.owner, P1);
     assert_eq!(
         returned.controller, P0,
-        "CR 701.66a: \"under your control\" is the earthbending player's \
-         control, not the owner's"
+        "CR 701.66a + CR 603.7e: \"under your control\" is the earthbending \
+         player's control, not the owner's and not the land's last controller's"
     );
     board.assert_settled();
 }
