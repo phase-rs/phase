@@ -19,6 +19,10 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   })),
 }));
 
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => ({ type_line: "Artefato", oracle_text: "Escolha um nome de carta." }),
+}));
+
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
   useEngineCardData: () => null,
   useCardParseDetails: () => null,
@@ -52,7 +56,7 @@ afterEach(() => {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
   useGameStore.setState({ gameState: null, spellCosts: {}, legalActionsByObject: {} });
-  usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true, fullCardArtCrop: true });
   useUiStore.getState().dismissPreview();
 });
 
@@ -66,6 +70,18 @@ describe("CardPreview chosen attributes", () => {
     expect(preview?.style.left).toBe("40px");
     expect(preview?.style.top).toBe("16px");
     expect(screen.getAllByAltText("Pithing Needle").length).toBeGreaterThan(0);
+  });
+
+  it("uses the Portuguese art-crop face for zoom and restores the printed card when disabled", () => {
+    const { container, rerender } = render(<CardPreview cardName="Pithing Needle" />);
+    expect(container.querySelector("[data-full-card-art-face]")).toBeInTheDocument();
+    expect(screen.getByText("Escolha um nome de carta.")).toBeInTheDocument();
+    expect(useCardImage).toHaveBeenCalledWith("Pithing Needle", expect.objectContaining({ size: "art_crop" }));
+
+    act(() => usePreferencesStore.getState().setFullCardArtCrop(false));
+    rerender(<CardPreview cardName="Pithing Needle" />);
+    expect(container.querySelector("[data-full-card-art-face]")).not.toBeInTheDocument();
+    expect(useCardImage).toHaveBeenCalledWith("Pithing Needle", expect.objectContaining({ size: "normal" }));
   });
 
   it("keeps the desktop preview mounted while its exit easing completes", async () => {
@@ -111,7 +127,7 @@ describe("CardPreview chosen attributes", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     expect(preview?.style.transformOrigin).toBe("50% 100%");
-    expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
+    expect(screen.getByAltText("Pithing Needle").closest("[data-full-card-art-face]")?.parentElement).toHaveClass(
       "w-[clamp(190px,18vw,300px)]",
     );
     source.remove();
@@ -148,7 +164,7 @@ describe("CardPreview chosen attributes", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     expect(preview).toHaveClass("pointer-events-none");
-    expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
+    expect(screen.getByAltText("Pithing Needle").closest("[data-full-card-art-face]")?.parentElement).toHaveClass(
       "w-[clamp(190px,18vw,300px)]",
     );
     source.remove();

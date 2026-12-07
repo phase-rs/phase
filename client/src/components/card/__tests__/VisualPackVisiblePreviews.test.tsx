@@ -11,6 +11,10 @@ import { CardReportDialog } from "../CardReportDialog.tsx";
 import { CardCoverageDashboard } from "../../controls/CardCoverageDashboard.tsx";
 import { CardTextboxPreview } from "../../modal/CardTextboxPreview.tsx";
 
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => null,
+}));
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({ useCardImage: vi.fn() }));
 vi.mock("../../../hooks/useCardHover.ts", () => ({
   useCardHover: vi.fn(() => ({ handlers: {}, firedRef: { current: false } })),

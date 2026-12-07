@@ -13,6 +13,10 @@ import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { CardPreview } from "../CardPreview.tsx";
 
 const repository = vi.hoisted(() => ({ resolve: vi.fn() }));
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => null,
+}));
+
 vi.mock("../../../services/visualPacks/repository.ts", () => ({
   visualPackRepository: { currentRevision: () => "0", subscribe: () => () => {}, resolve: repository.resolve },
 }));
@@ -70,7 +74,7 @@ describe("desktop CardPreview with real image metadata", () => {
     await act(async () => resolveMain(new Response(JSON.stringify({ [ORACLE]: {
       oracle_id: ORACLE, name: `${FRONT} // ${BACK}`, face_names: [FRONT.toLowerCase(), BACK.toLowerCase()],
       layout: "transform", mana_cost: "{W}{U}{B}{R}{G}", cmc: 5, type_line: "Battle — Siege // Sorcery", colors: [], color_identity: [], keywords: [],
-      faces: [{ normal: "https://img.example/preview-remote-front.jpg", orientation: "landscape" }, { normal: "https://img.example/preview-remote-back.jpg", orientation: "portrait" }],
+      faces: [{ art_crop: "https://img.example/preview-remote-front.jpg", orientation: "landscape" }, { art_crop: "https://img.example/preview-remote-back.jpg", orientation: "portrait" }],
     } }))));
     await waitFor(() => {
       expect(screen.getByRole("img", { name: FRONT })).toHaveAttribute("src", "/preview-front.jpg");

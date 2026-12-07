@@ -1081,6 +1081,7 @@ const HandCard = memo(function HandCard({
       >
         <AbilityChoiceRing objectId={objectId} />
         <CardImage
+          handArt
           cardName={cardName}
           size="normal"
           oracleId={oracleId}

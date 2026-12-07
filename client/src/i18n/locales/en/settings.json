@@ -85,7 +85,7 @@
     }
   },
   "visual": {
-    "battlefieldCards": "Battlefield cards",
+    "fullCards": "Full-size cards and previews",
     "useArtCrop": "Use art-crop",
     "title": "Visual",
     "vfxQuality": "VFX Quality",

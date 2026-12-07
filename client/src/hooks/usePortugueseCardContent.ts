@@ -18,15 +18,16 @@ function translate(text: string | undefined): Promise<string | undefined> {
     return `ZXQ${symbols.length - 1}QXZ`;
   });
   const params = new URLSearchParams({ client: "gtx", sl: "en", tl: "pt", dt: "t", q: protectedText });
-  const promise = fetch(`https://translate.googleapis.com/translate_a/single?${params}`, {
-    signal: AbortSignal.timeout(8_000),
-  }).then(async (response) => {
+  const promise = (async () => {
+    const response = await fetch(`https://translate.googleapis.com/translate_a/single?${params}`, {
+      signal: AbortSignal.timeout(8_000),
+    });
     if (!response.ok) return undefined;
     const payload = await response.json() as [Array<[string]>?];
     const translated = payload[0]?.map(([part]) => part).join("");
     if (!translated || !symbols.every((_, index) => translated.includes(`ZXQ${index}QXZ`))) return undefined;
     return translated.replace(/ZXQ(\d+)QXZ/g, (marker, index: string) => symbols[Number(index)] ?? marker);
-  }).catch(() => undefined);
+  })().catch(() => undefined);
   translations.set(text, promise);
   void promise.then((result) => { if (!result) translations.delete(text); });
   return promise;

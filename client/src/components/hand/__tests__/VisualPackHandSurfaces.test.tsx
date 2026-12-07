@@ -23,6 +23,10 @@ import { CompanionFanCard } from "../CompanionFanCard.tsx";
 import { MobileHandDrawer } from "../MobileHandDrawer.tsx";
 import { OpponentHand } from "../OpponentHand.tsx";
 
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => null,
+}));
+
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
   dispatchInteraction: vi.fn(),
@@ -236,12 +240,13 @@ describe("visual-pack owned hand surfaces", () => {
       advanceFailedSource,
     });
 
-    render(<MobileHandDrawer />);
+    const { container } = render(<MobileHandDrawer />);
+    expect(container.querySelector("[data-full-card-art-face]")).toBeInTheDocument();
 
     expect(mockUseCardImage).toHaveBeenCalledWith(
       "Localized Spirit",
       expect.objectContaining({
-        size: "normal",
+        size: "art_crop",
         oracleId: "current-oracle",
         faceName: "Localized Spirit",
         isToken: true,

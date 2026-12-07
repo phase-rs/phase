@@ -46,7 +46,9 @@ const ROW_JUSTIFY: Record<string, string> = {
   other: "justify-end",
 };
 
-const CARD_ASPECT_RATIO = 5 / 7;
+/** Aspect ratios: art crop is 4:3 (w:h), full card is 5:7 (w:h) */
+const ART_CROP_AR = 4 / 3;
+const FULL_CARD_AR = 5 / 7;
 
 /**
  * Smooth creature scaling fallback (used before ResizeObserver measures container).
@@ -185,6 +187,7 @@ export function BattlefieldRow({
       const { width: cw, height: ch } = containerSize;
       const gap = 8; // gap-2
       const n = totalVisibleCardSlots;
+      const activeAr = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
 
       // Try single-row first. Use the *natural* height (dictated by width
       // per group) as the wrap-or-not decision signal — if it's below
@@ -193,15 +196,15 @@ export function BattlefieldRow({
       // decision independent of the clamp.
       const availableForCards = cw - Math.max(0, n - 1) * gap - totalVisibleStagger;
       const widthPerGroup = n > 0 ? availableForCards / totalVisibleSlotWidth : cw;
-      const naturalCardH = Math.min(ch / tallestCardScale, widthPerGroup / CARD_ASPECT_RATIO, MAX_CARD_H);
+      const naturalCardH = Math.min(ch / tallestCardScale, widthPerGroup / activeAr, MAX_CARD_H);
       const singleRowCardH = Math.max(MIN_CARD_H, naturalCardH);
 
       if (naturalCardH >= MIN_CARD_H) {
         // Single row — cards fit at readable size
         rowStyle = {
-          "--art-crop-w": `${singleRowCardH * CARD_ASPECT_RATIO}px`,
+          "--art-crop-w": `${singleRowCardH * ART_CROP_AR}px`,
           "--art-crop-h": `${singleRowCardH}px`,
-          "--card-w": `${singleRowCardH * CARD_ASPECT_RATIO}px`,
+          "--card-w": `${singleRowCardH * FULL_CARD_AR}px`,
           "--card-h": `${singleRowCardH}px`,
         } as React.CSSProperties;
       } else {
@@ -220,7 +223,7 @@ export function BattlefieldRow({
           // Conservatively assume every oversized card's extra width lands in one row.
           const slotWidthPerRow = groupsPerRow + (totalVisibleSlotWidth - n);
           const cardW = (cw - (groupsPerRow - 1) * gap - staggerPerRow) / slotWidthPerRow;
-          const cardHFromWidth = cardW / CARD_ASPECT_RATIO;
+          const cardHFromWidth = cardW / activeAr;
           const cardH = Math.max(MIN_CARD_H, Math.min(cardHFromHeight, cardHFromWidth, MAX_CARD_H));
           if (cardH > bestH) {
             bestH = cardH;
@@ -228,9 +231,9 @@ export function BattlefieldRow({
         }
 
         rowStyle = {
-          "--art-crop-w": `${bestH * CARD_ASPECT_RATIO}px`,
+          "--art-crop-w": `${bestH * ART_CROP_AR}px`,
           "--art-crop-h": `${bestH}px`,
-          "--card-w": `${bestH * CARD_ASPECT_RATIO}px`,
+          "--card-w": `${bestH * FULL_CARD_AR}px`,
           "--card-h": `${bestH}px`,
         } as React.CSSProperties;
       }
@@ -238,7 +241,7 @@ export function BattlefieldRow({
       // Fallback before measurement
       const creatureScale = getCreatureScale(Math.ceil(totalVisibleSlotWidth), battlefieldCardDisplay);
       rowStyle = {
-        "--art-crop-w": `calc(var(--art-crop-base) * var(--card-size-scale) * var(--art-crop-viewport-scale) * ${creatureScale} * 0.75 * 5 / 7)`,
+        "--art-crop-w": `calc(var(--art-crop-base) * var(--card-size-scale) * var(--art-crop-viewport-scale) * ${creatureScale})`,
         "--art-crop-h": `calc(var(--art-crop-base) * var(--card-size-scale) * var(--art-crop-viewport-scale) * ${creatureScale} * 0.75)`,
         "--card-w": `calc(var(--card-base) * var(--card-size-scale) * var(--card-viewport-scale) * ${creatureScale})`,
         "--card-h": `calc(var(--card-base) * var(--card-size-scale) * var(--card-viewport-scale) * ${creatureScale} * 1.4)`,

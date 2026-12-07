@@ -9,6 +9,10 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { PlayerHand } from "../PlayerHand.tsx";
 
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => null,
+}));
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "card.png", isLoading: false, isRotated: false, isFlip: false }),
 }));

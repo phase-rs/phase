@@ -85,7 +85,7 @@
     }
   },
   "visual": {
-    "battlefieldCards": "Cartas en el campo de batalla",
+    "fullCards": "Cartas completas y vistas previas",
     "useArtCrop": "Usar arte recortado",
     "title": "Visual",
     "vfxQuality": "Calidad de los efectos visuales",

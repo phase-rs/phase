@@ -1,4 +1,4 @@
-import { CardFoilImage, type CardFoilTilt } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { type CardFoilTilt } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useTranslation } from "react-i18next";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useEngineCardData } from "../../hooks/useEngineCardData.ts";
@@ -10,10 +10,13 @@ import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
 import { CardArtFallback } from "./CardArtFallback.tsx";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { UnimplementedMechanicsBadge } from "./UnimplementedMechanicsBadge.tsx";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { FullCardArtFace } from "./FullCardArtFace.tsx";
 import { ManaSymbol } from "../mana/ManaSymbol.tsx";
 
 interface CardImageProps {
   cardName: string;
+  handArt?: boolean;
   size?: "small" | "normal" | "large";
   faceIndex?: number;
   className?: string;
@@ -60,6 +63,7 @@ interface CardImageProps {
 
 export function CardImage({
   cardName,
+  handArt = false,
   size = "normal",
   faceIndex,
   className = "",
@@ -83,13 +87,14 @@ export function CardImage({
   oracleText,
 }: CardImageProps) {
   const { t } = useTranslation("game");
+  const artCrop = usePreferencesStore((s) => handArt && !faceDown && s.fullCardArtCrop);
   // A face-down permanent shows the marker token for the ability that turned it
   // face down, the way paper play does. With no marker (unknown cause, or the
   // Ixidron class, which has no printing) the lookup is skipped entirely and the
   // generic card back is rendered exactly as before.
   const faceDownMarker = faceDownMarkerRef(faceDown, faceDownCause);
   const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(faceDown ? "" : cardName, {
-    size,
+    size: artCrop ? "art_crop" : size,
     faceIndex,
     isToken: faceDown ? faceDownMarker !== null : isToken,
     tokenFilters: faceDown ? undefined : tokenFilters,
@@ -152,7 +157,11 @@ export function CardImage({
           style={borderStyle ?? { border: "1px solid #4b5563" }}
         />
       ) : (
-        <CardFoilImage
+        <FullCardArtFace
+          artCrop={artCrop}
+          cardName={faceName ?? cardName}
+          objectId={foilObjectId}
+          showCost={false}
           ownerFace={ownerFace}
           foilHidden={foilHidden}
           foilObjectId={foilObjectId}

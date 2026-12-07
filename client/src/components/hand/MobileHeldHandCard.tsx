@@ -124,6 +124,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
       data-mobile-held-card-state={gesture.castReady ? "cast-ready" : gesture.playable ? "playable" : "held"}
     >
       <CardImage
+        handArt
         cardName={object.name}
         size="normal"
         oracleId={object.printed_ref?.oracle_id}

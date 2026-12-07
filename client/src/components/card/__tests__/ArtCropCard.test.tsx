@@ -11,12 +11,10 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn(() => ({ src: null, isLoading: true })),
 }));
 
-const portuguese = vi.hoisted(() => ({ enabled: false }));
+const localizedNames = vi.hoisted(() => new Map<string, string>());
 
-vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
-  usePortugueseCardContent: (name: string | null) => portuguese.enabled && name === "Kuruk, the Mastodon"
-    ? { name: "Kuruk, o Mastodonte", type_line: "Criatura — Elefante", oracle_text: "Vigilância" }
-    : null,
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useLocalizedCardName: (name: string | null) => localizedNames.get(name ?? "") ?? name,
 }));
 
 const mockUseCardImage = vi.mocked(useCardImage);
@@ -75,7 +73,7 @@ function transformedPermanent(): GameObject {
 describe("ArtCropCard", () => {
   beforeEach(() => {
     const permanent = transformedPermanent();
-    portuguese.enabled = false;
+    localizedNames.clear();
     mockUseCardImage.mockClear();
     useGameStore.setState({
       gameState: {
@@ -158,7 +156,7 @@ describe("ArtCropCard", () => {
   });
 
   it("localizes the visible battlefield name without changing the art lookup key", () => {
-    portuguese.enabled = true;
+    localizedNames.set("Kuruk, the Mastodon", "クルーク・巨象");
     mockUseCardImage.mockReturnValue({
       src: null,
       isLoading: false,
@@ -168,9 +166,7 @@ describe("ArtCropCard", () => {
 
     render(<ArtCropCard objectId={101} />);
 
-    expect(screen.getByText("Criatura — Elefante")).toBeInTheDocument();
-    expect(screen.getByText("Vigilância")).toBeInTheDocument();
-    expect(screen.getAllByText("Kuruk, o Mastodonte").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("クルーク・巨象").length).toBeGreaterThan(0);
     expect(screen.queryByText("Kuruk, the Mastodon")).toBeNull();
     expect(mockUseCardImage).toHaveBeenCalledWith(
       "The Legend of Kuruk",

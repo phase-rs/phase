@@ -1,4 +1,4 @@
-import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { FullCardArtFace } from "./FullCardArtFace.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
@@ -61,6 +61,8 @@ type CardPreviewArt =
   | {
       kind: "face";
       src: string | null;
+      artCrop?: boolean;
+      otherFace?: boolean;
       isLoading: boolean;
       isRotated: boolean;
       isFlip: boolean;
@@ -378,6 +380,7 @@ function CardPreviewInner({
   // Battlefield path: route through oracle_id when the engine attached one.
   // Deck-builder path: `obj` is null, so we keep the name-based fallback.
   const suppressArtLookup = markerIsPrimary || genericFaceDownBack;
+  const artCrop = usePreferencesStore((s) => !suppressArtLookup && s.fullCardArtCrop);
   // Parse details are identity lookups too. A stale concealed object may still
   // carry its real name or face metadata, so neither face may cross this same
   // hidden-information boundary.
@@ -387,7 +390,7 @@ function CardPreviewInner({
   const primaryImage = useCardImage(
     suppressArtLookup ? "" : cardName,
     {
-      size: "normal",
+      size: artCrop ? "art_crop" : "normal",
       faceIndex: defaultFaceIndex,
       isToken: isToken || markerIsPrimary,
       tokenFilters: isToken && obj && !suppressArtLookup
@@ -469,7 +472,7 @@ function CardPreviewInner({
     ? obj?.back_face?.printed_ref?.face_name
     : undefined;
   const otherFaceImgResult = useCardImage(showOtherFace ? backFaceName! : "", {
-    size: "normal",
+    size: artCrop ? "art_crop" : "normal",
     faceIndex: otherFaceIndex,
     oracleId: otherFaceOracleId,
     faceName: otherFaceName,
@@ -483,6 +486,9 @@ function CardPreviewInner({
     : {
         kind: "face",
         src: activeImage.src,
+        artCrop,
+        otherFace: obj?.face_down && !shouldRenderCardBack(obj)
+          || (showOtherFace ? otherFaceIndex : defaultFaceIndex) !== (isTransformed ? 1 : 0),
         isLoading: activeImage.isLoading,
         isRotated: activeImage.isRotated,
         isFlip: activeImage.isFlip,
@@ -837,7 +843,7 @@ function CardPreviewInner({
   if (isMobile && !handPreview) {
     return (
       <MobilePreviewOverlay
-        cardName={cardName}
+        cardName={displayName}
         art={activeArt}
         fallback={artFallback}
         reloadOtherSurfaces={reloadOtherSurfaces}
@@ -1071,7 +1077,11 @@ function MobilePreviewOverlay({
           // stays empty rather than flashing a skeleton over the board.
           null
         ) : (
-          <CardFoilImage
+          <FullCardArtFace
+            artCrop={art.artCrop}
+            cardName={cardName}
+            objectId={art.foilObjectId}
+            otherFace={art.otherFace}
             ownerFace={art.ownerFace}
             foilObjectId={art.foilObjectId}
             src={src}
@@ -1081,7 +1091,9 @@ function MobilePreviewOverlay({
             onPointerDown={onDismiss}
             onError={() => art.advanceFailedSource?.(src)}
             className={
-              isRotated
+              art.artCrop
+                ? "pointer-events-auto w-[min(68vw,calc(60vh*5/7))] aspect-[5/7] shadow-2xl"
+                : isRotated
                 ? "pointer-events-auto max-h-[58vw] max-w-[80vh] rotate-90 rounded-xl border border-white/15 object-contain shadow-2xl"
                 : "pointer-events-auto max-h-[60vh] max-w-[68vw] rounded-xl border border-white/15 object-contain shadow-2xl"
             }
@@ -1133,7 +1145,11 @@ function MobilePreviewOverlay({
             // Still resolving: a skeleton, not the artless tile.
             <div className="absolute inset-0 animate-pulse bg-gray-700" />
           ) : (
-            <CardFoilImage
+            <FullCardArtFace
+              artCrop={art.artCrop}
+              cardName={cardName}
+              objectId={art.foilObjectId}
+              otherFace={art.otherFace}
               ownerFace={art.ownerFace}
               foilObjectId={art.foilObjectId}
               src={src}
@@ -1328,7 +1344,12 @@ function CardImagePreview({
             <span className="text-sm font-medium text-gray-300">{cardName}</span>
           </div>
         ) : (
-          <CardFoilImage
+          <FullCardArtFace
+            artCrop={art.artCrop}
+            cardName={cardName}
+            objectId={art.foilObjectId}
+            otherFace={art.otherFace}
+            showCost={!displayCost}
             ownerFace={art.ownerFace}
             foilObjectId={art.foilObjectId}
             src={src}

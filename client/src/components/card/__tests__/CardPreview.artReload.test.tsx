@@ -15,6 +15,10 @@ import { CardPreview } from "../CardPreview.tsx";
 // offers a one-tap reload, and the desktop preview's Alt-pinned panel offers
 // the reload beside Report.
 
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => null,
+}));
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: vi.fn(() => ({ src: "card-back.png", isLoading: false })),
   useCardImage: vi.fn(),

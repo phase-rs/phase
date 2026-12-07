@@ -1,11 +1,11 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { memo, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PTColor } from "../../viewmodel/cardProps";
 import { useCardImage } from "../../hooks/useCardImage.ts";
-import { usePortugueseCardContent } from "../../hooks/usePortugueseCardContent.ts";
-import { BattlefieldArtFace } from "./BattlefieldArtFace.tsx";
+import { useLocalizedCardName } from "../../hooks/useEngineCardData.ts";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
@@ -18,6 +18,7 @@ import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
+import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./cardFrame.ts";
 
 interface ArtCropCardProps {
   objectId: number;
@@ -25,9 +26,9 @@ interface ArtCropCardProps {
 }
 
 const PT_COLORS: Record<PTColor, string> = {
-  green: "text-emerald-300",
-  red: "text-red-300",
-  white: "text-stone-100",
+  green: "text-green-800",
+  red: "text-red-700",
+  white: "text-[#111]",
 };
 
 export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: ArtCropCardProps) {
@@ -36,18 +37,20 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   const counterDisplay = useCounterDisplay(objectId);
   const isMobile = useIsMobile();
   const inspectObject = useUiStore((s) => s.inspectObject);
+  const isCompactHeight = useIsCompactHeight();
+  const controllerIdentity = useGameStore(
+    (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
+  );
+
   // Same rule as `PermanentCard`: the tile always backs a face-down
   // permanent (the live face is blanked per CR 708.2a); the controller's peek
   // is the hover preview (#7547).
   const renderCardBack = obj?.face_down === true;
   const canonicalCardName = obj?.name ?? "";
-  const types = obj?.card_types;
-  const mainTypes = [...(types?.supertypes ?? []), ...(types?.core_types ?? [])].join(" ");
-  const typeLine = types?.subtypes?.length ? `${mainTypes} — ${types.subtypes.join(" ")}` : mainTypes;
-  const portuguese = usePortugueseCardContent(renderCardBack ? null : canonicalCardName, typeLine, obj?.token_rules_text);
+  const localizedCardName = useLocalizedCardName(renderCardBack ? null : canonicalCardName) ?? canonicalCardName;
   const cardName = renderCardBack
     ? (faceDownMarkerName(true, obj?.face_down_cause) ?? t("card.faceDownName"))
-    : portuguese?.name ?? canonicalCardName;
+    : localizedCardName;
   const imageLookup = obj
     ? cardImageLookup(obj)
     : { name: "", faceIndex: 0, oracleId: undefined, faceName: undefined };
@@ -57,8 +60,9 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   // does. Without a marker the card back is rendered exactly as before.
   const sleeve = useObjectBack(obj?.id);
   const faceDownMarker = faceDownMarkerRef(obj?.face_down ?? false, obj?.face_down_cause);
+  const imageIsToken = renderCardBack ? faceDownMarker !== null : isToken;
   const { src: cardSrc, isLoading: cardLoading, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
-    size: faceDownMarker ? "normal" : "art_crop",
+    size: imageIsToken ? "normal" : "art_crop",
     faceIndex: imageLookup.faceIndex,
     isToken: renderCardBack ? faceDownMarker !== null : isToken,
     tokenFilters: !renderCardBack && isToken && obj ? tokenFiltersForObject(obj) : undefined,
@@ -72,9 +76,19 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     ownerPrinting: renderCardBack ? undefined : imageLookup.ownerPrinting,
   });
 
+  const { frameGradient, lightText, ptDisplay } = useMemo(() => {
+    if (!obj) return { frameGradient: "", lightText: false, ptDisplay: null };
+    const isLand = obj.card_types.core_types.includes("Land");
+    const dc = getCardDisplayColors(obj.color, isLand, obj.card_types.subtypes, obj.available_mana_pips, controllerIdentity || undefined);
+    return {
+      frameGradient: getFrameGradient(dc),
+      lightText: frameNeedsLightText(dc),
+      ptDisplay: computePTDisplay(obj),
+    };
+  }, [obj, controllerIdentity]);
+
   if (!obj) return null;
 
-  const ptDisplay = computePTDisplay(obj);
   const src = cardSrc;
   const isLoading = renderCardBack ? false : cardLoading;
   // CR 712 vs CR 710: `back_face != null` is NOT "has a second face" — a
@@ -113,10 +127,31 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     );
   }
 
+  const headerHeight = isCompactHeight
+    ? "clamp(8px, calc(var(--art-crop-h) * 0.16), 12px)"
+    : "clamp(8px, calc(var(--art-crop-h) * 0.18), 20px)";
+  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), 6px)";
+  const headerStyle = {
+    height: headerHeight,
+    paddingInline: headerInlinePadding,
+  } as CSSProperties;
+  const headerTextStyle = {
+    fontSize: isCompactHeight
+      ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
+      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 11.5px)",
+  } as CSSProperties;
   const counterStyle = {
     width: "clamp(13px, calc(var(--art-crop-w) * 0.24), 20px)",
     height: "clamp(13px, calc(var(--art-crop-w) * 0.24), 20px)",
     fontSize: "clamp(6.5px, calc(var(--art-crop-h) * 0.085), 9px)",
+  } as CSSProperties;
+  const ptOuterStyle = {
+    padding: "clamp(1px, calc(var(--art-crop-h) * 0.018), 2px)",
+  } as CSSProperties;
+  const ptInnerStyle = {
+    minWidth: "clamp(1.55rem, calc(var(--art-crop-w) * 0.42), 2.75rem)",
+    paddingInline: "clamp(4px, calc(var(--art-crop-w) * 0.075), 8px)",
+    paddingBlock: "clamp(0px, calc(var(--art-crop-h) * 0.012), 1px)",
   } as CSSProperties;
   const ptNumStyle = {
     fontSize: "clamp(9px, calc(var(--art-crop-h) * 0.145), 14px)",
@@ -128,66 +163,107 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   return (
     <div className="relative select-none drop-shadow-[0_4px_6px_rgba(0,0,0,0.6)]" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }}>
 
-      <BattlefieldArtFace
-        name={cardName}
-        cost={obj.mana_cost}
-        typeLine={portuguese?.type_line}
-        rules={portuguese?.oracle_text}
-        faceDown={renderCardBack}
-        art={
-          renderCardBack && (!faceDownMarker || !src) ? (
-            <CardBackFallback sleeve={sleeve} className="absolute inset-0 h-full w-full" />
-          ) : src ? (
-            <CardFoilImage
-              ownerFace={ownerFace}
-              foilHidden={foilHidden}
-              foilObjectId={objectId}
-              src={src}
-              alt={cardName}
-              draggable={false}
-              onError={() => advanceFailedSource?.(src)}
-              className={renderCardBack ? "absolute inset-0 size-full object-cover" : "absolute inset-x-0 top-0 h-[76%] w-full object-cover"}
-            />
-          ) : (
-            <CardArtFallback name={cardName} variant="artCrop" className="absolute inset-0 w-full h-full" />
-          )
-        }
-      >
-        <div className="absolute top-[22%] right-[4%] z-[60] flex flex-col items-end gap-0.5">
-          {counters.map((row) => {
-            const type = row.counter;
-            // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
-            // counter unboundedly — render ∞ instead of the (still-finite) real count.
-            const unbounded = isUnbounded(row);
-            return (
-              <CounterTooltip
-                key={type}
-                type={type}
-                count={row.count}
-                isUnbounded={unbounded}
-              >
-                <span
-                  className={`rounded-full flex items-center justify-center font-bold text-white shadow-md border border-black/50 ${COUNTER_COLORS[type] ?? "bg-purple-600"}`}
-                  style={counterStyle}
-                >
-                  {unbounded ? "∞" : row.count}
-                </span>
-              </CounterTooltip>
-            );
-          })}
-        </div>
+      {/* 1. OUTER BLACK BORDER */}
+      <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] border border-black">
 
-        {hasDfc && (
-          <button
-            type="button"
-            className="absolute bottom-1 left-4 z-30 bg-gray-900/90 border border-gray-500 rounded-sm px-1 py-0.5 text-[8px] font-bold text-gray-300 hover:bg-gray-700 hover:text-white cursor-pointer shadow-md"
-            onMouseEnter={isMobile ? undefined : () => inspectObject(objectId, 1)}
-            onMouseLeave={isMobile ? undefined : () => inspectObject(objectId, 0)}
+        {/* 2. MAIN COLORED FRAME */}
+        <div
+          className="w-full h-full rounded-[3px] flex flex-col relative overflow-hidden shadow-[inset_0_1px_1px_rgba(255,255,255,0.3)]"
+          style={{ background: frameGradient }}
+        >
+          {/* Header Light Reflection Overlay */}
+          <div
+            className="absolute inset-x-0 top-0 bg-gradient-to-b from-white/40 to-transparent pointer-events-none z-10"
+            style={{ height: headerHeight }}
+          />
+
+          {/* 3. HEADER AREA: Uses isToken to make the background slightly translucent for tokens */}
+          <div
+            className={`w-full flex items-center shrink-0 z-10 border-b border-black/40 shadow-[0_1px_2px_rgba(0,0,0,0.4)] ${isToken ? 'bg-black/10' : ''}`}
+            style={headerStyle}
           >
-            {t("card.dfc")}
-          </button>
-        )}
-      </BattlefieldArtFace>
+            <span
+              className={`font-extrabold tracking-tight leading-none truncate mt-[1px] ${lightText ? 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]' : isToken ? 'text-[#1a1a1a] drop-shadow-[0_1px_1px_rgba(255,255,255,0.6)]' : 'text-[#111] drop-shadow-[0_1px_0_rgba(255,255,255,0.5)]'}`}
+              style={headerTextStyle}
+            >
+              {cardName}
+            </span>
+          </div>
+
+          {/* 4. ART AREA */}
+          <div className="flex-1 w-full px-[2px] pb-[2px] flex flex-col relative z-0">
+            <div className="w-full h-full relative rounded-[1.5px] overflow-hidden border border-black/80 shadow-[inset_0_1px_3px_rgba(0,0,0,0.6)] bg-black">
+              {/* Issue #6156: a token with no official paper printing (Kibo,
+                  Uktabi Prince's Banana) resolves to a null src, as does any
+                  card whose art fetch is rejected. Swapping only the art —
+                  rather than returning a bare tile before the frame — keeps the
+                  header name, P/T box, counters and loyalty badge on screen, so
+                  an artless permanent loses its picture but never its game
+                  state. Face-down cards instead use marker-only art followed
+                  by the shared fixed-back presentation. */}
+              {renderCardBack && (!faceDownMarker || !src) ? (
+                <CardBackFallback sleeve={sleeve} className="absolute inset-0 h-full w-full" />
+              ) : src ? (
+                <CardFoilImage
+                  ownerFace={ownerFace}
+                  foilHidden={foilHidden}
+                  foilObjectId={objectId}
+                  src={src}
+                  alt={cardName}
+                  draggable={false}
+                  onError={() => advanceFailedSource?.(src)}
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              ) : (
+                <CardArtFallback name={cardName} variant="artCrop" className="absolute inset-0 w-full h-full" />
+              )}
+
+              <div className="absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-black/50 to-transparent pointer-events-none" />
+
+              {/* Keyword badges are rendered by the parent PermanentCard at its
+                  overflow-visible level (so they can straddle the card edge),
+                  covering both art-crop and full-card modes. */}
+
+              {/* Top-right overlay stack: counter badges kept clear of the
+                  bottom P/T and loyalty badges. */}
+              <div className="absolute top-0.5 right-0.5 z-[60] flex flex-col items-end gap-0.5">
+                {counters.map((row) => {
+                  const type = row.counter;
+                  // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
+                  // counter unboundedly — render ∞ instead of the (still-finite) real count.
+                  const unbounded = isUnbounded(row);
+                  return (
+                    <CounterTooltip
+                      key={type}
+                      type={type}
+                      count={row.count}
+                      isUnbounded={unbounded}
+                    >
+                      <span
+                        className={`rounded-full flex items-center justify-center font-bold text-white shadow-md border border-black/50 ${COUNTER_COLORS[type] ?? "bg-purple-600"}`}
+                        style={counterStyle}
+                      >
+                        {unbounded ? "∞" : row.count}
+                      </span>
+                    </CounterTooltip>
+                  );
+                })}
+              </div>
+
+              {hasDfc && (
+                <button
+                  type="button"
+                  className="absolute bottom-1 left-4 z-30 bg-gray-900/90 border border-gray-500 rounded-sm px-1 py-0.5 text-[8px] font-bold text-gray-300 hover:bg-gray-700 hover:text-white cursor-pointer shadow-md"
+                  onMouseEnter={isMobile ? undefined : () => inspectObject(objectId, 1)}
+                  onMouseLeave={isMobile ? undefined : () => inspectObject(objectId, 0)}
+                >
+                  {t("card.dfc")}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* 5a. CLASS LEVEL BADGE (CR 716) — gold-leaf bookmark */}
       {obj.class_level != null && (
@@ -213,25 +289,35 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
 
       {/* 6. P/T BOX */}
       {ptDisplay && (
-        <div className="absolute bottom-[3%] right-[7%] z-20 flex items-baseline [text-shadow:0_1px_3px_black]">
-          <span
-            className={`font-serif font-black leading-none ${ptNumClass} ${PT_COLORS[ptDisplay.powerColor] || "text-stone-100"}`}
-            style={ptNumStyle}
+        <div className="absolute -bottom-[3px] -right-[3px] z-20">
+          <div
+            className="rounded-[6px] bg-gradient-to-b from-[#e2e4e6] to-[#888c91] shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),inset_0_-1px_1px_rgba(0,0,0,0.5),0_2px_4px_rgba(0,0,0,0.8)] border border-black/80"
+            style={ptOuterStyle}
           >
-            {ptDisplay.power}
-          </span>
-          <span
-            className={`font-serif font-bold text-stone-400 leading-none mx-[1px] ${ptSlashClass}`}
-            style={ptSlashStyle}
-          >
-            /
-          </span>
-          <span
-            className={`font-serif font-black leading-none ${ptNumClass} ${PT_COLORS[ptDisplay.toughnessColor] || "text-stone-100"}`}
-            style={ptNumStyle}
-          >
-            {ptDisplay.toughness}
-          </span>
+            <div
+              className="bg-[#f0f2f5] rounded-[6px] flex justify-center items-baseline shadow-[inset_0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_2px_rgba(0,0,0,0.6),0_1px_0_rgba(255,255,255,0.4)]"
+              style={ptInnerStyle}
+            >
+              <span
+                className={`font-serif font-black leading-none ${ptNumClass} ${PT_COLORS[ptDisplay.powerColor] || "text-[#111]"}`}
+                style={ptNumStyle}
+              >
+                {ptDisplay.power}
+              </span>
+              <span
+                className={`font-serif font-bold text-[#666] leading-none mx-[1px] ${ptSlashClass}`}
+                style={ptSlashStyle}
+              >
+                /
+              </span>
+              <span
+                className={`font-serif font-black leading-none ${ptNumClass} ${PT_COLORS[ptDisplay.toughnessColor] || "text-[#111]"}`}
+                style={ptNumStyle}
+              >
+                {ptDisplay.toughness}
+              </span>
+            </div>
+          </div>
         </div>
       )}
 

@@ -8,6 +8,10 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { CardPreview } from "../CardPreview.tsx";
 
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => null,
+}));
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: vi.fn(() => ({ src: "card-back.png", isLoading: false })),
   useCardImage: vi.fn(),
@@ -65,7 +69,7 @@ describe("CardPreview mobile action strip", () => {
     inspectInGame("ai");
     render(<CardPreview cardName={CARD_NAME} />);
 
-    const cardFace = screen.getByAltText(CARD_NAME).parentElement;
+    const cardFace = screen.getByAltText(CARD_NAME).closest("[data-full-card-art-face]")?.parentElement;
     const report = screen.getByRole("button", { name: "Report a problem" });
 
     expect(cardFace).not.toBeNull();
@@ -87,7 +91,7 @@ describe("CardPreview mobile action strip", () => {
 
     // Moving the button kept what it does: a tap turns the card over.
     fireEvent.click(flip);
-    expect(image).toHaveClass("rotate-180");
+    expect(image.closest("[data-full-card-art-face]")).toHaveClass("rotate-180");
   });
 
   it("keeps the preview open when an action is tapped", () => {
@@ -110,7 +114,7 @@ describe("CardPreview mobile action strip", () => {
     // class: the wrapper is click-through (the space beside the card reads as
     // backdrop), and only the card and the strip, with 8px of padding past its
     // pills for near misses, take taps.
-    const cardFrame = screen.getByAltText(CARD_NAME).parentElement;
+    const cardFrame = screen.getByAltText(CARD_NAME).closest("[data-full-card-art-face]")?.parentElement;
     expect(cardFrame).toHaveClass("pointer-events-auto");
     expect(cardFrame?.parentElement).toHaveClass("pointer-events-none");
     expect(strip).toHaveClass("pointer-events-auto", "-m-2", "p-2");

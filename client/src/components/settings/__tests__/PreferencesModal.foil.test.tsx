@@ -47,12 +47,13 @@ it("lets the viewer toggle foil in Visual and describes reduced motion accessibl
   expect(usePreferencesStore.getState().showFoilEffects).toBe(true);
 });
 
-it("persists the battlefield art-crop switch", async () => {
+it("persists the full-card art-crop switch without switching the battlefield", async () => {
   const modal = render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
   const toggle = screen.getByRole("switch", { name: "Use art-crop" });
   expect(toggle).toBeChecked();
   fireEvent.click(toggle);
-  expect(usePreferencesStore.getState().battlefieldCardDisplay).toBe("full_card");
+  expect(usePreferencesStore.getState().fullCardArtCrop).toBe(false);
+  expect(usePreferencesStore.getState().battlefieldCardDisplay).toBe("art_crop");
   const saved = localStorage.getItem("phase-preferences")!;
   modal.unmount();
 
@@ -64,5 +65,18 @@ it("persists the battlefield art-crop switch", async () => {
   const reopened = screen.getByRole("switch", { name: "Use art-crop" });
   expect(reopened).not.toBeChecked();
   fireEvent.click(reopened);
-  expect(usePreferencesStore.getState().battlefieldCardDisplay).toBe("art_crop");
+  expect(usePreferencesStore.getState().fullCardArtCrop).toBe(true);
+});
+
+it("moves the old battlefield toggle to full cards when restoring preferences", async () => {
+  localStorage.setItem("phase-preferences", JSON.stringify({
+    version: 42,
+    state: { battlefieldCardDisplay: "full_card" },
+  }));
+  await act(async () => { await usePreferencesStore.persist.rehydrate(); });
+
+  expect(usePreferencesStore.getState()).toMatchObject({
+    battlefieldCardDisplay: "art_crop",
+    fullCardArtCrop: false,
+  });
 });

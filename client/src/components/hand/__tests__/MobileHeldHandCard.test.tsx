@@ -7,6 +7,10 @@ import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { MobileHeldHandCard } from "../MobileHeldHandCard.tsx";
 
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => null,
+}));
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn(() => ({ src: null, isLoading: true, isRotated: false, isFlip: false })),
 }));

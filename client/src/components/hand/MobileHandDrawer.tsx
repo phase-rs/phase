@@ -1,4 +1,4 @@
-import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { FullCardArtFace } from "../card/FullCardArtFace.tsx";
 import { ABILITY_CHOICE_RING_CLASS, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { memo, useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -303,8 +303,9 @@ const DrawerCard = memo(function DrawerCard({
   const inspectObject = useUiStore((s) => s.inspectObject);
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
+  const artCrop = usePreferencesStore((s) => s.fullCardArtCrop);
   const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(cardName, {
-    size: "normal",
+    size: artCrop ? "art_crop" : "normal",
     oracleId,
     faceName,
     ownerPrinting,
@@ -364,7 +365,11 @@ const DrawerCard = memo(function DrawerCard({
       {...handlers}
     >
       {src ? (
-        <CardFoilImage
+        <FullCardArtFace
+          artCrop={artCrop}
+          cardName={faceName ?? cardName}
+          objectId={objectId}
+          showCost={false}
           ownerFace={ownerFace}
           foilObjectId={objectId}
           src={src}

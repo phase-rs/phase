@@ -85,7 +85,7 @@
     }
   },
   "visual": {
-    "battlefieldCards": "Karten auf dem Spielfeld",
+    "fullCards": "Vollständige Karten und Vorschauen",
     "useArtCrop": "Bildausschnitt verwenden",
     "title": "Grafik",
     "vfxQuality": "VFX-Qualität",

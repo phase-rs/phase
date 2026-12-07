@@ -328,6 +328,7 @@ function buildDefaultPreferences(): PreferencesState {
     audioThemeId: "planeswalker",
     customThemeUrls: [],
     battlefieldCardDisplay: "art_crop",
+    fullCardArtCrop: true,
     collapsedFolderIds: [],
     lastSeenChangelogId: undefined,
     dismissedStatusId: undefined,
@@ -432,6 +433,7 @@ interface PreferencesState {
   audioThemeId: string;
   customThemeUrls: Array<{ id: string; url: string }>;
   battlefieldCardDisplay: BattlefieldCardDisplay;
+  fullCardArtCrop: boolean;
   /** Ids of deck-library folders the user has collapsed (id present = collapsed).
    * Also holds the sentinel ids for the virtual Starred/Unfiled sections. */
   collapsedFolderIds: string[];
@@ -573,6 +575,7 @@ interface PreferencesActions {
   setAudioThemeId: (id: string) => void;
   addCustomThemeUrl: (id: string, url: string) => void;
   removeCustomThemeUrl: (id: string) => void;
+  setFullCardArtCrop: (enabled: boolean) => void;
   setBattlefieldCardDisplay: (display: BattlefieldCardDisplay) => void;
   toggleFolderCollapsed: (id: string) => void;
   setCollapsedFolderIds: (ids: string[]) => void;
@@ -750,6 +753,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           customThemeUrls: state.customThemeUrls.filter((e) => e.id !== id),
           ...(state.audioThemeId === id ? { audioThemeId: "planeswalker" } : {}),
         })),
+      setFullCardArtCrop: (enabled) => set({ fullCardArtCrop: enabled }),
       setBattlefieldCardDisplay: (display) => set({ battlefieldCardDisplay: display }),
       toggleFolderCollapsed: (id) =>
         set((state) => ({
@@ -938,7 +942,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
     }),
     {
       name: "phase-preferences",
-      version: 42,
+      version: 43,
       // v0 → v1: flat aiDifficulty + aiDeckName become aiSeats[0].
       // v1 → v2: discrete animationSpeed/combatPacing enums become numeric
       //          animationSpeedMultiplier/combatPacingMultiplier.
@@ -1041,6 +1045,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       // v40 → v41: Add showOwnerPrintings; absent fields default to true via
       //          the shallow merge, while a saved false remains authoritative.
       // v41 → v42: Convert gallery IDs and local images to public patterns with optional overlays.
+      // v42 → v43: Move the Visual art-crop switch to full-card views.
       migrate: (persisted: unknown, version: number) => {
         if (!persisted || typeof persisted !== "object") return persisted;
         let migrated = persisted as Record<string, unknown>;
@@ -1273,6 +1278,14 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
 
         if (version < 40 && isMemoryConstrainedDevice()) {
           migrated = { ...migrated, cardAnimationStyle: "classic" };
+        }
+
+        if (version === 42) {
+          migrated = {
+            ...migrated,
+            fullCardArtCrop: migrated.battlefieldCardDisplay !== "full_card",
+            battlefieldCardDisplay: "art_crop",
+          };
         }
 
         return {

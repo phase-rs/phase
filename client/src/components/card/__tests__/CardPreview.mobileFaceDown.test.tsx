@@ -13,6 +13,10 @@ import { CardPreview } from "../CardPreview.tsx";
 // the id, a marker/token lookup stamps the ref's oracle id, a bare name
 // lookup stamps the name. The hidden-information assertions below read that
 // stamp back — a leaked `printed_ref` becomes a visible "secret-oracle" src.
+vi.mock("../../../hooks/usePortugueseCardContent.ts", () => ({
+  usePortugueseCardContent: () => null,
+}));
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: vi.fn(() => ({ src: "card-back.png", isLoading: false })),
   useCardImage: vi.fn(),

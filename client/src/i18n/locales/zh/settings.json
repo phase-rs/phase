@@ -337,7 +337,7 @@
     "visual": "画面"
   },
   "visual": {
-    "battlefieldCards": "战场上的牌",
+    "fullCards": "完整卡牌与预览",
     "useArtCrop": "仅显示裁剪插画",
     "cardAnimationPreviewHintHover": "悬停即可预览",
     "cardAnimationPreviewHintTap": "点击即可预览",
