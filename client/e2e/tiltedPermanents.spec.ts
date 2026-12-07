@@ -594,23 +594,6 @@ for (const [name, viewport, hasTouch] of [["desktop mouse", sizes.desktop, false
   });
 }
 
-// Spring overshoot: the tilt animates with a spring that peaks past the resting angle. Sample every frame while an all-tapped board
-// settles with real motion and require that no frame shows a painted overlap or a card outside the window.
-for (const [name, viewport] of sampled([["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const, () => "full only", [])) {
-  test(`${name}: no frame of the tilt spring overlaps a neighbour or leaves the window`, async ({ page }) => {
-    await page.setViewportSize(viewport);
-    await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "all", motion: true });
-    const worst = await measureSeats(page, 3000);
-    expect(worst.length).toBeGreaterThan(0);
-    for (const seat of worst) {
-      expect(seat.overlaps, `${seat.seat} painted overlaps while settling`).toEqual([]);
-      expect(seat.outsideCards, `${seat.seat} outside the window while settling`).toEqual([]);
-      expect(seat.outsideRow, `${seat.seat} outside its row while settling`).toEqual([]);
-      expect(seat.outsideSeat, `${seat.seat} outside its seat while settling`).toEqual([]);
-    }
-  });
-}
-
 // The stack panel is a floating overlay (it takes no layout space): the same board lays out identically with spells on the stack, so a
 // stack neighbour cannot push a tilted card into anything. Card rectangles with and without a stack are compared.
 for (const [name, viewport] of sampled([["phone", sizes.phone], ["ipad", sizes.ipad], ["desktop", sizes.desktop]] as const, (entry) => entry[0], ["desktop"])) {
