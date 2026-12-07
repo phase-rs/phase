@@ -13681,9 +13681,10 @@ pub struct PendingCast {
     pub additional_cost_payment_mode: Option<ConvokeMode>,
     /// CR 601.2b + CR 700.2a: Modal spells with kicker-dependent mode caps
     /// announce kicker intent before choosing modes, but pay those costs later
-    /// in the normal cost-payment step.
+    /// in the normal cost-payment step. Box this rarely populated payload to
+    /// keep PendingCast within its stack budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deferred_modal_choice: Option<ModalChoice>,
+    pub deferred_modal_choice: Option<Box<ModalChoice>>,
     /// CR 601.2b/c + CR 702.33g: Spells with kicker-dependent target sets
     /// announce kicker intent before targets, then pay declared kicker costs
     /// during the normal cost-payment step after targets are chosen.

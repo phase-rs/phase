@@ -5141,6 +5141,7 @@ fn rw_modal_choice(m: &ModalChoice) -> RwProfile {
         constraints: _,
         mode_costs: _,
         mode_pawprints: _,
+        pawprint_header: _,
         entwine_cost: _,
         selection: _,
     } = m;

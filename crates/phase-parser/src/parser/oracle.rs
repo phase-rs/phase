@@ -2688,6 +2688,7 @@ fn append_sub_ability(chain: &mut AbilityDefinition, tail: AbilityDefinition) {
 
 /// Return the exact card-type domain only for a persisted labeled chooser whose
 /// labels are distinct, parse as core types, and retain source order.
+#[inline(never)]
 fn persisted_labeled_card_type_options(def: &AbilityDefinition) -> Option<Vec<CoreType>> {
     let Effect::Choose {
         choice_type: ChoiceType::Labeled { options },
@@ -2697,6 +2698,11 @@ fn persisted_labeled_card_type_options(def: &AbilityDefinition) -> Option<Vec<Co
     else {
         return None;
     };
+    labeled_card_type_options(options)
+}
+
+#[inline(never)]
+pub(super) fn labeled_card_type_options(options: &[String]) -> Option<Vec<CoreType>> {
     let options = options
         .iter()
         .map(|label| label.parse::<CoreType>().ok())
@@ -13137,6 +13143,7 @@ fn render_modal_descriptions(modal: &mut ModalChoice, card_name: &str) {
         constraints: _,
         mode_costs: _,
         mode_pawprints: _,
+        pawprint_header: _,
         entwine_cost: _,
         chooser: _,
         selection: _,

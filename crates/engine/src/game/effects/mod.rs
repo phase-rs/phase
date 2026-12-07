@@ -6836,7 +6836,10 @@ fn bind_parent_chain_context(
         ..SpellContext::default()
     };
     let child_resolving_controller = child.context.resolving_controller;
+    // CR 608.2d + CR 700.2d: A type answer belongs only to its dependent instruction.
+    let child_chosen_card_type = child.context.instruction_chosen_card_type;
     child.context = parent.context.clone();
+    child.context.instruction_chosen_card_type = child_chosen_card_type;
     // Unscoped handoffs can lead into an already-bound player iteration.
     child.context.resolving_controller =
         child_resolving_controller.or(child.context.resolving_controller);
@@ -26337,6 +26340,7 @@ fn target_choice_positions_read_created_referent(
              constraints,
              mode_costs: _,
              mode_pawprints: _,
+             pawprint_header: _,
              entwine_cost: _,
              chooser,
              selection: _,

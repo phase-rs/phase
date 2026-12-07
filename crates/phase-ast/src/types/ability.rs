@@ -39459,6 +39459,9 @@ pub struct ModalChoice {
     /// point budget (Σ of chosen `mode_pawprints` ≤ `max_choices`), NOT a mode count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mode_pawprints: Vec<u8>,
+    /// Printed header consumed by the pawprint modal parser, for coverage attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawprint_header: Option<String>,
     /// CR 702.42a: Entwine cost — when all modes are chosen, this additional cost is paid.
     #[serde(
         default,

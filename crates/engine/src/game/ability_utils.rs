@@ -18881,6 +18881,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_header: None,
             ..Default::default()
         }
     }
@@ -22805,6 +22806,7 @@ mod tests {
             max_choices: 1,
             mode_count: 3,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_header: None,
             ..Default::default()
         };
         assert!(!verdict(&one_point_budget, &[0]));
@@ -22821,6 +22823,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_header: None,
             ..Default::default()
         };
         assert!(verdict(&two_point_budget_repeatable, &[1, 2]));
@@ -22931,6 +22934,7 @@ mod tests {
                 max_choices: budget,
                 mode_count: 2,
                 mode_pawprints: vec![1, 1],
+                pawprint_header: None,
                 constraints: vec![ModalSelectionConstraint::DifferentTargetPlayers],
                 ..Default::default()
             },
@@ -23034,6 +23038,7 @@ mod tests {
         // spends the whole budget.
         let weighted = ModalChoice {
             mode_pawprints: vec![1, 2],
+            pawprint_header: None,
             ..one_required.clone()
         };
         assert!(predicate(&two_player, source_two, &weighted, &modes, &[]));
@@ -23077,6 +23082,7 @@ mod tests {
         let repeatable = ModalChoice {
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2],
+            pawprint_header: None,
             ..choose_two.clone()
         };
         assert!(!predicate(

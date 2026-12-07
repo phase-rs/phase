@@ -2261,6 +2261,9 @@ pub enum DamageInstructionResult {
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 608.2c + CR 608.2d + CR 700.2d: Card type chosen for this instruction occurrence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_chosen_card_type: Option<CoreType>,
     /// CR 109.5 + CR 707.10: Controller of the resolving spell or ability,
     /// captured when an instruction first rebinds its acting controller to a participant.
     #[serde(default, skip_serializing_if = "Option::is_none")]

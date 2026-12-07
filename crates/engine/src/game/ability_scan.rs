@@ -603,6 +603,7 @@ fn scan_modal_choice(m: &ModalChoice, mode: ScanMode) -> Axes<'_> {
         constraints,
         mode_costs: _,
         mode_pawprints: _,
+        pawprint_header: _,
         entwine_cost: _,
         selection: _,
     } = m;

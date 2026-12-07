@@ -125,6 +125,7 @@ mod search_result_conditional_destination;
 mod search_result_missing_referent;
 mod search_shuffle_found_card_referent;
 mod search_tracked_set_delivery;
+mod season_pawprint_modes;
 mod season_points_budget_modal;
 mod seasoned_dungeoneer_initiative_room_trigger;
 mod secret_of_bloodbending_control_window;

@@ -61,6 +61,30 @@ pub(super) fn advance_after_cleanup_settlement(
     }
 }
 
+/// CR 608.2d + CR 700.2d: Keep the validated answer on the dependent
+/// instruction itself. A later copy of the mode reaches its own choice.
+fn bind_instruction_card_type(state: &mut GameState, choice_type: &ChoiceType, choice: &str) {
+    use crate::types::ability::{ChoiceValue, FilterProp, TargetFilter};
+
+    if !matches!(choice_type, ChoiceType::CardType { .. }) {
+        return;
+    }
+    let Some(ChoiceValue::CardType(card_type)) = ChoiceValue::from_choice(choice_type, choice)
+    else {
+        return;
+    };
+    let Some(frame) = state.active_ability_continuation_frame_mut() else {
+        return;
+    };
+    let consumer = &mut frame.pending.chain;
+    if matches!(&consumer.effect,
+        Effect::DestroyAll { target: TargetFilter::Typed(filter), .. }
+            if filter.properties.contains(&FilterProp::IsChosenCardType))
+    {
+        consumer.context.instruction_chosen_card_type = Some(card_type);
+    }
+}
+
 /// CR 608.2c: does the parked zone-choice continuation `chain` treat
 /// the objects NOT picked as "the rest" for its next instruction (a
 /// `ChooseFromZone` partition)?
@@ -10513,6 +10537,7 @@ pub(super) fn handle_resolution_choice(
                 source.as_mut(),
                 persist_player,
             );
+            bind_instruction_card_type(state, &choice_type, &choice);
             // CR 101.4 + CR 608.2d: additionally record a chosen NUMBER on the
             // player who chose it, so a later clause can read every player's
             // answer back ("the highest number", "each player who didn't choose

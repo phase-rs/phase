@@ -401,6 +401,7 @@ fn push_first_no_legal_modes_due_to_targets_reports_one_placement_removal() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_header: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         selection: crate::types::ability::TargetSelectionMode::Chosen,
@@ -536,6 +537,7 @@ fn random_modal_trigger_resolves_without_prompting() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_header: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         // The axis under test: the game selects the mode at random.
@@ -681,6 +683,7 @@ fn random_up_to_modal_trigger_choosing_no_mode_is_removed() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_header: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         selection: TargetSelectionMode::Random,

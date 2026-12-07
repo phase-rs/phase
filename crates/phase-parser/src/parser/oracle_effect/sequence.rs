@@ -1330,6 +1330,54 @@ pub(super) fn promote_labeled_card_predicate_choices_for_chosen_kind(def: &mut A
     }
 }
 
+/// CR 205.2a + CR 608.2c: An immediately following type-dependent sweep
+/// establishes the meaning of an otherwise opaque card-type list.
+#[inline(never)]
+pub(super) fn promote_labeled_card_type_choice_for_destroy_all(def: &mut AbilityDefinition) {
+    if let Some(sub) = def.sub_ability.as_deref_mut() {
+        bind_labeled_card_type_sweep(def.effect.as_mut(), sub.effect.as_mut());
+        promote_labeled_card_type_choice_for_destroy_all(sub);
+    }
+    if let Some(otherwise) = def.else_ability.as_deref_mut() {
+        promote_labeled_card_type_choice_for_destroy_all(otherwise);
+    }
+}
+
+#[inline(never)]
+fn bind_labeled_card_type_sweep(chooser: &mut Effect, consumer: &mut Effect) {
+    let (
+        Effect::Choose {
+            choice_type,
+            persist,
+            ..
+        },
+        Effect::DestroyAll {
+            target: TargetFilter::Typed(filter),
+            ..
+        },
+    ) = (chooser, consumer)
+    else {
+        return;
+    };
+    let ChoiceType::Labeled { options } = choice_type else {
+        return;
+    };
+    let Some(types) = crate::parser::oracle::labeled_card_type_options(options) else {
+        return;
+    };
+    let Some(prop) = filter.properties.iter_mut().find(|prop| {
+        matches!(
+            prop,
+            FilterProp::IsChosenCreatureType | FilterProp::IsChosenCardType
+        )
+    }) else {
+        return;
+    };
+    *prop = FilterProp::IsChosenCardType;
+    *choice_type = ChoiceType::card_type_from(types);
+    *persist = false;
+}
+
 /// CR 701.20b + CR 608.2c: In a reorder-only look instruction ("look at the
 /// top N cards ... put them back in any order"), a later "reveal that card"
 /// refers to the new top card of the library, not to a selected parent target.

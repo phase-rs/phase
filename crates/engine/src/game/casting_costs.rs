@@ -12222,7 +12222,7 @@ pub(super) fn begin_modal_additional_cost_declaration(
     pending.origin_zone = origin_zone;
     pending.linked_exile = linked_exile;
     pending.payment_mode = payment_mode;
-    pending.deferred_modal_choice = Some(modal);
+    pending.deferred_modal_choice = Some(Box::new(modal));
     pending.additional_cost_flow = Some(AdditionalCost::Kicker {
         costs,
         repeatability,

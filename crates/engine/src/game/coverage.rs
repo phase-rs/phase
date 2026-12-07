@@ -6416,6 +6416,9 @@ fn keyword_gap_label(kw: &Keyword) -> Option<String> {
 
 /// Build a hierarchical parse tree from a `CardFace`, checking each item against
 /// the engine's trigger and static registries for support status.
+const PAWPRINT_HEADER_DETAIL: &str = "pawprint_header";
+const FACE_PAWPRINT_HEADER_DETAIL: &str = "face_pawprint_header";
+
 pub fn build_parse_details(
     face: &CardFace,
     trigger_registry: &HashMap<TriggerMode, crate::game::triggers::TriggerMatcher>,
@@ -6445,6 +6448,23 @@ pub fn build_parse_details(
             static_registry,
             TokenStaticTraversal::Include,
         ));
+    }
+
+    if let Some(header) = face
+        .modal
+        .as_ref()
+        .and_then(|modal| modal.pawprint_header.as_ref())
+    {
+        items.push(ParsedItem {
+            category: ParseCategory::Ability,
+            label: "Modal".to_owned(),
+            source_text: None,
+            supported: true,
+            details: vec![(FACE_PAWPRINT_HEADER_DETAIL.to_owned(), header.clone())],
+            children: Vec::new(),
+            diagnoses: Vec::new(),
+            gap: None,
+        });
     }
 
     // Triggers
@@ -6682,6 +6702,13 @@ fn build_ability_item(
     };
 
     let mut details = effect_details(&def.effect);
+    if let Some(header) = def
+        .modal
+        .as_ref()
+        .and_then(|modal| modal.pawprint_header.as_ref())
+    {
+        details.push((PAWPRINT_HEADER_DETAIL.to_owned(), header.clone()));
+    }
     let ability_dets = ability_details(def);
     // Avoid duplicate keys (e.g. GenericEffect already emits "duration")
     for pair in ability_dets {
@@ -10049,7 +10076,8 @@ fn check_silent_drops(
 /// left two call sites free to drift apart — the same failure this check exists
 /// to catch.
 ///
-/// Two independent measures must agree before a printed line is called dropped:
+/// Pawprint rows are paired with parser provenance first. For the other
+/// lines, two independent measures must agree before a line is called dropped:
 ///
 /// * **Cardinality** — effective lines minus parse roots. A single root can
 ///   legitimately cover several printed lines: a `sub_ability` chain ("Scry 1." +
@@ -10060,33 +10088,163 @@ fn check_silent_drops(
 ///   tree, beyond what the tree's `source_text`-less items can account for.
 ///
 /// Taking the minimum means a flag always carries evidence that a specific printed
-/// line went unrepresented, and can never fire on cardinality alone. It also makes
-/// the check monotone: because the ceiling *is* the historical rule, this can only
-/// ever withdraw a flag, never raise a new one.
+/// line went unrepresented, and can never fire on cardinality alone. Pawprint
+/// rows lacking a matching root are counted independently of these measures.
 fn dropped_oracle_lines<'a>(
     lines: &'a [String],
     card_name: &str,
     parse_details: &[ParsedItem],
 ) -> (usize, Vec<&'a str>) {
-    let cardinality = lines
-        .len()
-        .saturating_sub(count_effective_parsed_items(parse_details));
+    let mut paired_lines = vec![None; lines.len()];
+    let mut paired_roots = vec![false; parse_details.len()];
+    pair_pawprint_blocks(
+        lines,
+        card_name,
+        parse_details,
+        &mut paired_lines,
+        &mut paired_roots,
+    );
+
+    let mut uncovered: Vec<_> = lines
+        .iter()
+        .zip(&paired_lines)
+        .filter_map(|(line, paired)| (*paired == Some(false)).then_some(line.as_str()))
+        .collect();
+    let forced_drops = uncovered.len();
+    let remaining_lines = lines
+        .iter()
+        .zip(&paired_lines)
+        .filter_map(|(line, paired)| paired.is_none().then_some(line));
+    let remaining_roots = parse_details
+        .iter()
+        .zip(&paired_roots)
+        .filter_map(|(root, paired)| {
+            (!paired
+                && !root
+                    .details
+                    .iter()
+                    .any(|(key, _)| key == FACE_PAWPRINT_HEADER_DETAIL))
+            .then_some(root)
+        });
+    let cardinality = remaining_lines
+        .clone()
+        .count()
+        .saturating_sub(remaining_roots.clone().count());
     if cardinality == 0 {
-        return (0, Vec::new());
+        return (forced_drops, uncovered);
     }
 
-    // Only reached for cards the cardinality ceiling already suspects, so the
-    // normalization inside stays off the hot path for the rest of the corpus.
-    let uncovered = uncovered_oracle_lines(lines, card_name, parse_details);
+    let text_uncovered = uncovered_oracle_lines(remaining_lines, card_name, parse_details);
+    let anonymous = count_anonymous_parse_items(remaining_roots);
+    let text_drops = cardinality.min(text_uncovered.len().saturating_sub(anonymous));
+    if forced_drops == 0 || text_drops > 0 {
+        uncovered.extend(text_uncovered);
+    }
+    (forced_drops + text_drops, uncovered)
+}
 
-    // A top-level item carrying no `source_text` — a bare keyword, an
-    // `AdditionalCost`, a `SpellCastingOption` — represents a printed line the
-    // parser never attached text to, so each can stand in for one uncovered
-    // line. Without this the check would flag every card with a keyword line.
-    let anonymous = count_anonymous_parse_items(parse_details);
+/// Pair the parser's header and emitted root descriptions with the printed
+/// block. Each emitted root can cover one row. Other roots and descendant
+/// descriptions cannot stand in for a missing mode.
+fn pair_pawprint_blocks(
+    lines: &[String],
+    card_name: &str,
+    roots: &[ParsedItem],
+    paired_lines: &mut [Option<bool>],
+    paired_roots: &mut [bool],
+) {
+    fn visit(
+        item: &ParsedItem,
+        root_index: usize,
+        roots: &[ParsedItem],
+        lines: &[String],
+        normalize: &impl Fn(&str) -> String,
+        paired_lines: &mut [Option<bool>],
+        paired_roots: &mut [bool],
+    ) {
+        if let Some((key, header)) = item.details.iter().find(|(key, _)| {
+            matches!(
+                key.as_str(),
+                PAWPRINT_HEADER_DETAIL | FACE_PAWPRINT_HEADER_DETAIL
+            )
+        }) {
+            let header = normalize(header);
+            if let Some(index) = lines.iter().enumerate().position(|(index, line)| {
+                paired_lines[index].is_none()
+                    && lines
+                        .get(index + 1)
+                        .is_some_and(|row| row.starts_with("{P}"))
+                    && normalize(line)
+                        .trim_end_matches('.')
+                        .ends_with(header.trim_end_matches('.'))
+            }) {
+                paired_lines[index] = Some(true);
+                paired_roots[root_index] = true;
+                let face_modal = key == FACE_PAWPRINT_HEADER_DETAIL;
+                let mode_roots = if face_modal { roots } else { &item.children };
+                let mut available: Vec<_> = mode_roots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, mode)| {
+                        mode.source_text
+                            .as_deref()
+                            .filter(|text| text.starts_with("{P}"))
+                            .map(|text| (i, normalize(text)))
+                    })
+                    .collect();
+                for (row, result) in lines[index + 1..]
+                    .iter()
+                    .zip(&mut paired_lines[index + 1..])
+                {
+                    if !row.starts_with("{P}") {
+                        break;
+                    }
+                    let row = normalize(row);
+                    let matched = available.iter().position(|(_, source)| *source == row);
+                    if let Some(matched) = matched {
+                        let (i, _) = available.swap_remove(matched);
+                        if face_modal {
+                            paired_roots[i] = true;
+                        }
+                    }
+                    *result = Some(matched.is_some());
+                }
+            }
+        }
+        for child in &item.children {
+            visit(
+                child,
+                root_index,
+                roots,
+                lines,
+                normalize,
+                paired_lines,
+                paired_roots,
+            );
+        }
+    }
 
-    let dropped = cardinality.min(uncovered.len().saturating_sub(anonymous));
-    (dropped, uncovered)
+    if !lines.iter().any(|line| line.starts_with("{P}")) {
+        return;
+    }
+    let name = card_name.to_lowercase();
+    let normalize = |text: &str| {
+        normalize_for_matching(
+            &strip_parenthesized_reminder(text).trim().to_lowercase(),
+            &name,
+        )
+    };
+    for (index, root) in roots.iter().enumerate() {
+        visit(
+            root,
+            index,
+            roots,
+            lines,
+            &normalize,
+            paired_lines,
+            paired_roots,
+        );
+    }
 }
 
 /// The effective Oracle lines with no representation anywhere in the parse tree.
@@ -10102,7 +10260,7 @@ fn dropped_oracle_lines<'a>(
 /// line spells the card's name ("Shower of Coals deals 2 damage…" against
 /// "~ deals 2 damage…"), and raw containment misses every such pair.
 fn uncovered_oracle_lines<'a>(
-    lines: &'a [String],
+    lines: impl Iterator<Item = &'a String>,
     card_name: &str,
     parse_details: &[ParsedItem],
 ) -> Vec<&'a str> {
@@ -10115,7 +10273,6 @@ fn uncovered_oracle_lines<'a>(
         .collect();
 
     lines
-        .iter()
         .filter(|line| {
             let norm = normalize_for_matching(&line.to_lowercase(), &card_name_lower);
             !sources
@@ -10126,20 +10283,10 @@ fn uncovered_oracle_lines<'a>(
         .collect()
 }
 
-/// Count TOP-LEVEL parse items that carry no `source_text`.
-///
-/// Deliberately not recursive, matching the granularity
-/// [`count_effective_parsed_items`] uses for the cardinality ceiling. A top-level
-/// anonymous item is anonymous *by design* — keywords, `AdditionalCost` and
-/// `SpellCastingOption` items never carry printed text — and stands for a real
-/// printed line. A descendant that merely happens to lack `source_text` (an
-/// undescribed `sub_ability` link, a modal branch, a nested static) is detail for
-/// a line its parent already covers; counting it would let an unrelated nested
-/// node absorb the offset owed to a by-design item and so mask a genuinely
-/// dropped line elsewhere on the card.
-fn count_anonymous_parse_items(items: &[ParsedItem]) -> usize {
+/// One anonymous credit per source-less root left after pairing.
+fn count_anonymous_parse_items<'a>(items: impl IntoIterator<Item = &'a ParsedItem>) -> usize {
     items
-        .iter()
+        .into_iter()
         .filter(|item| item.source_text.is_none())
         .count()
 }
@@ -10850,6 +10997,7 @@ fn strip_parenthesized_reminder(line: &str) -> String {
 /// The converse also holds — a child can carry its own printed line (a
 /// `sub_ability` chain, an ability-word branch) — so this count is only the
 /// ceiling in [`dropped_oracle_lines`], never a verdict on its own.
+#[cfg(test)]
 fn count_effective_parsed_items(items: &[ParsedItem]) -> usize {
     items.len()
 }
@@ -22329,6 +22477,148 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             .into_iter()
             .find(|card| card.card_name == card_name)
             .expect("coverage should include test card")
+    }
+
+    const PAWPRINT_TEST_HEADER: &str =
+        "Choose up to five {P} worth of modes. You may choose the same mode more than once.";
+    const PAWPRINT_COVERAGE_CASES: &[(&str, &str)] = &[
+        ("Blustering Barnyard", "Storm (Pretend it works on a land.)\n{T}: Add one mana of any color and lose life equal to the number of barnyards you control.\nChannelstorm — {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} — Create a 1/1 white Bird token with flying.\n{P}{P} — Create a 2/2 white Horse token with horsemanship.\n{P}{P}{P} — Create a 3/3 green Ox token with trample."),
+        ("Hela's Arcanum", "{P} — Target creature gets +1/+0 and gains deathtouch until end of turn.\n{P}{P} — Until end of turn, target creature gains \"When this creature dies, return it to the battlefield tapped under its owner's control.\"\n{P}{P}{P} — Destroy each non-Zombie creature with power 3 or less."),
+        ("Season of Gathering", "{P} — Put a +1/+1 counter on a creature you control. It gains vigilance and trample until end of turn.\n{P}{P} — Choose artifact or enchantment. Destroy all permanents of the chosen type.\n{P}{P}{P} — Draw cards equal to the greatest power among creatures you control."),
+        ("Season of Loss", "{P} — Each player sacrifices a creature of their choice.\n{P}{P} — Draw a card for each creature that died under your control this turn.\n{P}{P}{P} — Each opponent loses X life, where X is the number of creature cards in your graveyard."),
+        ("Season of Weaving", "{P} — Draw a card.\n{P}{P} — Choose an artifact or creature you control. Create a token that's a copy of it.\n{P}{P}{P} — Return each nonland, nontoken permanent to its owner's hand."),
+        ("Season of the Bold", "{P} — Create a tapped Treasure token.\n{P}{P} — Exile the top two cards of your library. Until the end of your next turn, you may play them.\n{P}{P}{P} — Until the end of your next turn, whenever you cast a spell, Season of the Bold deals 2 damage to up to one target creature."),
+        ("Season of the Burrow", "{P} — Create a 1/1 white Rabbit creature token.\n{P}{P} — Exile target nonland permanent. Its controller draws a card.\n{P}{P}{P} — Return target permanent card with mana value 3 or less from your graveyard to the battlefield with an indestructible counter on it."),
+    ];
+
+    fn parsed_pawprint_face(name: &str, text: &str) -> CardFace {
+        let mut face = make_face();
+        face.name = name.to_owned();
+        let barnyard = name == "Blustering Barnyard";
+        let oracle = if barnyard {
+            text.to_owned()
+        } else {
+            format!("{PAWPRINT_TEST_HEADER}\n{text}")
+        };
+        let card_type = if barnyard {
+            CoreType::Land
+        } else {
+            CoreType::Sorcery
+        };
+        let keywords = if barnyard {
+            vec!["Storm".to_owned()]
+        } else {
+            Vec::new()
+        };
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            &oracle,
+            name,
+            &keywords,
+            &[card_type.to_string()],
+            &[],
+        );
+        face.card_type.core_types.push(card_type);
+        face.oracle_text = Some(oracle);
+        face.abilities = parsed.abilities;
+        face.triggers = parsed.triggers;
+        face.static_abilities = parsed.statics;
+        face.replacements = parsed.replacements;
+        face.keywords = parsed.extracted_keywords;
+        if barnyard && !face.keywords.contains(&Keyword::Storm) {
+            face.keywords.push(Keyword::Storm);
+        }
+        face.modal = parsed.modal;
+        face.parse_warnings = parsed.parse_warnings;
+        face
+    }
+
+    #[test]
+    fn pawprint_coverage_pairs_seasons_and_owned_modal_rows() {
+        for &(name, oracle) in PAWPRINT_COVERAGE_CASES {
+            let face = parsed_pawprint_face(name, oracle);
+            if name == "Blustering Barnyard" {
+                let modal = face
+                    .abilities
+                    .iter()
+                    .find_map(|ability| ability.modal.as_ref())
+                    .unwrap();
+                assert_eq!(modal.mode_pawprints, [1, 2, 3]);
+            } else {
+                assert_eq!(face.modal.as_ref().unwrap().mode_pawprints, [1, 2, 3]);
+                assert_eq!(face.abilities.len(), 3);
+            }
+            let report = coverage_result_for_face(face);
+            assert!(
+                !report
+                    .gap_details
+                    .iter()
+                    .any(|gap| gap.handler.starts_with("SilentDrop:")),
+                "{name}: {:?}",
+                report.gap_details,
+            );
+            if name == "Blustering Barnyard" {
+                assert!(report
+                    .gap_details
+                    .iter()
+                    .any(|gap| gap.handler == "Swallow:DynamicQty"));
+                let modal = report
+                    .parse_details
+                    .iter()
+                    .find(|item| {
+                        item.details
+                            .iter()
+                            .any(|(key, _)| key == PAWPRINT_HEADER_DETAIL)
+                    })
+                    .expect("ability-owned modal");
+                for token in ["Horse", "Ox"] {
+                    let row = modal
+                        .children
+                        .iter()
+                        .find(|item| {
+                            item.source_text
+                                .as_deref()
+                                .is_some_and(|text| text.contains(token))
+                        })
+                        .expect("emitted token mode");
+                    assert!(!row.is_fully_supported(), "{token} rider is unsupported");
+                }
+            } else {
+                assert!(report.supported, "{name}: {:?}", report.gap_details);
+            }
+        }
+    }
+
+    #[test]
+    fn pawprint_coverage_names_missing_root_in_report_and_audit() {
+        // The nested dies trigger in Hela's surviving second mode supplies
+        // source text that used to mask a missing sibling row.
+        let (name, text) = PAWPRINT_COVERAGE_CASES
+            .iter()
+            .copied()
+            .find(|(name, _)| *name == "Hela's Arcanum")
+            .unwrap();
+        let mut face = parsed_pawprint_face(name, text);
+        let removed_row = text.lines().next().unwrap();
+        face.abilities.remove(0);
+        assert_eq!(face.modal.as_ref().unwrap().mode_pawprints, [1, 2, 3]);
+
+        let export = serde_json::json!({ (name.to_lowercase()): face });
+        let db = CardDatabase::from_json_str(&export.to_string()).unwrap();
+        let mut report = analyze_coverage(&db);
+        let card = &mut report.cards[0];
+        let gap = card
+            .gap_details
+            .iter()
+            .find(|gap| gap.handler == "SilentDrop:3_of_4")
+            .expect("the missing root must count even with the modal header and sibling modes");
+        assert_eq!(gap.source_text.as_deref(), Some(removed_row));
+
+        // The audit looks for silent drops missed by an otherwise-green report.
+        card.supported = true;
+        let audit = audit_silent_drops(&report);
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].delta, 1);
+        assert_eq!(audit[0].missing_lines, [removed_row]);
     }
 
     /// CR 313.2 + CR 313.4: a vanguard card's abilities function only from the

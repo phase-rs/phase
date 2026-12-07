@@ -1779,13 +1779,30 @@ fn parse_modal_mode_irs(
             base_ctx.diagnostics.extend(mode_ctx.diagnostics);
             // CR 700.2: the selected modes resolve as one chain, so their declared-player groups must not repeat.
             base_ctx.next_declared_player_group = mode_ctx.next_declared_player_group;
-            ModalModeIr {
+            let mut row = ModalModeIr {
                 source_text: mode.source_text.clone(),
                 source_line: mode.source_line,
                 ability: Box::new(ability),
+            };
+            if mode.mode_pawprint.is_some() {
+                preserve_pawprint_mode_row(&mut row);
             }
+            row
         })
         .collect()
+}
+
+/// Keep the complete printed row on its emitted root so coverage can pair it
+/// independently of the mode's nested effect descriptions.
+#[inline(never)]
+fn preserve_pawprint_mode_row(mode: &mut ModalModeIr) {
+    if mode.source_line.is_some() {
+        mode.ability.root_transforms.push(
+            super::oracle_ir::effect_chain::AbilityRootTransform::SetDescription(
+                mode.source_text.clone(),
+            ),
+        );
+    }
 }
 
 /// CR 700.2: A characteristic-only token bullet is a complete token mode even
@@ -2372,6 +2389,7 @@ fn build_modal_choice(header: &ModalHeaderAst, modes: &[ModeAst]) -> ModalChoice
             !mode_pawprints.is_empty(),
         ),
         mode_costs: build_mode_costs(modes),
+        pawprint_header: (!mode_pawprints.is_empty()).then(|| header.raw.clone()),
         mode_pawprints,
         entwine_cost: None,
         // CR 700.2e: the player who chooses the mode(s).
