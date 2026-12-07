@@ -193,7 +193,7 @@ export function useKeyboardShortcuts({
           const currentAutoPass = gameState?.auto_pass?.[getPlayerId()];
           if (currentAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (!gameState?.derived?.auto_pass_refused) {
+          } else if (!gameState?.derived?.auto_pass_refusal) {
             // The same engine answer as the Pass turn button, not the manual-pass one: a seat that already passed may
             // still arm its own auto-pass.
             dispatchAction({

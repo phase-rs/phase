@@ -53,6 +53,7 @@ use super::casting;
 use super::casting_costs;
 use super::companion;
 use super::crew_payment;
+use super::derived_views::AutoPassRefusal;
 use super::effects;
 use super::end_continuous_effect;
 use super::engine_casting;
@@ -12604,26 +12605,31 @@ fn direct_auto_pass_legality(
     Ok(())
 }
 
-/// Whether the live Priority window refuses an end-of-turn `SetAutoPass` that
-/// `actor` is otherwise authorized to submit (`false` for any other actor).
+/// Why the live Priority window refuses an end-of-turn `SetAutoPass` that
+/// `actor` is otherwise authorized to submit (`None` for any other actor).
 /// Published to the viewer for the controls that send it; it asks the same owner
 /// resolution (CR 805.5a, CR 805.8) and the same guard the reducer applies.
-pub(crate) fn end_turn_auto_pass_refused(state: &GameState, actor: PlayerId) -> bool {
+pub(crate) fn end_turn_auto_pass_refusal(
+    state: &GameState,
+    actor: PlayerId,
+) -> Option<AutoPassRefusal> {
     let WaitingFor::Priority { player: holder } = state.waiting_for else {
-        return false;
+        return None;
     };
     let action = GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
         },
     };
-    check_actor_authorization(state, actor, &action).is_ok()
+    let refused = check_actor_authorization(state, actor, &action).is_ok()
         && direct_auto_pass_legality(
             state,
             holder,
             resolve_team_priority_owner(state, holder, actor, &action),
         )
-        .is_err()
+        .is_err();
+    // The guard has one cause: a shortened shortcut (CR 732.2c).
+    refused.then_some(AutoPassRefusal::ShortenedShortcut)
 }
 
 /// Installs one player's requested auto-pass mode and, when that player holds

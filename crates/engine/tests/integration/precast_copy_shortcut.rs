@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use engine::database::card_db::CardDatabase;
+use engine::game::derived_views::{derive_views, AutoPassRefusal};
 use engine::game::engine::{apply, apply_as_current};
 use engine::game::game_object::GameObject;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -19,7 +20,9 @@ use engine::types::ability::{
 use engine::types::actions::{GameAction, PrecastCopyShortcutResponse, ResolveAllScope};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, GameState, TrustedGameStateEnvelope, WaitingFor};
+use engine::types::game_state::{
+    AutoPassRequest, CastPaymentMode, GameState, TrustedGameStateEnvelope, TurnBoundary, WaitingFor,
+};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
@@ -1427,4 +1430,79 @@ fn a_shortened_precast_route_materializes_during_a_controlled_turn() {
         );
         assert!(runner.state().priority_passes.contains(&P0));
     }
+}
+
+/// CR 732.2c: the viewer's published end-of-turn refusal follows the public
+/// shortening sequence the reducer enforces, and clears once the holder takes a
+/// different action.
+#[test]
+fn precast_shorten_publishes_the_end_of_turn_refusal_until_the_holder_diverges() {
+    let (mut runner, chain, _) = setup_shortcut(2);
+    let bolt = runner.state().players[1]
+        .hand
+        .front()
+        .copied()
+        .expect("P1 holds Lightning Bolt");
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    let breakpoint = match runner.state().waiting_for.clone() {
+        WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } => breakpoint_ids[0],
+        other => panic!("expected responder window, got {other:?}"),
+    };
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint,
+            },
+        })
+        .expect("shorten at the issued boundary");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+
+    let arm = GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    };
+    assert_eq!(
+        derive_views(runner.state(), Some(P1)).auto_pass_refusal,
+        Some(AutoPassRefusal::ShortenedShortcut)
+    );
+    assert_eq!(
+        derive_views(runner.state(), Some(P0)).auto_pass_refusal,
+        None
+    );
+    assert!(apply(&mut runner.state().clone(), P1, arm.clone()).is_err());
+
+    let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a different instant is a meaningful divergence");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("complete the ordinary Bolt cast");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    assert_eq!(
+        derive_views(runner.state(), Some(P1)).auto_pass_refusal,
+        None
+    );
+    assert!(apply(&mut runner.state().clone(), P1, arm).is_ok());
 }

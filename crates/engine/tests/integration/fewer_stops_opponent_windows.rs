@@ -21,13 +21,12 @@ use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_fo
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
-use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionChoiceId, InteractionId, InteractionOpportunityResponse,
     InteractionPresentationSurface, InteractionResponse, InteractionSessionId,
     InteractionSubmission, ViewerInteraction,
 };
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::PlayerId;
 
@@ -38,9 +37,9 @@ const P3: PlayerId = PlayerId(3);
 
 const WINDOWS: [Phase; 3] = [Phase::Upkeep, Phase::Draw, Phase::End];
 
-/// A board where `viewer` holds a window in `phase` of `active`'s turn with a
-/// castable Lightning Bolt (printed text) and a Mountain: a meaningful
-/// instant-speed action, so only a mode can make the window pass.
+/// Lightning Bolt (printed text and `{R}` cost) in hand and an untapped Mountain
+/// to pay it, with an empty pool: a meaningful instant-speed action, so only a
+/// mode can make the window pass.
 fn give_bolt(sc: &mut GameScenario, seat: PlayerId) {
     sc.add_basic_land(seat, ManaColor::Red);
     sc.add_spell_to_hand_from_oracle(
@@ -48,13 +47,61 @@ fn give_bolt(sc: &mut GameScenario, seat: PlayerId) {
         "Lightning Bolt",
         true,
         "Lightning Bolt deals 3 damage to any target.",
+    )
+    .with_mana_cost(ManaCost::Cost {
+        shards: vec![ManaCostShard::Red],
+        generic: 0,
+    });
+}
+
+/// CR 117.3a: the step's first priority belongs to the active player.
+fn open_step(runner: &mut GameRunner, active: PlayerId) {
+    let state = runner.state_mut();
+    state.active_player = active;
+    state.priority_player = active;
+    state.waiting_for = WaitingFor::Priority { player: active };
+}
+
+/// CR 117.3d: each holder passes through the real action, submitted by whoever
+/// is authorized to act for it, until `viewer` holds priority.
+fn pass_until(runner: &mut GameRunner, viewer: PlayerId) {
+    for _ in 0..4 {
+        let WaitingFor::Priority { player } = runner.state().waiting_for else {
+            panic!("expected priority, got {:?}", runner.state().waiting_for);
+        };
+        if player == viewer {
+            return;
+        }
+        let actor = runner.state().priority_player;
+        engine::game::engine::apply(runner.state_mut(), actor, GameAction::PassPriority)
+            .expect("the holder may pass");
+        assert!(
+            runner.state().priority_passes.contains(&player),
+            "{player:?}'s pass is recorded"
+        );
+    }
+    panic!("priority never reached {viewer:?}");
+}
+
+/// The viewer's own published list carries the pass and the payable Bolt.
+fn assert_offers_pass_and_bolt(runner: &GameRunner, viewer: PlayerId) {
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), viewer);
+    assert!(
+        actions.contains(&GameAction::PassPriority),
+        "{viewer:?} is offered the pass: {actions:?}"
     );
-    sc.with_mana_pool(
-        seat,
-        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::CastSpell { object_id, .. }
+                if runner.state().objects[object_id].name == "Lightning Bolt"
+        )),
+        "{viewer:?} is offered the Bolt: {actions:?}"
     );
 }
 
+/// A window in `phase` of `active`'s turn that `viewer` reaches through recorded
+/// passes, with the pass and a payable Bolt offered.
 fn bolt_window(
     mut sc: GameScenario,
     active: PlayerId,
@@ -64,10 +111,9 @@ fn bolt_window(
     sc.at_phase(phase);
     give_bolt(&mut sc, viewer);
     let mut runner = sc.build();
-    let state = runner.state_mut();
-    state.active_player = active;
-    state.priority_player = viewer;
-    state.waiting_for = WaitingFor::Priority { player: viewer };
+    open_step(&mut runner, active);
+    pass_until(&mut runner, viewer);
+    assert_offers_pass_and_bolt(&runner, viewer);
     runner
 }
 
@@ -255,13 +301,25 @@ fn other_modes_are_unchanged_on_an_opponents_windows() {
     }
 }
 
-/// Full Control outranks Fewer stops: a seat cannot hold both, and the mode is
-/// one value, so the rung is never reached under Full Control.
+/// Full Control holds a window with nothing to do, on either turn, that Standard
+/// recommends passing.
 #[test]
 fn full_control_holds_every_empty_window_on_either_turn() {
     for active in [P0, P1] {
         for phase in WINDOWS {
-            let mut runner = bolt_window(GameScenario::new_n_player(2, 42), active, P1, phase);
+            let mut sc = GameScenario::new_n_player(2, 42);
+            sc.at_phase(phase);
+            let mut runner = sc.build();
+            open_step(&mut runner, active);
+            pass_until(&mut runner, P1);
+            let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+            assert!(actions.contains(&GameAction::PassPriority));
+
+            set_mode(&mut runner, P1, Some(PriorityPassingMode::Standard));
+            assert!(
+                recommended(&runner, P1),
+                "{phase:?}, active {active:?}: Standard passes a window with nothing to do"
+            );
             set_mode(&mut runner, P1, Some(PriorityPassingMode::FullControl));
             assert!(!recommended(&runner, P1), "{phase:?}, active {active:?}");
         }
@@ -498,8 +556,15 @@ fn the_controller_is_offered_and_told_the_controlled_seats_window() {
     assert!(!published(&controlled, P2).auto_pass_recommended);
 
     // An opponent seat P0 during P1's controlled turn: its own mode only.
-    let mut opponent = bolt_window(GameScenario::new_n_player(3, 42), P1, P0, Phase::End);
+    let mut sc = GameScenario::new_n_player(3, 42);
+    sc.at_phase(Phase::End);
+    give_bolt(&mut sc, P0);
+    let mut opponent = sc.build();
+    open_step(&mut opponent, P1);
     opponent.state_mut().turn_decision_controller = Some(P2);
+    opponent.state_mut().priority_player = P2;
+    pass_until(&mut opponent, P0);
+    assert_offers_pass_and_bolt(&opponent, P0);
     set_by(&mut opponent, P2, PriorityPassingMode::SkipLowUseWindows);
     assert!(
         !recommended(&opponent, P0) && !published(&opponent, P0).auto_pass_recommended,
@@ -591,8 +656,8 @@ fn opponent_turn_stops_hold_upkeep_draw_and_end() {
 
 /// 2HG (CR 805.4, CR 805.5b, CR 810.2), Team A (P0, P1) active, Team B (P2, P3)
 /// holds the window. Each seat has a Bolt, so only its own mode can pass it:
-/// mixed teammate preferences, a teammate who already passed, a window parked
-/// on another representative, and stops owned by one teammate.
+/// mixed teammate preferences, a teammate who already passed, the window that
+/// then falls to the other teammate, and stops owned by one teammate.
 #[test]
 fn two_headed_giant_mixed_preferences_follow_each_seat() {
     let team_window = |representative: PlayerId, phase: Phase| {
@@ -637,30 +702,29 @@ fn two_headed_giant_mixed_preferences_follow_each_seat() {
             "{phase:?}: P3 pending on Normal holds"
         );
 
-        // The window parked on the other representative P3: P2 is judged for its
-        // own seat, by its own mode.
+        // CR 117.3d: once P2 has passed, the window is P3's. P2 owns no pending
+        // decision, and P3 follows its own mode.
         let mut parked = team_window(P3, phase);
         set_mode(&mut parked, P2, fewer);
         set_mode(&mut parked, P3, None);
-        assert!(
-            recommended(&parked, P2),
-            "{phase:?}: P2 passes its own seat"
-        );
+        assert!(!recommended(&parked, P2), "{phase:?}: P2 already passed");
         assert!(
             !recommended(&parked, P3),
             "{phase:?}: representative P3 on Normal holds"
         );
-        set_mode(&mut parked, P2, None);
         set_mode(&mut parked, P3, fewer);
-        assert!(!recommended(&parked, P2), "{phase:?}: P2 on Normal holds");
+        assert!(!recommended(&parked, P2), "{phase:?}: P2 already passed");
         assert!(
             recommended(&parked, P3),
             "{phase:?}: representative P3 passes"
         );
 
-        // A stop is one teammate's: P3's OpponentsTurns stop holds P3, not P2.
-        set_mode(&mut parked, P2, fewer);
-        parked.state_mut().phase_stops.insert(
+        // A stop is one teammate's, read while both are still pending: P3's
+        // OpponentsTurns stop holds P3, not P2.
+        let mut both = team_window(P2, phase);
+        set_mode(&mut both, P2, fewer);
+        set_mode(&mut both, P3, fewer);
+        both.state_mut().phase_stops.insert(
             P3,
             vec![PhaseStop {
                 phase,
@@ -668,13 +732,10 @@ fn two_headed_giant_mixed_preferences_follow_each_seat() {
             }],
         );
         assert!(
-            recommended(&parked, P2),
+            recommended(&both, P2),
             "{phase:?}: P3's stop does not hold P2"
         );
-        assert!(
-            !recommended(&parked, P3),
-            "{phase:?}: P3's own stop holds P3"
-        );
+        assert!(!recommended(&both, P3), "{phase:?}: P3's own stop holds P3");
     }
 }
 
@@ -737,11 +798,9 @@ fn control_team_turn(runner: &mut GameRunner) {
 
 /// CR 723.5 + CR 805.5b + CR 810.2: a controller owns SEVERAL pending decisions. In 2HG
 /// the opposing team's seat P2 controls Team A's shared turn, so P0's and P1's End
-/// windows are both P2's, and P2's recommendation is told to pass only when EVERY one of
-/// them is passable. The engine enumerates the controlled team's actions for each of
-/// its windows, so a Bolt on either seat holds both under Normal; the two windows are
-/// told apart by the holder's action list the transport hands in (the P0 window is
-/// judged from it, the P1 window from the engine's own enumeration).
+/// windows are both P2's. The engine enumerates the controlled team's actions for each
+/// of those windows, so a Bolt on either seat is in the holder's own list and holds
+/// Normal; the controller's Fewer stops passes both.
 #[test]
 fn a_controller_of_two_teammates_needs_every_pending_window_passable() {
     let fewer = Some(PriorityPassingMode::SkipLowUseWindows);
@@ -751,9 +810,6 @@ fn a_controller_of_two_teammates_needs_every_pending_window_passable() {
             .filter(|binding| binding.authorized_actor == P2)
             .map(|binding| binding.semantic_owner)
             .collect()
-    };
-    let for_p2 = |runner: &GameRunner, holder_actions: &[GameAction]| {
-        ai_support::auto_pass_recommended_for_viewer(runner.state(), P2, holder_actions)
     };
 
     // No Bolt anywhere: both owned windows are passable under Normal.
@@ -770,6 +826,7 @@ fn a_controller_of_two_teammates_needs_every_pending_window_passable() {
     // passes under the controller's Fewer stops; the teammates' own modes are not read.
     for bolt_seat in [P0, P1] {
         let mut runner = controlled_team_window(Some(bolt_seat));
+        assert_offers_pass_and_bolt(&runner, P2);
         set_mode(&mut runner, P2, None);
         assert!(
             !recommended(&runner, P2),
@@ -790,32 +847,6 @@ fn a_controller_of_two_teammates_needs_every_pending_window_passable() {
             "Bolt on {bolt_seat:?}: the controlled teammates' Fewer stops does not pass P2's windows"
         );
     }
-
-    // Each owned window is judged on its own: the holder's window (P0) from the list the
-    // transport hands in, the teammate's window (P1) from the engine's own enumeration.
-    // One passable window is not enough when the other is held, in either direction.
-    let (bolt_list, _, _) =
-        ai_support::legal_actions_for_viewer(controlled_team_window(Some(P1)).state(), P2);
-    assert!(
-        bolt_list
-            .iter()
-            .any(|action| matches!(action, GameAction::CastSpell { .. })),
-        "the Bolt board's list carries the cast"
-    );
-    let pass_only = [GameAction::PassPriority];
-    let bolt_board = controlled_team_window(Some(P1));
-    assert!(
-        !for_p2(&bolt_board, &pass_only),
-        "P0's window is passable from the list, P1's is held by its Bolt: not recommended"
-    );
-    assert!(
-        for_p2(&empty, &pass_only),
-        "both windows passable: recommended"
-    );
-    assert!(
-        !for_p2(&empty, &bolt_list),
-        "P1's window is passable, P0's is held by the list's Bolt: not recommended"
-    );
 }
 
 /// Zhur-Taa Druid (printed text): a mana creature whose tap fires a beneficial non-mana
@@ -893,6 +924,7 @@ fn a_real_end_step_trigger_is_not_skipped_and_the_window_after_it_is() {
         runner.state().waiting_for,
         WaitingFor::Priority { player: P1 }
     );
+    assert_offers_pass_and_bolt(&runner, P1);
     assert!(!recommended(&runner, P1), "the trigger holds the window");
 
     pass(&mut runner, P1);
@@ -900,6 +932,82 @@ fn a_real_end_step_trigger_is_not_skipped_and_the_window_after_it_is() {
     assert_eq!(runner.state().phase, Phase::End);
     pass(&mut runner, P0);
     assert!(recommended(&runner, P1), "the empty window after it passes");
+}
+
+const MANA_VAULT: &str = "This artifact doesn't untap during your untap step.
+At the beginning of your upkeep, you may pay {4}. If you do, untap this artifact.
+At the beginning of your draw step, if this artifact is tapped, it deals 1 damage to you.
+{T}: Add {C}{C}{C}.";
+
+/// CR 503.1 + CR 504.2 + CR 603.2b: Mana Vault's upkeep and draw-step triggers
+/// (printed text) put an object on the stack in an opponent's upkeep and draw
+/// step. Fewer stops does not skip those windows; the empty window of the same
+/// step passes once each has resolved.
+#[test]
+fn a_real_upkeep_or_draw_trigger_is_not_skipped_and_the_window_after_it_is() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::End);
+    let vault = sc
+        .add_artifact_from_oracle(P0, "Mana Vault", MANA_VAULT)
+        .id();
+    sc.add_card_to_library_top(P0, "Mountain");
+    give_bolt(&mut sc, P1);
+    let mut runner = sc.build();
+    runner.state_mut().objects.get_mut(&vault).unwrap().tapped = true;
+    set_mode(
+        &mut runner,
+        P1,
+        Some(PriorityPassingMode::SkipLowUseWindows),
+    );
+    let pass = |runner: &mut GameRunner, seat: PlayerId| {
+        engine::game::engine::apply(runner.state_mut(), seat, GameAction::PassPriority)
+            .expect("pass");
+    };
+    let assert_trigger_holds = |runner: &mut GameRunner, phase: Phase| {
+        assert_eq!(runner.state().phase, phase);
+        assert_eq!(runner.state().active_player, P0);
+        assert!(runner.state().objects[&vault].tapped);
+        assert_eq!(runner.state().stack.len(), 1, "{phase:?} trigger");
+        assert_eq!(runner.state().stack[0].source_id, vault);
+        pass_until(runner, P1);
+        assert_offers_pass_and_bolt(runner, P1);
+        assert!(!recommended(runner, P1), "{phase:?}: the trigger holds");
+    };
+    let assert_empty_window_passes = |runner: &mut GameRunner, phase: Phase| {
+        assert_eq!(runner.state().phase, phase);
+        assert!(runner.state().stack.is_empty(), "{phase:?}");
+        pass_until(runner, P1);
+        assert_offers_pass_and_bolt(runner, P1);
+        assert!(
+            recommended(runner, P1),
+            "{phase:?}: the empty window passes"
+        );
+    };
+
+    // P1's end step; both pass, and the turn moves to P0's upkeep.
+    open_step(&mut runner, P1);
+    pass(&mut runner, P1);
+    pass(&mut runner, P0);
+    assert_trigger_holds(&mut runner, Phase::Upkeep);
+    pass(&mut runner, P1);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+    ));
+    engine::game::engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DecideOptionalEffect { accept: false },
+    )
+    .expect("P0 declines to pay {4}");
+    assert_empty_window_passes(&mut runner, Phase::Upkeep);
+
+    pass(&mut runner, P1);
+    assert_trigger_holds(&mut runner, Phase::Draw);
+    let life = runner.state().players[0].life;
+    pass(&mut runner, P1);
+    assert_eq!(runner.state().players[0].life, life - 1);
+    assert_empty_window_passes(&mut runner, Phase::Draw);
 }
 
 /// CR 904.2 + CR 805.4: Archenemy. The heroes pass the archenemy's windows and

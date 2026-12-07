@@ -97,7 +97,7 @@ export function ActionButton() {
   // own engine-published refusal.
   const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
   const passWithheld = useGameStore(isPassWithheld);
-  const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refused === true);
+  const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refusal != null);
   const passLabel =
     destination?.type === "Step"
       ? t(`phaseName.${destination.data}`)

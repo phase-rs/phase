@@ -4847,8 +4847,8 @@ export interface DerivedViews {
   pass_destination?: PassDestination | null;
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
-  /** The engine would reject this viewer's end-of-turn auto-pass at the live window. */
-  auto_pass_refused?: boolean;
+  /** Why this viewer cannot arm an end-of-turn auto-pass on this frame; absent when they can. */
+  auto_pass_refusal?: "ShortenedShortcut" | "NoDecision";
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];

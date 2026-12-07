@@ -157,8 +157,8 @@ describe("Enter arms and cancels the end-of-turn auto-pass; Space honours the wi
     expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
-  it("does not arm when the engine publishes a refusal, and still cancels an armed one", () => {
-    const refused = { ...buildPassOffer({ type: "Step", data: "BeginCombat" }), auto_pass_refused: true };
+  it.each(["ShortenedShortcut", "NoDecision"] as const)("does not arm while %s is published, and still cancels an armed one", (reason) => {
+    const refused = { ...buildPassOffer({ type: "Step", data: "BeginCombat" }), auto_pass_refusal: reason };
     seed(refused);
     render(<KeyboardHarness />);
     pressEnter();
