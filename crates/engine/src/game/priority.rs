@@ -75,17 +75,35 @@ pub(crate) fn stack_top_ref(state: &GameState) -> Option<ObjectIncarnationRef> {
     ))
 }
 
-/// CR 117.3d: a seat's pass over the entry it kept ends the kept window. A pass
-/// over something above that entry leaves it kept.
+/// What a seat's pass changes in its Pass turn record.
+///
+/// CR 117.3d: a pass over the entry it kept ends the kept window; a pass over
+/// something above that entry leaves it kept. A pass over an opposing trigger
+/// remembers it. A pass over a spell or an activated or keyword ability forgets
+/// them all: a player started something new, so a later trigger is not the
+/// earlier chain coming round.
 pub(crate) fn note_pass(state: &mut GameState, seat: PlayerId) {
     let top = stack_top_ref(state);
     let trigger = opposing_trigger_on_top(state, seat);
+    let started_by_a_player = state.stack.back().is_some_and(|top| match top.kind {
+        StackEntryKind::Spell { .. }
+        | StackEntryKind::ActivatedAbility { .. }
+        | StackEntryKind::KeywordAction { .. } => true,
+        StackEntryKind::TriggeredAbility { .. } | StackEntryKind::CombatDamage { .. } => false,
+    });
     if let Some(record) = state.pass_turn_shortcuts.get_mut(&seat) {
         if record.held_for == top {
             record.held_for = None;
         }
+        if started_by_a_player {
+            record.passed_triggers.clear();
+        }
         if let Some(trigger) = trigger {
-            if !record.passed_triggers.contains(&trigger) {
+            if !record
+                .passed_triggers
+                .iter()
+                .any(|passed| passed.same_trigger(&trigger))
+            {
                 record.passed_triggers.push(trigger);
             }
         }
@@ -107,6 +125,7 @@ pub(crate) fn opposing_trigger_on_top(state: &GameState, seat: PlayerId) -> Opti
         controller: top.controller,
         source_name: source_name.clone(),
         description: description.clone(),
+        later_from: state.next_object_id,
     })
 }
 

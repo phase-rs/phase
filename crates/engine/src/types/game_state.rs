@@ -31108,16 +31108,34 @@ pub struct StackResolutionSession {
     pub auto_pass_overlay: StackResolutionAutoPassOverlay,
 }
 
-/// CR 732.2a: an opposing trigger as a recurring one repeats it: the same
-/// ability text, from a source of the same name, under the same controller. A
-/// source that leaves and returns (CR 400.7) or a fresh token copy is the same
-/// trigger here.
+/// An opposing trigger a Pass turn has passed, kept to recognise a recurring one
+/// (CR 732.2a covers shortcuts through loops; the rules give no identity test,
+/// so this is the engine's): the same ability text, from a source of the same
+/// name, under the same controller. A source that left and returned (a new
+/// object, CR 400.7) or a fresh token copy counts as the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassedTrigger {
     pub controller: PlayerId,
     pub source_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The id allocator when it was first passed: a stack entry numbered from
+    /// here on went on the stack afterwards, so triggers that were put there
+    /// together are not repeats of one another.
+    pub later_from: u64,
+}
+
+impl PassedTrigger {
+    /// Whether `entry`, whose trigger reads as `seen`, is this one come round.
+    pub fn came_round(&self, seen: &PassedTrigger, entry: ObjectId) -> bool {
+        self.same_trigger(seen) && entry.0 >= self.later_from
+    }
+
+    pub fn same_trigger(&self, other: &PassedTrigger) -> bool {
+        self.controller == other.controller
+            && self.source_name == other.source_name
+            && self.description == other.description
+    }
 }
 
 /// The record behind a "Pass turn" request armed with

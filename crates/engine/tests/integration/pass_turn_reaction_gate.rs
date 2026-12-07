@@ -723,6 +723,67 @@ fn pass_turn_two_requests_pass_a_trigger_that_has_not_come_round() {
     );
 }
 
+/// Two Soul Warden triggers put on the stack together are one event, not a
+/// trigger come round: a Pass turn passes both. Soul Warden: "Whenever another
+/// creature enters, you gain 1 life." Raise the Alarm: "Create two 1/1 white
+/// Soldier creature tokens."
+#[test]
+fn pass_turn_passes_identical_triggers_that_went_on_the_stack_together() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P1, ManaColor::White);
+    scenario.add_basic_land(P1, ManaColor::White);
+    scenario.add_creature_from_oracle(
+        P1,
+        "Soul Warden",
+        1,
+        1,
+        "Whenever another creature enters, you gain 1 life.",
+    );
+    let alarm = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Raise the Alarm",
+            true,
+            "Create two 1/1 white Soldier creature tokens.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    fewer_stops_p0(&mut runner);
+    let life_before = runner.state().players[1].life;
+    drop(runner.cast(alarm).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 installs the request");
+    if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+        let order = (0..triggers.len()).collect();
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("P1 orders its triggers");
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "reach guard: both triggers are on the stack, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner.act(plain()).expect("P1 installs a request");
+
+    assert_eq!(
+        runner.state().players[1].life,
+        life_before + 2,
+        "both triggers resolved: nothing handed P0 the window"
+    );
+}
+
 fn view_of(runner: &mut GameRunner, viewer: PlayerId) -> ViewerInteraction {
     // A second view of the same runner finds the authority already bound.
     let _ = bind_interaction_authority(

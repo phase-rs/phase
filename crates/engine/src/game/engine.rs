@@ -11351,7 +11351,8 @@ pub(crate) struct PassAuthorization {
     /// The authorization itself: see [`automatic_pass_authorization`].
     pub(crate) pass: Option<bool>,
     /// CR 117.3d: the stack object a reaction-aware Pass turn is held for, set
-    /// exactly when `pass` is `Some(false)` because the seat can respond to it.
+    /// exactly when `pass` is `Some(false)` because the seat can respond to it,
+    /// or because it is a recurring opposing trigger (`pass_turn_hands_back`).
     pub(crate) response_to: Option<ObjectId>,
 }
 
@@ -11415,7 +11416,9 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
 /// CR 732.2a + CR 732.2b: a shortcut is suggested by the player with priority
 /// and each other player may accept it, so two turn-boundary requests are not a
 /// mutual yield to a recurring trigger. When a reaction-aware Pass turn would
-/// pass an opposing, unyielded trigger it has already passed once, and that
+/// pass an opposing, unyielded trigger that has come round (put on the stack
+/// after it passed the same one, with no spell or ability of a player's between:
+/// see `priority::note_pass`), and that
 /// trigger's controller also runs a turn-boundary request (or an AutoPass
 /// preference), `seat`'s player takes a fresh decision instead. A trigger seen
 /// for the first time passes like any other object the seat can't answer. The
@@ -11428,12 +11431,15 @@ fn pass_turn_hands_back(state: &GameState, seat: PlayerId) -> bool {
     let Some(trigger) = priority::opposing_trigger_on_top(state, seat) else {
         return false;
     };
-    record.passed_triggers.contains(&trigger)
-        && state.stack.back().is_some_and(|top| {
-            !state.is_priority_yielded(seat, top)
-                && (end_of_turn_active(state, top.controller)
-                    || priority::holds_auto_pass(state, top.controller))
-        })
+    state.stack.back().is_some_and(|top| {
+        record
+            .passed_triggers
+            .iter()
+            .any(|passed| passed.came_round(&trigger, top.id))
+            && !state.is_priority_yielded(seat, top)
+            && (end_of_turn_active(state, top.controller)
+                || priority::holds_auto_pass(state, top.controller))
+    })
 }
 
 /// CR 117.1 + CR 117.3d: what a bounded request that is not passing this window
