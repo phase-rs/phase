@@ -241,6 +241,7 @@ function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: str
     <div
       ref={viewportRef}
       data-opponent-rows-scroller
+      data-opponent-rows
       role={overflows ? "region" : undefined}
       tabIndex={overflows ? 0 : -1}
       aria-label={overflows ? t("cardReport.zone.Battlefield") : undefined}
@@ -551,7 +552,13 @@ export function PlayerArea({
         ))}
       </Reorder.Group>
     ) : (
-      <div className={middleRowClass} data-debug-label="Middle Row">
+      <div
+        className={middleRowClass}
+        data-debug-label="Middle Row"
+        // A split pane's opponent rows have no rows viewport: the hint keeps clear
+        // of the cards in this row (the focused viewport is protected whole).
+        data-opponent-cards={isMirrored && !constrainOpponentRows ? "" : undefined}
+      >
         {middleOrder.map((key) => {
           const cell = middleCells[key];
           return (
@@ -624,7 +631,7 @@ export function PlayerArea({
       >
         {isMirrored ? (
           <>
-            {!constrainOpponentRows && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />}
+            {!constrainOpponentRows && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" opponentCards />}
             <div
               className={`relative ${constrainOpponentRows ? "flex min-h-0 flex-col" : isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}
               style={constrainOpponentRows ? { maxHeight: `${opponentRowsHeightFraction * 100}%` } : undefined}
@@ -651,6 +658,7 @@ export function PlayerArea({
                 side="left"
                 className="w-full"
                 splitOverview={splitOverview}
+                opponentCards
               />
             </div>
           </>

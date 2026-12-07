@@ -46,14 +46,13 @@ let fullControl = false;
 
 vi.mock("../../../stores/preferencesStore", () => ({
   usePreferencesStore: {
-    getState: () => ({ aiSeats: [], animationSpeedMultiplier }),
+    getState: () => ({
+      aiSeats: [],
+      animationSpeedMultiplier,
+      priorityPassingMode: fullControl ? "FullControl" : "Standard",
+    }),
   },
-}));
-
-vi.mock("../../../stores/uiStore", () => ({
-  useUiStore: {
-    getState: () => ({ fullControl }),
-  },
+  holdsFullControl: (state: { priorityPassingMode: string }) => state.priorityPassingMode === "FullControl",
 }));
 
 vi.mock("../aiController", () => ({

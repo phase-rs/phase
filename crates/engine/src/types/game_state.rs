@@ -33516,6 +33516,11 @@ declare_game_state! {
     pub public_state_dirty: PublicStateDirty,
     #[serde(skip, default)]
     pub state_revision: u64,
+    /// Count of ordinary Priority windows opened by an applied action boundary; never a
+    /// game-rules fact; excluded from `PartialEq`. Runtime-only: not serialized, restarts at 0
+    /// for a restored game.
+    #[serde(skip, default)]
+    pub priority_windows_opened: u64,
 
     // Runtime continuous effects (from resolved spells/abilities, not printed card text)
     #[serde(default)]
@@ -45702,6 +45707,7 @@ impl GameState {
             next_timestamp: 1,
             public_state_dirty: PublicStateDirty::all_dirty(),
             state_revision: 0,
+            priority_windows_opened: 0,
             transient_continuous_effects: im::Vector::new(),
             next_continuous_effect_id: 1,
             // CR 116.2c: 0 is never a valid `EndEffectGroupId`.
@@ -47262,6 +47268,8 @@ impl GameState {
         // the next action starts from it.
         clone.clear_player_action_transients();
         clone.state_revision = 0;
+        // Monotone window counter, not game position (CR 104.4b loop detection).
+        clone.priority_windows_opened = 0;
         clone.next_timestamp = 0;
         clone.next_object_id = 0;
         clone.next_spell_announcement = 0;
@@ -49952,6 +49960,8 @@ impl GameState {
             next_timestamp: _,
             public_state_dirty: _,
             state_revision: _,
+            // Monotone counter, not game position: excluded like the interaction ledger.
+            priority_windows_opened: _,
             transient_continuous_effects: _,
             next_continuous_effect_id: _,
             next_end_effect_group_id: _,
@@ -51597,6 +51607,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_timestamp: _,
         public_state_dirty: _,
         state_revision: _,
+        // Monotone counter, not game position: excluded like the interaction ledger.
+        priority_windows_opened: _,
         transient_continuous_effects: _,
         next_continuous_effect_id: _,
         next_end_effect_group_id: _,
@@ -52351,6 +52363,9 @@ impl PartialEq for GameState {
             && self.next_timestamp == other.next_timestamp
             && self.public_state_dirty == other.public_state_dirty
             && self.state_revision == other.state_revision
+            // `priority_windows_opened` is INTENTIONALLY excluded: a monotone counter, not game
+            // position. Unlike `state_revision` (compared above and copied by `same_position`),
+            // excluding it means `same_position` needs no copy.
             && self.day_night == other.day_night
             && self.spells_cast_this_turn == other.spells_cast_this_turn
             && self.most_spells_cast_by_one_previous_active_player
@@ -71241,6 +71256,30 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             loop_states_equal(&base.normalize_for_loop(), &later.normalize_for_loop()),
             "states differing only in volatile counters must confirm as a repeat"
         );
+    }
+
+    /// CR 104.4b: the priority-window counter is runtime-only (never serialized) and
+    /// is not game position, so it perturbs neither `PartialEq` nor loop-detection equality.
+    #[test]
+    fn priority_windows_opened_is_runtime_only_and_not_game_position() {
+        let base = GameState::new_two_player(7);
+        let mut later = base.clone();
+        later.priority_windows_opened = 41;
+
+        // Reach guard: the counter really differs between the two states.
+        assert_ne!(base.priority_windows_opened, later.priority_windows_opened);
+        assert!(base == later, "PartialEq excludes the monotone counter");
+        assert!(
+            loop_states_equal(&base.normalize_for_loop(), &later.normalize_for_loop()),
+            "loop equality excludes the monotone counter"
+        );
+        assert_eq!(later.normalize_for_loop().priority_windows_opened, 0);
+
+        // Not serialized: a non-zero counter round-trips to 0.
+        let json = serde_json::to_value(&later).expect("state serializes");
+        assert!(json.get("priority_windows_opened").is_none());
+        let restored: GameState = serde_json::from_value(json).expect("state deserializes");
+        assert_eq!(restored.priority_windows_opened, 0);
     }
 
     /// CR 500.1 + CR 500.8: the tally counts each step under its own key. The

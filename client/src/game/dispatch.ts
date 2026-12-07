@@ -53,7 +53,7 @@ import {
   saveAuthoritativeGame,
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
-import { usePreferencesStore } from "../stores/preferencesStore";
+import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
 import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
@@ -454,7 +454,7 @@ function isRepeatableEvent(action: GameAction): boolean {
 }
 
 /** Structural equality for GameAction — action objects are small plain JSON. */
-function actionsEqual(a: GameAction, b: GameAction): boolean {
+export function actionsEqual(a: GameAction, b: GameAction): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -504,7 +504,7 @@ function passStillApplies(pass: PassBinding, actor: number, automated: boolean):
     automated &&
     (!store.autoPassRecommended ||
       actor !== getPlayerId() ||
-      useUiStore.getState().fullControl)
+      holdsFullControl(usePreferencesStore.getState()))
   ) {
     return false;
   }
@@ -615,7 +615,7 @@ function shouldShowActionError(err: unknown): boolean {
   return !isStateLost(err) && !isEnginePanic(err) && !isEngineUnresponsive(err) && !isStaleAction(err);
 }
 
-function reportActionError(err: unknown, action?: GameAction): void {
+export function reportActionError(err: unknown, action?: GameAction): void {
   if (!shouldShowActionError(err)) return;
   const title = i18n.t("actionError.title", {
     action: action ? actionLabel(action) : i18n.t("actionError.genericAction"),

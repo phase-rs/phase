@@ -897,6 +897,9 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.booster_shelf = live.booster_shelf.clone();
     shadow.all_card_names = live.all_card_names.clone();
     shadow.log_player_names = live.log_player_names.clone();
+    // Runtime-only (serde-skipped) published identity: a checkpoint-derived shadow must not
+    // install an older counter and repeat a value already published.
+    shadow.priority_windows_opened = live.priority_windows_opened;
     // CR 701.24a + CR 706.1a + CR 118.12: the accepted prefix's outcomes (including any
     // recorded shuffle permutation) are already in the shadow's state; the
     // future stream belongs to the restored host, whose fresh reseed must not
