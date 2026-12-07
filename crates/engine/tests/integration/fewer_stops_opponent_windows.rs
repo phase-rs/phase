@@ -702,8 +702,8 @@ fn two_headed_giant_mixed_preferences_follow_each_seat() {
             "{phase:?}: P3 pending on Normal holds"
         );
 
-        // CR 117.3d: once P2 has passed, the window is P3's. P2 owns no pending
-        // decision, and P3 follows its own mode.
+        // CR 117.6 + CR 805.5b: the team retains priority. The engine parks
+        // the window on P3, whose decision is still pending.
         let mut parked = team_window(P3, phase);
         set_mode(&mut parked, P2, fewer);
         set_mode(&mut parked, P3, None);
