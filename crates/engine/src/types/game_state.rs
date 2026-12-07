@@ -2351,6 +2351,11 @@ pub struct ZoneChangeRecord {
     /// identity disagrees with the record is malformed, not absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_source_context: Option<TriggerSourceContext>,
+    /// CR 608.2h + CR 707.8a: the copy observation of this departing incarnation.
+    /// An absent observation identifies a pre-observation save. An observation
+    /// with no source says the live departure supplied no attachment copy donor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 208.1: Power as of the zone change.
     pub power: Option<i32>,
     /// CR 208.1: Toughness as of the zone change.
@@ -2576,6 +2581,8 @@ struct ZoneChangeRecordWire {
     trigger_definitions: Vec<TriggerEntry>,
     #[serde(default)]
     trigger_source_context: Option<TriggerSourceContext>,
+    #[serde(default)]
+    departure_copy: Option<DepartureCopyObservation>,
     power: Option<i32>,
     toughness: Option<i32>,
     #[serde(default)]
@@ -2638,6 +2645,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             keywords,
             trigger_definitions,
             trigger_source_context,
+            departure_copy,
             power,
             toughness,
             base_power,
@@ -2677,6 +2685,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             keywords,
             trigger_definitions,
             trigger_source_context,
+            departure_copy,
             power,
             toughness,
             base_power,
@@ -3033,11 +3042,28 @@ impl BattlefieldEntryObservations {
     }
 }
 
+/// CR 608.2h + CR 707.8a: values and faces observed together on a battlefield
+/// departure, before the move resets them. Owned by the selected departure record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DepartedCopySource {
+    pub(crate) values: CopiableValues,
+    pub(crate) display: crate::game::game_object::DisplayIdentity,
+    pub(crate) double_faces: Option<super::proposed_event::CopiedDoubleFaces>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepartureCopyObservation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<Arc<DepartedCopySource>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DepartureCombatSnapshot {
     pub identity: ObjectIncarnationRef,
     pub status: ZoneChangeCombatStatus,
     pub block_pairs: Vec<BlockHistoryPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) departure_copy: Option<DepartureCopyObservation>,
 }
 
 /// CR 506.4 / CR 508.1k / CR 509.1g / CR 509.1h: Combat role snapshot for an
@@ -3232,6 +3258,7 @@ impl ZoneChangeRecord {
             keywords: Vec::new(),
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
+            departure_copy: None,
             power: None,
             toughness: None,
             base_power: None,
@@ -5016,7 +5043,7 @@ pub struct LogicalZoneChangeGroup {
     /// permanent on the battlefield, as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub announced_members: Vec<ObjectIncarnationRef>,
-    /// CR 603.10a + CR 608.2h: combat facts from before simultaneous delivery.
+    /// CR 603.10a + CR 608.2h: combat and copy observations from before simultaneous delivery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) departure_combat: Vec<DepartureCombatSnapshot>,
     /// CR 603.10 + CR 800.4a: the post-event authority of a player who left
@@ -48310,6 +48337,7 @@ impl GameState {
                 keywords: _,
                 trigger_definitions,
                 trigger_source_context,
+                departure_copy: _,
                 power: _,
                 toughness: _,
                 base_power: _,

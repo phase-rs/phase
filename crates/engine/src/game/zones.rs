@@ -6,9 +6,10 @@ use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 pub(crate) use crate::types::game_state::LibraryReorderOperation;
 use crate::types::game_state::{
-    ClosedInstruction, GameState, InstructionLead, InstructionWatch, LinkedExileLki,
-    LinkedExileSnapshot, OpenInstruction, ResolutionSourceRelatch, StackEntry, StackEntryKind,
-    ZoneChangeCombatStatus, ZoneChangeRecord,
+    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
+    ClosedInstruction, DepartureCombatSnapshot, DepartureCopyObservation, GameState,
+    InstructionLead, InstructionWatch, LinkedExileLki, LinkedExileSnapshot, OpenInstruction,
+    ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -1960,6 +1961,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     // CR 603.10a + CR 603.6e: Capture attachment snapshot before the departure
     // sever (CR 701.3d) clears it.
     zone_change_record.attachments = capture_attachment_snapshot(state, obj);
+    record_departure_copy(state, obj, &mut zone_change_record);
     // CR 603.10a + CR 607.2a: Leaves-the-battlefield triggers look back to the
     // object as it existed immediately before the move. Snapshot linked "exiled
     // with" cards here, before CR 400.7 cleanup prunes `TrackedBySource`.
@@ -3378,14 +3380,83 @@ fn sever_battlefield_attachment_graph_on_exit(
     severed_and_announced
 }
 
-/// CR 603.10a + CR 608.2h: every member of a simultaneous departure
-/// sees the combat relations that existed before the first delivery.
-pub(crate) fn capture_batch_departure_combat(
+/// CR 608.2h + CR 707.8a: capture a possible attachment copy donor before
+/// the move severs attachments or clears the old object's copiable faces.
+fn observe_departure_copy(state: &GameState, object: &GameObject) -> DepartureCopyObservation {
+    use crate::types::ability::AttachmentKind;
+    let host = object.id.into();
+    let live_attachment = || {
+        crate::game::filter::phased_in_attachment_of_kinds(
+            state,
+            object,
+            &[AttachmentKind::Aura, AttachmentKind::Equipment],
+        )
+        .any(|attachment| {
+            attachment.zone == Zone::Battlefield && attachment.attached_to == Some(host)
+        })
+    };
+    let departed_attachment = || {
+        // The last move of this host bounds the old attachment evidence to
+        // its current incarnation. Selection still belongs to targeting.
+        state
+            .zone_changes_this_turn
+            .iter()
+            .rev()
+            .take_while(|record| record.object_id != object.id)
+            .any(|record| {
+                record.attached_to == Some(host)
+                    && matches!(
+                        battlefield_departure_source_context_from_record(record),
+                        BattlefieldDepartureSourceContext::Present(_)
+                    )
+            })
+    };
+    let source = if object.is_phased_in() && (live_attachment() || departed_attachment()) {
+        super::effects::token_copy::capture_departed_copy_source(state, object)
+            .map(std::sync::Arc::new)
+    } else {
+        None
+    };
+    DepartureCopyObservation { source }
+}
+
+fn record_departure_copy(state: &GameState, object: &GameObject, record: &mut ZoneChangeRecord) {
+    if record.from_zone != Some(Zone::Battlefield) || record.to_zone == Zone::Battlefield {
+        return;
+    }
+    let identity = ObjectIncarnationRef::from_object(object);
+    record.departure_copy = if let Some(snapshot) = simultaneous_departure_combat(state, identity) {
+        snapshot.departure_copy.clone()
+    } else if state.active_departure_combat.is_none()
+        && state
+            .resolution_stack
+            .paused_owner_group_of(identity.object_id)
+            .is_some_and(|group| {
+                group.prospective_battlefield_members.len() >= 2
+                    && group
+                        .prospective_battlefield_members
+                        .iter()
+                        .any(|member| member.identity == identity)
+            })
+    {
+        // An older parked group may have already delivered some members.
+        // Without its pre-delivery observation this remains a legacy record.
+        None
+    } else {
+        Some(observe_departure_copy(state, object))
+    };
+}
+
+/// CR 603.10a + CR 608.2h: each simultaneous departure reads the battlefield
+/// as it was before the first member moved. The approver supplies outward
+/// movers, so a prevented member never contributes a copy observation.
+pub(crate) fn capture_batch_departures(
     state: &GameState,
     group: &mut crate::types::game_state::LogicalZoneChangeGroup,
+    is_outward: impl Fn(ObjectIncarnationRef) -> bool,
 ) {
     group.departure_combat.clear();
-    if state.combat.is_none() || group.prospective_battlefield_members.len() < 2 {
+    if group.prospective_battlefield_members.len() < 2 {
         return;
     }
     group
@@ -3401,10 +3472,16 @@ pub(crate) fn capture_batch_departure_combat(
                     {
                         return None;
                     }
-                    Some(crate::types::game_state::DepartureCombatSnapshot {
+                    let departure_copy =
+                        is_outward(member.identity).then(|| observe_departure_copy(state, object));
+                    if state.combat.is_none() && departure_copy.is_none() {
+                        return None;
+                    }
+                    Some(DepartureCombatSnapshot {
                         identity: member.identity,
                         status: capture_combat_status(state, object.id),
                         block_pairs: super::combat::live_block_pairs_of(state, object.id),
+                        departure_copy,
                     })
                 }),
         );
@@ -3793,6 +3870,7 @@ pub fn move_to_library_at_index(
     // CR 603.10a + CR 603.6e: Capture attachment snapshot before the departure
     // sever (CR 701.3d) clears it.
     zone_change_record.attachments = capture_attachment_snapshot(state, obj);
+    record_departure_copy(state, obj, &mut zone_change_record);
     zone_change_record.combat_status =
         capture_zone_change_combat(state, obj, &mut zone_change_record);
     // CR 113.6b + CR 400.7 + CR 611.3a: this path bypasses `move_to_zone`'s

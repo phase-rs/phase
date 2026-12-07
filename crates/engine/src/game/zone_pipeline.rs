@@ -2277,8 +2277,8 @@ fn deliver_simultaneous_batch(
         .collect();
     let mut logical_zone_change_group =
         crate::game::triggers::allocate_logical_zone_change_group(state, &announced);
-    // CR 730.3: component routing delivers the announcing parent's
-    // permanent departure. Use its combat snapshot for the surviving object.
+    // CR 730.3: component routing delivers the announcing parent's permanent
+    // departure. Reuse its combat and copy observations for the surviving object.
     if let Some(snapshot) = merged_departure
         .and_then(|identity| zones::simultaneous_departure_combat(state, identity))
         .filter(|snapshot| {
@@ -2585,8 +2585,8 @@ fn standalone_batch_record(state: &mut GameState, destination: Zone) -> PendingB
 /// so an as-enters roll made during that delivery is not observed by a
 /// co-entrant (`simultaneous_entrants_of`). A delivery loop collects them once,
 /// before its first member, and every member's delivery reuses that one list.
-/// CR 603.10a: the same delivery window publishes the departing member's
-/// combat snapshot before the physical move writes its record.
+/// CR 603.10a + CR 608.2h: the same delivery window publishes the departing
+/// member's combat and copy observations before the move writes its record.
 pub(crate) struct SimultaneousEntrants {
     entrants: Vec<ObjectId>,
     departure_combat: Vec<crate::types::game_state::DepartureCombatSnapshot>,
@@ -5780,7 +5780,28 @@ fn deliver_staged_members(
     {
         // CR 603.10a: consultation side effects happened before this event.
         // After delivery starts, retain the same view across any pauses.
-        zones::capture_batch_departure_combat(state, &mut owner.logical_zone_change_group);
+        let approved_departures = owner
+            .staged
+            .as_ref()
+            .expect("staged delivery has an approver")
+            .members
+            .iter()
+            .filter(|member| member.state == StagedBatchMemberState::Approved)
+            .filter_map(|member| match member.approved_event.as_ref() {
+                Some(ProposedEvent::ZoneChange {
+                    object_id,
+                    from: Zone::Battlefield,
+                    to,
+                    ..
+                }) if *object_id == member.identity.object_id && *to != Zone::Battlefield => {
+                    Some(member.identity)
+                }
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        zones::capture_batch_departures(state, &mut owner.logical_zone_change_group, |identity| {
+            approved_departures.contains(&identity)
+        });
     }
     let mut entrants = SimultaneousEntrants::of(&owner.logical_zone_change_group);
     loop {

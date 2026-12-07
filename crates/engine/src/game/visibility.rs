@@ -2557,7 +2557,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             if hidden_zone_change_ids.contains(&record.object_id) {
                 redact_zone_change_record(&mut record);
             } else {
-                redact_record_payment(&mut record, &hidden_zone_change_ids);
+                redact_public_zone_change_record(&mut record, &hidden_zone_change_ids);
             }
             record
         })
@@ -4565,6 +4565,11 @@ pub fn filter_events_for_viewer(
             other => other.clone(),
         })
         .map(|mut event| {
+            match &mut event {
+                GameEvent::ZoneChanged { record, .. }
+                | GameEvent::CreatureExploited { record, .. } => record.departure_copy = None,
+                _ => {}
+            }
             redact_spell_cast_event(&mut event, state, Some(viewer));
             event
         })
@@ -5101,7 +5106,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             if hidden_ids.contains(object_id) {
                 redact_zone_change_record(record);
             } else {
-                redact_record_payment(record, hidden_ids);
+                redact_public_zone_change_record(record, hidden_ids);
             }
         }
         GameEvent::CreatureExploited {
@@ -5113,7 +5118,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             if hidden_ids.contains(sacrificed) {
                 redact_zone_change_record(record);
             } else {
-                redact_record_payment(record, hidden_ids);
+                redact_public_zone_change_record(record, hidden_ids);
             }
         }
         GameEvent::SagaChapterAbilityResolved {
@@ -5281,12 +5286,13 @@ fn source_context_names_hidden_member(
 
 /// A zone-change record of a public object latches the object's payment snapshots inside its
 /// trigger-source context, and the cards linked as exiled with it both on the record and in
-/// that context; blank only the hidden-source payment entries and zero only the hidden
-/// linked-exile members' mana values there.
-fn redact_record_payment(
+/// that context. Remove engine-only copy data and redact the hidden-source payment
+/// entries and linked-exile mana values.
+fn redact_public_zone_change_record(
     record: &mut crate::types::game_state::ZoneChangeRecord,
     hidden_ids: &HashSet<ObjectId>,
 ) {
+    record.departure_copy = None;
     redact_linked_exile_members(&mut record.linked_exile_snapshot, hidden_ids);
     if let Some(context) = record.trigger_source_context.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
@@ -5950,7 +5956,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
         if hidden_ids.contains(&record.object_id) {
             redact_zone_change_record(record);
         } else {
-            redact_record_payment(record, hidden_ids);
+            redact_public_zone_change_record(record, hidden_ids);
         }
     }
     for record in state.damage_dealt_this_turn.iter_mut() {
@@ -6173,6 +6179,7 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
     record.keywords.clear();
     record.trigger_definitions.clear();
     record.trigger_source_context = None;
+    record.departure_copy = None;
     record.power = None;
     record.toughness = None;
     record.base_power = None;
