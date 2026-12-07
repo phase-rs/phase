@@ -190,7 +190,7 @@ export interface ClassicPresenter {
   clearVignette(): void;
   /** A damage hit landing: its sound, number and shake, and for a player the
    *  vignette. The presenter adds its own particles. */
-  landDamageHit(position: Point, amount: number, isPlayerTarget: boolean): void;
+  landDamageHit(position: Point, amount: number, isPlayerTarget: boolean, showNumber?: boolean): void;
 
   readonly particles: ParticleEffectsPresenter;
   screenShake(intensity: ScreenShakeIntensity): void;

@@ -892,7 +892,10 @@ for (const display of ["art_crop", "full_card"] as const) {
       const area = page.getByTestId("player-area-1");
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
-      if (settledAuraCount > 1) await land.click();
+      // Expand without a pointer click: while the fit is still settling, a
+      // pointer click retries with forced scroll alignments, which scroll the
+      // table's own overflow-hidden box before this test reads its origin.
+      if (settledAuraCount > 1) await land.dispatchEvent("click");
       await expect(land.locator("[data-permanent-card]")).toHaveCount(settledAuraCount);
       await expect(land.locator("[data-keyword-badge]")).toHaveCount(settledAuraCount);
       const support = area.locator('[data-permanent-card="121"]');

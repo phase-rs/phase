@@ -468,7 +468,8 @@
     "creaturesLeft_one": "{{count}} creatura rimasta",
     "creaturesLeft_few": "{{count}} creature rimaste",
     "creaturesLeft_many": "{{count}} creature rimaste",
-    "creaturesLeft_other": "{{count}} creature rimaste"
+    "creaturesLeft_other": "{{count}} creature rimaste",
+    "surplus": "{{life}} punti vita, {{surplus}} sopra il totale iniziale"
   },
   "phaseStop": {
     "untapLabel": "Passo di STAP",
@@ -3199,6 +3200,24 @@
       "Standard": "Si ferma quando puoi agire e alle soste che hai impostato.",
       "SkipLowUseWindows": "Salta anche mantenimento, acquisizione e sottofase finale con la pila vuota, in ogni turno, anche con un istantaneo o un'abilità da usare. Le tue soste restano valide.",
       "AutoPass": "Passa finché un avversario non mette una magia o abilità in pila, non devi fare una scelta o non disattivi questa modalità."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Dettagli della barra",
+    "moreAria": "Mostra altri dettagli della barra"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Prima del turno 1",
+      "named": "Turno di {{player}}",
+      "noOwner": "Il turno continua (nessun giocatore attivo)",
+      "teamNamed": "Turno di {{team}}",
+      "theirs": "Turno dell'avversario",
+      "yourTeam": "Turno della tua squadra",
+      "yours": "Il tuo turno"
+    },
+    "status": {
+      "openingHands": "Mani iniziali"
     }
   }
 }

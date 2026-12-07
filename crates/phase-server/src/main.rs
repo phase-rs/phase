@@ -16329,7 +16329,7 @@ mod state_transport_derived_tests {
                                 player_id,
                                 amount,
                                 new_total,
-                            } => Some((*player_id, *amount, new_total.0)),
+                            } => Some((*player_id, *amount, new_total.total())),
                             _ => None,
                         })
                         .collect();

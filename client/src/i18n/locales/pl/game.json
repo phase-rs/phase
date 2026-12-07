@@ -468,7 +468,8 @@
     "creaturesLeft_one": "pozostał {{count}} stwór",
     "creaturesLeft_few": "pozostałe {{count}} stwory",
     "creaturesLeft_many": "pozostało {{count}} stworów",
-    "creaturesLeft_other": "pozostało {{count}} stwora"
+    "creaturesLeft_other": "pozostało {{count}} stwora",
+    "surplus": "{{life}} punktów życia, {{surplus}} powyżej wartości początkowej"
   },
   "phaseStop": {
     "untapLabel": "Krok odwracania",
@@ -3199,6 +3200,24 @@
       "Standard": "Zatrzymuje grę, gdy możesz coś zrobić, oraz w wybranych przez ciebie krokach.",
       "SkipLowUseWindows": "Dodatkowo pomija przy pustym stosie krok utrzymania, dobierania i końcowy w każdej turze, nawet gdy masz natychmiastowy czar lub zdolność do użycia. Twoje zatrzymania nadal działają.",
       "AutoPass": "Przekazuje priorytet, dopóki przeciwnik nie umieści czaru lub zdolności na stosie, nie staniesz przed wyborem albo nie wyłączysz tego trybu."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Szczegóły paska",
+    "moreAria": "Pokaż więcej szczegółów paska"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Przed turą 1",
+      "named": "Tura: {{player}}",
+      "noOwner": "Tura trwa (brak aktywnego gracza)",
+      "teamNamed": "Tura: {{team}}",
+      "theirs": "Tura przeciwnika",
+      "yourTeam": "Tura twojej drużyny",
+      "yours": "Twoja tura"
+    },
+    "status": {
+      "openingHands": "Początkowe ręce"
     }
   }
 }

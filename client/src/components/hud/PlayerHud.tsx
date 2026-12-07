@@ -5,23 +5,30 @@ import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/us
 import { usePlayerDesignations } from "../../hooks/usePlayerDesignations.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { getWaitingForPlayerChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { ScoreBadge } from "../draft/ScoreBadge.tsx";
 import { ManualManaToggle } from "../board/ManualManaToggle.tsx";
 import { SandboxLifeCorrection } from "../board/SandboxLifeCorrection.tsx";
 import { UndoButton } from "../board/UndoButton.tsx";
+import { LifeBarTrack } from "../controls/LifeBar.tsx";
+import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { ManaPoolSummary } from "./ManaPoolSummary.tsx";
-import { PhaseIndicatorLeft, PhaseIndicatorRight } from "../controls/PhaseStopBar.tsx";
+import { PhaseIndicatorLeft, PhaseIndicatorRight, CombatPhaseIndicator } from "../controls/PhaseStopBar.tsx";
 import { CityBlessingBadge, ConditionBadge, CounterBadge, DungeonBadge, EnduringStoryBadge, InitiativeBadge, MonarchBadge, PendingSpellBadge, PoisonCounterBadge, RingBenefitsBadge, StatusBadge, UnboundedBadge } from "./HudBadges.tsx";
 import { EnchantmentsBadge } from "./EnchantmentsBadge.tsx";
 import { HudPlate } from "./HudPlate.tsx";
 import { NextUpBadge } from "./NextUpBadge.tsx";
+import { PlayerBar } from "./PlayerBar.tsx";
 import { StormCounter } from "./StormCounter.tsx";
 import { PlayerLatency } from "./PlayerLatency.tsx";
+import { useTurnStepText } from "./turnStepText.ts";
 
 interface PlayerHudProps {
   /** The HUD's root node. The action rail measures it, together with the
@@ -30,10 +37,32 @@ interface PlayerHudProps {
   ref?: Ref<HTMLDivElement>;
 }
 
+/** The buttons beside the slim bar hang outside its box. The dock reserves
+ *  their overhang on both sides, so the bar stays centred under the hand and
+ *  the buttons stay clear of the action panel. */
+function reserveSideControls(column: HTMLDivElement | null) {
+  const slot = column?.closest<HTMLElement>("[data-player-bar-slot]");
+  const hud = column?.closest<HTMLElement>("[data-player-hud]");
+  if (!column || !slot || !hud || typeof ResizeObserver === "undefined") return;
+  const publish = () => {
+    const overhang = column.getBoundingClientRect().right - hud.getBoundingClientRect().right;
+    slot.style.setProperty("--hud-side-reserve", `${Math.max(0, Math.ceil(overhang))}px`);
+  };
+  const observer = new ResizeObserver(publish);
+  observer.observe(column);
+  return () => {
+    observer.disconnect();
+    slot.style.removeProperty("--hud-side-reserve");
+  };
+}
+
 export function PlayerHud({ ref }: PlayerHudProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
-  const isMyTurn = useGameStore((s) => s.gameState?.active_player === playerId);
+  // CR 805.4a: the engine's turn owner, resolved by the one display model, so a
+  // teammate's shared turn marks this plate and an ownerless turn marks none.
+  const stateDisplay = useStateDisplay();
+  const isMyTurn = seatTurnTone(stateDisplay, playerId) !== null;
   const speed = useGameStore((s) => s.gameState?.players[playerId]?.speed ?? 0);
   const poisonCounters = useGameStore((s) => s.gameState?.players[playerId]?.poison_counters ?? 0);
   const radCounters = useGameStore((s) => s.gameState?.players[playerId]?.player_counters?.Rad ?? 0);
@@ -54,6 +83,10 @@ export function PlayerHud({ ref }: PlayerHudProps) {
   const dispatch = useGameStore((s) => s.dispatch);
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
+  const lifeBarFits = useLifeBarFits();
+  // Decided from the model, not the element: a seat with no bar (∞, Horde, no published
+  // starting total) must not reserve the bar row or the plate's bar minimum width.
+  const { model: lifeBarModelForSeat } = useLifeBarModel(playerId);
   const compact = isMobile || isCompactHeight;
 
   const canActForWaitingState = useCanActForWaitingState();
@@ -73,112 +106,173 @@ export function PlayerHud({ ref }: PlayerHudProps) {
     }
   }, [isValidTarget, dispatch, playerId]);
 
-  const hudTone = isValidTarget ? "cyan" : isMyTurn ? "emerald" : "neutral";
+  const hudTone = isValidTarget ? "lime" : isMyTurn ? "emerald" : "neutral";
   // The plate becomes a button that targets this player while it is a valid
   // target, and a tap on a badge inside it is then a tap on that button.
   // Otherwise the badges only explain, so a tap shows their explanation.
   const badgeTouch = isValidTarget ? "ignore" : "toggle";
   const seatColor = useSeatColor(playerId);
   const avatarIdentity = useMultiplayerStore((s) => s.playerAvatars.get(playerId) ?? null);
+  const stepText = useTurnStepText();
+  // Below `lg`, and on a compact-height desktop, the stacked HUD is unchanged.
+  // Only the normal-height desktop gets the docked slim bar.
+  const slimBar = !compact;
+  const label = getPlayerDisplayName(playerId, playerId);
+  const targetClick = isValidTarget ? handleTargetClick : undefined;
+  // The turn-owner line is the only part of the bar that can be empty before a
+  // game state exists; the bar itself never mounts then (PlayerArea gates it).
+  const step = stepText ?? { step: "", phase: undefined, turn: "", tone: "text-slate-300" };
+
+  const mana = (
+    <div className={`flex min-w-0 items-center ${compact ? "gap-1" : "gap-2"}`}>
+      <PlayerLatency playerId={playerId} />
+      <ManaPoolSummary playerId={playerId} size={compact ? "sm" : "default"} />
+    </div>
+  );
+  const badges = (
+    <>
+      <EnchantmentsBadge playerId={playerId} />
+      <StormCounter count={stormCount} />
+      {showMatchScore && matchScore ? <ScoreBadge score={matchScore} player={0} /> : null}
+      {designations.isMonarch ? <MonarchBadge touch={badgeTouch} /> : null}
+      {designations.hasInitiative ? <InitiativeBadge touch={badgeTouch} /> : null}
+      {designations.hasCityBlessing ? <CityBlessingBadge touch={badgeTouch} /> : null}
+      {designations.hasEnduringStory ? <EnduringStoryBadge touch={badgeTouch} /> : null}
+      {designations.dungeonRoom ? (
+        <DungeonBadge room={designations.dungeonRoom} />
+      ) : null}
+      {isPhasedOut ? <StatusBadge label={t("player.phasedOut")} tone="neutral" /> : null}
+      {designations.ringLevel > 0 ? (
+        <RingBenefitsBadge
+          level={designations.ringLevel}
+          ringBearerName={designations.ringBearerName}
+        />
+      ) : null}
+      {designations.energy > 0 ? (
+        <CounterBadge kind="energy" value={designations.energy} touch={badgeTouch} />
+      ) : null}
+      {poisonCounters > 0 ? (
+        <PoisonCounterBadge playerId={playerId} value={poisonCounters} touch={badgeTouch} />
+      ) : null}
+      {radCounters > 0 ? <CounterBadge kind="rad" value={radCounters} touch={badgeTouch} /> : null}
+      {experienceCounters > 0 ? (
+        <CounterBadge kind="experience" value={experienceCounters} touch={badgeTouch} />
+      ) : null}
+      {speed > 0 ? <CounterBadge kind="speed" value={speed} touch={badgeTouch} /> : null}
+      {designations.pendingSpellModifiers.length > 0
+      || designations.pendingSpellReductions.length > 0 ? (
+        <PendingSpellBadge
+          modifiers={designations.pendingSpellModifiers}
+          reductions={designations.pendingSpellReductions}
+          touch={badgeTouch}
+        />
+      ) : null}
+      {designations.statusConditions.map((condition, i) => (
+        <ConditionBadge
+          key={`${condition.kind.type}-${condition.source ?? "x"}-${i}`}
+          condition={condition}
+          touch={badgeTouch}
+        />
+      ))}
+      {designations.unboundedFamilies.map(
+        (u) => (
+          <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
+        ),
+      )}
+    </>
+  );
+  // The phase controls sit over the hand: an unseen margin above and beside
+  // them keeps a pointer that just misses from zooming the card behind.
+  const phaseLeeway = "before:absolute before:-inset-x-6 before:-top-7 before:bottom-0 before:-z-10 before:content-['']";
+  const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
+  // On a touch tablet the buttons stay 4px apart and their tap areas meet half
+  // way: the upper ones reach 44px upward, and Undo down to the screen edge.
+  const sideControls = (
+    <div
+      ref={slimBar ? reserveSideControls : undefined}
+      data-player-hud-side-controls=""
+      // On a touch tablet each button takes a tap 44px tall and 44px wide: the
+      // two are spaced so those areas meet without overlapping, and the docked
+      // column sits clear of the screen edge.
+      className={`pointer-events-none absolute left-full z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:[&>button]:relative touch-tablet:[&>button]:before:absolute touch-tablet:[&>button]:before:left-0 touch-tablet:[&>button]:before:-right-2 touch-tablet:[&>button]:before:top-1/2 touch-tablet:[&>button]:before:h-11 touch-tablet:[&>button]:before:-translate-y-1/2 touch-tablet:[&>button]:before:content-[''] ${
+        slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"
+      }`}
+    >
+      <ManualManaToggle />
+      <SandboxLifeCorrection />
+      <UndoButton />
+    </div>
+  );
 
   return (
     <div
       ref={ref}
+      style={{ zoom: "var(--screen-scale)" }}
       data-player-hud={playerId}
       data-phased-out={isPhasedOut ? "true" : undefined}
-      className={`relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center ${compact ? "gap-1 px-0.5 py-0.5" : "gap-1.5 px-1 py-1 lg:gap-2 lg:px-2"} ${
-        isPhasedOut ? "opacity-40 grayscale" : ""
-      }`}
+      className={slimBar
+        ? `relative z-20 inline-flex min-w-0 max-w-full shrink-0 flex-row items-center ${phaseLeeway} ${isPhasedOut ? "opacity-40 grayscale" : ""}`
+        : `relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center ${compact ? "gap-1 px-0.5 py-0.5" : "gap-1.5 px-1 py-1 lg:gap-2 lg:px-2"} ${
+            isPhasedOut ? "opacity-40 grayscale" : ""
+          }`}
     >
-      <PhaseIndicatorLeft />
-      <HudPlate
-        label={getPlayerDisplayName(playerId, playerId)}
-        tone={hudTone}
-        active={isMyTurn}
-        seatColor={seatColor}
-        underAttack={isUnderAttack}
-        avatarIdentity={avatarIdentity}
-        playerId={playerId}
-        density={compact ? "compact" : "default"}
-        onClick={isValidTarget ? handleTargetClick : undefined}
-        cornerBadge={<NextUpBadge playerId={playerId} compact={compact} />}
-        trailing={
-          <>
-            <EnchantmentsBadge playerId={playerId} />
-            <StormCounter count={stormCount} />
-            {showMatchScore && matchScore ? <ScoreBadge score={matchScore} player={0} /> : null}
-            {designations.isMonarch ? <MonarchBadge touch={badgeTouch} /> : null}
-            {designations.hasInitiative ? <InitiativeBadge touch={badgeTouch} /> : null}
-            {designations.hasCityBlessing ? <CityBlessingBadge touch={badgeTouch} /> : null}
-            {designations.hasEnduringStory ? <EnduringStoryBadge touch={badgeTouch} /> : null}
-            {designations.dungeonRoom ? (
-              <DungeonBadge room={designations.dungeonRoom} />
-            ) : null}
-            {isPhasedOut ? <StatusBadge label={t("player.phasedOut")} tone="neutral" /> : null}
-            {designations.ringLevel > 0 ? (
-              <RingBenefitsBadge
-                level={designations.ringLevel}
-                ringBearerName={designations.ringBearerName}
-              />
-            ) : null}
-            {designations.energy > 0 ? (
-              <CounterBadge kind="energy" value={designations.energy} touch={badgeTouch} />
-            ) : null}
-            {poisonCounters > 0 ? (
-              <PoisonCounterBadge playerId={playerId} value={poisonCounters} touch={badgeTouch} />
-            ) : null}
-            {radCounters > 0 ? <CounterBadge kind="rad" value={radCounters} touch={badgeTouch} /> : null}
-            {experienceCounters > 0 ? (
-              <CounterBadge kind="experience" value={experienceCounters} touch={badgeTouch} />
-            ) : null}
-            {speed > 0 ? <CounterBadge kind="speed" value={speed} touch={badgeTouch} /> : null}
-            {designations.pendingSpellModifiers.length > 0
-            || designations.pendingSpellReductions.length > 0 ? (
-              <PendingSpellBadge
-                modifiers={designations.pendingSpellModifiers}
-                reductions={designations.pendingSpellReductions}
-                touch={badgeTouch}
-              />
-            ) : null}
-            {designations.statusConditions.map((condition, i) => (
-              <ConditionBadge
-                key={`${condition.kind.type}-${condition.source ?? "x"}-${i}`}
-                condition={condition}
-                touch={badgeTouch}
-              />
-            ))}
-            {designations.unboundedFamilies.map(
-              (u) => (
-                <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
-              ),
-            )}
-          </>
-        }
-      >
-        <div className={`flex min-w-0 items-center ${compact ? "gap-1" : "gap-2"}`}>
-          <LifeTotal playerId={playerId} size={compact ? "sm" : "lg"} hideLabel />
-          <PlayerLatency playerId={playerId} />
-          <ManaPoolSummary playerId={playerId} size={compact ? "sm" : "default"} />
-        </div>
-      </HudPlate>
-      <PhaseIndicatorRight />
-      {/* Manual mana + undo ride the HUD (drag offsets and the mobile portrait
-          shift included) instead of overlaying the land column, where they
-          collided with land stacks and the zone piles. Absolutely positioned
-          off the right edge so the plate keeps its centered anchor. The
-          pointer-events split keeps the column's empty bounding-box regions
-          (chip gap, short-chip gutter) tappable through to fanned hand cards.
-          Being out of flow, it sits outside the root's box, so the action
-          rail finds it by its data attribute to learn the cluster's right
-          edge. */}
-      <div
-        data-player-hud-side-controls=""
-        className="pointer-events-none absolute left-full top-1/2 z-20 ml-1 flex -translate-y-1/2 flex-col items-start gap-1 [&>*]:pointer-events-auto"
-      >
-        <ManualManaToggle />
-        <SandboxLifeCorrection />
-        <UndoButton />
-      </div>
+      {slimBar ? (
+        <>
+          <PlayerBar
+            playerId={playerId}
+            label={label}
+            tone={hudTone}
+            active={isMyTurn}
+            seatColor={seatColor}
+            underAttack={isUnderAttack}
+            avatarIdentity={avatarIdentity}
+            step={step}
+            onClick={targetClick}
+            mana={mana}
+            trailing={badges}
+            nextUp={nextUp}
+            turnActive={isMyTurn}
+          />
+          {sideControls}
+        </>
+      ) : (
+        <>
+          {/* The compact-height desktop keeps the old stacked row: the phase
+              groups narrow to the current step on their own (lg: classes). */}
+          {!isMobile && (
+            <div
+              data-testid="hud-phase-row"
+              className={`absolute bottom-full left-1/2 z-30 mb-1 hidden -translate-x-1/2 flex-col items-center gap-1 lg:flex ${phaseLeeway}`}
+            >
+              <div data-testid="hud-phase-groups" className="flex items-center gap-1.5">
+                <PhaseIndicatorLeft />
+                <CombatPhaseIndicator />
+                <PhaseIndicatorRight />
+              </div>
+            </div>
+          )}
+          <HudPlate
+            label={label}
+            tone={hudTone}
+            active={isMyTurn}
+            seatColor={seatColor}
+            underAttack={isUnderAttack}
+            avatarIdentity={avatarIdentity}
+            playerId={playerId}
+            turnActive={isMyTurn}
+            turnSeatColor={seatColor}
+            density={compact ? "compact" : "default"}
+            onClick={targetClick}
+            cornerBadge={nextUp}
+            life={<LifeTotal playerId={playerId} size={compact ? "sm" : "lg"} hideLabel pop />}
+            lifeBar={lifeBarFits && lifeBarModelForSeat ? <LifeBarTrack model={lifeBarModelForSeat} /> : undefined}
+            trailing={badges}
+          >
+            {mana}
+          </HudPlate>
+          {sideControls}
+        </>
+      )}
     </div>
   );
 }

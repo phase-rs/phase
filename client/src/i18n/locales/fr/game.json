@@ -468,7 +468,8 @@
     "creaturesLeft_one": "{{count}} créature restante",
     "creaturesLeft_few": "{{count}} créatures restantes",
     "creaturesLeft_many": "{{count}} créatures restantes",
-    "creaturesLeft_other": "{{count}} créatures restantes"
+    "creaturesLeft_other": "{{count}} créatures restantes",
+    "surplus": "{{life}} points de vie, {{surplus}} au-dessus du total de départ"
   },
   "phaseStop": {
     "untapLabel": "Étape de dégagement",
@@ -3199,6 +3200,24 @@
       "Standard": "S’arrête quand vous pouvez agir et aux étapes que vous avez choisies.",
       "SkipLowUseWindows": "Passe aussi l'entretien, la pioche et la fin de tour avec une pile vide, à chaque tour, même avec un éphémère ou une capacité à utiliser. Vos arrêts s'appliquent toujours.",
       "AutoPass": "Passe jusqu’à ce qu’un adversaire ajoute un sort ou une capacité à la pile, que vous deviez choisir ou que vous désactiviez ce mode."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Détails de la barre",
+    "moreAria": "Afficher plus de détails de la barre"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Avant le tour 1",
+      "named": "Tour de {{player}}",
+      "noOwner": "Le tour continue (aucun joueur actif)",
+      "teamNamed": "Tour de {{team}}",
+      "theirs": "Tour de l'adversaire",
+      "yourTeam": "Tour de votre équipe",
+      "yours": "Votre tour"
+    },
+    "status": {
+      "openingHands": "Mains de départ"
     }
   }
 }

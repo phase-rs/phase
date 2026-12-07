@@ -468,7 +468,8 @@
     "creaturesLeft_one": "{{count}} Kreatur übrig",
     "creaturesLeft_few": "{{count}} Kreaturen übrig",
     "creaturesLeft_many": "{{count}} Kreaturen übrig",
-    "creaturesLeft_other": "{{count}} Kreaturen übrig"
+    "creaturesLeft_other": "{{count}} Kreaturen übrig",
+    "surplus": "{{life}} Lebenspunkte, {{surplus}} über dem Startwert"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
@@ -3199,6 +3200,24 @@
       "Standard": "Hält an, wenn du handeln kannst, und an deinen gesetzten Stopps.",
       "SkipLowUseWindows": "Passt zusätzlich bei leerem Stapel im Versorgungs-, Zieh- und Endsegment in jedem Zug, auch mit einem Spontanzauber oder einer Fähigkeit. Deine Stopps gelten weiterhin.",
       "AutoPass": "Passt, bis ein Gegner einen Spruch oder eine Fähigkeit auf den Stapel legt, du eine Entscheidung treffen musst oder du den Modus ausschaltest."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Details zur Leiste",
+    "moreAria": "Weitere Details zur Leiste anzeigen"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Vor Zug 1",
+      "named": "{{player}} ist am Zug",
+      "noOwner": "Zug läuft weiter (kein aktiver Spieler)",
+      "teamNamed": "Zug von {{team}}",
+      "theirs": "Gegner ist am Zug",
+      "yourTeam": "Zug deines Teams",
+      "yours": "Du bist am Zug"
+    },
+    "status": {
+      "openingHands": "Starthände"
     }
   }
 }
