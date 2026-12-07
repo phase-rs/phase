@@ -128,7 +128,6 @@ fn deep_space_9_entering_from_arcum_dagsson_puts_exiled_permanents_onto_battlefi
 /// game is staged at P0's untap step, so advancing reaches the upkeep trigger.
 struct UpkeepBoard {
     runner: GameRunner,
-    deep_space_9: ObjectId,
     forest: ObjectId,
     bolt: ObjectId,
     bears: ObjectId,
@@ -139,7 +138,7 @@ struct UpkeepBoard {
 
 fn upkeep_board(db: &CardDatabase) -> UpkeepBoard {
     let mut scenario = GameScenario::new();
-    let deep_space_9 = scenario.add_real_card(P0, "Deep Space 9", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Deep Space 9", Zone::Battlefield, db);
     let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
     let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
@@ -161,7 +160,6 @@ fn upkeep_board(db: &CardDatabase) -> UpkeepBoard {
 
     UpkeepBoard {
         runner,
-        deep_space_9,
         forest,
         bolt,
         bears,
