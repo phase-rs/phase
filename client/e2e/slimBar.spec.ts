@@ -216,6 +216,29 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
   expect(taken).toEqual([false, false, false, false]);
 });
 
+test("a hand card lifts and previews only once the pointer rests on it", async ({ page }) => {
+  await load(page, 1440, 900, "closed", 7, 2, "no-preference");
+  // The fan eases in; measure from rest.
+  await page.waitForTimeout(1000);
+  const card = page.locator("[data-hand-card]").nth(3);
+  // Sampled in the page, so a slow host cannot stretch the early reading.
+  await card.evaluate((node) => {
+    const rest = node.getBoundingClientRect().top;
+    node.addEventListener("pointerenter", () => {
+      const read = (key: string) => {
+        const lifted = rest - node.getBoundingClientRect().top;
+        document.body.dataset[key] = `${lifted > 4} ${document.querySelector("[data-card-preview]") != null}`;
+      };
+      setTimeout(() => read("early"), 60);
+      setTimeout(() => read("rested"), 900);
+    }, { once: true });
+  });
+  const box = (await card.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 20);
+  await expect(page.locator("body")).toHaveAttribute("data-rested", "true true");
+  await expect(page.locator("body")).toHaveAttribute("data-early", "false false");
+});
+
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {
   // With motion on: a reduced-motion readout draws no amount at all.
   await load(page, 1280, 800, "closed", 7, 2, "no-preference");
