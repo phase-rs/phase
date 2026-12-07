@@ -236,7 +236,9 @@ export const GameBoard = memo(function GameBoard({
   // over its backdrop it is painted there, behind the hand row and the docked
   // bar; a bare board (tests, replay) keeps it inline.
   const tableWash = (
-    <div aria-hidden className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+    // Clipped to the board at the top and sides only: the wash fades out a little
+    // below the board's bottom edge, under the hand.
+    <div aria-hidden className="pointer-events-none absolute inset-0 z-0 [clip-path:inset(0_0_-120px_0)]">
       <StateLight
         act={stateDisplay.act}
         side={stateDisplay.light.side}

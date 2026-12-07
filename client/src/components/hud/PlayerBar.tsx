@@ -254,6 +254,11 @@ export function PlayerBar({
     setLayout(next);
   });
 
+  // Leaving `collapsed` unmounts the open popover with no close to report.
+  useLayoutEffect(() => {
+    if (layout !== "collapsed") moreOpenRef.current = false;
+  }, [layout]);
+
   // Collapsed unmounts the trailing content, so nothing here can see it shrink.
   // Each new board gives the widest arrangement a fresh try, and the pass above
   // steps it down again before paint where it still does not fit. Not while the
@@ -446,7 +451,7 @@ export function PlayerBar({
             block and the details trigger are never clipped away. */}
         <div
           className={`${layout === "full" ? "hidden" : "flex"} ${
-            tight ? "shrink" : "shrink-0"
+            tight ? "min-w-0 shrink" : "shrink-0"
           } items-center gap-[6px]`}
         >
           {stepChip}
@@ -461,6 +466,7 @@ export function PlayerBar({
             ariaLabel={t("phaseStop.chipAria", { phase: step.step })}
             menuWidthPx={248}
             ownsActivationKeys
+            closeWhenTriggerHidden
             triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
           >
             {(close) => (

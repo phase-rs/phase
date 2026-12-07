@@ -1260,15 +1260,38 @@ select.select-dark option {
   );
 }
 
+/* The edge is feathered, fading at both ends. */
 .state-light[data-state-tone="emerald"]::after {
   content: "";
   position: absolute;
   right: 0;
-  bottom: 0;
+  bottom: -3px;
   left: 0;
-  height: 4px;
-  background: rgb(52 211 153 / 0.5);
-  box-shadow: 0 -2px 10px rgb(52 211 153 / 0.3);
+  height: 6px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgb(52 211 153 / 0.5) 25%,
+    rgb(52 211 153 / 0.5) 75%,
+    transparent
+  );
+  filter: blur(1.5px);
+}
+
+/* The glow carries on a little way past the edge instead of stopping at it. */
+.state-light[data-state-tone="emerald"][data-state-side="bottom"]::before {
+  content: "";
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 120px;
+  background: radial-gradient(
+    75% 100% at 50% 0%,
+    color-mix(in srgb, var(--state-who) 30%, transparent),
+    rgb(2 20 14 / 0.3) 45%,
+    transparent 92%
+  );
 }
 
 /* A shared turn lights the whole table; an edge across it would mean nothing. */

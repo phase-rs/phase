@@ -259,6 +259,13 @@ test.describe("the bar's controls on a touch tablet", () => {
         await expect.poll(() => undo.evaluateAll(smallTargets, { width: 44, height: 31 })).toEqual([]);
         const [upper, lower] = [(await manual.boundingBox())!, (await undo.boundingBox())!];
         expect(Math.round(lower.y - upper.y - upper.height)).toBe(4);
+        // The step the click moved to has reached the bar, and its row fits once
+        // the slot has settled: the row is read after the change, not during it.
+        await expect(bar.locator("[data-phase-current]:visible")).toHaveAttribute("aria-label", /combat/i);
+        await page.waitForTimeout(1500);
+        expect(await bar.locator("[data-hud-bar-content]").evaluate(
+          (node) => node.scrollWidth - node.clientWidth,
+        )).toBeLessThanOrEqual(0);
         // Stop tiles sit 31px apart: 44px tall, and their whole pitch wide.
         const tiles = bar.locator("button[aria-pressed]:visible");
         expect(await tiles.count()).toBeGreaterThan(0);
@@ -339,4 +346,50 @@ test("the narrowed panel keeps the mode names", async ({ page }) => {
       glyph: button.querySelector("svg")!.getBoundingClientRect().width > 0,
     };
   }))).toEqual(Array(4).fill({ text: true, glyph: false }));
+});
+
+// The hand reaches up over the bottom of its own board area, where the table
+// wash is. The wash keeps the board's box, with a soft edge that carries a little
+// past it, and stays under the cards: taking it away must not change a pixel of
+// a card, while it does change the bare table beside it.
+for (const [width, height] of [[744, 1133], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1366, 1024], [1920, 1080], [3840, 2160]] as const) {
+  test(`the table wash keeps the board's edge and stays under the hand at ${width}x${height}`, async ({ page }) => {
+    await load(page, width, height, "closed");
+    await expect(page.locator('.state-light[data-state-lit="true"]')).toHaveCount(1);
+    await page.waitForTimeout(600);
+    const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
+    const host = (await page.getByTestId("table-wash-host").boundingBox())!;
+    expect(Math.abs(host.y + host.height - board.y - board.height)).toBeLessThanOrEqual(1);
+    const card = (await page.locator("[data-hand-card]").nth(3).boundingBox())!;
+    // Just below the edge, in the short fade, where the card has risen over it.
+    const y = Math.max(board.y + board.height + 4, card.y + 8);
+    const shot = (x: number, top: number) => page.screenshot({ animations: "disabled", clip: { x, y: top, width: 24, height: 8 } });
+    const onCardAt = card.x + card.width / 2 - 12;
+    // The feathered edge itself, read as one strip so that whatever sits on part
+    // of it (piles, the plate) does not decide the answer.
+    const edge = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.15, y: board.y + board.height - 8, width: width * 0.55, height: 6 } });
+    const [onCard, onTable] = [await shot(onCardAt, y), await edge()];
+    await page.addStyleTag({ content: ".state-light { display: none !important }" });
+    expect((await shot(onCardAt, y)).equals(onCard)).toBe(true);
+    expect((await edge()).equals(onTable)).toBe(false);
+  });
+}
+
+// A popover is portaled to the page, so it must go when a wider slot takes its
+// trigger away.
+test("the compact stop popover closes when the bar widens past it", async ({ page }) => {
+  await load(page, 1024, 768, "closed");
+  const bar = page.locator("[data-player-bar-layout]");
+  let width = 1024;
+  while (width < 1700 && (await bar.getAttribute("data-player-bar-layout")) !== "compact") {
+    width += 20;
+    await page.setViewportSize({ width, height: 768 });
+    await page.waitForTimeout(200);
+  }
+  await expect(bar).toHaveAttribute("data-player-bar-layout", "compact");
+  await bar.locator("button[aria-haspopup]:visible").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.setViewportSize({ width: 2200, height: 1080 });
+  await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
+  await expect(page.getByRole("menu")).toHaveCount(0);
 });

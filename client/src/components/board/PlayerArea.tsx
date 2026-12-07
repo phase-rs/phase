@@ -654,8 +654,10 @@ export function PlayerArea({
       // Turn mark: a soft glow in the seat's own colour, with no hard line, as an
       // inset shadow. Shadow-only, so the frame never eats a card click. In split
       // view the enclosing `OpponentSeatPane` draws the frame around the whole
-      // seat (header included); every other view frames its own area.
-      style={turnActive && !splitOverview
+      // seat (header included). The viewer's own area carries none: the hand
+      // reaches up over its bottom edge, and the plate and table wash say whose
+      // turn it is.
+      style={turnActive && !splitOverview && mode !== "full"
         ? { boxShadow: `inset 0 0 34px 6px ${seatColor}40`, borderRadius: "10px" }
         : undefined}
     >

@@ -50,6 +50,9 @@ interface PopoverMenuProps {
   /** Extra classes on the default kebab trigger button (ignored when
    *  `renderTrigger` is supplied). */
   triggerClassName?: string;
+  /** Close the open panel once the trigger is no longer displayed, for a
+   *  trigger that a layout change hides while leaving it mounted. */
+  closeWhenTriggerHidden?: boolean;
   /** Custom trigger in place of the default kebab (⋯). The returned element
    *  MUST attach `ref` and call `toggle`. Used by the stack yield control to
    *  keep its labeled pill while reusing this portaled-popover authority. */
@@ -73,6 +76,7 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
+  closeWhenTriggerHidden = false,
   menuWidthPx = 224,
   triggerClassName,
   renderTrigger,
@@ -182,6 +186,18 @@ export function PopoverMenu({
       window.removeEventListener("scroll", position, true);
     };
   }, [open, close, focusTrigger, position, variant]);
+
+  // Observed sizes are delivered after layout settles, so an arrangement that
+  // hides the trigger only in passing does not close the panel.
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    if (!open || !closeWhenTriggerHidden || !trigger || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (trigger.getClientRects().length === 0) close();
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [close, closeWhenTriggerHidden, open]);
 
   return (
     <>

@@ -37,6 +37,18 @@ describe("player hand fan presentation", () => {
     });
   });
 
+  it("budgets a whole card at the start of every run in the row", () => {
+    // Seven hand cards and a companion: 5.5 card widths of fan, plus the 0.36
+    // the profile would have overlapped across the one seam.
+    expect(playerHandFanSizingStyle(8, 2)).toMatchObject({
+      "--hand-card-w": expect.stringContaining("/ 5.86)"),
+    });
+    expect(String(handFanGeometry(8, "--hand-card-w", 1, 2).overlap))
+      .toContain("(var(--hand-fan-width-budget, 92vw) - var(--hand-card-w) * 2) / 6");
+    // Every card its own run: nothing left to tighten.
+    expect(handFanGeometry(3, "--hand-card-w", 1, 3).overlap).not.toContain("--hand-fan-width-budget");
+  });
+
   it("never spreads a large hand wider than its card-width cap assumes", () => {
     for (const cards of [8, 23, 24, 30, 40, 60]) {
       const floor = /var\(--hand-card-w\) \* -([\d.]+)\)/.exec(String(handFanGeometry(cards).overlap));

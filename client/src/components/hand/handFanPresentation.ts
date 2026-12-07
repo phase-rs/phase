@@ -46,6 +46,11 @@ export function handFanVerticalMetrics(
   };
 }
 
+/** How much of one card the wide profile has the next one cover. */
+function profileOverlap(totalCards: number): number {
+  return totalCards > 1 ? 1 - (spreadFactor(totalCards, "wide") - 1) / (totalCards - 1) : 0;
+}
+
 /** One authoritative wide, shallow geometry profile for both player and
  *  opponent hands on every viewport. Mobile still uses its drawer for the
  *  local player's interaction surface. */
@@ -53,15 +58,16 @@ export function handFanGeometry(
   totalCards: number,
   cardWidthVar = "--hand-card-w",
   verticalScale = 1,
+  /** Separately seated runs in the row (exile wing, hand, graveyard wing,
+   *  companion). The first card of each starts clear of the run before it. */
+  sections = 1,
 ) {
   const geometry = fanGeometry(totalCards, cardWidthVar, "wide");
-  const profileOverlap = totalCards > 1
-    ? 1 - (spreadFactor(totalCards, "wide") - 1) / (totalCards - 1)
-    : 0;
-  const maxOverlap = Number(Math.max(HAND_MAX_OVERLAP, profileOverlap).toFixed(4));
-  // Tighten spacing within the same budget that caps the card widths.
-  const overlap = cardWidthVar === "--hand-card-w" && totalCards > 1
-    ? `calc(max(calc(var(${cardWidthVar}) * -${maxOverlap}), min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - var(${cardWidthVar})) / ${totalCards - 1} - var(${cardWidthVar})))))`
+  const maxOverlap = Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(totalCards)).toFixed(4));
+  // Tighten spacing within the same budget that caps the card widths: each run
+  // takes one whole card, and the rest share what is left.
+  const overlap = cardWidthVar === "--hand-card-w" && totalCards > sections
+    ? `calc(max(calc(var(${cardWidthVar}) * -${maxOverlap}), min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - var(${cardWidthVar})${sections > 1 ? ` * ${sections}` : ""}) / ${totalCards - sections} - var(${cardWidthVar})))))`
     : geometry.overlap;
   return {
     ...geometry,
@@ -72,8 +78,10 @@ export function handFanGeometry(
 
 /** Preserve the normal responsive hand-card size until the complete wide fan
  *  would exceed the width budget, then shrink cards just enough to fit. */
-export function playerHandFanSizingStyle(totalCards: number): CSSProperties {
-  const widthCap = `calc(${HAND_FAN_WIDTH_BUDGET} / ${spreadFactor(totalCards, "wide").toFixed(2)})`;
+export function playerHandFanSizingStyle(totalCards: number, sections = 1): CSSProperties {
+  // Each seam between runs gives back the overlap the profile would have taken.
+  const spread = spreadFactor(totalCards, "wide") + Math.max(0, sections - 1) * profileOverlap(totalCards);
+  const widthCap = `calc(${HAND_FAN_WIDTH_BUDGET} / ${spread.toFixed(2)})`;
   return {
     "--hand-card-w": `min(calc(var(--card-w) * var(--hand-card-scale)), ${widthCap})`,
     "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,

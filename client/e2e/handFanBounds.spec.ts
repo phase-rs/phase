@@ -83,3 +83,93 @@ for (const cards of [24, 40]) {
     }).toPass({ timeout: 10_000 });
   });
 }
+
+// The companion and the castable wings share the hand's row, each starting clear
+// of the run before it, so the whole row has to fit and not the hand alone.
+const island = {
+  power: null, toughness: null, loyalty: null, defense: null, triggers: [], static_abilities: [], replacements: [],
+  name: "Island", mana_cost: { type: "NoCost" },
+  card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Island"] },
+  oracle_text: "({T}: Add {U}.)", keywords: [],
+  abilities: [{ kind: "Activated", effect: { type: "Mana", produced: { type: "Fixed", colors: ["Blue"] } }, cost: { type: "Tap" }, is_mana_ability: true }],
+};
+const thinkTwice = {
+  power: null, toughness: null, loyalty: null, defense: null, triggers: [], static_abilities: [], replacements: [],
+  name: "Think Twice", mana_cost: { type: "Cost", shards: ["Blue"], generic: 1 },
+  card_type: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+  oracle_text: "Draw a card.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)",
+  keywords: [{ Flashback: { type: "Mana", data: { type: "Cost", shards: ["Blue"], generic: 2 } } }],
+  abilities: [{ kind: "Spell", effect: { type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" } }, description: "Draw a card." }],
+};
+const kaheera = {
+  name: "Kaheera, the Orphanguard", mana_cost: { type: "Cost", shards: ["GreenWhite", "GreenWhite"], generic: 1 },
+  card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Cat", "Beast"] },
+  power: { type: "Fixed", value: 3 }, toughness: { type: "Fixed", value: 2 }, loyalty: null, defense: null,
+  oracle_text: "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)\nVigilance\nEach other creature you control that's a Cat, Elemental, Nightmare, Dinosaur, or Beast gets +1/+1 and has vigilance.",
+  keywords: ["Vigilance"], abilities: [], triggers: [], static_abilities: [], replacements: [],
+};
+
+function stateWithWings(cards: number) {
+  const state = stateWithHand(cards);
+  const hand = state.objects as unknown as Record<number, Record<string, unknown>>;
+  const object = (id: number, zone: string, face: { name: string; mana_cost: unknown; card_type: unknown; keywords: unknown; abilities: unknown }) => ({
+    ...hand[1], id, card_id: id, timestamp: id, zone, name: face.name, mana_cost: face.mana_cost,
+    card_types: face.card_type, keywords: face.keywords, base_keywords: face.keywords, abilities: face.abilities,
+  });
+  const lands = [cards + 1, cards + 2, cards + 3];
+  const graveyard = cards + 4;
+  return {
+    ...state,
+    objects: {
+      ...state.objects,
+      ...Object.fromEntries(lands.map((id) => [id, { ...object(id, "Battlefield", island), entered_battlefield_turn: 0 }])),
+      [graveyard]: object(graveyard, "Graveyard", thinkTwice),
+    },
+    battlefield: lands,
+    next_object_id: graveyard + 1,
+    players: state.players.map((player, seat) => seat === 0
+      ? { ...player, graveyard: [graveyard], companion: { card: { card: kaheera, count: 1 }, used: false } }
+      : player),
+  };
+}
+
+test("an unused companion and a flashback card stay inside the hand's slot", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island, "think twice": thinkTwice } }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: {
+        language: "en", animationSpeedMultiplier: 0, cardPreviewMode: "side",
+        boardBackground: "none", nativeEngineEnabled: false, logPanelLastChoice: "open",
+        priorityPassingMode: "FullControl",
+      },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithWings(7)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  // Seven hand cards, the engine-offered flashback card and the companion.
+  await expect(page.locator('[data-zone-fan-card="Graveyard"]')).toHaveCount(1);
+  await expect(page.locator("[data-hand-lift] > *")).toHaveCount(9);
+
+  await expect(async () => {
+    const read = await page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>('[data-flex-zone="playerHandRow"]')!;
+      const box = row.getBoundingClientRect();
+      const style = getComputedStyle(row);
+      const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-lift] > *"));
+      const layout = cards.map((card) => ({ left: card.offsetLeft, right: card.offsetLeft + card.offsetWidth }));
+      return {
+        slot: box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        // Layout boxes, so a tilted card's corners are not counted.
+        row: Math.max(...layout.map((card) => card.right)) - Math.min(...layout.map((card) => card.left)),
+      };
+    });
+    expect(read.row).toBeLessThanOrEqual(read.slot + 1);
+  }).toPass({ timeout: 10_000 });
+});

@@ -65,6 +65,16 @@ describe("PlayerArea", () => {
     expect(idle.className).toContain("opacity-[0.82]");
   });
 
+  it("puts no glow on the viewer's own area, which the hand reaches up over", () => {
+    const state = useGameStore.getState().gameState!;
+    useGameStore.setState({ gameState: { ...state, active_player: 0, turn_number: 3 } });
+
+    render(<PlayerArea playerId={0} mode="full" />);
+    const own = document.querySelector<HTMLElement>('[data-testid="player-area-0"]')!;
+    expect(own).toHaveAttribute("data-turn-active", "true");
+    expect(own.style.boxShadow).toBe("");
+  });
+
   it("dims nothing before the first turn", () => {
     const state = useGameStore.getState().gameState!;
     useGameStore.setState({ gameState: { ...state, turn_number: 0 } });

@@ -325,6 +325,42 @@ describe("PlayerHud", () => {
     clientWidth.mockRestore();
   });
 
+  it("recovers after a resize takes the open details popover away", () => {
+    const gameState = buildGameState();
+    gameState.players[0].speed = 3;
+    act(() => useGameStore.setState({ gameState }));
+    render(<PlayerHud />);
+    const bar = () => document.querySelector("[data-player-bar-layout]")!;
+    let crowded = true;
+    const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return crowded && this.matches("[data-hud-bar-content], [data-hud-bar-trailing]") ? 300 : 0;
+    });
+    const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
+    const resize = () => act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    resize();
+    fireEvent.click(screen.getByRole("button", { name: "Show more bar details" }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    // Widened with the popover open: the panel goes with its trigger.
+    crowded = false;
+    resize();
+    expect(bar()).toHaveAttribute("data-player-bar-layout", "full");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // Collapsed again, and the badge goes with no resize: the bar still widens.
+    crowded = true;
+    resize();
+    expect(bar()).toHaveAttribute("data-player-bar-layout", "collapsed");
+    crowded = false;
+    const players = gameState.players.map((player, seat) => (seat === 0 ? { ...player, speed: 0 } : player));
+    act(() => useGameStore.setState({ gameState: { ...gameState, players } }));
+    expect(bar()).toHaveAttribute("data-player-bar-layout", "full");
+    scrollWidth.mockRestore();
+    clientWidth.mockRestore();
+  });
+
   it("floats life changes from the docked bar's own number", () => {
     render(<PlayerHud />);
     expect(document.querySelector('[data-hud-plate] [data-life-pop-host="0"]')).not.toBeNull();

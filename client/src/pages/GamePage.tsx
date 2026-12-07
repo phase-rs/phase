@@ -1771,13 +1771,15 @@ function GamePageContent({
           gridTemplateColumns: "1fr",
         }}
       >
-        {/* Background layer for the table wash: below every grid row, so the
-            wash sits behind the hand, the slim bar and all controls. */}
+        {/* Background layer for the table wash: the battlefield row's own box,
+            painted under every row, so the wash sits behind the hand, the slim
+            bar and all controls. Absolute, so it takes no grid track. */}
         <div
           ref={setTableWashHost}
           aria-hidden
           data-testid="table-wash-host"
           className="pointer-events-none absolute inset-0 z-0"
+          style={{ gridArea: "2 / 1 / 3 / 2" }}
         />
 
         {/* Row 1: Opponent hand + zone piles. Equal flexible side tracks keep

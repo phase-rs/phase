@@ -223,7 +223,7 @@ function PhaseDot({
   const sizing = density === "bar"
     // On a tablet the tap area is 44px tall and takes half of each gap beside
     // it; the drawn tile stays 28px.
-    ? `h-7 rounded-[7px] p-0 touch-tablet:before:absolute touch-tablet:before:-inset-x-[2.5px] touch-tablet:before:-inset-y-[9px] touch-tablet:before:content-[''] ${isActive ? "w-auto gap-1.5 px-2" : "w-7"}`
+    ? `h-7 rounded-[7px] p-0 touch-tablet:before:absolute touch-tablet:before:-inset-x-[2.5px] touch-tablet:before:-inset-y-[9px] touch-tablet:before:content-[''] ${isActive ? "w-auto min-w-0 gap-1.5 px-2" : "w-7"}`
     : `h-6 w-6 gap-1.5 rounded-[7px] lg:h-8 lg:p-1 ${
         isActive ? "lg:w-auto lg:min-w-8 lg:px-2" : "lg:w-8"
       }`;
@@ -266,7 +266,7 @@ function PhaseDot({
           aria-hidden
           className={
             density === "bar"
-              ? "whitespace-nowrap text-[11px] font-bold"
+              ? "min-w-0 truncate text-[11px] font-bold"
               : "hidden whitespace-nowrap text-[11px] font-bold lg:inline"
           }
         >

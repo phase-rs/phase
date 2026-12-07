@@ -585,7 +585,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const exileCount = exileCards.length;
   const totalFanCards = exileCount + handSize + graveyardCards.length + companionCount;
   const verticalMetrics = handFanVerticalMetrics(isCompactHeight);
-  const fan = handFanGeometry(totalFanCards, "--hand-card-w", verticalMetrics.arcScale);
+  const fanSections = [exileCount, handSize, graveyardCards.length, companionCount]
+    .filter((count) => count > 0).length;
+  const fan = handFanGeometry(totalFanCards, "--hand-card-w", verticalMetrics.arcScale, fanSections);
 
   return (
     <>
@@ -602,7 +604,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         // front of it. An expanded hand instead lifts each resting card into
         // `GAME_Z.handLifted`'s band (above the battlefield row, below the bar).
         perspective: slimBar ? undefined : "800px",
-        ...playerHandFanSizingStyle(totalFanCards),
+        ...playerHandFanSizingStyle(totalFanCards, fanSections),
         zIndex: slimBar ? undefined : (draggingCardId != null || expanded ? 40 : undefined),
       }}
       {...handScrubHandlers}
