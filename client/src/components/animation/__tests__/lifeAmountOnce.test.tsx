@@ -209,6 +209,7 @@ describe("each hit paints its own amount at its own impact", () => {
   afterEach(() => {
     cleanup();
     useAnimationStore.getState().clearQueue();
+    motionPreference.reduced = false;
     useGameStore.getState().reset();
     currentSnapshot.clear();
     vi.clearAllTimers();
@@ -247,11 +248,15 @@ describe("each hit paints its own amount at its own impact", () => {
       // Each card is aimed at its own controller.
       for (const [card, amount] of [["Lightning Helix", 3], ["a kicked Archangel of Wrath", 2]] as const) {
         for (const readoutOnHud of [true, false]) {
-          it(`${card} on yourself paints -${amount} and +${amount} once each, ${readoutOnHud ? "with" : "without"} a readout`, () => {
-            const { paints } = record(selfDamageThenGain(amount), [`-${amount}`, `+${amount}`], readoutOnHud);
-            expect(paints.map((paint) => paint.amount).sort()).toEqual([`+${amount}`, `-${amount}`]);
-            expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
-          });
+          for (const reduced of [false, true]) {
+            it(`${card} on yourself paints -${amount} and +${amount} once each at impact, ${readoutOnHud ? "with" : "without"} a readout, ${reduced ? "reduced" : "full"} motion`, () => {
+              motionPreference.reduced = reduced;
+              const { paints } = record(selfDamageThenGain(amount), [`-${amount}`, `+${amount}`], readoutOnHud);
+              expect(paints.map((paint) => paint.amount).sort()).toEqual([`+${amount}`, `-${amount}`]);
+              for (const paint of paints) expect(paint.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
+              expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
+            });
+          }
         }
       }
     });

@@ -2,7 +2,6 @@ import { damageCauseState } from "../../components/animation/cardVfx/cardVfxSpec
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
-  impactDelayMsForAnimationEvent,
   isPlayerDamageAnimationEvent,
   lifeChangeImpactDelayMs,
 } from "../types.ts";
@@ -14,6 +13,11 @@ export const presentLifeChanged: Choreography = (effect, context) => {
   if (event.type !== "LifeChanged") return;
   const { classic, cardVfx, pace, stepEffects, vfxQuality } = context;
   const { player_id, amount, new_total } = event.data;
+
+  // When the hit behind this change lands. The total and the number both wait
+  // for it, so a gain never shows ahead of the damage that causes it.
+  const impactDelayMs =
+    lifeChangeImpactDelayMs(effect, stepEffects, player_id, damageCauseState()) * pace;
 
   // Tick every life readout the moment this hit lands, rather than
   // leaving them on the pre-action snapshot until the whole step queue
@@ -31,7 +35,7 @@ export const presentLifeChanged: Choreography = (effect, context) => {
           members, new_total, impactEpoch, effect.sourceEventOrder ?? 0, context.snapshotSeq,
         );
       },
-      lifeChangeImpactDelayMs(effect, stepEffects, player_id, damageCauseState()) * pace,
+      impactDelayMs,
     );
   }
 
@@ -64,11 +68,8 @@ export const presentLifeChanged: Choreography = (effect, context) => {
     }
   };
 
-  if (groupedDamageEvent) {
-    classic.scheduleStepTimeout(
-      showLifeChange,
-      impactDelayMsForAnimationEvent(groupedDamageEvent.event) * pace,
-    );
+  if (impactDelayMs > 0) {
+    classic.scheduleStepTimeout(showLifeChange, impactDelayMs);
   } else {
     showLifeChange();
   }
