@@ -3463,6 +3463,55 @@ fn a_stopped_request_behind_a_full_control_holder_is_recommended_like_an_unarmed
     assert!(recommended(&runner));
 }
 
+/// CR 805.5b + CR 117.3d: P1's own standing Auto-pass is still driven under P0's
+/// Full control. P3's pass hands priority to P0's team over an opposing Lightning
+/// Bolt: that action records P1's pass, and P0 keeps its decision.
+#[test]
+fn a_teammates_own_auto_pass_is_driven_while_full_control_keeps_the_window() {
+    let (sc, ids) = staged_bolt_scenario();
+    let mut runner = sc.build();
+    park_p0(&mut runner);
+    runner
+        .pass_holding_team()
+        .expect("active team passes to P2");
+    assert_window(&runner, P2);
+    let _committed = runner.cast(ids.bolt).target_player(P0).commit();
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 selects Full control");
+    select_auto_pass_mode(&mut runner, P1);
+    game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority).expect("P2 passes");
+
+    // Reach guard: P1 has not passed before the handoff.
+    assert_window(&runner, P3);
+    assert_eq!(passes_set(&runner), BTreeSet::from([P2]));
+    let phase = runner.state().phase;
+    let life: Vec<i32> = runner.state().players.iter().map(|p| p.life).collect();
+
+    game_engine::apply(runner.state_mut(), P3, GameAction::PassPriority).expect("P3 passes");
+
+    assert_eq!(passes_set(&runner), BTreeSet::from([P2, P3, P1]));
+    assert_window(&runner, P0);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(runner.state().phase, phase);
+    assert_eq!(
+        runner
+            .state()
+            .players
+            .iter()
+            .map(|p| p.life)
+            .collect::<Vec<_>>(),
+        life
+    );
+}
+
 /// CR 102.3 + CR 805.5b + CR 117.3d: the pass recommendation published to P1
 /// follows P1's own settings, never its teammate's. On a quiet window P1 holds a
 /// Pass turn request, and over an opposing Lightning Bolt a Resolve the stack
