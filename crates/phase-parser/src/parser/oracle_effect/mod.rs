@@ -14116,9 +14116,8 @@ fn parse_effect_clause_inner_with_damage_context(
         return parsed_clause(Effect::unimplemented("per_object_coin_flip_outcome", text));
     }
     // CR 608.2c: a body that still opens with "who" is the relative clause of
-    // a player subject the shell peeled ("each player | who owns a spell you
-    // cast this way loses life …" — Kefka, Dancing Mad) that no subject reader
-    // models. Parsing on from its later verb would drop the restriction and
+    // a player subject the shell peeled that no subject reader bound.
+    // Parsing on from its later verb would drop the restriction and
     // apply the effect to every player of the scope, so it fails closed. The
     // one "who"-headed body a reader does model is the villainous-choice
     // chooser ("who lost 3 or more life this turn faces a villainous choice
@@ -33427,12 +33426,19 @@ fn rebind_reanimate_animation_until_leaves(def: &mut AbilityDefinition) {
 /// during-resolution cast (CR 608.2g). The `parent_target_is_chosen` bool is the
 /// `.is_some()` of this result.
 fn chain_prior_chosen_target(clauses: &[ClauseIr]) -> Option<&TargetFilter> {
+    chain_prior_chosen_target_clause(clauses).map(|(_, target)| target)
+}
+
+/// The `Effect::TargetOnly` clause `chain_prior_chosen_target` reads its filter
+/// from, paired with that filter, for callers that also need the clause's
+/// declared target count.
+fn chain_prior_chosen_target_clause(clauses: &[ClauseIr]) -> Option<(&ClauseIr, &TargetFilter)> {
     for prev in clauses.iter().rev() {
         if prev.condition.is_some() {
             return None;
         }
         if let Effect::TargetOnly { target } = &prev.parsed.effect {
-            return Some(target);
+            return Some((prev, target));
         }
         if has_typed_target_widened(&prev.parsed.effect) {
             // A typed referent that is not a bare target selection (an exile/
@@ -33450,6 +33456,57 @@ fn chain_prior_chosen_target(clauses: &[ClauseIr]) -> Option<&TargetFilter> {
         return None;
     }
     None
+}
+
+/// The noun a counted-group anaphor may carry ("exile one of those cards" /
+/// "exile one of those creatures"). It must agree with the pool the chain
+/// proves: cards for a looked-at library pile, a permanent noun for announced
+/// battlefield targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CountedGroupNoun {
+    Cards,
+    /// CR 110.1: "permanents" or a plural permanent-type noun.
+    Permanents,
+}
+
+fn counted_group_noun(input: &str) -> OracleResult<'_, CountedGroupNoun> {
+    alt((
+        value(CountedGroupNoun::Cards, tag(" cards")),
+        value(
+            CountedGroupNoun::Permanents,
+            preceded(tag(" "), nom_filter::parse_plural_core_type_noun),
+        ),
+    ))
+    .parse(input)
+}
+
+/// CR 608.2c + CR 608.2d: the pool a counted-group exile selects from, as
+/// proven by the chain that precedes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CountedGroupPool {
+    /// A looked-at library pile whose unchosen cards stay in the library.
+    LookedAtLibraryPile,
+    /// The battlefield objects an earlier instruction announced as targets.
+    AnnouncedTargets,
+}
+
+/// CR 601.2c + CR 115.1: whether the chain's nearest chosen-target clause
+/// announced an exact number of battlefield targets greater than `count`, so
+/// "<count> of those" names a strict subset of them. A graveyard/exile target
+/// filter or an "up to" count is not proof of that pool.
+fn chain_announces_battlefield_targets_beyond(clauses: &[ClauseIr], count: u32) -> bool {
+    let Some((announcing, _)) = chain_prior_chosen_target_clause(clauses) else {
+        return false;
+    };
+    let Effect::TargetOnly { target } = &announcing.parsed.effect else {
+        return false;
+    };
+    if !matches!(target.extract_in_zone(), None | Some(Zone::Battlefield)) {
+        return false;
+    }
+    extract_exact_target_multi_target(announcing.source.fragment().unwrap_or_default()).is_some_and(
+        |spec| matches!(spec.min, QuantityExpr::Fixed { value } if value > count as i32),
+    )
 }
 
 /// CR 115.1 + CR 608.2c: a prior `TargetOnly` naming an object controlled
@@ -46453,14 +46510,18 @@ fn chain_prior_zone_choice_partition(clauses: &[ClauseIr]) -> Option<PriorZoneCh
         .iter()
         .rev()
         .find_map(|clause| match &clause.parsed.effect {
+            // CR 608.2c + CR 608.2d: a single-card partition of an exile pile, or
+            // of the battlefield targets the preceding instruction announced
+            // (Cannibalize's "Exile one of those creatures").
             Effect::ChooseFromZone {
                 count: 1,
-                zone: Zone::Exile,
+                zone: zone @ (Zone::Exile | Zone::Battlefield),
                 candidate_source,
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 ..
             } => Some(Some(PriorZoneChoicePartition {
                 candidate_source: *candidate_source,
+                zone: *zone,
             })),
             Effect::ChooseFromZone { .. } => Some(None),
             _ => None,
@@ -52168,6 +52229,78 @@ pub(crate) fn finalize_effect_chain(def: &mut AbilityDefinition) {
     rewrite_choose_tracked_set_exclusion(def);
     fold_additional_combat_attacker_restriction(def);
     normalize_each_player_search_shuffle(def);
+    normalize_optional_scoped_search_shuffle(def);
+}
+
+/// CR 701.23i + CR 701.24a: When the affected players may each search their own
+/// library, reveal the result, and put it into their hand, shuffle for the
+/// players who searched, after their found cards have all been delivered.
+fn normalize_optional_scoped_search_shuffle(def: &mut AbilityDefinition) {
+    let mut current = Some(def);
+    while let Some(node) = current {
+        if node.optional
+            && matches!(
+                node.player_scope,
+                Some(PlayerFilter::PerformedActionThisWay {
+                    action: crate::types::event_kinds::PlayerActionKind::Discard,
+                    ..
+                })
+            )
+        {
+            bind_optional_scoped_search_shuffle(node);
+        }
+        current = node.sub_ability.as_deref_mut();
+    }
+}
+
+fn bind_optional_scoped_search_shuffle(node: &mut AbilityDefinition) {
+    let Effect::SearchLibrary {
+        reveal: true,
+        source_zones,
+        target_player: target_player @ (None | Some(TargetFilter::ScopedPlayer)),
+        split: None,
+        ..
+    } = node.effect.as_mut()
+    else {
+        return;
+    };
+    if source_zones.as_slice() != [Zone::Library] {
+        return;
+    }
+    let Some(delivery) = node.sub_ability.as_deref_mut() else {
+        return;
+    };
+    let Effect::ChangeZone {
+        origin: origin @ (None | Some(Zone::Library)),
+        destination: Zone::Hand,
+        target: target @ (TargetFilter::Any | TargetFilter::ParentTarget),
+        ..
+    } = delivery.effect.as_mut()
+    else {
+        return;
+    };
+    let Some(shuffle) = delivery.sub_ability.as_deref_mut() else {
+        return;
+    };
+    if shuffle.player_scope.is_some()
+        || !matches!(
+            &*shuffle.effect,
+            Effect::Shuffle {
+                target: TargetFilter::Controller | TargetFilter::ScopedPlayer
+            }
+        )
+    {
+        return;
+    }
+    *target_player = None;
+    *origin = Some(Zone::Library);
+    *target = TargetFilter::ParentTarget;
+    delivery.sub_link = SubAbilityLink::ContinuationStep;
+    shuffle.player_scope = Some(PlayerFilter::PerformedActionThisWay {
+        relation: PlayerRelation::All,
+        action: crate::types::event_kinds::PlayerActionKind::SearchedLibrary,
+    });
+    shuffle.sub_link = SubAbilityLink::SequentialSibling;
 }
 
 /// CR 701.24a + CR 608.2c: "each player searches their library for ..., then
@@ -53908,7 +54041,109 @@ fn strip_chain_leading_conditional(
             return (Some((condition, LeadingConditionRoute::General)), body);
         }
     }
+    if let Some((condition, body)) = strip_scoped_discard_rider(text, clauses) {
+        return (Some((condition, LeadingConditionRoute::General)), body);
+    }
     strip_routed_leading_general_conditional(text, ctx)
+}
+
+/// CR 608.2c: The relative discard readers require a preceding instruction
+/// that publishes a receipt for its coordinated optional hand discards.
+fn has_optional_scoped_discard_antecedent(prior: &[ClauseIr]) -> bool {
+    prior
+        .iter()
+        .rev()
+        .find(|clause| {
+            matches!(
+                clause.parsed.effect,
+                Effect::Discard { .. } | Effect::DiscardCard { .. }
+            )
+        })
+        .is_some_and(|discard| {
+            matches!(
+                discard.player_scope,
+                Some(PlayerFilter::All | PlayerFilter::Opponent)
+            ) && (discard.is_optional || discard.parsed.optional)
+                && matches!(discard.parsed.effect, Effect::Discard {
+                count: QuantityExpr::Fixed { value: 1 },
+                selection,
+                unless_filter: None,
+                ..
+            } if selection.is_chosen())
+        })
+}
+
+/// CR 701.9c + CR 608.2c: A discard rider whose antecedent is a coordinated
+/// optional discard reads the settled cohort, even after another effect moves
+/// cards. The remaining discard gates keep their own antecedent binding.
+fn strip_scoped_discard_rider(
+    text: &str,
+    prior: &[ClauseIr],
+) -> Option<(AbilityCondition, String)> {
+    use super::oracle_nom::condition::{self, ThisWayVerb, ThisWayVerbScope};
+    if !has_optional_scoped_discard_antecedent(prior) {
+        return None;
+    }
+    let (head, body) = conditions::split_leading_conditional(text)?;
+    let lower = head.to_lowercase();
+    let phrase = conditions::parse_leading_conditional_prefix(&lower)?;
+    let (rest, (filter, negated, _, head)) =
+        condition::parse_zone_changed_this_way_head_scoped(phrase, ThisWayVerbScope::AnyZoneChange)
+            .ok()?;
+    if head.verb != ThisWayVerb::Discard || !rest.trim().is_empty() {
+        return None;
+    }
+    Some((
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::FilteredTrackedSetSize {
+                    filter: Box::new(filter),
+                    caused_by: Some(crate::types::ability::ThisWayCause::Discarded),
+                    destination: None,
+                },
+            },
+            comparator: if negated {
+                Comparator::EQ
+            } else {
+                Comparator::GT
+            },
+            rhs: QuantityExpr::Fixed { value: 0 },
+        },
+        body,
+    ))
+}
+
+fn parse_cast_window_owner_life_loss(
+    input: &str,
+    lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<Effect> {
+    let ((), body) = nom_on_lower(input, lower, |input| {
+        value(
+            (),
+            (
+                tag("each player who owns "),
+                tag("a spell you cast this way "),
+            ),
+        )
+        .parse(input)
+    })?;
+    let mut amount =
+        imperative::parse_life_loss_instruction(body, &body.to_ascii_lowercase(), ctx)?;
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectManaValue { scope },
+    } = &mut amount
+    else {
+        return None;
+    };
+    if *scope != ObjectScope::Anaphoric {
+        return None;
+    }
+    *scope = ObjectScope::Target;
+    Some(Effect::LoseLife {
+        amount,
+        target: Some(TargetFilter::ParentTargetOwner),
+    })
 }
 
 fn parse_effect_chain_ir_body(
@@ -54884,11 +55119,45 @@ fn parse_effect_chain_ir_body(
             }
         }
 
+        let lower_check = normalized_text.to_lowercase();
+        // CR 608.2g + CR 608.2h: The owner and mana value both refer to
+        // each committed spell from the immediately preceding cast window.
+        let cast_window_owner_rider = builder
+            .clauses()
+            .last()
+            .filter(|producer| {
+                matches!(
+                    producer.parsed.effect,
+                    Effect::CastFromZone {
+                        driver: CastFromZoneDriver::ResolutionWindow { .. },
+                        ..
+                    }
+                )
+            })
+            .and_then(|_| parse_cast_window_owner_life_loss(normalized_text, &lower_check, ctx));
+        if let Some(effect) = cast_window_owner_rider {
+            builder
+                .clause(
+                    normalized_text,
+                    parsed_clause(effect),
+                    chunk.boundary_after,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None,
+                    },
+                )
+                .repeat_for(Some(RepeatCount::for_each_prefix(QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::StackSpell,
+                    },
+                })))
+                .push();
+            continue;
+        }
         // CR 608.2c: "Otherwise, [effect]" — attach as else_ability on the
         // most recent conditional def in the chain. The connector grammar is the
         // shared `oracle_nom` authority the trigger-side hoist gate also calls,
         // so the two sides cannot disagree about which antecedents are bindable.
-        let lower_check = normalized_text.to_lowercase();
         let otherwise_rest = nom_on_lower(normalized_text, &lower_check, |i| {
             crate::parser::oracle_nom::condition::parse_otherwise_branch_connector(i)
         });
@@ -56946,10 +57215,12 @@ fn parse_effect_chain_ir_body(
                         value((), tag("each ")).parse(i)
                     })
                     .is_some();
-                    let (scope, stripped) = super::clause_shell::peel_player_scope_subject(
-                        &text,
-                        chain_prior_targeted_player(builder.clauses()),
-                    );
+                    let (scope, stripped) =
+                        lower::strip_player_scope_subject_with_discard_antecedent(
+                            &text,
+                            chain_prior_targeted_player(builder.clauses()),
+                            has_optional_scoped_discard_antecedent(builder.clauses()),
+                        );
                     let subject_worded_exile = subject_worded && scope.is_some();
                     (scope, stripped, subject_worded_exile)
                 }
@@ -59898,55 +60169,95 @@ fn parse_effect_chain_ir_body(
                     )
                 })
         };
-        if matches!(
-            effective_prev_effect,
-            Some(Effect::PutAtLibraryPosition {
-                target: TargetFilter::TrackedSet { .. },
-                position: crate::types::ability::LibraryPosition::Bottom,
-                ..
+        // CR 608.2c + CR 608.2d: "exile <N> of them/those [<noun>]" selects N
+        // objects from a pool the chain already named, then exiles the pick.
+        // The ordinary exile parse (`ChangeZone { ParentTarget }`) is kept as
+        // the move and becomes the choice's continuation; the choice is built
+        // only when the chain proves which pool the group names:
+        // - a looked-at library pile whose remainder stays in the library
+        //   (Expressive Iteration-style "put … on the bottom …, and exile one
+        //   of them"), or
+        // - the battlefield objects an earlier instruction announced as more
+        //   than N targets (Cannibalize: "Choose two target creatures … Exile
+        //   one of those creatures"). The runtime forwards the unpicked targets
+        //   to the exile's continuation, the referent of "the other".
+        if let Some((count, noun)) =
+            nom_on_lower(normalized_text, &normalized_text.to_lowercase(), |input| {
+                all_consuming(preceded(
+                    tag("exile "),
+                    (
+                        imperative::parse_counted_group_anaphor,
+                        opt(counted_group_noun),
+                    ),
+                ))
+                .parse(input)
             })
-        ) && looked_at_pile_stays_in_library()
+            .map(|(parsed, _)| parsed)
         {
-            if let Some((count, _)) =
-                nom_on_lower(normalized_text, &normalized_text.to_lowercase(), |input| {
-                    all_consuming(preceded(
-                        tag("exile "),
-                        terminated(imperative::parse_counted_group_anaphor, opt(tag(" cards"))),
-                    ))
-                    .parse(input)
-                })
+            let pool = if matches!(noun, None | Some(CountedGroupNoun::Cards))
+                && matches!(
+                    effective_prev_effect,
+                    Some(Effect::PutAtLibraryPosition {
+                        target: TargetFilter::TrackedSet { .. },
+                        position: crate::types::ability::LibraryPosition::Bottom,
+                        ..
+                    })
+                )
+                && looked_at_pile_stays_in_library()
             {
-                if let Effect::ChangeZone {
+                Some(CountedGroupPool::LookedAtLibraryPile)
+            } else if matches!(noun, None | Some(CountedGroupNoun::Permanents))
+                && chain_announces_battlefield_targets_beyond(builder.clauses(), count)
+            {
+                Some(CountedGroupPool::AnnouncedTargets)
+            } else {
+                None
+            };
+            if let (
+                Some(pool),
+                Effect::ChangeZone {
                     origin,
                     destination: Zone::Exile,
                     target: TargetFilter::ParentTarget,
                     ..
-                } = &mut clause.effect
-                {
-                    *origin = Some(Zone::Library);
-                    let move_effect = std::mem::replace(
-                        &mut clause.effect,
-                        Effect::ChooseFromZone {
-                            count,
-                            zone: Zone::Library,
-                            additional_zones: Vec::new(),
-                            zone_owner: Default::default(),
-                            filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
-                                vec![FilterProp::InZone {
-                                    zone: Zone::Library,
-                                }],
-                            ))),
-                            chooser: Default::default(),
-                            candidate_source: ZoneChoiceCandidateSource::Tracked,
-                            reciprocal_role: None,
-                            gather_role: None,
-                            up_to: false,
-                            selection: Default::default(),
-                            constraint: None,
-                        },
-                    );
-                    clause.sub_ability = Some(Box::new(AbilityDefinition::new(kind, move_effect)));
-                }
+                },
+            ) = (pool, &mut clause.effect)
+            {
+                let (zone, filter, candidate_source) = match pool {
+                    CountedGroupPool::LookedAtLibraryPile => (
+                        Zone::Library,
+                        Some(TargetFilter::Typed(TypedFilter::default().properties(
+                            vec![FilterProp::InZone {
+                                zone: Zone::Library,
+                            }],
+                        ))),
+                        ZoneChoiceCandidateSource::Tracked,
+                    ),
+                    CountedGroupPool::AnnouncedTargets => (
+                        Zone::Battlefield,
+                        None,
+                        ZoneChoiceCandidateSource::ParentTargets,
+                    ),
+                };
+                *origin = Some(zone);
+                let move_effect = std::mem::replace(
+                    &mut clause.effect,
+                    Effect::ChooseFromZone {
+                        count,
+                        zone,
+                        additional_zones: Vec::new(),
+                        zone_owner: Default::default(),
+                        filter,
+                        chooser: Default::default(),
+                        candidate_source,
+                        reciprocal_role: None,
+                        gather_role: None,
+                        up_to: false,
+                        selection: Default::default(),
+                        constraint: None,
+                    },
+                );
+                clause.sub_ability = Some(Box::new(AbilityDefinition::new(kind, move_effect)));
             }
         }
         if let Effect::GrantCastingPermission { target, .. } = &mut clause.effect {
@@ -60066,6 +60377,19 @@ fn parse_effect_chain_ir_body(
                         ctx,
                         effective_prev_is_search_destination_exile,
                     )
+                    .or_else(|| {
+                        let previous = *non_absorbed.first()?;
+                        if !matches!(
+                            previous.player_scope,
+                            Some(PlayerFilter::PerformedActionThisWay {
+                                action: crate::types::event_kinds::PlayerActionKind::Discard,
+                                ..
+                            })
+                        ) {
+                            return None;
+                        }
+                        sequence::parse_discard_scoped_search_hand_restatement(normalized_text, eff)
+                    })
                 })
                 .or_else(|| {
                     // CR 608.2c: when the nearest non-absorbed clause is

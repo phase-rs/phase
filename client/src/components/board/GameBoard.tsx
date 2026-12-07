@@ -19,6 +19,8 @@ import {
   isOneOnOne,
   resolveFocusedOpponent,
 } from "../../viewmodel/gameStateView.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
+import { StateLight } from "../state/StateLight.tsx";
 import { BoardInteractionContext } from "./BoardInteractionContext.tsx";
 import { ArchenemyPanel } from "./ArchenemyPanel.tsx";
 import { CombatLine } from "./CombatLine.tsx";
@@ -49,6 +51,7 @@ export const GameBoard = memo(function GameBoard({
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const stateDisplay = useStateDisplay();
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
@@ -225,6 +228,15 @@ export const GameBoard = memo(function GameBoard({
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* The table wash shows who the game is waiting on. It is decoration
+            only, and an ordinary priority window waits for the shared pause. */}
+        <div aria-hidden className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+          <StateLight
+            act={stateDisplay.act}
+            side={stateDisplay.light.side}
+            tone={stateDisplay.priorityPauseLit && stateDisplay.act !== "none" ? stateDisplay.light.tone : null}
+          />
+        </div>
         <PlanechasePanel />
         <ArchenemyPanel />
         {/* Opponent area */}

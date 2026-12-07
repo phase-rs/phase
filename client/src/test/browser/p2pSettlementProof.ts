@@ -23,7 +23,7 @@ import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult 
 import { GameProvider } from "../../providers/GameProvider";
 import { loadCheckpoints, loadGame, saveCheckpoints, saveResumableGameStrict } from "../../services/gamePersistence";
 import { useGameStore } from "../../stores/gameStore";
-import { useUiStore } from "../../stores/uiStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 
 interface Gate {
   promise: Promise<void>;
@@ -256,7 +256,7 @@ async function prepareLocalSave(wasm: WasmAdapter) {
   return {
     report,
     mount: async () => {
-      useUiStore.setState({ fullControl: true });
+      usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
       history.replaceState(null, "", `/game/${gameId}?mode=local`);
       const container = document.createElement("div");
       document.body.append(container);

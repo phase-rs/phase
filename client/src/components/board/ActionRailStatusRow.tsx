@@ -3,7 +3,6 @@ import { useLayoutEffect, useState } from "react";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { FullControlToggle } from "../controls/FullControlToggle.tsx";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
 import { HandBadge } from "../hand/HandBadge.tsx";
 import { DayNightBadge } from "../hud/HudBadges.tsx";
@@ -22,8 +21,7 @@ interface ActionRailStatusRowProps {
 
 /**
  * The action rail's status row in landscape and on desktop: phase, priority,
- * hand, day/night, and the standing yield and auto-choice summaries beside Full
- * Control. Portrait docks the same chips on the rail's left instead.
+ * hand, day/night, and the standing yield and auto-choice summaries. Portrait docks the same chips on the rail's left instead.
  *
  * On short landscape screens the rail and the player HUD share the bottom edge,
  * and a row with no bound grew left over Undo, Manual and the life total. There
@@ -58,12 +56,11 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       <HandBadge compact={compact} />
       <DayNightBadge />
       {/* CR 117.3d: standing priority-yield summary chip, beside the
-          Full Control toggle (self-hides when no yields stand). */}
+          auto-choice chip (self-hides when no yields stand). */}
       <PriorityYieldList />
       {/* CR 603.5: standing "don't ask again" auto-choice summary chip,
           beside the priority-yield chip (self-hides when none stand). */}
       <MayTriggerAutoChoiceList />
-      <FullControlToggle />
     </div>
   );
 }
