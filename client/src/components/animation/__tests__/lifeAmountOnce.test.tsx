@@ -157,8 +157,10 @@ const flurry: GameEvent[] = [
   },
 ];
 
-/** The same flurry where a replacement adds the last hit's poison (CR 614.1a)
- *  between that hit's life loss and its damage. */
+/** Eleven Warriors and Bilious Skulldweller (toxic 1) attacking beside a
+ *  Vorinclex, Monstrous Raider that stays home: 12 life lost, 2 poison. The
+ *  replacement (CR 614.1a) lands between the last hit's life loss and its
+ *  damage. */
 const replacedFlurry: GameEvent[] = [
   ...flurry.slice(0, 22),
   lose(1, 8),
