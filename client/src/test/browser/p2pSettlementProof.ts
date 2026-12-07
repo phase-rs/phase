@@ -16,7 +16,8 @@ import { installPeerTransportSelector } from "../../network/transport";
 import { useMultiplayerDraftStore, type DraftSessionOpenOutcome } from "../../stores/multiplayerDraftStore";
 import type { PoolInput } from "../../adapter/draft-adapter";
 import { TURN_CREDENTIALS_URL } from "../../network/connection";
-import { getPlayerId, waitingPlayer } from "../../hooks/usePlayerId";
+import { getPlayerId } from "../../hooks/usePlayerId";
+import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { PlayerHand } from "../../components/hand/PlayerHand";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import { GameProvider } from "../../providers/GameProvider";
@@ -1966,6 +1967,7 @@ function foilProofPool(kind: "Premier" | "Sealed"): PoolInput {
 
 const draft = useMultiplayerDraftStore.getState;
 const foilProofRoomCode = "FDRAF";
+const foilProofPregameAnswers = new Set<"ChooseStartingPlayer" | "MulliganDecision">();
 
 async function openFoilProofDraft(open: () => Promise<DraftSessionOpenOutcome>): Promise<DraftSessionOpenOutcome> {
   try {
@@ -2043,16 +2045,38 @@ const draftFoilProof = {
     return gameId;
   },
   pregame: async () => {
-    const state = useGameStore.getState();
-    const waiting = state.waitingFor;
-    const actor = waitingPlayer(waiting);
-    if (actor === null || actor !== getPlayerId()) return waiting?.type;
-    if (waiting?.type === "ChooseStartingPlayer") {
-      await state.dispatch({ type: "ChooseStartingPlayer", data: { player: 0 } });
-    } else if (waiting?.type === "MulliganDecision") {
-      await state.dispatch({ type: "MulliganDecision", data: { choice: { type: "Keep" } } });
+    const { waitingFor } = useGameStore.getState();
+    const seat = getPlayerId();
+    let action: Extract<GameAction, { type: "ChooseStartingPlayer" | "MulliganDecision" }>;
+    if (waitingFor?.type === "ChooseStartingPlayer" && waitingFor.data.player === seat) {
+      action = { type: "ChooseStartingPlayer", data: { player: 0 } };
+    } else if (waitingFor?.type === "MulliganDecision"
+      && waitingFor.data.pending.some((entry) => entry.player === seat && entry.phase.type === "Declare")
+      && !waitingFor.data.declared?.some((entry) => entry.player === seat)) {
+      action = { type: "MulliganDecision", data: { choice: { type: "Keep" } } };
+    } else {
+      return;
     }
-    return waiting?.type;
+
+    // Each endpoint keeps its first hand. Claim the answer before awaiting
+    // the shared dispatch queue, which also serializes GameProvider preferences.
+    if (foilProofPregameAnswers.has(action.type)) return;
+    foilProofPregameAnswers.add(action.type);
+    const outcome = await dispatchActionWithOutcome(action, seat);
+    if (outcome.status === "refused") throw outcome.error;
+    if (outcome.status === "superseded") {
+      if (outcome.cause === "queue-dropped") {
+        // The queue discarded the action before sending it. Recheck the live
+        // decision on the next poll.
+        foilProofPregameAnswers.delete(action.type);
+        return;
+      }
+      requirePremise(
+        outcome.cause === "stale-commit" || outcome.cause === "later-board" || outcome.cause === "state-withheld",
+        `seat ${seat} did not complete ${action.type} (${outcome.cause})`,
+      );
+    }
+    return action.type;
   },
   waiting: () => useGameStore.getState().waitingFor?.type,
   render: () => {
