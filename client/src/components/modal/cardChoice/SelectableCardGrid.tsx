@@ -37,14 +37,19 @@ export interface SelectableCardGridProps {
   toolbarStart?: ReactNode;
 }
 
-// Shrunk tile dimensions. ChoiceOverlay applies `.card-scale-reset`, which hard-
-// declares --card-w/--card-h, so we must override BOTH here (not via CardImage
-// `size`, which only changes fetched image resolution). ~92px keeps ~7-8 columns
-// of full card frames per row so a 30-card hand fits without horizontal scroll.
-const GRID_TILE_VARS = {
-  "--card-w": "92px",
-  "--card-h": "129px",
-} as CSSProperties;
+/** A set this size or smaller is read card by card, so its tiles are large. */
+const LARGE_TILE_LIMIT = 12;
+
+// ChoiceOverlay applies `.card-scale-reset`, which hard-declares --card-w and
+// --card-h, so both are overridden here (CardImage `size` only changes the
+// fetched resolution). Tiles grow with the screen; a narrow window caps them by
+// its width, and a large set keeps compact tiles so more of it fits at once.
+function gridTileVars(count: number): CSSProperties {
+  const width = count <= LARGE_TILE_LIMIT
+    ? "min(calc(170px * var(--screen-scale)), 28vw)"
+    : "min(calc(116px * var(--screen-scale)), 24vw)";
+  return { "--card-w": width, "--card-h": "calc(var(--card-w) * 1.4)" } as CSSProperties;
+}
 
 export default function SelectableCardGrid({
   cards,
@@ -161,7 +166,7 @@ export default function SelectableCardGrid({
           />
         </div>
       )}
-      <div style={GRID_TILE_VARS} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
+      <div style={gridTileVars(cards.length)} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
         {groups.map((g) => (
           <div key={g.key || "all"} className="flex flex-col gap-1">
             {g.key && (
@@ -169,7 +174,7 @@ export default function SelectableCardGrid({
                 {g.key} ({g.ids.length})
               </div>
             )}
-            <div className="grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(92px,1fr))] justify-items-center gap-2 sm:grid-cols-[repeat(auto-fill,minmax(104px,1fr))]">
+            <div className="grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(var(--card-w),1fr))] justify-items-center gap-2">
               {g.ids.map((id) => {
                 const obj = objects[id];
                 if (!obj) return null;

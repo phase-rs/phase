@@ -46,6 +46,34 @@ function setup(
 
 afterEach(cleanup);
 
+describe("SelectableCardGrid tile size", () => {
+  it.each([
+    [7, "min(calc(170px * var(--screen-scale)), 28vw)"],
+    [12, "min(calc(170px * var(--screen-scale)), 28vw)"],
+    [13, "min(calc(116px * var(--screen-scale)), 24vw)"],
+    [30, "min(calc(116px * var(--screen-scale)), 24vw)"],
+  ])("sizes a set of %i cards to grow with the screen", (count, width) => {
+    const ids = Array.from({ length: count }, (_, index) => index + 1);
+    const bears = Object.fromEntries(ids.map((id) => [id, obj(id, "Grizzly Bears")]));
+    render(
+      <SelectableCardGrid
+        cards={ids}
+        objects={bears}
+        value={new Set()}
+        onChange={vi.fn()}
+        cap={1}
+        tone={tone}
+        badgeLabel="Discard"
+        counterText="Discard 0 of 1"
+        hoverProps={() => ({})}
+      />,
+    );
+    const scroller = screen.getByRole("status").parentElement!.lastElementChild as HTMLElement;
+    expect(scroller.style.getPropertyValue("--card-w")).toBe(width);
+    expect(scroller.style.getPropertyValue("--card-h")).toBe("calc(var(--card-w) * 1.4)");
+  });
+});
+
 describe("SelectableCardGrid toolbar + keyboard", () => {
   it("select-all fills to cap in display order", () => {
     const onChange = setup(new Set(), 2);
