@@ -506,6 +506,15 @@ pub struct PoolFilter {
     pub colors: Vec<DraftPoolGroupKind>,
     #[serde(default)]
     pub rarities: Vec<DraftPoolGroupKind>,
+    #[serde(default)]
+    pub mana_value: Option<ManaValueRange>,
+}
+
+/// Inclusive mana-value bounds, with no upper bound when `max` is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManaValueRange {
+    pub min: u8,
+    pub max: Option<u8>,
 }
 
 impl PoolFilter {
@@ -514,6 +523,7 @@ impl PoolFilter {
             || !self.types.is_empty()
             || !self.colors.is_empty()
             || !self.rarities.is_empty()
+            || self.mana_value.is_some()
     }
 }
 
@@ -556,7 +566,48 @@ pub fn filter_pool_listing(listing: &[DraftCardInstance], filter: &PoolFilter) -
                         .iter()
                         .any(|kind| filter.colors.contains(kind)))
                 && axis_matches(&filter.rarities, rarity_group(card))
+                && filter.mana_value.as_ref().is_none_or(|range| {
+                    card.cmc >= range.min && range.max.is_none_or(|max| card.cmc <= max)
+                })
         })
+        .map(|card| card.instance_id.clone())
+        .collect()
+}
+
+/// Order requested by a limited-pool display for a listing of physical cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolOrderKey {
+    ManaValue,
+    Color,
+    Type,
+    Rarity,
+    Name,
+}
+
+/// Order a limited-pool listing and return every physical instance id.
+/// Color, type, and rarity reuse the exclusive presentation groups. Mana
+/// value uses the numeric value. Name and instance id break ties.
+pub fn order_pool_listing(listing: &[DraftCardInstance], key: PoolOrderKey) -> Vec<String> {
+    let group_rank = |order: &[DraftPoolGroupKind], group| {
+        order
+            .iter()
+            .position(|&kind| kind == group)
+            .expect("the group order includes every classifier result")
+    };
+    let mut cards: Vec<_> = listing.iter().collect();
+    cards.sort_by_cached_key(|&card| {
+        let rank = match key {
+            PoolOrderKey::ManaValue => usize::from(card.cmc),
+            PoolOrderKey::Color => group_rank(&COLOR_GROUP_ORDER, color_group(card)),
+            PoolOrderKey::Type => group_rank(&TYPE_GROUP_ORDER, type_group(card)),
+            PoolOrderKey::Rarity => group_rank(&RARITY_GROUP_ORDER, rarity_group(card)),
+            PoolOrderKey::Name => 0,
+        };
+        (rank, card.name.as_str(), card.instance_id.as_str())
+    });
+    cards
+        .into_iter()
         .map(|card| card.instance_id.clone())
         .collect()
 }
@@ -2640,6 +2691,148 @@ mod tests {
             cube_view.pool_groups.workspace_row_classification,
             set_view.pool_groups.workspace_row_classification
         );
+    }
+
+    #[test]
+    fn order_pool_listing_ranks_each_physical_copy() {
+        let mut adept = draft_card("Adept", &["W"], 7, "Artifact Creature — Wizard");
+        adept.instance_id = "adept-2".to_string();
+        let mut copy = adept.clone();
+        copy.instance_id = "adept-1".to_string();
+        let mut rare = adept.clone();
+        rare.instance_id = "adept-rare".to_string();
+        rare.rarity = "rare".to_string();
+        let mut relic = draft_card("Relic", &[], 8, "Artifact");
+        relic.rarity.clear();
+        let mut alpha = draft_card("Alpha", &["W", "U"], 8, "Sorcery");
+        alpha.rarity = "mythic".to_string();
+        let mut pool = vec![
+            adept,
+            relic,
+            alpha,
+            rare,
+            draft_card("Zenith", &["W"], 6, "Creature"),
+            draft_card("Basin", &[], 0, "Land"),
+            copy,
+        ];
+
+        for (key, expected) in [
+            (
+                PoolOrderKey::ManaValue,
+                [
+                    "Basin",
+                    "Zenith",
+                    "adept-1",
+                    "adept-2",
+                    "adept-rare",
+                    "Alpha",
+                    "Relic",
+                ],
+            ),
+            (
+                PoolOrderKey::Color,
+                [
+                    "adept-1",
+                    "adept-2",
+                    "adept-rare",
+                    "Zenith",
+                    "Alpha",
+                    "Basin",
+                    "Relic",
+                ],
+            ),
+            (
+                PoolOrderKey::Type,
+                [
+                    "adept-1",
+                    "adept-2",
+                    "adept-rare",
+                    "Zenith",
+                    "Alpha",
+                    "Relic",
+                    "Basin",
+                ],
+            ),
+            (
+                PoolOrderKey::Rarity,
+                [
+                    "Alpha",
+                    "adept-rare",
+                    "adept-1",
+                    "adept-2",
+                    "Basin",
+                    "Zenith",
+                    "Relic",
+                ],
+            ),
+            (
+                PoolOrderKey::Name,
+                [
+                    "adept-1",
+                    "adept-2",
+                    "adept-rare",
+                    "Alpha",
+                    "Basin",
+                    "Relic",
+                    "Zenith",
+                ],
+            ),
+        ] {
+            assert_eq!(order_pool_listing(&pool, key), expected, "{key:?}");
+        }
+
+        // A Cube listing can be ordered using card metadata alone.
+        for card in &mut pool {
+            card.rarity.clear();
+        }
+        assert_eq!(
+            order_pool_listing(&pool, PoolOrderKey::ManaValue),
+            [
+                "Basin",
+                "Zenith",
+                "adept-1",
+                "adept-2",
+                "adept-rare",
+                "Alpha",
+                "Relic"
+            ]
+        );
+    }
+
+    #[test]
+    fn filter_pool_listing_combines_mana_value_bounds_with_other_axes() {
+        let pool = [
+            draft_card("Oak Six", &["G"], 6, "Creature"),
+            draft_card("Oak Seven", &["G"], 7, "Creature"),
+            draft_card("Oak Eight", &["G", "W"], 8, "Artifact Creature"),
+            draft_card("Oak Black", &["B"], 8, "Creature"),
+            draft_card("Oak Relic", &["G"], 8, "Artifact"),
+            draft_card("Ash Eight", &["G"], 8, "Creature"),
+            DraftCardInstance {
+                rarity: "rare".to_string(),
+                ..draft_card("Oak Rare", &["G"], 8, "Creature")
+            },
+        ];
+        let mut filter: PoolFilter =
+            serde_json::from_str(r#"{"mana_value":{"min":6,"max":7}}"#).unwrap();
+        assert!(filter.is_active());
+        assert_eq!(
+            filter_pool_listing(&pool, &filter),
+            ["Oak Six", "Oak Seven"]
+        );
+
+        filter.mana_value = Some(ManaValueRange { min: 7, max: None });
+        filter.query = "OAK".to_string();
+        filter.types = vec![DraftPoolGroupKind::Creature];
+        filter.colors = vec![DraftPoolGroupKind::Green];
+        filter.rarities = vec![DraftPoolGroupKind::Common];
+        assert_eq!(
+            filter_pool_listing(&pool, &filter),
+            ["Oak Seven", "Oak Eight"]
+        );
+
+        let legacy_filter: PoolFilter = serde_json::from_str("{}").unwrap();
+        assert!(!legacy_filter.is_active());
     }
 
     #[test]

@@ -1245,6 +1245,17 @@ pub fn filter_pool_listing(listing_json: &str, filter_json: &str) -> Result<JsVa
     )))
 }
 
+/// Return a limited-pool listing's instance ids in the requested engine order.
+/// Stateless — usable by P2P guests without a draft session.
+#[wasm_bindgen]
+pub fn order_pool_listing(listing_json: &str, key_json: &str) -> Result<JsValue, JsValue> {
+    let listing: Vec<draft_core::types::DraftCardInstance> = serde_json::from_str(listing_json)
+        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing: {}", e)))?;
+    let key: draft_core::view::PoolOrderKey = serde_json::from_str(key_json)
+        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool order key: {}", e)))?;
+    Ok(to_js(&draft_core::view::order_pool_listing(&listing, key)))
+}
+
 /// CR 702.139a + CR 100.4b: whether `companion` is backed by a drafted pool
 /// copy the main deck does not use. Both card lists are JSON arrays of card
 /// names (the pool's instance names and the main deck's names). Stateless —
