@@ -2773,7 +2773,7 @@ fn initialize_game_impl(
 
 /// Natively callable body of `initialize_game_impl`, after the
 /// `restore_game_state_inner` precedent.
-// Mirrors `initialize_game_impl`'s parameters one for one.
+// Receives the draft session minimum and accepted registrations separately after WASM option decoding.
 #[allow(clippy::too_many_arguments)]
 fn initialize_game_inner(
     deck_data: Option<Result<DeckList, String>>,
