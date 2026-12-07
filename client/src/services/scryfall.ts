@@ -141,8 +141,8 @@ export interface PrintingEntry {
 export type FinishPrintingEntry = Pick<PrintingEntry, "set" | "collector_number" | "finishes" | "promo_types" | "games" | "frame">;
 
 /** `scryfall-data.json`, keyed by lowercased Oracle id, card name and front-face
- * name. After `admitScryfallDataMap`, the keys of one Oracle may share one entry
- * object; entries are read-only. */
+ * name, plus `token:<name>` for tokens. After `admitScryfallDataMap`, the keys of
+ * one Oracle may share one entry object; entries are read-only. */
 type ScryfallDataMap = Record<string, ScryfallDataEntry>;
 type PrintingsDataMap = Record<string, PrintingEntry[]>;
 type TokenImagesDataMap = Record<string, ScryfallDataEntry & { scryfall_id: string; layout: string }>;
