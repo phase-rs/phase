@@ -1947,6 +1947,7 @@ function GamePageContent({
               hovered, selected or carried one. */}
           {slimBar && (
             <div
+              data-player-bar-slot=""
               className="@container pointer-events-none absolute inset-x-0 flex justify-center"
               style={{
                 bottom: "var(--player-bar-bottom, 0px)",

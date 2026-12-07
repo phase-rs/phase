@@ -38,7 +38,7 @@ function stateWithHand(cards: number) {
 }
 
 
-async function load(page: Page, width: number, height: number, log: "open" | "closed") {
+async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7) {
   await page.setViewportSize({ width, height });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
@@ -57,9 +57,9 @@ async function load(page: Page, width: number, height: number, log: "open" | "cl
   }, log);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(7)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
-  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+  await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 }
 
 /** The bar's arrangement over `frames` animation frames, consecutive repeats removed. */
@@ -87,32 +87,66 @@ test("the bar widens again when the game log closes, and settles", async ({ page
   expect(await barLayouts(page)).toEqual(["full"]);
 });
 
-test("the hand keeps clear of an action rail that Flex Layout scales up", async ({ page }) => {
-  await load(page, 1280, 800, "open");
+/** Customize Layout, then drag the action rail's corner grip as a player would.
+ *  The grip carries the rail along with it, so drag it back to its corner. */
+async function enlargeRail(page: Page, pixels: number) {
   const rail = page.locator('[data-flex-zone="actionRail"]');
-  const before = (await rail.boundingBox())!.width;
-  // Customize Layout, then drag the rail's corner grip as a player would.
+  const drag = async (x: number, y: number, dx: number, dy: number) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 10 });
+    await page.mouse.up();
+  };
+  const home = (await rail.boundingBox())!;
   await page.keyboard.press("Control+Shift+L");
   const grip = (await rail.locator(".cursor-nesw-resize").boundingBox())!;
-  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(grip.x - 160, grip.y + grip.height / 2, { steps: 10 });
-  await page.mouse.up();
-  await expect.poll(async () => (await rail.boundingBox())!.width).toBeGreaterThan(before * 1.2);
-  await expect(async () => {
-    const read = await page.evaluate(() => ({
-      railWidth: document.querySelector('[data-flex-zone="actionRail"]')!.getBoundingClientRect().width,
-      reserve: parseFloat(getComputedStyle(document.querySelector('[data-flex-zone="playerHandRow"]')!).paddingRight),
-    }));
-    expect(read.reserve).toBeGreaterThanOrEqual(read.railWidth);
-  }).toPass({ timeout: 5_000 });
+  await drag(grip.x + grip.width / 2, grip.y + grip.height / 2, -pixels, 0);
+  const moved = (await rail.boundingBox())!;
+  await drag(
+    moved.x + moved.width / 2,
+    moved.y + moved.height / 2,
+    home.x + home.width - (moved.x + moved.width),
+    home.y + home.height - (moved.y + moved.height),
+  );
+  const docked = (await rail.boundingBox())!;
+  expect(Math.abs(docked.x + docked.width - (home.x + home.width))).toBeLessThan(8);
+  expect(docked.width).toBeGreaterThan(home.width * 1.2);
+}
+
+/** The hand cards and the bar whose drawn box intersects the action rail's.
+ *  The outer cards of a full fan are tilted, so their corners may reach a few
+ *  pixels past the slot into the rail's empty edge. */
+function coveredByRail(page: Page) {
+  return page.evaluate(() => {
+    const rail = document.querySelector('[data-flex-zone="actionRail"]')!.getBoundingClientRect();
+    return Array.from(document.querySelectorAll("[data-hand-card], [data-player-bar-layout]")).flatMap((node, index) => {
+      const box = node.getBoundingClientRect();
+      const x = Math.min(box.right, rail.right) - Math.max(box.left, rail.left);
+      const y = Math.min(box.bottom, rail.bottom) - Math.max(box.top, rail.top);
+      const name = node.hasAttribute("data-hand-card") ? `card ${index}` : "bar";
+      return x > 8 && y > 1 ? [`${name}: ${Math.round(x)}x${Math.round(y)}px`] : [];
+    });
+  });
+}
+
+test("the hand and the bar keep clear of an action rail that Flex Layout scales up", async ({ page }) => {
+  await load(page, 1920, 1080, "open", 24);
+  expect(await coveredByRail(page)).toEqual([]);
+  await enlargeRail(page, 160);
+  // Let the fan and the bar settle on the new reserve before reading them once.
+  await page.waitForTimeout(600);
+  expect(await coveredByRail(page)).toEqual([]);
 });
 
 test("a card dragged from the lifted hand is drawn over the bar", async ({ page }) => {
   await load(page, 1280, 800, "closed");
+  const liftTop = () => page.locator("[data-hand-lift]").evaluate((node) => node.getBoundingClientRect().top);
+  const resting = await liftTop();
   await page.locator("[data-player-hand]").dispatchEvent("click");
   // The lift has finished once the cards stop moving.
   await page.waitForTimeout(600);
+  const lifted = await liftTop();
+  expect(resting - lifted).toBeGreaterThan(40);
   const card = (await page.locator("[data-hand-card]").nth(3).boundingBox())!;
   const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
   const x = bar.x + bar.width / 2;
@@ -121,9 +155,14 @@ test("a card dragged from the lifted hand is drawn over the bar", async ({ page 
   await page.mouse.down();
   await page.mouse.move(card.x + card.width / 2 + 5, card.y - 60, { steps: 6 });
   await page.mouse.move(x, y - 20, { steps: 12 });
+  // One read for both: a hand that has dropped back would win the hit-test
+  // whether or not a lifted one does.
   await expect.poll(() => page.evaluate(
-    ([x, y]) => document.elementFromPoint(x, y)?.closest("[data-hand-card]") != null,
-    [x, y],
-  )).toBe(true);
+    ([x, y, lifted]) => ({
+      card: document.elementFromPoint(x, y)?.closest("[data-hand-card]") != null,
+      lifted: Math.abs(document.querySelector("[data-hand-lift]")!.getBoundingClientRect().top - lifted) < 2,
+    }),
+    [x, y, lifted],
+  )).toEqual({ card: true, lifted: true });
   await page.mouse.up();
 });
