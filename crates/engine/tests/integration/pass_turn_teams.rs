@@ -94,6 +94,26 @@ fn published_response(runner: &mut GameRunner, viewer: PlayerId) -> Option<u64> 
     derive_viewer_interaction(state, &filtered, viewer).pass_turn_response_to
 }
 
+/// Whether the engine recommends `viewer` passes now.
+fn recommended(runner: &mut GameRunner, viewer: PlayerId) -> bool {
+    let _ = bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("pass-turn-teams".to_string()),
+    );
+    let state = runner.state();
+    let filtered = filter_state_for_viewer(state, viewer);
+    derive_viewer_interaction(state, &filtered, viewer).auto_pass_recommended
+}
+
+/// The same answer with every Pass turn record gone: what the ordinary ladder
+/// would say about this window.
+fn recommended_without_records(runner: &GameRunner, viewer: PlayerId) -> bool {
+    let mut state = runner.state().clone();
+    state.pass_turn_shortcuts.clear();
+    let actions = engine::ai_support::legal_actions(&state);
+    engine::ai_support::auto_pass_recommended_for_viewer(&state, viewer, &actions)
+}
+
 /// The seats the engine publishes as cancellable by `viewer` (what the viewer's
 /// `CancelAutoPass` would withdraw), read from the viewer's FILTERED envelope.
 fn published_cancel_seats(runner: &mut GameRunner, viewer: PlayerId) -> Vec<u8> {
@@ -552,6 +572,56 @@ fn pass_turn_mindslaver_cancel_follows_the_installer() {
         "the held window is kept for the controlled seat"
     );
     assert_eq!(published_response(&mut runner, P0), None);
+
+    // With nothing left to respond with, only the kept window holds the pass:
+    // the controller answers for the controlled seat (CR 723.5).
+    runner.state_mut().players[1].hand.clear();
+    assert!(
+        recommended_without_records(&runner, P0),
+        "reach guard: the ordinary ladder would pass this window"
+    );
+    assert!(!recommended(&mut runner, P0), "the controller keeps it");
+    apply(runner.state_mut(), P1, GameAction::CancelAutoPass).expect("P1 cancels again");
+    assert!(
+        !recommended(&mut runner, P0),
+        "the controlled seat's own cancel changes nothing"
+    );
+}
+
+/// CR 805.5a + CR 805.5b: the member who does not hold the team's window stops
+/// its held Pass turn and keeps that window, so the runner does not pass it when
+/// the representative passes.
+#[test]
+fn pass_turn_two_headed_giant_teammate_stop_keeps_its_window() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = two_headed_board(db, true);
+    set_mode(&mut runner, P1, PriorityPassingMode::SkipLowUseWindows);
+    apply(runner.state_mut(), P1, armed()).expect("P1 installs");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes the empty window");
+    p2_bolts_and_passes_back(&mut runner, bolt, P0);
+    assert_eq!(waiting_player(&runner), P0, "reach guard: P0 holds");
+    assert_eq!(
+        published_response(&mut runner, P1),
+        Some(bolt.0),
+        "reach guard: P1 is held for the Bolt it can answer"
+    );
+
+    apply(runner.state_mut(), P1, GameAction::CancelAutoPass).expect("P1 stops");
+    runner.state_mut().players[1].hand.clear();
+    assert!(
+        recommended_without_records(&runner, P1),
+        "reach guard: the ordinary ladder would pass P1"
+    );
+    assert!(!recommended(&mut runner, P1));
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(
+        runner.stack_names(),
+        ["Lightning Bolt"],
+        "P1 was not passed on"
+    );
+    assert_eq!(waiting_player(&runner), P1);
 }
 
 /// CR 605.3a + CR 605.3b: the controller preparing mana from the controlled

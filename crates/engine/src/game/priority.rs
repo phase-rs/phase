@@ -524,6 +524,7 @@ pub(crate) fn reaction_aware_pass_turn(state: &GameState, seat: PlayerId) -> boo
 /// exists it follows the seat's mode at every decision (a mode change away
 /// returns the seat to base behaviour and a change back revives the record).
 /// Both fall back to base behaviour, never to a new one.
+/// A kept window is not mode-gated: only choosing AutoPass drops it.
 pub(crate) fn record_pass_turn_shortcut(
     state: &mut GameState,
     seat: PlayerId,

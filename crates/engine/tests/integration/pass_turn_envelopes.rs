@@ -26,6 +26,7 @@ use super::precast_copy_shortcut::{cast_to_offer, setup_shortcut};
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
 use engine::game::derived_views::ClientGameStateRef;
+use engine::game::engine::apply;
 use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -361,12 +362,31 @@ fn armed_against_the_loop(db: &CardDatabase, seats: u8, armed: &[PlayerId]) -> G
             .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
             .collect(),
     );
+    for &seat in armed {
+        scenario.add_basic_land(seat, ManaColor::Red);
+        scenario.add_real_card(seat, "Lightning Bolt", Zone::Hand, db);
+    }
     let mut runner = scenario.build();
     for &seat in armed {
         runner
             .state_mut()
             .priority_passing_modes
             .insert(seat, PriorityPassingMode::SkipLowUseWindows);
+    }
+    for &seat in armed {
+        // A tapped Mountain and a Bolt: nothing to respond with until a test
+        // untaps the land.
+        let land = runner.state().battlefield.iter().copied().find(|id| {
+            let object = &runner.state().objects[id];
+            object.controller == seat && object.name == "Mountain"
+        });
+        let land = land.expect("the seat's Mountain");
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&land)
+            .expect("land")
+            .tapped = true;
     }
     drop(runner.cast(animate).target_object(dragon).commit());
     runner
@@ -508,4 +528,81 @@ fn envelopes_of_a_shortened_shortcut_before_and_after_divergence() {
     assert_eq!(diverged["autoPassRefused"], json!(false));
     check_fixture("shortened-diverged", &diverged);
     runner.act(plain()).expect("Pass turn is accepted again");
+}
+
+/// The kept window through what the player does at it. Mana at the held window
+/// leaves it held; after Stop passing, a Bolt cast and passed over it leaves it
+/// kept; choosing Auto-pass gives it up.
+#[test]
+fn pass_turn_the_kept_window_survives_what_the_player_does_at_it() {
+    let Some(db) = shared_card_db() else { return };
+    let mut runner = armed_against_the_loop(db, 2, &[P1]);
+    assert_eq!(run_until_held(&mut runner), P1);
+    let held = response_to(&window_fragment(&mut runner, P1, "lifetime"));
+    let state = runner.state();
+    let land = *state
+        .battlefield
+        .iter()
+        .find(|id| state.objects[id].controller == P1)
+        .expect("P1's Mountain");
+    let bolt = state.players[1].hand[0];
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&land)
+        .expect("land")
+        .tapped = false;
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: land,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P1 taps for mana");
+    assert_eq!(
+        response_to(&window_fragment(&mut runner, P1, "lifetime")),
+        held,
+        "producing mana does not start a new chain"
+    );
+
+    runner
+        .act(GameAction::CancelAutoPass)
+        .expect("P1 stops passing");
+    drop(runner.cast(bolt).target_player(P0).commit());
+    assert!(
+        !runner.state().pass_turn_shortcuts.is_empty(),
+        "a deliberate action keeps the record"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes Bolt");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 lets it resolve");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes again");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "reach guard: back at P1 over the trigger, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().players[1].hand.len(), 0, "reach guard");
+    let value = window_fragment(&mut runner, P1, "lifetime");
+    assert_eq!(
+        value["viewerInteraction"]["autoPassRecommended"],
+        json!(false),
+        "the trigger is still P1's own window"
+    );
+
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("P1 chooses Auto-pass");
+    assert!(runner.state().pass_turn_shortcuts.is_empty());
 }

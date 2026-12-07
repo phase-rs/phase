@@ -2612,8 +2612,8 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 .is_none_or(|&rep| rep != active_rep),
         },
     });
-    // A reaction-aware record never outlives the request it rides on: the
-    // end-of-turn requests were just dropped above.
+    // No record survives the turn: a live one lost its request above, and a
+    // kept window has none.
     state
         .pass_turn_shortcuts
         .retain(|pid, record| state.auto_pass.get(pid) == Some(&record.mode));

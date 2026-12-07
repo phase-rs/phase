@@ -31192,6 +31192,8 @@ impl PassedTrigger {
 /// The record is honoured only while the seat's live `auto_pass` entry still
 /// equals `mode` and the seat's own priority-passing mode is still "Fewer
 /// stops"; anything else reads as no record at all.
+/// The exception is a record with `released_window`: it has no `auto_pass`
+/// entry and is honoured in any mode, for that one window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassTurnShortcut {
     /// The authorized submitter that installed the request (CR 723.5: the
@@ -31214,8 +31216,10 @@ pub struct PassTurnShortcut {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passed_triggers: Vec<PassedTrigger>,
     /// CR 117.3d: set only on a record kept after its request was cancelled at a
-    /// window published as held. That stack entry stays the seat's own decision
-    /// until the seat passes it. Such a record has no `auto_pass` entry.
+    /// window published as held. The ordinary ladder does not pass that stack
+    /// entry for the seat until the seat passes it; a stack-resolution session,
+    /// including another player's Resolve All, still does. Such a record has no
+    /// `auto_pass` entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_window: Option<ObjectIncarnationRef>,
 }
@@ -34105,6 +34109,7 @@ declare_game_state! {
     /// Per-seat records of "Pass turn" requests armed with
     /// [`FirstPass::UnlessResponse`] (see [`PassTurnShortcut`]). Private to the
     /// seat and to the installer, like `auto_pass`; absent means base behaviour.
+    /// It also holds the window kept after such a request was stopped.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pass_turn_shortcuts: BTreeMap<PlayerId, PassTurnShortcut>,
 

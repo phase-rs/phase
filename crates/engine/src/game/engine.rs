@@ -11385,8 +11385,9 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
     } else {
         Some(StackResolutionSessionPriorityDecision::NotActive)
     };
-    // A window the seat took back by stopping its held Pass turn is its own,
-    // unless the seat has since agreed to resolve the stack.
+    // A window the seat took back by stopping its held Pass turn is not passed
+    // by the ordinary ladder. A stack-resolution session still passes the seat,
+    // including another player's Resolve All.
     if !matches!(
         session,
         Some(StackResolutionSessionPriorityDecision::Resolve { .. })
@@ -12920,13 +12921,6 @@ fn mana_ability_activation_continues(state: &GameState) -> bool {
             ))
 }
 
-/// Withdraws one seat's standing preference everywhere it is stored: the live
-/// map, its reaction-aware record, a live stack-resolution session's teardown
-/// baseline, and a pending fresh Resolve All consent's rollback baseline. The
-/// consent baseline is what either consent rollback restores, so omitting this
-/// mirror would resurrect a preference the player withdrew while another
-/// representative was considering the authorization. CR 805.5b: the seat's own
-/// key only; every other seat is restored as it was.
 /// What a `CancelAutoPass` leaves behind for `seat`: nothing, or the record
 /// marked with the window it keeps. CR 117.3d: where the engine published the
 /// window as held (a response, or a trigger come round), stopping the request
@@ -12954,6 +12948,13 @@ fn record_keeping_window(state: &GameState, seat: PlayerId) -> Option<PassTurnSh
     })
 }
 
+/// Withdraws one seat's standing preference everywhere it is stored: the live
+/// map, its reaction-aware record, a live stack-resolution session's teardown
+/// baseline, and a pending fresh Resolve All consent's rollback baseline. The
+/// consent baseline is what either consent rollback restores, so omitting this
+/// mirror would resurrect a preference the player withdrew while another
+/// representative was considering the authorization. CR 805.5b: the seat's own
+/// key only; every other seat is restored as it was.
 fn withdraw_auto_pass_seat(state: &mut GameState, seat: PlayerId) {
     scrub_seat_auto_pass(state, seat);
     if let Some(baseline) = state
@@ -13957,10 +13958,6 @@ fn apply_action(
         .is_some()
         && (crate::ai_support::activates_mana_ability(state, &action)
             || mana_ability_activation_continues(state));
-    // CR 117.3d + CR 605.3a: starting a mana ability in a window the request is
-    // not passing keeps that window. Without this the runner would re-decide
-    // after the ability and could pass it for a seat whose new mana no longer
-    // pays for the response.
     // A cast, an activation, a land or a special action taken from a priority
     // window starts something new: a later trigger is not an earlier chain come
     // round. Passes, pass authorisations and producing or undoing mana do not.
@@ -13980,6 +13977,10 @@ fn apply_action(
             record.passed_triggers.clear();
         }
     }
+    // CR 117.3d + CR 605.3a: starting a mana ability in a window the request is
+    // not passing keeps that window. Without this the runner would re-decide
+    // after the ability and could pass it for a seat whose new mana no longer
+    // pays for the response.
     if keeps_pass_turn_for_mana
         && matches!(state.waiting_for, WaitingFor::Priority { .. })
         && matches!(
