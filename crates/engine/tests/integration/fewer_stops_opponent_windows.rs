@@ -1050,6 +1050,12 @@ fn a_worst_fears_team_turn_reads_the_controllers_fewer_stops() {
                     attacks: vec![],
                     bands: vec![],
                 },
+                // CR 805.6a: the team picks which teammate draws next.
+                WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                    GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    }
+                }
                 ref other => panic!("unexpected prompt on the way: {other:?}"),
             };
             runner.act(action).expect("advance the turn");
