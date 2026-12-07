@@ -303,16 +303,22 @@ describe("StackEntry", () => {
       act(() => card().focus());
       // Reach guard: focus arriving at the card from outside does open its preview.
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      // Escape on the card shuts the bubble and puts the card's preview away.
       fireEvent.keyDown(card(), { key: "Escape" });
       expect(onDismissCallout).toHaveBeenCalledTimes(1);
-      act(() => bell.focus());
-      // The card's preview from focus arriving at it is put away: Escape must not open another.
-      act(() => useUiStore.getState().dismissPreview());
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      // Focus arrives again (its preview opens), then moves into the bubble: the preview stays.
+      act(() => card().blur());
+      act(() => card().focus());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      act(() => bell.focus());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      // Escape inside the bubble: focus goes back to the live card, and no preview is left open
+      // or opened by that return.
       fireEvent.keyDown(bell, { key: "Escape" });
       expect(onDismissCallout).toHaveBeenCalledTimes(2);
       expect(document.activeElement).toBe(card());
-      // Focus coming back from its own bubble is not arriving at the card: no preview.
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
     });
   });

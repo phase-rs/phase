@@ -1938,18 +1938,42 @@ test("a tap on a covered ability's strip opens its bubble without the inspector 
   }
   expect(covered.length).toBeGreaterThan(0);
   const entry = covered[0];
+  // Premise: the tap's emulated mouse events reach the card, so its hover listener sees them.
+  await entry.evaluate((card) => {
+    const seen: string[] = [];
+    (window as unknown as { stackTapEvents: string[] }).stackTapEvents = seen;
+    card.addEventListener("pointerover", (event) => seen.push(`pointerover:${(event as PointerEvent).pointerType}`));
+    card.addEventListener("mouseover", () => seen.push("mouseover"));
+  });
   const point = await stripPoint(entry);
   await page.touchscreen.tap(point.x, point.y);
   const bubble = shownCallout(page);
   await expect(bubble).toContainText(hellkiteTrigger);
   await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
-  // Past the hover rest (250ms), still no inspector.
-  await page.waitForTimeout(600);
+  expect(await page.evaluate(() => (window as unknown as { stackTapEvents: string[] }).stackTapEvents))
+    .toEqual(expect.arrayContaining(["pointerover:touch", "mouseover"]));
+  // Throughout and past the hover rest (250ms), no inspector.
+  for (let waited = 0; waited < 1000; waited += 100) {
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await page.waitForTimeout(100);
+  }
   await expect(page.locator("[data-card-preview]")).toHaveCount(0);
   // The next tap inspects, as before.
   const again = await stripPoint(entry);
   await page.touchscreen.tap(again.x, again.y);
   await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+  // Away and back: the bubble shut and the preview gone, a long press still inspects at once.
+  await page.keyboard.press("Escape");
+  await page.touchscreen.tap(1, 1);
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+  const hold = await stripPoint(entry);
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: hold.x, y: hold.y }] });
+  try {
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible({ timeout: 2_000 });
+  } finally {
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  }
 });
 
 /** Open Flex Layout's editor from the game menu; returns its Done button. */

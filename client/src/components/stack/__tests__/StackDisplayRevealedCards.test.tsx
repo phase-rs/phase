@@ -166,6 +166,47 @@ describe("StackDisplay revealed cards", () => {
     expect(shown()).toEqual(["Revealed: Two Drop"]);
   });
 
+  // Sol, 2026-12-06: the pointer crossing from a covered card to its open bubble keeps the hover
+  // there, as on the card; leaving through the bolt tab and off to the board ends it.
+  it("keeps a covered card's bubble open while the pointer rests on it, reached across the gap", () => {
+    const ability = (id: number, name: string) =>
+      buildStackEntry({
+        id,
+        source_id: id,
+        controller: 0,
+        kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: name } },
+      });
+    const gameState = buildGameState({
+      objects: {},
+      stack: [ability(6, "Sazh's Chocobo"), ability(7, "Genemorph Imago")],
+      derived: { stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] } },
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const shown = () => within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+
+    // On the covered card until its bubble opens.
+    fireEvent.mouseEnter(covered);
+    act(() => vi.advanceTimersByTime(200));
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+    // Off the card, across the gap, into its bubble within the leave grace, and resting there.
+    fireEvent.mouseLeave(covered);
+    act(() => vi.advanceTimersByTime(100));
+    const bubble = screen.getByTestId("stack-callout");
+    fireEvent.mouseEnter(bubble);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+    // Out of the bubble, over the card's bolt tab only, then off to the board: the hover ends.
+    fireEvent.mouseLeave(bubble);
+    fireEvent.mouseEnter(within(covered).getByTestId("stack-callout-toggle"));
+    fireEvent.mouseLeave(covered);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+  });
+
   // Howard, 2026-12-06: crossing the covered card's strip to reach the front card's bolt tab
   // took the hover, and raised the covered card whole over that tab.
   it("lets the pointer cross a covered card's strip to the front card's bolt tab", () => {

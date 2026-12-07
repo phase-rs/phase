@@ -482,6 +482,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     event.preventDefault();
     event.stopPropagation();
     if (inCallout) cardRef.current?.focus({ preventScroll: true });
+    // Escape puts the card's own preview away too, at once (not the pointer's deferred leave);
+    // focus back on the card opens none.
+    releaseStackPreview(previewOwner.current);
     onDismissCallout?.();
     return true;
   };
@@ -846,7 +849,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       // bolt tab alone it does not, so a closed bubble stays closed and the tab's first click
       // opens it. Moving from the card onto the tab keeps the card's hover.
       onMouseOver={isMobile ? undefined : (event) => {
-        if (hoverReported.current || !(event.target instanceof Element && elementInCardHover(event.target))) return;
+        // The card's surface or its own bubble (portaled, but this card's in React's tree), so
+        // reaching the bubble keeps the hover through its leave grace; the bolt alone does not.
+        const target = event.target instanceof Element ? event.target : null;
+        const onCardOrBubble = elementInCardHover(target) || Boolean(target && calloutRef.current?.contains(target));
+        if (hoverReported.current || !onCardOrBubble) return;
         hoverReported.current = true;
         onHoverChange?.(true);
       }}
