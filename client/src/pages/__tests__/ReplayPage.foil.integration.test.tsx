@@ -62,7 +62,7 @@ it("preserves retained finishes through the replay worker and shares the route c
   initialized = true;
   const exported = JSON.parse(await readFile(resolve(__dirname, "../../../public/card-data.json"), "utf8"));
   const database = Object.fromEntries(["island", "plains", "pearl medallion", "eternal witness"].map((name) => [name, exported[name]]));
-  expect(load_card_database(JSON.stringify(database))).toBe(4);
+  expect(load_card_database(new TextEncoder().encode(JSON.stringify(database)))).toBe(4);
   expect(exported["pearl medallion"].oracle_text).toContain("White spells you cast cost");
   const name = "Eternal Witness";
   const rows = [

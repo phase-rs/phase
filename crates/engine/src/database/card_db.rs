@@ -274,7 +274,8 @@ impl CardDatabase {
     }
 
     /// Load from a card-data export JSON string.
-    /// Used by the WASM bridge to receive card data from the frontend.
+    /// For native and test callers that hold the export as a string; both WASM bridges load
+    /// through [`Self::from_export_bytes`].
     /// Eager: types every face at load; native whole-corpus walkers (coverage, audits, set
     /// checks, generators) read typed faces.
     pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {

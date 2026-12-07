@@ -34,7 +34,7 @@ HashMap<String, Vec<AtomicCard>>
     ↓ export: crates/engine/src/bin/oracle_gen.rs
 client/public/card-data.json (~49 MB in the current export)
     ↓ consume (three loading paths):
-    ├─ WASM: CardDatabase::from_json_str()  [browser, via engine-wasm]
+    ├─ WASM: CardDatabase::from_export_bytes()  [browser, via engine-wasm and draft-wasm]
     ├─ Server: CardDatabase::from_export()   [phase-server, multiplayer]
     └─ CI: CardDatabase::from_export()       [coverage-report binary]
 ```
@@ -124,8 +124,8 @@ Loading methods:
 |--------|---------|--------------|
 | `from_mtgjson(path)` | `oracle_gen`, tests | Full parse — runs Oracle parser on raw MTGJSON |
 | `from_export(path)` / `from_export_reader(reader)` | native: `phase-server`, `coverage-report`, the bins | Eager: pre-processed `card-data.json` with flattened face entries + legalities, every face typed at load |
-| `from_json_str(json)` | `engine-wasm`/`draft-wasm` today | Eager: same as `from_export` but takes string input |
-| `from_export_bytes(Vec<u8>)` | lazy production loader | Export text retained as the backing store, one `FaceHeader` per face, each face typed on first read; every record validated at load, failing with a `CardDataLoadError` that names the key |
+| `from_json_str(json)` | native callers and tests (string input) | Eager: same as `from_export` but takes string input |
+| `from_export_bytes(Vec<u8>)` | engine-wasm and draft-wasm `load_card_database` (production WASM) | Export text retained as the backing store, one `FaceHeader` per face, each face typed on first read; every record validated at load, failing with a `CardDataLoadError` that names the key |
 | `from_export_reader_typing_faces_on_read`, `from_integration_fixture{,_typing_faces_on_read,_cached}` | tests (`test-support`) | First-read typing; the `_cached` loader serves the fixture cache |
 
 **Internal structure:**
@@ -259,13 +259,13 @@ The coverage report checks card support across format-based legality data. There
 Understanding how card data reaches the browser:
 
 1. **Build time**: `oracle-gen` produces `client/public/card-data.json`
-2. **Runtime**: Frontend fetches `/card-data.json` via HTTP
-3. **WASM init**: `load_card_database(json_str)` in `crates/engine-wasm/src/lib.rs`
-4. **Parse**: `CardDatabase::from_json_str()` → deserializes flattened export entries into `face_index` + normalized `legalities`
-5. **Storage**: Thread-local `CARD_DB: RefCell<Option<CardDatabase>>`
-6. **Usage**: `initialize_game()` resolves deck card names via `face_index` lookup
+2. **Runtime**: the engine worker (`client/src/adapter/engine-worker.ts`, `loadCardDbFromUrl`) fetches `/card-data.json` and reads it with `arrayBuffer()`, never `text()`. So do the main-thread fallback (`main-thread-engine.ts`) and the draft hosts. The AI worker pool encodes the engine's subset JSON once and transfers each worker its own copy.
+3. **WASM init**: `load_card_database(card_data: Vec<u8>)` in `crates/engine-wasm/src/lib.rs` and `crates/draft-wasm/src/lib.rs`. wasm-bindgen copies the `Uint8Array` into linear memory once, and that allocation becomes the database's text.
+4. **Parse**: `CardDatabase::from_export_bytes()` validates every record against `CardExportEntry` at load, keeps one `FaceHeader` per face, and types each face on first read. A malformed record throws `Failed to parse card database: card-data record \`<key>\` does not deserialize: …`.
+5. **Storage**: thread-local `CARD_DB`: `RefCell<Option<Arc<CardDatabase>>>` in engine-wasm, `RefCell<Option<CardDatabase>>` in draft-wasm.
+6. **Usage**: `initialize_game()` resolves deck card names via `face_index` lookup. Whole-corpus scans (deck-builder search, the subtype lexicon, the Momir pool, the booster shelf, the default scheme deck) read face headers and type only the faces they return.
 
-**Important**: The WASM bridge receives the JSON as a string from JavaScript, not as a file path. Any changes to the JSON structure must round-trip through serde correctly.
+**Important**: the bridges take bytes only. There is no string overload, so the type checker rejects a string path. Every record is still validated through serde (`CardExportEntry`) at load, so any change to the JSON structure must round-trip.
 
 ---
 
