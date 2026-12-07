@@ -2824,8 +2824,9 @@ export interface TargetSelectionProgress {
 
 export type TargetSelectionConstraint =
   | { type: "DifferentTargetPlayers" }
-  // CR 115.1 + CR 601.2c: object targets must be controlled by different players.
-  | { type: "DifferentObjectControllers" }
+  // CR 115.1 + CR 601.2c: how the chosen object targets' controllers relate
+  // (different players, or all the same player).
+  | { type: "ObjectControllers"; relation: "DoesNotShare" | "Shares" }
   // CR 115.1 + CR 601.2c + CR 400.1: object targets must come from the same
   // player-owned zone of the given kind.
   | { type: "SameZoneOwner"; zone: Zone }

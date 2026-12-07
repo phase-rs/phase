@@ -12,7 +12,7 @@ import {
   buildStackEntry,
   recommendedPassView,
 } from "../../../test/factories/gameStateFactory";
-import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes";
+import { passTurnEnvelopes, passWindowEnvelopes } from "../../../test/factories/passTurnEnvelopes";
 import { createGameLoopController } from "../gameLoopController";
 
 const dispatchAction = vi.fn();
@@ -21,14 +21,10 @@ vi.mock("../../dispatch", () => ({
   dispatchResolveAll: vi.fn(),
 }));
 
-// SCOPE: these are recommendation-consumption tests, NOT a proof of the loop
-// break. The controller sends an automatic pass exactly when the engine
-// publishes the window as passable (`autoPassRecommended`), and sends none when
-// it does not. The `false` here is injected by the fixture. The engine does not
-// publish `false` after its CR 732.2a/b break: its post-break recommendation
-// equals the base ladder's (asserted against the real Worldgorger Dragon +
-// Animate Dead runner in `engine_auto_pass_decision_tests.rs`). The loop break
-// itself is therefore proved on the engine side only.
+// The last block feeds the engine's own projection of the window its
+// CR 732.2b loop guard hands back (Worldgorger Dragon and Animate Dead) into the
+// automatic submission path. The rows before it check consumption of the
+// published decision in general, with the decision chosen by the fixture.
 const LOCAL = 0;
 const OPPONENT = 1;
 const PASS_TURN = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn", first_pass: "UnlessResponse" } as const;
@@ -127,6 +123,75 @@ describe("the client beat follows the published recommendation (generic consumpt
 
     expect(passesSent()).toBeGreaterThanOrEqual(2);
     expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, LOCAL, { automated: true });
+    controller.dispose();
+  });
+});
+
+describe("the window the engine hands back from a Pass turn loop", () => {
+  const env = passWindowEnvelopes.loopHandedBack;
+
+  function publishEnvelope(view: ViewerInteraction, seq: number) {
+    const state = buildGameState({
+      players: buildPlayers([0, 1]),
+      seat_order: [0, 1],
+      active_player: 0,
+      priority_player: env.viewer,
+      phase: "PreCombatMain",
+      objects: { 1: buildGameObject({ id: 1, name: "Animate Dead", controller: 0 }) },
+      stack: [buildStackEntry({ id: 1, source_id: 1, controller: 0 })],
+      waiting_for: env.waitingFor,
+      auto_pass: env.autoPass ?? {},
+      derived: { pass_destination: env.passDestination },
+    });
+    useMultiplayerStore.setState({ activePlayerId: env.viewer });
+    useGameStore.setState({
+      gameMode: "online",
+      gameState: state,
+      waitingFor: env.waitingFor,
+      legalActions: [],
+      viewerInteraction: view,
+      autoPassRecommended: view.autoPassRecommended,
+      lastCommittedSeq: seq,
+    });
+  }
+
+  beforeEach(() => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+  });
+
+  it("is not passed automatically, so the player decides", async () => {
+    publishEnvelope(env.viewerInteraction, 1);
+    const controller = createGameLoopController({ mode: "online" });
+    controller.start();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    publishEnvelope(env.viewerInteraction, 2);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(passesSent()).toBe(0);
+    controller.dispose();
+  });
+
+  it("stays the player's after Stop passing", async () => {
+    publishEnvelope(passWindowEnvelopes.loopCancelled.viewerInteraction, 1);
+    const controller = createGameLoopController({ mode: "online" });
+    controller.start();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(passesSent()).toBe(0);
+    controller.dispose();
+  });
+
+  // Reach guard: nothing but the recommendation holds this window.
+  it("would be passed if the engine recommended it", async () => {
+    publishEnvelope({ ...env.viewerInteraction, autoPassRecommended: true }, 1);
+    const controller = createGameLoopController({ mode: "online" });
+    controller.start();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, env.viewer, { automated: true });
     controller.dispose();
   });
 });

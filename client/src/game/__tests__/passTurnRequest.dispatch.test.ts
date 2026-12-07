@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { EngineAdapter, GameAction, GameState } from "../../adapter/types";
+import { nextSnapshotSeq } from "../../adapter/types";
+import { useGameStore } from "../../stores/gameStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import {
+  buildLegalActionsResult,
+  buildStackEntry,
+  gameStateFactory,
+} from "../../test/factories/gameStateFactory";
+import { abandonPendingDispatches } from "../dispatch";
+import { dispatchPassTurn } from "../passTurnRequest";
+
+// The deferred half of a "Fewer stops" Pass turn over the real dispatch
+// pipeline: the press belongs to one game and one decision.
+vi.mock("idb-keyval", () => ({
+  createStore: vi.fn(() => ({})),
+  del: vi.fn().mockResolvedValue(undefined),
+  get: vi.fn().mockResolvedValue(undefined),
+  set: vi.fn().mockResolvedValue(undefined),
+}));
+
+const clicked = gameStateFactory.withPlayers(0, 1).priority(0).onTurn(3).build();
+const withSpell: GameState = { ...clicked, stack: [buildStackEntry({ id: 50 })] };
+const legal = buildLegalActionsResult({ actions: [{ type: "PassPriority" }] });
+const MODE: GameAction = { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } };
+const REQUEST: GameAction = {
+  type: "SetAutoPass",
+  data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn", first_pass: "UnlessResponse" } },
+};
+
+/** An adapter that holds the mode write until released, then serves `after`. */
+function seed(after: GameState = clicked, write: () => Promise<unknown> = async () => undefined) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const submitted: GameAction[] = [];
+  const adapter = buildEngineAdapterMock(clicked, {
+    submitAction: vi.fn(async (action: GameAction) => {
+      submitted.push(action);
+      if (action.type === "SetPriorityPassingMode") {
+        await held;
+        await write();
+      }
+      return { events: [] };
+    }) as unknown as EngineAdapter["submitAction"],
+    getSnapshot: vi.fn(async () => ({ state: after, legalResult: legal, seq: nextSnapshotSeq() })),
+  });
+  useGameStore.setState({
+    adapter, gameId: null, gameMode: "ai", gameState: clicked,
+    waitingFor: clicked.waiting_for, legalActions: legal.actions,
+    lastCommittedSeq: 0, pendingUndoId: null, aiSeatIds: [],
+    stateHistory: [], turnCheckpoints: [], events: [], eventHistory: [], logHistory: [], nextLogSeq: 0,
+  });
+  return { submitted, release };
+}
+
+async function flush() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+const initialMode = usePreferencesStore.getState().priorityPassingMode;
+const initialSpeed = usePreferencesStore.getState().animationSpeedMultiplier;
+
+beforeEach(() => {
+  abandonPendingDispatches();
+  useGameStore.getState().reset();
+  usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows", animationSpeedMultiplier: 0 });
+});
+
+afterEach(() => {
+  abandonPendingDispatches();
+  useGameStore.getState().reset();
+  usePreferencesStore.setState({ priorityPassingMode: initialMode, animationSpeedMultiplier: initialSpeed });
+});
+
+describe("dispatchPassTurn on Fewer stops", () => {
+  it("sends the request only after the engine has taken the mode", async () => {
+    const { submitted, release } = seed();
+    const sent = dispatchPassTurn();
+    await flush();
+    expect(submitted).toEqual([MODE]);
+
+    release();
+    await sent;
+    expect(submitted).toEqual([MODE, REQUEST]);
+  });
+
+  it("drops the request when an undo, restore or new game abandons the press", async () => {
+    const { submitted, release } = seed();
+    const sent = dispatchPassTurn();
+    await flush();
+
+    abandonPendingDispatches({ cause: "undo" });
+    release();
+    await sent;
+    expect(submitted).toEqual([MODE]);
+  });
+
+  it("drops the request when the game session is replaced", async () => {
+    const { submitted, release } = seed();
+    const sent = dispatchPassTurn();
+    await flush();
+
+    useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 });
+    release();
+    await sent;
+    expect(submitted).toEqual([MODE]);
+  });
+
+  it("drops the request when the decision on screen is no longer the one pressed on", async () => {
+    const { submitted, release } = seed(withSpell);
+    const sent = dispatchPassTurn();
+    await flush();
+
+    release();
+    await sent;
+    expect(useGameStore.getState().gameState?.stack).toHaveLength(1);
+    expect(submitted).toEqual([MODE]);
+  });
+
+  it("does not send a plain request when the mode write is refused", async () => {
+    const { submitted, release } = seed(clicked, async () => { throw new Error("refused"); });
+    const sent = dispatchPassTurn();
+    await flush();
+
+    release();
+    await sent;
+    expect(submitted).toEqual([MODE]);
+  });
+});

@@ -1546,11 +1546,27 @@ export async function dispatchActionForGameSession(
   generation: number,
   actor: number = getPlayerId(),
 ): Promise<boolean> {
-  const outcome = await dispatchActionInternal(action, actor, { adapter, generation });
+  return reachedEngine(await dispatchActionInternal(action, actor, { adapter, generation }));
+}
+
+/** Whether the engine took the command, whether or not this client shows its board. */
+export function reachedEngine(outcome: DispatchOutcome): boolean {
   return outcome.status === "applied"
     || (outcome.status === "superseded"
       && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld" || outcome.cause === "no-op"
         || outcome.cause === "later-board"));
+}
+
+/**
+ * For a second action sent after awaiting a first: reports whether the game the
+ * player chose it in is still the one on screen. An undo, a restore, a recovery
+ * and a game change all end it.
+ */
+export function captureDispatchBoundary(): () => boolean {
+  const generation = dispatchGeneration;
+  const { adapter, gameSessionGeneration } = useGameStore.getState();
+  const session = adapter ? { adapter, generation: gameSessionGeneration } : null;
+  return () => useGameStore.getState().pendingUndoId === null && isDispatchContextCurrent(generation, session);
 }
 
 /**

@@ -41,7 +41,7 @@ fn witherbloom_db() -> &'static CardDatabase {
     })
 }
 
-fn setup_shortcut(player_count: u8) -> (GameRunner, ObjectId, ObjectId) {
+pub(super) fn setup_shortcut(player_count: u8) -> (GameRunner, ObjectId, ObjectId) {
     setup_shortcut_with(player_count, |_| {})
 }
 
@@ -131,7 +131,7 @@ fn accepting_chain_publishes_one_serra_avatar_boundary() {
     ));
 }
 
-fn cast_to_offer(runner: &mut GameRunner, chain: ObjectId) -> u64 {
+pub(super) fn cast_to_offer(runner: &mut GameRunner, chain: ObjectId) -> u64 {
     let card_id = runner.state().objects[&chain].card_id;
     runner
         .act(GameAction::CastSpell {

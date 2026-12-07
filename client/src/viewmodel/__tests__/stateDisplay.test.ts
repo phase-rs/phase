@@ -15,6 +15,7 @@ import {
   buildStackEntry,
   waitingForFactory,
 } from "../../test/factories/gameStateFactory.ts";
+import { passWindowEnvelopes } from "../../test/factories/passTurnEnvelopes";
 import {
   DECISION_BY_VARIANT,
   OWN_PRIORITY_PAUSE_MS,
@@ -732,5 +733,26 @@ describe("a Pass turn the engine holds for a response", () => {
     });
 
     expect(theirs.autoPass).toBe("turnBoundary");
+  });
+});
+
+// The engine's projection of the window its loop guard hands back: it names the
+// trigger, so the window reads as the viewer's decision and lights as one.
+describe("the window handed back from a Pass turn loop", () => {
+  it("lights as the viewer's own priority, not as auto-passing", () => {
+    const held = passWindowEnvelopes.loopHandedBack.viewerInteraction.passTurnResponseTo!;
+    expect(held).toBeDefined();
+    const state = display(PRIORITY_MINE, {
+      gameState: buildGameState({
+        turn_number: 4,
+        active_player: 0,
+        stack: [buildStackEntry({ id: held, source_id: held, controller: 1 })],
+      }),
+      autoPass: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" },
+      passTurnResponseTo: held,
+    });
+
+    expect(state.autoPass).toBe("none");
+    expect(state.light).toEqual({ side: "bottom", tone: "emerald" });
   });
 });

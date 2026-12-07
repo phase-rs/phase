@@ -2,9 +2,13 @@ import armedNotHeld from "../../test-fixtures/pass-turn-envelopes/armed-not-held
 import delegatedControlled from "../../test-fixtures/pass-turn-envelopes/delegated-controlled.json";
 import delegatedController from "../../test-fixtures/pass-turn-envelopes/delegated-controller.json";
 import heldOwnSeat from "../../test-fixtures/pass-turn-envelopes/held-own-seat.json";
+import loopCancelled from "../../test-fixtures/pass-turn-envelopes/loop-cancelled.json";
+import loopHandedBack from "../../test-fixtures/pass-turn-envelopes/loop-handed-back.json";
 import plainOwnRequest from "../../test-fixtures/pass-turn-envelopes/plain-own-request.json";
+import shortenedDiverged from "../../test-fixtures/pass-turn-envelopes/shortened-diverged.json";
+import shortenedWindow from "../../test-fixtures/pass-turn-envelopes/shortened-window.json";
 
-import type { GameState, ViewerInteraction } from "../../adapter/types.ts";
+import type { GameState, ViewerInteraction, WaitingFor } from "../../adapter/types.ts";
 
 /**
  * A viewer's fragment of the engine's real envelope for a Pass turn: its
@@ -35,6 +39,26 @@ export const passTurnEnvelopes = {
   delegatedControlled: envelope(delegatedControlled),
   /** An armed request whose window passed to the opponent. */
   armedNotHeld: envelope(armedNotHeld),
+} as const;
+
+/** An envelope with the window and the pass offer a pass control reads. */
+export interface PassWindowEnvelope extends PassTurnEnvelope {
+  waitingFor: WaitingFor;
+  passDestination: NonNullable<GameState["derived"]>["pass_destination"];
+  autoPassRefused: boolean;
+}
+
+const windowEnvelope = (json: unknown): PassWindowEnvelope => json as PassWindowEnvelope;
+
+export const passWindowEnvelopes = {
+  /** Worldgorger Dragon and Animate Dead: the window the loop guard hands back. */
+  loopHandedBack: windowEnvelope(loopHandedBack),
+  /** The same window after Stop passing: still the player's. */
+  loopCancelled: windowEnvelope(loopCancelled),
+  /** A shortened Chain of Smog shortcut: Pass turn is refused to the obliged seat. */
+  shortenedWindow: windowEnvelope(shortenedWindow),
+  /** The same seat after casting Lightning Bolt instead. */
+  shortenedDiverged: windowEnvelope(shortenedDiverged),
 } as const;
 
 /** The `auto_pass` entries a viewer's filtered state carries for an envelope. */

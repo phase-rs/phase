@@ -6329,25 +6329,21 @@ fn pass_turn_two_requests_are_not_a_mutual_yield_in_a_worldgorger_loop() {
     assert!(
         runner.state().auto_pass.contains_key(&P0) && runner.state().auto_pass.contains_key(&P1)
     );
-    // The published recommendation after the loop break is the same one the
-    // base ladder publishes for a Standard seat in the same window (an opposing
-    // object P1 cannot answer: the ordinary auto-pass), so the client's next
-    // automatic pass is an ordinary, single, action-boundary pass, not the
-    // runner's batch.
+    // The handed-back window is not recommended for an automatic pass, which a
+    // client would submit and so advance the loop with no decision from P1.
     let actions = crate::ai_support::legal_actions(&state);
-    let recommended = crate::ai_support::auto_pass_recommended_for_viewer(&state, P1, &actions);
+    assert!(
+        !crate::ai_support::auto_pass_recommended_for_viewer(&state, P1, &actions),
+        "the window the loop break hands back takes P1's own decision"
+    );
+    // Reach guard: without the armed request the ordinary ladder would
+    // recommend the pass here, so the refusal comes from the break.
     let mut base = state.clone();
     base.priority_passing_modes.remove(&P1);
     base.pass_turn_shortcuts.clear();
-    assert_eq!(
-        recommended,
-        crate::ai_support::auto_pass_recommended_for_viewer(&base, P1, &actions),
-        "the Fewer stops seat's recommendation equals the base seat's"
-    );
-    assert!(
-        recommended,
-        "the ordinary ladder recommends the pass (the batch, not the request, was stopped)"
-    );
+    assert!(crate::ai_support::auto_pass_recommended_for_viewer(
+        &base, P1, &actions
+    ));
     assert!(
         !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
         "the loop did not run to a draw"
@@ -6430,25 +6426,21 @@ fn pass_turn_auto_pass_opposing_seat_is_not_a_mutual_yield_in_a_worldgorger_loop
         ),
         "select_auto_pass_drive returned Drive for the unyielded opposing trigger"
     );
-    // The published recommendation after the loop break is the same one the
-    // base ladder publishes for a Standard seat in the same window (an opposing
-    // object P1 cannot answer: the ordinary auto-pass), so the client's next
-    // automatic pass is an ordinary, single, action-boundary pass, not the
-    // runner's batch.
+    // The handed-back window is not recommended for an automatic pass, which a
+    // client would submit and so advance the loop with no decision from P1.
     let actions = crate::ai_support::legal_actions(&state);
-    let recommended = crate::ai_support::auto_pass_recommended_for_viewer(&state, P1, &actions);
+    assert!(
+        !crate::ai_support::auto_pass_recommended_for_viewer(&state, P1, &actions),
+        "the window the loop break hands back takes P1's own decision"
+    );
+    // Reach guard: without the armed request the ordinary ladder would
+    // recommend the pass here, so the refusal comes from the break.
     let mut base = state.clone();
     base.priority_passing_modes.remove(&P1);
     base.pass_turn_shortcuts.clear();
-    assert_eq!(
-        recommended,
-        crate::ai_support::auto_pass_recommended_for_viewer(&base, P1, &actions),
-        "the Fewer stops seat's recommendation equals the base seat's"
-    );
-    assert!(
-        recommended,
-        "the ordinary ladder recommends the pass (the batch, not the request, was stopped)"
-    );
+    assert!(crate::ai_support::auto_pass_recommended_for_viewer(
+        &base, P1, &actions
+    ));
     assert!(
         !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
         "the loop did not run to a draw"
@@ -6584,4 +6576,77 @@ fn a_teammate_who_already_passed_is_not_refused_pass_turn() {
         assert!(state.auto_pass.contains_key(&active));
         assert_eq!(state.waiting_for, holder, "arming passes nothing");
     }
+}
+
+/// A record that has passed one opposing trigger, for the resets below.
+fn state_with_a_passed_trigger(state: &mut GameState) {
+    store_direct_auto_pass_request(
+        state,
+        PlayerId(0),
+        unless_response(TurnBoundary::EndOfCurrentTurn),
+    );
+    state
+        .pass_turn_shortcuts
+        .get_mut(&PlayerId(0))
+        .expect("reach guard: the armed request left a record")
+        .passed_triggers
+        .push(crate::types::game_state::PassedTrigger {
+            controller: PlayerId(1),
+            source_name: "Soul Warden".to_string(),
+            description: None,
+            later_from: 1,
+        });
+}
+
+fn passed_triggers(state: &GameState) -> usize {
+    state.pass_turn_shortcuts[&PlayerId(0)]
+        .passed_triggers
+        .len()
+}
+
+/// A new step starts the engine's view of a chain afresh.
+#[test]
+fn pass_turn_a_new_step_forgets_the_passed_triggers() {
+    let mut state = pass_turn_state(&[(0, PriorityPassingMode::SkipLowUseWindows)]);
+    state_with_a_passed_trigger(&mut state);
+    assert_eq!(passed_triggers(&state), 1, "reach guard");
+
+    crate::game::turns::record_step_begin(&mut state, Phase::BeginCombat);
+
+    assert_eq!(passed_triggers(&state), 0);
+}
+
+/// So does a land another player chooses to play.
+#[test]
+fn pass_turn_a_land_play_forgets_the_passed_triggers() {
+    use crate::database::card_db::CardDatabase;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let plains = scenario.add_real_card(P1, "Plains", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    state
+        .priority_passing_modes
+        .insert(P0, PriorityPassingMode::SkipLowUseWindows);
+    state_with_a_passed_trigger(state);
+    let card_id = state.objects[&plains].card_id;
+
+    apply(
+        state,
+        P1,
+        GameAction::PlayLand {
+            object_id: plains,
+            card_id,
+        },
+    )
+    .expect("P1 plays a land");
+
+    assert_eq!(passed_triggers(state), 0);
 }

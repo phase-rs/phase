@@ -1,6 +1,14 @@
 import type { AutoPassRequest, PriorityPassingMode } from "../adapter/types";
+import { getPlayerId } from "../hooks/usePlayerId";
 import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
-import { dispatchAction } from "./dispatch";
+import { useGameStore } from "../stores/gameStore";
+import {
+  captureDispatchBoundary,
+  dispatchAction,
+  dispatchActionWithOutcome,
+  reachedEngine,
+  reportActionError,
+} from "./dispatch";
 
 /**
  * The one request the secondary Pass button and the Enter shortcut send: pass
@@ -23,17 +31,41 @@ export function buildPassTurnRequest(mode: PriorityPassingMode): AutoPassRequest
   return { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" };
 }
 
+/** The decision on screen: the window, the turn position and what is on the stack. */
+function decisionKey(): string {
+  const { waitingFor, gameState } = useGameStore.getState();
+  return JSON.stringify([
+    waitingFor,
+    gameState?.turn_number,
+    gameState?.phase,
+    gameState?.stack.map((entry) => entry.id),
+  ]);
+}
+
 /**
  * Send the Pass turn for the local player's saved mode.
  *
  * On "Fewer stops" the mode goes to the engine first. The engine decides from
  * its own copy, and a press that outran the preference sync would otherwise be
  * installed as a plain pass. Re-sending an unchanged mode changes nothing.
+ *
+ * The press was made on one decision, so the request is dropped rather than sent
+ * if the engine did not take the mode, or if the game or the decision changed
+ * while the mode was on its way.
  */
 export async function dispatchPassTurn(): Promise<void> {
   const mode = effectivePriorityPassingMode();
-  if (mode === "SkipLowUseWindows") {
-    await dispatchAction({ type: "SetPriorityPassingMode", data: { mode } });
+  const request = { type: "SetAutoPass", data: { mode: buildPassTurnRequest(mode) } } as const;
+  if (mode !== "SkipLowUseWindows") {
+    await dispatchAction(request);
+    return;
   }
-  await dispatchAction({ type: "SetAutoPass", data: { mode: buildPassTurnRequest(mode) } });
+  const actor = getPlayerId();
+  const sameGame = captureDispatchBoundary();
+  const decision = decisionKey();
+  const write = { type: "SetPriorityPassingMode", data: { mode } } as const;
+  const outcome = await dispatchActionWithOutcome(write, actor);
+  if (outcome.status === "refused") reportActionError(outcome.error, write);
+  if (!reachedEngine(outcome) || !sameGame() || decisionKey() !== decision) return;
+  await dispatchAction(request, actor);
 }

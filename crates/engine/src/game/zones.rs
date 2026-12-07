@@ -3414,7 +3414,7 @@ pub(crate) fn simultaneous_departure_combat(
     state: &GameState,
     identity: ObjectIncarnationRef,
 ) -> Option<&crate::types::game_state::DepartureCombatSnapshot> {
-    match &state.active_departure_combat {
+    match state.active_departure_combat.as_deref() {
         Some(snapshot) => (snapshot.identity == identity).then_some(snapshot),
         None => state
             .resolution_stack
