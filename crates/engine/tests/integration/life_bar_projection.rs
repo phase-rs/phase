@@ -4,7 +4,7 @@
 
 use engine::game::derived_views::derive_views;
 use engine::game::engine::{apply, start_game_with_starting_player};
-use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::events::{
