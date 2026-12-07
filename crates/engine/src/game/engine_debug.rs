@@ -3379,6 +3379,7 @@ mod tests {
                         player_id,
                         amount,
                         new_total,
+                        ..
                     } => Some((*player_id, *amount, new_total.total())),
                     _ => None,
                 })

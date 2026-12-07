@@ -304,6 +304,7 @@ pub(crate) fn proposed_life_loss(
         player_id,
         amount,
         applied: HashSet::new(),
+        damage_source: Default::default(),
     })
 }
 
@@ -788,6 +789,7 @@ fn settle_life_gain(
         // CR 119.3 + CR 810.9a: each settled event carries its intermediate
         // displayed total, including the shared pool rather than a stored share.
         new_total: LifeTotalReading(crate::game::players::reported_life(state, pid)),
+        damage_source: Default::default(),
     });
     Ok(gain_amount)
 }
@@ -1080,6 +1082,7 @@ fn settle_life_loss(
     let ProposedEvent::LifeLoss {
         player_id: pid,
         amount: loss_amount,
+        damage_source,
         ..
     } = event
     else {
@@ -1151,6 +1154,7 @@ fn settle_life_loss(
         // CR 119.3 + CR 810.9a: read the displayed pool after this individual
         // loss, not the final snapshot or the changed seat's stored share.
         new_total: LifeTotalReading(crate::game::players::reported_life(state, pid)),
+        damage_source,
     });
     Ok(loss_amount)
 }
@@ -2147,6 +2151,7 @@ mod tests {
                     player_id,
                     amount,
                     new_total,
+                    ..
                 } if *player_id == PlayerId(0) => Some((*amount, new_total.total())),
                 _ => None,
             })
@@ -3753,6 +3758,7 @@ mod tests {
                 player_id: player,
                 amount: 3,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             };
             let mut events = Vec::new();
 

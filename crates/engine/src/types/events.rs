@@ -1198,6 +1198,32 @@ impl PartialEq for LifeTotalReading {
 
 impl Eq for LifeTotalReading {}
 
+/// CR 120.3a: set only on the life loss that a hit's damage causes. Names that
+/// hit's source. Its `DamageDealt` (same `source_id`, target = this player) is
+/// reported after this loss.
+///
+/// Equality-transparent like [`LifeTotalReading`]: CR 603.3b trigger ordering and
+/// loop detection compare events, and two equal losses from different sources
+/// must stay equal. Assert `.0`, never the whole event.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DamageResultSource(pub Option<ObjectId>);
+
+impl DamageResultSource {
+    /// Whether no source is named, so serialization can leave the key out entirely.
+    pub fn is_unreported(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl PartialEq for DamageResultSource {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DamageResultSource {}
+
 /// CR 701.43: the way a permanent came to be exerted. CR 701.43d links an attack
 /// exert to its own "when you do" trigger (CR 607.2h), so that trigger must not
 /// see an exert paid as part of an activated ability's cost.
@@ -1467,6 +1493,10 @@ pub enum GameEvent {
         /// A bare integer from an older writer carries no projection.
         #[serde(default, skip_serializing_if = "LifeTotalReading::is_unreported")]
         new_total: LifeTotalReading,
+        /// CR 120.3a: the source whose damage this loss is the result of. Unset
+        /// on every other life change.
+        #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
+        damage_source: DamageResultSource,
     },
     ManaAdded {
         player_id: PlayerId,

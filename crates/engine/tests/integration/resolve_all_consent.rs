@@ -340,6 +340,7 @@ fn resolve_all_saturates_life_at_the_cap_and_finishes_the_batch() {
                 player_id,
                 amount: 2,
                 new_total,
+                ..
             } if *player_id == P0 && new_total.total() == Some(i32::MAX)
         )),
         "the grant reports the rules amount at the cap: {:?}",

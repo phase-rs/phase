@@ -272,7 +272,7 @@ fn odd_deals_and_reconstructed_legacy_floors_survive_public_play_and_two_checked
             };
             let outcome = runner.cast(bolt).target_player(P0).resolve();
             assert!(outcome.events().iter().any(|event| matches!(event,
-                GameEvent::LifeChanged { player_id, amount: -3, new_total } if *player_id == P0 && new_total.total() == Some(dealt - 3))));
+                GameEvent::LifeChanged { player_id, amount: -3, new_total, .. } if *player_id == P0 && new_total.total() == Some(dealt - 3))));
             assert!(runner.state().stack.is_empty());
             assert!(matches!(
                 runner.state().waiting_for,
@@ -688,6 +688,7 @@ fn individual_casts_publish_their_own_total_and_complete_their_riders() {
         .iter()
         .any(|e| matches!(e, GameEvent::LifeChanged {
         player_id, amount: 3, new_total,
+        ..
     } if *player_id == P0 && new_total.total() == Some(23))));
     let gained = high(20, 20, 1, 3, 3);
     assert_eq!(
@@ -703,6 +704,7 @@ fn individual_casts_publish_their_own_total_and_complete_their_riders() {
         .iter()
         .any(|e| matches!(e, GameEvent::LifeChanged {
         player_id, amount: -3, new_total,
+        ..
     } if *player_id == P1 && new_total.total() == Some(17))));
     let lost = high(20, 17, 0, 0, 0);
     assert_eq!(

@@ -6480,6 +6480,8 @@ impl ResolutionStack {
 /// writers have none and an older reader would drop it.
 /// Version 24 reports `LifeChanged.new_total` as `{total, projection}`; earlier
 /// writers report a bare integer and an older reader cannot decode the object.
+/// A reported or parked life loss may also name its damage source
+/// (`damage_source`); an earlier save decodes with none.
 pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 24;
 
 /// Last resolution wire version that predates the cleanup discard cohort.

@@ -69,6 +69,7 @@ fn seen(events: &[GameEvent], player: PlayerId) -> Vec<Seen> {
                 player_id,
                 amount,
                 new_total,
+                ..
             } if *player_id == player => Some(Seen::Life(*amount, new_total.total())),
             GameEvent::DamageDealt {
                 target: TargetRef::Player(damaged),
