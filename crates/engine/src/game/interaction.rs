@@ -12065,11 +12065,8 @@ fn decode_amount_assignments(
 }
 
 fn decoded_total(decoded: &[(usize, u32)]) -> Result<u32, InteractionReasonCode> {
-    decoded.iter().try_fold(0u32, |total, (_, amount)| {
-        total
-            .checked_add(*amount)
-            .ok_or(InteractionReasonCode::PayloadTooLarge)
-    })
+    crate::game::ability_utils::checked_division_total(decoded.iter().map(|(_, amount)| *amount))
+        .ok_or(InteractionReasonCode::PayloadTooLarge)
 }
 
 fn materialize_amount_assignment_response(

@@ -732,27 +732,16 @@ pub(super) fn handle_assign_combat_damage(
             "No current recipient for combat damage excess".to_string(),
         ));
     }
-    let assigned_total: u32 = assignments.iter().map(|(_, amount)| *amount).sum::<u32>()
-        + trample_damage
-        + controller_damage;
     let expected_total =
         super::combat_damage::normal_assignment_total(total_damage, blockers, trample);
-    if assigned_total != expected_total {
-        return Err(EngineError::InvalidAction(format!(
-            "Damage assignment total {} != expected {}",
-            assigned_total, expected_total
-        )));
-    }
-
-    let valid_blocker_ids: Vec<ObjectId> = blockers.iter().map(|slot| slot.blocker_id).collect();
-    for (blocker_id, _) in assignments {
-        if !valid_blocker_ids.contains(blocker_id) {
-            return Err(EngineError::InvalidAction(format!(
-                "{:?} is not a blocker of attacker {:?}",
-                blocker_id, attacker_id
-            )));
-        }
-    }
+    let blocker_ids: Vec<ObjectId> = blockers.iter().map(|slot| slot.blocker_id).collect();
+    validate_combat_damage_division(
+        attacker_id,
+        assignments,
+        &[trample_damage, controller_damage],
+        expected_total,
+        &blocker_ids,
+    )?;
 
     if (trample_damage > 0 || controller_damage > 0) && trample.is_none() {
         return Err(EngineError::InvalidAction(
@@ -794,6 +783,8 @@ pub(super) fn handle_assign_combat_damage(
     // would have NO legal damage assignment, deadlocking combat.
     if trample.is_some() && (trample_damage > 0 || controller_damage > 0) {
         for slot in blockers {
+            // CR 510.1c + CR 702.19b: recipients are distinct (validated above),
+            // so the first entry is this blocker's whole portion.
             let assigned = assignments
                 .iter()
                 .find(|(id, _)| *id == slot.blocker_id)
@@ -855,14 +846,64 @@ pub(super) fn handle_assign_combat_damage(
     Ok(WaitingFor::Priority { player })
 }
 
+/// CR 510.1c + CR 510.1d + CR 510.1e: validate one creature's submitted
+/// combat-damage division before anything is recorded. The portions —
+/// `assignments` plus any `excess_portions` (CR 702.19b trample excess,
+/// CR 702.19c planeswalker-controller excess) — must sum, without wrapping,
+/// to `expected_total`. Each entry must name one of `recipients`, and
+/// none twice: a division gives each recipient one portion. Zero portions
+/// are legal — unlike CR 601.2d / CR 608.2d, a combat division is
+/// "divided as its controller chooses" with no at-least-one rule.
+fn validate_combat_damage_division(
+    source: ObjectId,
+    assignments: &[(ObjectId, u32)],
+    excess_portions: &[u32],
+    expected_total: u32,
+    recipients: &[ObjectId],
+) -> Result<(), EngineError> {
+    let assigned_total = super::ability_utils::checked_division_total(
+        assignments
+            .iter()
+            .map(|(_, amount)| *amount)
+            .chain(excess_portions.iter().copied()),
+    )
+    .ok_or_else(|| {
+        EngineError::InvalidAction(format!(
+            "Combat damage assignment total for {source:?} overflows"
+        ))
+    })?;
+    if assigned_total != expected_total {
+        return Err(EngineError::InvalidAction(format!(
+            "Combat damage assignment total {assigned_total} != expected {expected_total} for {source:?}"
+        )));
+    }
+
+    let mut seen = std::collections::HashSet::with_capacity(assignments.len());
+    for (recipient, _) in assignments {
+        if !recipients.contains(recipient) {
+            return Err(EngineError::InvalidAction(format!(
+                "{recipient:?} is not a recipient of {source:?}'s combat damage"
+            )));
+        }
+        // CR 510.1c / CR 510.1d: each recipient's portion is assigned once.
+        if !seen.insert(*recipient) {
+            return Err(EngineError::InvalidAction(format!(
+                "Combat damage assignment from {source:?} names {recipient:?} more than once"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// CR 510.1d + CR 702.22k: Record the active player's division of a banded
 /// blocker's combat damage among the attackers it's blocking, then re-enter the
 /// combat-damage resolver.
 ///
 /// Validation (CR 510.1e — the total assignment is checked, not individual
-/// assignments): the submitted amounts must sum to the blocker's combat power,
-/// and every target must be an attacker the blocker is actually blocking. There
-/// is NO lethal requirement — a blocker divides its damage freely (CR 510.1d).
+/// assignments): the submitted amounts must sum, without wrapping, to the
+/// blocker's combat power, every target must be an attacker the blocker is
+/// actually blocking, and no attacker may be named twice. There is NO lethal
+/// requirement — a blocker divides its damage freely (CR 510.1d).
 ///
 /// This handler is the validation boundary for submitted assignments.
 pub(super) fn handle_assign_blocker_damage(
@@ -874,24 +915,9 @@ pub(super) fn handle_assign_blocker_damage(
     assignments: &[(ObjectId, u32)],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 510.1e: the total damage assigned must equal the blocker's combat power.
-    let assigned_total: u32 = assignments.iter().map(|(_, amount)| *amount).sum();
-    if assigned_total != total_damage {
-        return Err(EngineError::InvalidAction(format!(
-            "Blocker {:?} damage assignment total {} != combat power {}",
-            blocker_id, assigned_total, total_damage
-        )));
-    }
-
-    // CR 510.1d: every target must be an attacker this blocker is blocking.
-    for (attacker_id, _) in assignments {
-        if !attackers.contains(attacker_id) {
-            return Err(EngineError::InvalidAction(format!(
-                "{:?} is not an attacker blocked by {:?}",
-                attacker_id, blocker_id
-            )));
-        }
-    }
+    // CR 510.1d + CR 510.1e: the division must total the blocker's combat
+    // power, among the attackers it blocks, each named once.
+    validate_combat_damage_division(blocker_id, assignments, &[], total_damage, attackers)?;
 
     if let Some(combat) = &mut state.combat {
         // Record into the per-sub-step resume-skip key so the re-entered blocker
