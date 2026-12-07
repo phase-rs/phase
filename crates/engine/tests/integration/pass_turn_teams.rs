@@ -646,7 +646,9 @@ fn pass_turn_mindslaver_mana_ability_keeps_the_delegated_request() {
     assert_eq!(waiting_player(&runner), P1);
 }
 
-/// CR 723.1 + CR 723.5: control ends mid-turn because the controller concedes
+/// CR 104.3a + CR 800.4a: control ends mid-turn because the controller concedes
+/// and leaves the game, ending its effects that give it control of players
+/// (CR 723.5 governs the authority it exercised while control lasted)
 /// (a real route: `do_eliminate` releases control). The REACTION-AWARE request
 /// the controller installed for P1 is not inherited by P1, even though P1 is
 /// itself on "Fewer stops": it ends at P1's next window instead of passing the
@@ -699,7 +701,7 @@ fn pass_turn_reaction_aware_request_of_a_conceding_controller_is_not_inherited()
 }
 
 /// The controller P0 (on "Fewer stops") arms the controlled seat P1 (owner mode
-/// `owner_mode`) and concedes: control ends mid-turn (CR 723.1), and P1 still
+/// `owner_mode`) and concedes: control ends mid-turn (CR 104.3a + CR 800.4a), and P1 still
 /// carries the request P0 installed. Returns the runner and P2's Lightning Bolt.
 fn conceded_controller_run(
     db: &CardDatabase,
