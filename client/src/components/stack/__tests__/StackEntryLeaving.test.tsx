@@ -1,7 +1,7 @@
 import { act } from "react";
 import { AnimatePresence } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { StackEntry } from "../StackEntry.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -404,6 +404,28 @@ describe("a stack card's preview from the pointer resting on it", () => {
       window.matchMedia = matchMedia;
       usePreferencesStore.setState({ cardPreviewHoverDelayMs: hoverDelay });
     }
+  });
+
+  // Sol, 2026-12-06: Escape puts the card's preview away, and the pointer's rest that began
+  // before it does not bring the preview back: the pointer enters the card, focus arrives at it
+  // (opening its preview) and moves into its bubble, and Escape there comes before the rest ends.
+  it("does not reopen the preview from a rest begun before Escape", () => {
+    render(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onDismissCallout={() => {}} />);
+    // The bubble's presence settles on the next frame.
+    act(() => vi.advanceTimersByTime(50));
+    const bell = screen.getByRole("button", { name: /auto-pass/i });
+    fireEvent.mouseOver(card());
+    act(() => vi.advanceTimersByTime(50));
+    act(() => card().focus());
+    // Reach guard: focus arriving opened the card's preview.
+    expect(useUiStore.getState().inspectedObjectId).toBe(42);
+    act(() => bell.focus());
+    fireEvent.keyDown(bell, { key: "Escape" });
+    expect(document.activeElement).toBe(card());
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    // Past the rest, with the pointer still on the card: no preview comes back.
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
   // A tap's emulated mouse events (a touch screen 1024px or wider) are not a mouse resting on

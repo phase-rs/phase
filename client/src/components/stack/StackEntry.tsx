@@ -139,6 +139,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const calloutRef = useRef<HTMLDivElement>(null);
   // Whether this card has told the stack the pointer is on it (see the card's onMouseOver).
   const hoverReported = useRef(false);
+  // Cancels the pointer's rest still waiting to open the preview (set by the hover effect).
+  const cancelHoverRest = useRef<() => void>(() => {});
   const calloutId = useId();
   const [showControllerName, setShowControllerName] = useState(false);
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -272,11 +274,13 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       setOnSurface(event.target instanceof Element && elementInCardHover(event.target));
     };
     const leave = () => setOnSurface(false);
+    cancelHoverRest.current = cancelPending;
     card.addEventListener("pointerover", pointerOver);
     card.addEventListener("mouseover", over);
     card.addEventListener("mouseleave", leave);
     return () => {
       cancelPending();
+      cancelHoverRest.current = () => {};
       if (onSurface) closeOwnPreview();
       card.removeEventListener("pointerover", pointerOver);
       card.removeEventListener("mouseover", over);
@@ -483,7 +487,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     event.stopPropagation();
     if (inCallout) cardRef.current?.focus({ preventScroll: true });
     // Escape puts the card's own preview away too, at once (not the pointer's deferred leave);
-    // focus back on the card opens none.
+    // focus back on the card opens none, nor does a rest the pointer began before it (a later
+    // hover starts a new one).
+    cancelHoverRest.current();
     releaseStackPreview(previewOwner.current);
     onDismissCallout?.();
     return true;
