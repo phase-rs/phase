@@ -284,7 +284,7 @@ describe("PlayerHud", () => {
 
     const bar = document.querySelector<HTMLElement>("[data-hud-plate]");
     expect(bar).not.toBeNull();
-    expect(bar).toHaveClass("h-[50px]", "rounded-[10px]");
+    expect(bar).toHaveClass("h-[54px]", "rounded-[10px]");
 
     const tiles = screen.getByTestId("bar-phase-tiles");
     expect(within(tiles).getAllByRole("button", { name: /^Phase stop:/ })).toHaveLength(11);

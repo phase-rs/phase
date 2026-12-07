@@ -78,9 +78,13 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
       const trigger = screen.getByRole("button", { name });
       fireEvent.click(trigger);
       const control = within(screen.getByRole("menu")).getAllByRole("button")[0];
-      fireEvent.keyDown(from === "trigger" ? trigger : control, { key: "Escape" });
+      const focused = from === "trigger" ? trigger : control;
+      focused.focus();
+      fireEvent.keyDown(focused, { key: "Escape" });
       expect(screen.queryByRole("menu"), from).toBeNull();
       expect(dispatchAction, from).not.toHaveBeenCalled();
+      // The keyboard keeps its place, on the trigger now in the bar.
+      expect(screen.getByRole("button", { name }), from).toHaveFocus();
     }
   });
 });

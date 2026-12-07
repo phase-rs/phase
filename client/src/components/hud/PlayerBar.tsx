@@ -201,6 +201,19 @@ export function PlayerBar({
   }, []);
   const gameState = useGameStore((s) => s.gameState);
   const moreOpenRef = useRef(false);
+  // Set when the details popover closes with focus inside it: the re-measure
+  // that follows replaces its trigger, and the keyboard must not lose its place.
+  const refocusMoreRef = useRef(false);
+  // The control matching `focused` on the bar, else the current step's.
+  const shownPhaseControl = (focused?: Element) => {
+    const shown = Array.from(contentRef.current?.querySelectorAll<HTMLElement>("button[aria-pressed]") ?? [])
+      .filter((tile) => tile.getClientRects().length > 0);
+    const name = focused?.getAttribute("aria-label");
+    return shown.find((tile) => tile.getAttribute("aria-label") === name)
+      ?? shown.find((tile) => tile.dataset.phaseCurrent === "true")
+      ?? shown[0]
+      ?? null;
+  };
   const TargetCluster = onClick ? "button" : "div";
   const hasTile = step.phase != null && PHASE_TILE_ORDER.includes(step.phase);
   const activeChrome = active ? ` ${HUD_ACTIVE_TURN_CLASSES[tone]}` : "";
@@ -248,7 +261,17 @@ export function PlayerBar({
     const overflowing =
       rowOverflows(content) || (trailingNode !== null && rowOverflows(trailingNode));
     const next = nextBarLayout(layout, overflowing);
-    if (next === layout) return;
+    if (next === layout) {
+      if (refocusMoreRef.current) {
+        refocusMoreRef.current = false;
+        if (document.activeElement === document.body) {
+          const more = Array.from(content.querySelectorAll<HTMLElement>("button"))
+            .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"));
+          (more ?? shownPhaseControl())?.focus();
+        }
+      }
+      return;
+    }
     // Entering or leaving `collapsed` swaps the trailing row for the popover.
     // That DOM change reaches the mutation observer, which must not read it as
     // new content and reset the ladder — otherwise the two would oscillate.
@@ -469,16 +492,7 @@ export function PlayerBar({
             ariaLabel={t("phaseStop.chipAria", { phase: step.step })}
             menuWidthPx={248}
             ownsActivationKeys
-            // The same step's control on the bar, else the current step's.
-            focusWhenTriggerHidden={(focused) => {
-              const shown = Array.from(contentRef.current?.querySelectorAll<HTMLElement>("button[aria-pressed]") ?? [])
-                .filter((tile) => tile.getClientRects().length > 0);
-              const name = focused.getAttribute("aria-label");
-              return shown.find((tile) => tile.getAttribute("aria-label") === name)
-                ?? shown.find((tile) => tile.dataset.phaseCurrent === "true")
-                ?? shown[0]
-                ?? null;
-            }}
+            focusWhenTriggerHidden={shownPhaseControl}
             triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
           >
             {(close) => (
@@ -510,7 +524,10 @@ export function PlayerBar({
             // arrangement that now fits comes back.
             onOpenChange={(open) => {
               moreOpenRef.current = open;
-              if (!open) restoreWidestLayout();
+              if (!open) {
+                refocusMoreRef.current = document.activeElement !== document.body;
+                restoreWidestLayout();
+              }
             }}
             triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
           >
