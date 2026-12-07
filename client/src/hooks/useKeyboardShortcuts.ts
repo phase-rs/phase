@@ -215,7 +215,7 @@ export function useKeyboardShortcuts({
           // current turn's end.
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refused) {
+          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal) {
             void dispatchPassTurn();
           }
           break;

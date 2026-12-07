@@ -146,7 +146,7 @@ export function ActionButton() {
   const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
   const passWithheld = useGameStore(isPassWithheld);
   // CR 732.2c: the engine says when it would reject this viewer's Pass turn.
-  const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refused === true);
+  const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refusal != null);
   const passLabel =
     destination?.type === "Step"
       ? t(`phaseName.${destination.data}`)

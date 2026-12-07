@@ -111,8 +111,8 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     });
   });
 
-  it("disables both pass buttons while the engine withholds the pass, and sends nothing", () => {
-    emptyStackWindow({ pass_destination: null, pass_submission: null, auto_pass_refused: true });
+  it.each(["ShortenedShortcut", "NoDecision"] as const)("disables both pass buttons while %s withholds the pass, and sends nothing", (reason) => {
+    emptyStackWindow({ pass_destination: null, pass_submission: null, auto_pass_refusal: reason });
     render(<ActionButton />);
 
     const main = screen.getByRole("button", { name: "Pass Priority" });
@@ -124,8 +124,8 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
   });
 
-  it("disables only Pass turn when the engine publishes a refusal beside a pass destination", () => {
-    emptyStackWindow({ ...buildPassOffer({ type: "Step", data: "BeginCombat" }), auto_pass_refused: true });
+  it.each(["ShortenedShortcut", "NoDecision"] as const)("disables only Pass turn when %s is published beside a pass destination", (reason) => {
+    emptyStackWindow({ ...buildPassOffer({ type: "Step", data: "BeginCombat" }), auto_pass_refusal: reason });
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Begin Combat" })).toBeEnabled();

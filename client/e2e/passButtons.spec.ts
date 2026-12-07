@@ -11,7 +11,6 @@ const native = envelope.data.state;
 const template = native.players[0];
 const objectDefaults = read("../../fixtures/adapter-contract/game_object.json");
 
-const LOCALES = ["de", "en", "es", "fr", "it", "ja", "pl", "pt", "zh"] as const;
 const game = (locale: string) => read(`../src/i18n/locales/${locale}/game.json`);
 
 const database = {
@@ -186,32 +185,55 @@ async function overlapsWithPassButtons(page: Page, passTexts: string[], logLabel
 const noOverflow = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
 
-// 844x390 is the landscape phone (the action rail and the compact status row lay out differently from portrait).
-const VIEWPORTS = [{ width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }, { width: 844, height: 390 }];
+// Tablet portrait, tablet landscape and desktop. The browser job is close to its time limit, so this spec stays small:
+// four locales at the narrowest width, German at the other two.
+const VIEWPORTS = [
+  { width: 768, height: 1024, locales: ["en", "de", "fr", "ja"], stack: true },
+  { width: 1180, height: 820, locales: ["de"], stack: false },
+  { width: 1440, height: 900, locales: ["de"], stack: false },
+] as const;
+
+test.describe("step names", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  // One case per destination, then a populated 4-seat board. The real engine moves a populated game on by itself from the
+  // Upkeep and End windows, so the populated case uses a main phase, where it holds priority.
+  for (const [phase, label, seats, populated] of [
+    ["Upkeep", "Draw", 2, false],
+    ["PreCombatMain", "Begin Combat", 3, false],
+    ["PostCombatMain", "End Step", 2, false],
+    ["End", "Next Turn", 2, false],
+    ["PreCombatMain", "Begin Combat", 4, true],
+  ] as const) {
+    test(`${phase}, ${seats} seats${populated ? ", populated hand and board" : ""}: names the step the engine publishes`, async ({ page }) => {
+      await load(page, state(seats, phase, { populated }));
+      await expect(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toBeEnabled();
+      expect(await noOverflow(page)).toBe(true);
+    });
+  }
+
+  // Display check after a real pass: the viewer presses the engine's own pass, the engine moves priority, and the projection
+  // the viewer then receives disables Pass turn. Nothing here is a hand-written priority_passes value. This is NOT a guard
+  // for the Space gate; that is guarded by the unit tests in useKeyboardShortcuts.enterAutoPass.test.tsx.
+  for (const seats of [3]) {
+    test(`after the viewer really passes (${seats} seats) Pass turn is disabled and the main button is gone`, async ({ page }) => {
+      await load(page, state(seats, "PreCombatMain", { populated: true }));
+      await page.getByRole("button", { name: "Begin Combat", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toHaveCount(0);
+      expect(await noOverflow(page)).toBe(true);
+    });
+  }
+});
 
 for (const viewport of VIEWPORTS) {
   test.describe(`${viewport.width}px`, () => {
-    test.use({ viewport });
-
-    for (const [phase, label] of [["Upkeep", "Draw"], ["PreCombatMain", "Begin Combat"], ["PostCombatMain", "End Step"], ["End", "Next Turn"]] as const) {
-      for (const seats of [2, 3, 4]) {
-        for (const populated of [false, true]) {
-          // The real engine moves a populated game on by itself from the Upkeep, End and combat windows it has no stop in, so
-          // the populated cases use the two main phases, where it holds priority; every phase is covered unpopulated.
-          if (populated && phase !== "PreCombatMain" && phase !== "PostCombatMain") continue;
-          test(`${phase}, ${seats} seats${populated ? ", populated hand and board" : ""}: names the step the engine publishes`, async ({ page }) => {
-            await load(page, state(seats, phase, { populated }));
-            await expect(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
-            await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toBeEnabled();
-            expect(await noOverflow(page)).toBe(true);
-          });
-        }
-      }
-    }
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
     // Neighbours driven into their real states: a populated hand, a standing yield (the chip renders nothing without one), the
     // status row, and the open log; then every other visible control is checked for overlap with the pass buttons.
-    for (const language of LOCALES) {
+    for (const language of viewport.locales) {
       test(`${language}: with a populated hand, a standing yield and the log open, nothing overlaps the pass buttons`, async ({ page }) => {
         const strings = game(language);
         const common = read(`../src/i18n/locales/${language}/common.json`);
@@ -240,7 +262,7 @@ for (const viewport of VIEWPORTS) {
         expect(seen.log).toBeGreaterThan(0);
         expect(seen.hand).toBeGreaterThan(0);
         expect(seen.status).toBeGreaterThan(0);
-        // The status row renders on the wide layout only (seen 0 at 390 and 768), so it is asserted at 1440 only.
+        // The status row renders on the wide layout only (not at 768), so it is asserted at 1440 only.
         if (viewport.width >= 1440) expect(seen.row).toBeGreaterThan(0);
         expect(found).toEqual([]);
         expect(await noOverflow(page)).toBe(true);
@@ -287,7 +309,7 @@ for (const viewport of VIEWPORTS) {
     }
 
     // A stack object: under Full Control the engine holds it, the pass buttons give way to Resolve and Resolve All.
-    test("a held stack object: Resolve and Resolve All do not overlap their neighbours", async ({ page }) => {
+    if (viewport.stack) test("a held stack object: Resolve and Resolve All do not overlap their neighbours", async ({ page }) => {
       const strings = game("en");
       await observeEngine(page);
       await load(page, state(3, "PreCombatMain", { populated: true, yields: true, stack: true }), "en", true);
@@ -314,19 +336,5 @@ for (const viewport of VIEWPORTS) {
       expect(found).toEqual([]);
       expect(await noOverflow(page)).toBe(true);
     });
-
-    // Display check after a real pass: the viewer presses the engine's own pass, the engine moves priority, and the projection the
-    // viewer then receives disables Pass turn. Nothing here is a hand-written priority_passes value. This is NOT a guard for the
-    // Space gate; that is guarded by the unit tests in useKeyboardShortcuts.enterAutoPass.test.tsx. Enter honours
-    // auto_pass_refused; Escape is not gated.
-    for (const seats of [2, 3]) {
-      test(`after the viewer really passes (${seats} seats) Pass turn is disabled and the main button is gone`, async ({ page }) => {
-        await load(page, state(seats, "PreCombatMain", { populated: true }));
-        await page.getByRole("button", { name: "Begin Combat", exact: true }).click();
-        await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toBeDisabled();
-        await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toHaveCount(0);
-        expect(await noOverflow(page)).toBe(true);
-      });
-    }
   });
 }

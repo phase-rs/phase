@@ -2087,9 +2087,9 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     if state.priority_passing_mode(mode_owner) == PriorityPassingMode::SkipLowUseWindows {
         // CR 117.3a + CR 503.1 + CR 504.2 + CR 513.1: the active player gets
         // the ordinary priority window in these steps after turn-based actions
-        // and beginning-of-step triggers have been handled; CR 117.3d hands it
-        // to each other player in turn order once the active player passes. This
-        // opt-in mode is a pre-commitment to pass these empty-stack windows
+        // and beginning-of-step triggers have been handled. CR 117.3d governs
+        // individual passing. CR 117.6 + CR 805.5b govern shared-team priority.
+        // This opt-in mode is a pre-commitment to pass these empty-stack windows
         // even when a meaningful instant-speed action exists, on ANY turn: the
         // seat's own team turn (CR 805.4) and an opponent's turn alike, so an
         // opponent's end step no longer holds a flash or instant window. The
@@ -2098,8 +2098,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
         // scope, including `OpponentsTurns`) and the standing Full Control /
         // yield rungs. A non-empty stack is never skipped by this rung; the
         // other rungs decide that window.
-        // CR 117.3d/117.4 remain authoritative because the frontend still
-        // submits PassPriority.
+        // The ordinary priority pipeline still handles each submitted PassPriority.
         if state.stack.is_empty() && matches!(state.phase, Phase::Upkeep | Phase::Draw | Phase::End)
         {
             return true;

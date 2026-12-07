@@ -6528,18 +6528,24 @@ fn pass_turn_refusal_is_published_to_a_controller_of_the_obliged_seat() {
 
     // Reach: without the obligation the request is accepted and not refused.
     assert!(views(&state).pass_destination.is_some());
-    assert!(!views(&state).auto_pass_refused);
+    assert_eq!(views(&state).auto_pass_refusal, None);
     assert!(apply(&mut state.clone(), PlayerId(2), arm_end_of_turn()).is_ok());
 
     state.precast_shortcut_runtime.must_diverge = Some(PlayerId(1));
-    assert!(views(&state).auto_pass_refused);
+    assert_eq!(
+        views(&state).auto_pass_refusal,
+        Some(AutoPassRefusal::ShortenedShortcut)
+    );
     assert!(matches!(
         apply(&mut state.clone(), PlayerId(2), arm_end_of_turn()),
         Err(EngineError::ActionNotAllowed(_))
     ));
     // A viewer who may not answer this window (P3, with P2 in control) is refused
     // nothing here, although the request would resolve to the obliged holder.
-    assert!(!crate::game::derived_views::derive_views(&state, Some(PlayerId(3))).auto_pass_refused);
+    assert_eq!(
+        crate::game::derived_views::derive_views(&state, Some(PlayerId(3))).auto_pass_refusal,
+        None
+    );
 }
 
 /// CR 805.5a + CR 805.5b: a teammate who already passed has no manual pass left,
@@ -6563,14 +6569,15 @@ fn a_teammate_who_already_passed_is_not_refused_pass_turn() {
         assert!(state.priority_passes.contains(&active), "reach: {mate:?}");
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: mate });
         state.precast_shortcut_runtime.must_diverge = Some(mate);
-        assert!(
-            crate::game::derived_views::derive_views(&state, Some(mate)).auto_pass_refused,
+        assert_eq!(
+            crate::game::derived_views::derive_views(&state, Some(mate)).auto_pass_refusal,
+            Some(AutoPassRefusal::ShortenedShortcut),
             "the obliged holder is refused"
         );
 
         let views = crate::game::derived_views::derive_views(&state, Some(active));
         assert_eq!(views.pass_destination, None, "no manual pass is left");
-        assert!(!views.auto_pass_refused);
+        assert_eq!(views.auto_pass_refusal, None);
         let holder = state.waiting_for.clone();
         apply(&mut state, active, arm_end_of_turn()).expect("the preference is stored");
         assert!(state.auto_pass.contains_key(&active));

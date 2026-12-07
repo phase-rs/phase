@@ -157,8 +157,14 @@ describe("Enter arms and cancels the end-of-turn auto-pass; Space honours the wi
     expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
-  it("does not arm when the engine publishes a refusal, and still cancels an armed one", () => {
-    const refused = { ...buildPassOffer({ type: "Step", data: "BeginCombat" }), auto_pass_refused: true };
+  // Both refusals are published with the manual pass withheld (the shortened shortcut's holder, and the server's
+  // intermediate frame). A controller can also be refused beside a destination published for another seat.
+  it.each([
+    ["ShortenedShortcut", "withheld", { pass_destination: null, pass_submission: null }],
+    ["NoDecision", "withheld", { pass_destination: null, pass_submission: null }],
+    ["ShortenedShortcut", "offered", buildPassOffer({ type: "Step", data: "BeginCombat" })],
+  ] as const)("does not arm while %s is published with the pass %s, and still cancels an armed one", (reason, _pass, passFields) => {
+    const refused = { ...passFields, auto_pass_refusal: reason };
     seed(refused);
     render(<KeyboardHarness />);
     pressEnter();
