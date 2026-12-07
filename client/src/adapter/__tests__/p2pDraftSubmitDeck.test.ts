@@ -116,6 +116,7 @@ describe("P2P deck-submission channel", () => {
     const humanDeck = Array<string>(40).fill("Forest");
     const getBotDeck = vi.fn(async () => ({
       main_deck: ["Alpha", "Beta", "Gamma", "Delta"],
+      main_copy_ids: ["a", "b", "c", "d"],
       lands: { Plains: 36 },
       commander: [],
     }));
@@ -131,6 +132,13 @@ describe("P2P deck-submission channel", () => {
         } },
       })),
       getBotDeck,
+      prepareBotDeck: vi.fn(async () => ({
+        main_slots: [
+          ...["Alpha", "Beta", "Gamma", "Delta"].map((name) => ({ name, instance_id: name.toLowerCase()[0] })),
+          ...Array<null>(36).fill(null),
+        ],
+        sideboard: [],
+      })),
       boosterPackPoolForGame: vi.fn(async () => null),
     });
     const launches: DraftMatchLaunch[] = [];
@@ -164,8 +172,11 @@ describe("P2P deck-submission channel", () => {
     const launch = launches[0];
     expect(launch.type).toBe("Bot");
     if (launch.type !== "Bot") throw new Error("Expected the bot launch");
-    expect(launch.deckPayload.player).not.toHaveProperty("printings");
-    expect(launch.deckPayload.opponent).not.toHaveProperty("printings");
+    expect(launch.deckPayload.player.printings).toEqual([
+      { section: "main_deck", name: "Forest", count: 1, printing: { set_code: "m21", collector_number: "272" } },
+    ]);
+    expect(launch.deckPayload.opponent.acceptedRegistration?.main_slots.slice(0, 4))
+      .toEqual(["Alpha", "Beta", "Gamma", "Delta"].map((name) => ({ kind: "physical", name })));
     expect(privateHost.matchLaunches.get("set-bot-match")?.get(0)).toEqual(launches[0]);
   });
 
@@ -630,6 +641,7 @@ it("commits exact intent once and projects the current owner after reconnect and
   runtime.seatTokens.set(2, "owner-token");
   const view = {
     status: "RoundComplete", deck_submission_open: true, pool: [], pairings: [],
+    match_config: { match_type: "Bo1" },
     seats: [{ has_submitted_deck: false, is_bot: false }],
   };
   const mainDeck = ["Typhoid Rats", "Forest"];

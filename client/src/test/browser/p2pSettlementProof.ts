@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import "../../i18n";
+import "../../index.css";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
 import { persistedGameStateView, type GameAction, type GameEvent, type PhaseStop, type SubmitResult } from "../../adapter/types";
 import { getSharedAdapter, WasmAdapter } from "../../adapter/wasm-adapter";
@@ -11,6 +12,12 @@ import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import type { PeerSession } from "../../network/peer";
 import { decodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
+import { installPeerTransportSelector } from "../../network/transport";
+import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
+import type { PoolInput } from "../../adapter/draft-adapter";
+import { TURN_CREDENTIALS_URL } from "../../network/connection";
+import { getPlayerId, waitingPlayer } from "../../hooks/usePlayerId";
+import { PlayerHand } from "../../components/hand/PlayerHand";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import { GameProvider } from "../../providers/GameProvider";
 import { loadCheckpoints, loadGame, saveCheckpoints, saveResumableGameStrict } from "../../services/gamePersistence";
@@ -1838,3 +1845,218 @@ Reflect.set(globalThis, "runTerminalRecoveryProof", async (shared: boolean) => {
     host.dispose();
   }
 });
+
+/** Separate Playwright contexts relay transport bytes by connection ID. Both
+ * the pod and the room use the same production transport selection seam. */
+function installDraftFoilTransport() {
+  const channels = new Map<string, BinaryConnection>();
+  const peers = new Map<string, (connection: TransportConnection) => Promise<void>>();
+  const register = Reflect.get(globalThis, "registerDraftFoilPeer") as (id: string) => Promise<void>;
+  const dial = Reflect.get(globalThis, "dialDraftFoilPeer") as (
+    host: string, guest: string, channelId: string,
+  ) => Promise<void>;
+  const relay = Reflect.get(globalThis, "relayDraftFoilBytes") as (id: string, bytes: number[]) => Promise<void>;
+
+  function channel(id: string, remote: string) {
+    const connection = new class extends BinaryConnection {
+      private relayQueue = Promise.resolve();
+      override send(bytes: unknown) {
+        requirePremise(this.open && bytes instanceof Uint8Array, "draft and room use open binary peer sessions");
+        this.relayQueue = this.relayQueue.then(() => relay(id, Array.from(bytes)));
+        this.pendingDecodes.push(this.relayQueue);
+      }
+    }(remote);
+    connection.open = false;
+    channels.set(id, connection);
+    return connection;
+  }
+
+  installPeerTransportSelector(() => ({
+    create(requestedId) {
+      const id = requestedId ?? crypto.randomUUID();
+      const listeners = new Map<string, Set<(...args: never[]) => void>>();
+      const transport = {
+        id, destroyed: false, disconnected: false,
+        on(event: string, listener: (...args: never[]) => void) {
+          const handlers = listeners.get(event) ?? new Set();
+          handlers.add(listener);
+          listeners.set(event, handlers);
+          return this;
+        },
+        once(event: string, listener: (...args: never[]) => void) {
+          const once = (...args: never[]) => {
+            this.off(event, once);
+            listener(...args);
+          };
+          return this.on(event, once);
+        },
+        off(event: string, listener: (...args: never[]) => void) {
+          listeners.get(event)?.delete(listener);
+          return this;
+        },
+        connect(host: string) {
+          const channelId = crypto.randomUUID();
+          const connection = channel(channelId, host);
+          void dial(host, id, channelId).then(() => connection.simulateOpen(), (error: Error) => {
+            connection.simulateError(error);
+          });
+          return connection;
+        },
+        destroy() {
+          this.destroyed = true;
+          peers.delete(id);
+          for (const listener of listeners.get("close") ?? []) listener();
+        },
+        reconnect() {},
+      };
+      peers.set(id, async (connection) => {
+        await until(() => (listeners.get("connection")?.size ?? 0) > 0);
+        for (const listener of listeners.get("connection") ?? []) listener(connection as never);
+      });
+      void register(id).then(() => {
+        for (const listener of listeners.get("open") ?? []) listener();
+      });
+      return transport as unknown as TransportPeer;
+    },
+  }));
+
+  Reflect.set(globalThis, "acceptDraftFoilDial", async (host: string, guest: string, id: string) => {
+    const accept = peers.get(host);
+    requirePremise(accept, "dial reached a registered pod or announced room");
+    const connection = channel(id, guest);
+    await accept(connection as unknown as TransportConnection);
+    connection.simulateOpen();
+  });
+  Reflect.set(globalThis, "receiveDraftFoilBytes", (id: string, bytes: number[]) => {
+    const connection = channels.get(id);
+    requirePremise(connection, "frame reached its paired transport connection");
+    void connection.simulateData(new Uint8Array(bytes));
+  });
+  return TURN_CREDENTIALS_URL;
+}
+
+const foilProofRat = "Typhoid Rats";
+
+function foilProofPool(kind: "Premier" | "Sealed"): PoolInput {
+  const rat = { name: foilProofRat, set_code: "isd", collector_number: "120", rarity: "common", weight: 1 };
+  return {
+    type: "Set",
+    data: {
+      pools: [{
+        code: "ISD", name: "Innistrad", release_date: null,
+        pack_variants: [{
+          weight: 1,
+          contents: [
+            { slot: "common", count: 1, choices: [{ sheet: "common", weight: 1 }] },
+            { slot: "foil", count: 13, choices: [{ sheet: "foil", weight: 1 }] },
+          ],
+        }],
+        pack_variants_total_weight: 1,
+        sheets: {
+          common: { cards: [rat], total_weight: 1, foil: false, balance_colors: false },
+          foil: { cards: [{ ...rat, foil_finish: { foil: "standard" } }], total_weight: 1, foil: true, balance_colors: false, allow_duplicates: true },
+        },
+        prints: [],
+        basic_lands: [],
+      }],
+      sequence: Array<string>(kind === "Sealed" ? 6 : 3).fill("ISD"),
+    },
+  };
+}
+
+const draft = useMultiplayerDraftStore.getState;
+const draftFoilProof = {
+  install: installDraftFoilTransport,
+  host: (kind: "Premier" | "Sealed") => draft().hostDraft({
+    poolInput: foilProofPool(kind), kind, podSize: 4, hostDisplayName: "Coordinator",
+    tournamentFormat: "Swiss", podPolicy: "Casual", persistenceId: "foil-proof",
+    preferredRoomCode: "FOIL01",
+  }),
+  join: (seat: number) => draft().joinDraft({
+    kind: "new", roomCode: "FOIL01", displayName: `Drafter ${seat}`,
+  }),
+  start: () => draft().startDraft(false),
+  pick: async () => {
+    const { view, seatIndex } = draft();
+    if (!view || seatIndex === null || view.seats[seatIndex].pick_status !== "Pending") return;
+    const pack = view.current_pack ?? [];
+    // Take the nonfoil from each opening pack, then the passed foils.
+    const card = pack.find((copy) => typeof copy.printing?.resolved_finish !== "object") ?? pack[0];
+    if (card) await draft().submitPick(card.instance_id);
+  },
+  status: () => {
+    const { view, seatIndex, error, matchPairing } = draft();
+    return {
+      status: view?.status, seat: seatIndex, error,
+      launch: matchPairing && {
+        type: matchPairing.type,
+        localSeat: matchPairing.localSeat,
+        opponentSeat: matchPairing.type === "Bot" ? null : matchPairing.opponentSeat,
+        reserved: matchPairing.type !== "Bot" && !!matchPairing.roomAdmission,
+      },
+    };
+  },
+  submit: async () => {
+    const { view, workspaceState } = draft();
+    requirePremise(view?.deck_submission_open && workspaceState, "the production reducer opened submission");
+    const nonfoil = view.pool.findIndex((copy) => typeof copy.printing?.resolved_finish !== "object");
+    const selected = view.pool.slice(nonfoil + 1)
+      .filter((copy) => typeof copy.printing?.resolved_finish === "object").slice(0, 39);
+    requirePremise(nonfoil >= 0 && selected.length >= 34, "the pool has an earlier nonfoil and enough later foils to force one into the opening hand");
+    const ids = new Set(selected.map((copy) => copy.instance_id));
+    draft().setWorkspaceState({
+      ...workspaceState,
+      placements: Object.fromEntries(view.pool.map((copy, order) => [copy.instance_id, {
+        zone: ids.has(copy.instance_id) ? "deck" : "sideboard", row: 0, column: 0, order,
+      }])),
+    });
+    for (let i = selected.length; i < view.min_deck_size; i++) draft().addBasicLand("Forest");
+    await draft().submitDeck();
+    return selected.length;
+  },
+  enter: async () => {
+    useUiStore.setState({ fullControl: true });
+    const gameId = await draft().startMatch();
+    requirePremise(gameId, draft().error ?? "room attached");
+    const adapter = draft().matchAdapter;
+    if (adapter instanceof P2PHostAdapter) {
+      const { wasm } = adapter as unknown as { wasm: WasmAdapter };
+      requirePremise(wasm.getEngineClient(), "the actual match host is using the engine worker");
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const ready = gate();
+    createRoot(container).render(createElement(GameProvider, {
+      mode: "draft-match", gameId, children: null, onReady: ready.resolve,
+    }));
+    await ready.promise;
+    return gameId;
+  },
+  pregame: async () => {
+    const state = useGameStore.getState();
+    const waiting = state.waitingFor;
+    const actor = waitingPlayer(waiting);
+    if (actor === null || actor !== getPlayerId()) return waiting?.type;
+    if (waiting?.type === "ChooseStartingPlayer") {
+      await state.dispatch({ type: "ChooseStartingPlayer", data: { player: 0 } });
+    } else if (waiting?.type === "MulliganDecision") {
+      await state.dispatch({ type: "MulliganDecision", data: { choice: { type: "Keep" } } });
+    }
+    return waiting?.type;
+  },
+  waiting: () => useGameStore.getState().waitingFor?.type,
+  render: () => {
+    const seat = getPlayerId();
+    const state = useGameStore.getState().gameState;
+    requirePremise(state && (seat === 0 || seat === 1), "the attached game owns this hand");
+    const rat = state.players[seat].hand.map((id) => state.objects[id])
+      .find((object) => object.name === foilProofRat);
+    requirePremise(rat, "the kept hand has a selected Rat");
+    const container = document.createElement("div");
+    document.body.append(container);
+    createRoot(container).render(createElement(PlayerHand));
+    return { seat, objectId: rat.id, printing: rat.printing };
+  },
+};
+
+Reflect.set(globalThis, "draftFoilProof", draftFoilProof);

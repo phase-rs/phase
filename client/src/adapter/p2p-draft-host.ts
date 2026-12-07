@@ -44,8 +44,9 @@ import type {
 } from "../network/draftProtocol";
 import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
 import {
-  saveDraftHostSession,
   clearDraftHostSession,
+  isDraftRoomLaunchForRoute,
+  saveDraftHostSession,
   type PersistedDraftHostSession,
 } from "../services/draftPersistence";
 import {
@@ -56,6 +57,10 @@ import {
 import { reconcileWorkspaceState } from "../components/draft/workspace/workspacePlacement";
 import { projectWorkspaceMainDeck } from "../components/draft/workspace/workspaceProjection";
 import { assertNever } from "../utils/assertNever";
+
+export function ordinaryP2PDraftRoute(kind: DraftKind, matchConfig: MatchConfig): boolean {
+  return (kind === "Premier" || kind === "Sealed") && matchConfig?.match_type === "Bo1";
+}
 
 function matchConfigForView(view: DraftPlayerView): MatchConfig {
   return view.match_config;
@@ -1949,7 +1954,8 @@ export class P2PDraftHost {
         receiptDurable = true;
       } else {
         const exact = hasExactDraftDeckIntent(intent);
-        if (exact && this.kind !== "Premier" && this.kind !== "Sealed") {
+        if (exact && !ordinaryP2PDraftRoute(this.kind,
+          (await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat))).match_config)) {
           throw new Error("Exact submission is unavailable for this P2P draft kind");
         }
         if (this.pendingDeckWrite || this.pendingDraftSnapshot) {
@@ -3125,8 +3131,7 @@ export class P2PDraftHost {
       return;
     }
 
-    const ordinary = (this.kind === "Premier" || this.kind === "Sealed")
-      && view.match_config?.match_type === "Bo1";
+    const ordinary = ordinaryP2PDraftRoute(this.kind, view.match_config);
     if (seatAIsBot || seatBIsBot) {
       const humanSeat = seatAIsBot ? seatB : seatA;
       const frozen = this.matchLaunches.get(pairing.match_id)?.get(humanSeat);
@@ -3170,7 +3175,7 @@ export class P2PDraftHost {
     const frozen = this.matchLaunches.get(pairing.match_id);
     const frozenHost = frozen?.get(matchHostSeat);
     const frozenGuest = frozen?.get(guestSeat);
-    if (ordinary && frozenHost?.type === "HumanHost" && frozenGuest?.type === "HumanGuest") {
+    if (frozenHost?.type === "HumanHost" && frozenGuest?.type === "HumanGuest") {
       // A retry may be replaying a pair whose first durable write failed.
       await this.persistSessionStrict();
       if (replaySeat === undefined || replaySeat === matchHostSeat) {
@@ -3185,8 +3190,11 @@ export class P2PDraftHost {
     const route = ordinary && frozenHost === undefined && frozenGuest === undefined
       ? "OrdinaryLimited" : undefined;
     const session = await this.exportDraftSession();
-    const hostDeck = this.submittedDeckForSeat(session, matchHostSeat, route);
-    const guestDeck = this.submittedDeckForSeat(session, guestSeat, route);
+    const hostDeck = frozenHost?.type === "HumanHost"
+      ? frozenHost.deckPayload.player : this.submittedDeckForSeat(session, matchHostSeat, route);
+    const guestDeck = frozenHost?.type === "HumanHost"
+      ? frozenHost.deckPayload.opponent : frozenGuest?.type === "HumanGuest"
+        ? frozenGuest.localDeck : this.submittedDeckForSeat(session, guestSeat, route);
     const hostOpponentName = matchHostSeat === seatA ? pairing.name_b : pairing.name_a;
     const guestOpponentName = matchHostSeat === seatA ? pairing.name_a : pairing.name_b;
     const deckPayload: DraftMatchDeckPayload = {
@@ -3223,8 +3231,8 @@ export class P2PDraftHost {
       binding,
     };
     if (!route) {
-      await this.sendMatchLaunch(matchHostSeat, hostLaunch);
-      await this.sendMatchLaunch(guestSeat, guestLaunch);
+      await this.sendMatchLaunch(matchHostSeat, frozenHost ?? hostLaunch);
+      await this.sendMatchLaunch(guestSeat, frozenGuest ?? guestLaunch);
       return;
     }
 
@@ -4183,7 +4191,15 @@ export class P2PDraftHost {
       digests.set(seat, digest);
     }
     for (const { matchId, seat, launch } of session.matchLaunches ?? []) {
-      const binding = launch.binding ?? this.matchBindings.get(matchId);
+      const podBinding = this.matchBindings.get(matchId);
+      const binding = launch.binding ?? podBinding;
+      if (launch.type !== "Bot" && launch.roomAdmission &&
+        (session.kind !== this.kind || !session.draftSessionJson
+          || !ordinaryP2PDraftRoute(this.kind, launch.matchConfig)
+          || !podBinding || !launch.binding || !this.sameBinding(podBinding, launch.binding)
+          || !isDraftRoomLaunchForRoute(launch, `draft-match-${matchId}`, seat))) {
+        throw new Error("Retained draft room does not match the pod route");
+      }
       if (!binding || binding.matchId !== matchId) continue;
       const recoveredLaunch = launch.binding ? launch : { ...launch, binding } as DraftMatchLaunch;
       let launches = this.matchLaunches.get(matchId);
@@ -4206,6 +4222,10 @@ export class P2PDraftHost {
     const draftSessionJson = session.draftSessionJson;
     if (draftSessionJson) {
       const view = await this.awaitAdmittedHostView(() => this.adapter.importSession(draftSessionJson, 2));
+      if (session.matchLaunches?.some(({ launch }) => launch.type !== "Bot" && launch.roomAdmission)
+        && !ordinaryP2PDraftRoute(view.kind, view.match_config)) {
+        throw new Error("Retained draft room does not match the pod route");
+      }
       for (const seat of this.expiredDisconnectedSeats) {
         await this.awaitAdmittedHostView(() => this.adapter.setSeatConnected(seat, false));
       }

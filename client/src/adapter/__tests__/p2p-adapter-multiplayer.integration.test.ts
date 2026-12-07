@@ -7,7 +7,7 @@ import initDraft from "@wasm/draft";
 import { DraftAdapter, type DraftCardInstance, type DraftKind, type DraftPlayerView, type PairingView, type PoolInput } from "../draft-adapter";
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftPeerSession } from "../../network/draftPeerSession";
-import type { DraftP2PMessage } from "../../network/draftProtocol";
+import type { DraftMatchLaunch, DraftP2PMessage } from "../../network/draftProtocol";
 import { loadDraftHostSession, type PersistedDraftHostSession } from "../../services/draftPersistence";
 import * as draftPersistence from "../../services/draftPersistence";
 import * as gamePersistence from "../../services/gamePersistence";
@@ -484,7 +484,7 @@ function podPairing(id: string, first: number, second: number): PairingView {
   } as PairingView;
 }
 
-async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">, peer: TransportPeer) {
+async function openRatPools(kind: Extract<DraftKind, "Premier" | "Sealed" | "Traditional">) {
   const draftBytes = await readFile(resolve(__dirname, "../../wasm/draft_wasm_bg.wasm"));
   await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
   const adapter = new DraftAdapter();
@@ -504,6 +504,11 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
   }
   expect(view.status).toBe("Deckbuilding");
 
+  return { adapter, view };
+}
+
+async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">, peer: TransportPeer) {
+  const { adapter } = await openRatPools(kind);
   // Select a fixed two-copy ordering before submission. The reducer still owns
   // validation and builds the accepted partition from these opened copies.
   const snapshot = JSON.parse(await adapter.exportSession());
@@ -581,7 +586,7 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
       type: "draft_state_update", acceptedDeckOwner: expect.objectContaining({ seat, copySelection }),
     }));
   }
-  view = await adapter.getViewForSeat(0);
+  const view = await adapter.getViewForSeat(0);
   const pairing = podPairing("rats", 3, 2);
   const launchesFor = (seat: number) => mailboxes.get(seat)!.flatMap((msg) =>
     msg.type === "draft_match_start" ? [msg.launch] : []);
@@ -654,6 +659,190 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
   expect(crossed.localDeck.sideboard.length).toBeGreaterThan(0);
   return { hostLaunch, guestLaunch, crossedCredential: crossed.roomAdmission.credential };
 }
+
+it.each(["Traditional", "Premier"] as const)("retains the saved %s launch policy independently of current deck acceptance", async (kind) => {
+  vi.stubGlobal("Worker", class {
+    constructor() { throw new Error("force the production main-thread fallback"); }
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === "/card-data.json" ? new Response(cardDatabaseJson) : new Response(null, { status: 404 })));
+
+  const { adapter } = await openRatPools(kind);
+  const peer = { id: "phase2-ABCDE", destroyed: false, disconnected: false,
+    on() { return this; }, off() { return this; }, destroy() {},
+  } as unknown as TransportPeer;
+  const makePod = (id: string) => new P2PDraftHost(
+    peer, () => () => {}, ratPool, kind, 4, "Seat 0", "Swiss", "Competitive", undefined, id, "ABCDE",
+  );
+  const pod = makePod(`release-${kind}`);
+  const runtime = pod as unknown as {
+    adapter: DraftAdapter;
+    draftStarted: boolean;
+    draftCode: string;
+    matchLaunches: Map<string, Map<number, DraftMatchLaunch>>;
+    dispatchMatchLaunch(pairing: PairingView, view: DraftPlayerView): Promise<void>;
+  };
+  runtime.adapter = adapter;
+  runtime.draftStarted = true;
+  runtime.draftCode = "ABCDE";
+
+  const mainDeck = [ratName, ...Array<string>(39).fill("Forest")];
+  const foil = (await adapter.getViewForSeat(0)).pool.find((copy) => typeof copy.printing?.resolved_finish === "object");
+  if (!foil) throw new Error("expected opened ISD foil");
+  const copySelection = [foil.instance_id, ...Array<null>(39).fill(null)];
+  const before = await adapter.exportSession();
+  if (kind === "Traditional") {
+    const submit = vi.spyOn(adapter, "submitDeckForSeat");
+    await expect(pod.submitHostDeck(mainDeck, [], undefined, { copySelection })).rejects.toThrow("Exact submission is unavailable");
+    expect(submit).not.toHaveBeenCalled();
+    expect(await adapter.exportSession()).toBe(before);
+    await pod.submitHostDeck(mainDeck, []);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(0, mainDeck, []);
+    expect((await adapter.getViewForSeat(0)).submitted_main_deck).toEqual(mainDeck);
+  }
+
+  for (const seat of kind === "Traditional" ? [1, 2, 3] : [0, 1, 2, 3]) {
+    const opened = (await adapter.getViewForSeat(seat)).pool.find((copy) => typeof copy.printing?.resolved_finish === "object");
+    if (!opened) throw new Error("expected real foil in each participant pool");
+    await adapter.submitDeckForSeat(seat, mainDeck, [], undefined, kind === "Premier"
+      ? [opened.instance_id, ...Array<null>(39).fill(null)] : undefined);
+  }
+  const view = await adapter.generatePairings();
+  const pairing = view.pairings.find((pair) => pair.seat_a === 0 || pair.seat_b === 0)!;
+  const pId = pairing.match_id;
+  await runtime.dispatchMatchLaunch(pairing, view);
+  const launch = runtime.matchLaunches.get(pId)?.get(0);
+  if (launch?.type !== "HumanHost") throw new Error("expected a real generated match for seat zero");
+  const stored = await loadDraftHostSession(`release-${kind}`);
+  if (stored.type !== "admitted") throw new Error("expected a persisted pairing");
+  const saved = stored.session;
+  const restored = makePod(`restore-${kind}`);
+  const emitted: DraftMatchLaunch[] = [];
+  restored.onEvent((event) => { if (event.type === "matchStart") emitted.push(event.launch); });
+  let game: P2PHostAdapter | undefined;
+  let guest: P2PGuestAdapter | undefined;
+  try {
+    if (kind === "Traditional") {
+      expect(launch).not.toHaveProperty("roomAdmission");
+      expect(launch.deckPayload.player).not.toHaveProperty("acceptedRegistration");
+      expect(launch.matchConfig.match_type).toBe("Bo3");
+
+      // Independently present contradictory persisted copy data to a fresh
+      // launch. The real foil and sideboard come from the Traditional pool.
+      const launchFixture = makePod("launch-traditional-exact-partition");
+      const launchRuntime = launchFixture as unknown as typeof runtime;
+      launchRuntime.adapter = adapter;
+      launchRuntime.draftStarted = true;
+      launchRuntime.draftCode = "ABCDE";
+      const snapshot = JSON.parse(saved.draftSessionJson!);
+      const physical = ({ instance_id, name, printing }: DraftCardInstance) => ({ instance_id, name, printing });
+      const partition = {
+        main_slots: [physical(foil), ...Array<null>(39).fill(null)],
+        sideboard: view.pool.filter((copy) => copy.instance_id !== foil.instance_id).map(physical),
+      };
+      snapshot.submitted_decks[0].accepted_copy_partition = partition;
+      try {
+        const contradictoryView = await adapter.importSession(JSON.stringify(snapshot), 0);
+        await launchRuntime.dispatchMatchLaunch(pairing, contradictoryView);
+        const projected = launchRuntime.matchLaunches.get(pId)?.get(0);
+        expect(projected).toMatchObject({ type: "HumanHost", deckPayload: launch.deckPayload, matchConfig: launch.matchConfig });
+        expect(projected).not.toHaveProperty("roomAdmission");
+        if (projected?.type !== "HumanHost") throw new Error("expected a Traditional host launch");
+        expect(projected.deckPayload.player).not.toHaveProperty("acceptedRegistration");
+      } finally {
+        await launchFixture.dispose();
+      }
+
+      // A Bo1 exact room whose internal seat mapping and binding match the
+      // stored launch. Restore must still refuse it under the Traditional pod.
+      const conflicting = structuredClone(saved);
+      conflicting.matchLaunches = conflicting.matchLaunches?.map((row) => {
+        if (row.seat !== 0) return row;
+        return {
+          ...row,
+          launch: {
+            ...launch, matchConfig: { match_type: "Bo1" },
+            roomAdmission: {
+              binding: {
+                route: "OrdinaryLimited", roomCode: launch.matchRoomCode, lifetime: "contradictory-exact-room",
+                minimumDeckSize: 40, match: launch.binding,
+                gameToPod: [0, launch.opponentSeat], podToGame: { 0: 0, [launch.opponentSeat]: 1 },
+              },
+              registrations: [{
+                main_slots: [
+                  { kind: "physical", name: ratName, printing: foil.printing },
+                  ...Array.from({ length: 39 }, () => ({ kind: "virtual" as const })),
+                ],
+                sideboard: partition.sideboard,
+              }, null],
+              guestVerifier: "bad-route-witness",
+            },
+          },
+        };
+      });
+      const refusing = makePod("refuse-traditional");
+      try {
+        await expect(refusing.restoreFromPersisted(conflicting)).rejects.toThrow("Retained draft room does not match the pod route");
+      } finally {
+        await refusing.dispose();
+      }
+    } else {
+      expect(launch.roomAdmission?.registrations[0]).toBeDefined();
+      // Historical ordinary launch records had no route marker or registration.
+      // Keep a distinct frozen name list to detect a replay from current decks.
+      saved.matchLaunches = saved.matchLaunches?.map(({ launch: source, ...row }) => {
+        if (source.type === "Bot") return { ...row, launch: source };
+        const { roomAdmission: _room, ...legacy } = source;
+        if (legacy.type === "HumanGuest") return { ...row, launch: legacy };
+        legacy.deckPayload = {
+          ...legacy.deckPayload,
+          player: { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] },
+          opponent: { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] },
+        };
+        return { ...row, launch: legacy };
+      });
+    }
+
+    expect((await restored.restoreFromPersisted(saved))?.status).toBe("MatchInProgress");
+    expect(emitted).toEqual([saved.matchLaunches?.find(({ seat }) => seat === 0)?.launch]);
+    const restoredLaunch = emitted[0];
+    if (restoredLaunch?.type !== "HumanHost") throw new Error("expected the saved host launch");
+    expect(restoredLaunch).not.toHaveProperty("roomAdmission");
+
+    if (kind === "Traditional") {
+      let accept!: (connection: TransportConnection) => void;
+      const ready = vi.fn();
+      game = new P2PHostAdapter(restoredLaunch.deckPayload, peer, (handler) => {
+        accept = handler;
+        return () => {};
+      }, 2, FORMAT_DEFAULTS.Limited, restoredLaunch.matchConfig);
+      game.onEvent((event) => { if (event.type === "roomFull") ready(); });
+      await game.initialize();
+      const { guest: conn } = connectPair(accept);
+      guest = new P2PGuestAdapter({ player: restoredLaunch.deckPayload.opponent }, peer, peer.id, conn);
+      const setup = guest.initializeGame();
+      void setup.catch(() => {});
+      await guest.initialize();
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+      await game.startPregameGame();
+      await setup;
+      const waiting = (await game.getState()).waiting_for;
+      if (waiting.type !== "ChooseStartingPlayer") throw new Error("expected a live Traditional pregame");
+      const choose = { type: "ChooseStartingPlayer", data: { player: 0 } } as const;
+      await (waiting.data.player === 0 ? game.submitAction(choose, 0) : guest.submitAction(choose, 1));
+      const keep = { type: "MulliganDecision", data: { choice: { type: "Keep" } } } as const;
+      await game.submitAction(keep, 0);
+      await guest.submitAction(keep, 1);
+      await game.submitAction({ type: "Concede", data: { player_id: 0 } }, 0);
+      expect((await game.getState()).waiting_for.type).toBe("BetweenGamesSideboard");
+    }
+  } finally {
+    guest?.dispose();
+    game?.dispose();
+    await restored.dispose();
+    await pod.dispose();
+  }
+}, 30_000);
 
 it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both frozen foil registrations", async (kind) => {
   vi.stubGlobal("Worker", class {

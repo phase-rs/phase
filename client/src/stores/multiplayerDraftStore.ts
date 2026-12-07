@@ -31,6 +31,7 @@ import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/t
 import type { DraftCardPlacement, DraftWorkspaceState } from "../components/draft/workspace/types";
 import { BASIC_LAND_NAMES } from "../constants/game";
 import { autosaveDraftDeck } from "../services/draftDeckAutosave";
+import { ordinaryP2PDraftRoute } from "../adapter/p2p-draft-host";
 import { captureSubmissionArtPreferences, captureSeatSleeve, submitDeckList } from "../services/deckSubmission";
 import {
   appendWorkspaceInstanceToResolvedDestination,
@@ -3332,9 +3333,23 @@ export const useMultiplayerDraftStore = create<
       });
       return;
     }
-    const { mainDeck } = projectWorkspacePartition(workspace, view.pool);
     const adapter = role === "host" ? installedHost() : role === "guest" ? installedGuest() : null;
     if (!adapter) return;
+    if (ordinaryP2PDraftRoute(view.kind, view.match_config)) {
+      if (!view.deck_submission_open) return;
+      const { mainDeck, sideboard, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
+      const generation = lifecycleGeneration;
+      const capturedCommanders = [...commanders];
+      const { printings } = await submitDeckList({
+        main_deck: mainDeck, sideboard, commander: capturedCommanders, companion: companion ? [companion] : [],
+      });
+      if (installedDraftOwner !== owner || lifecycleGeneration !== generation) return;
+      await adapter.submitDeck(mainDeck, capturedCommanders, companion ?? undefined, {
+        copySelection: mainCopySelection, printings,
+      });
+      return;
+    }
+    const { mainDeck } = projectWorkspacePartition(workspace, view.pool);
     if (companion) {
       await adapter.submitDeck(mainDeck, commanders, companion);
     } else {
@@ -4053,7 +4068,7 @@ export const useMultiplayerDraftStore = create<
       let guestOwner: Awaited<ReturnType<typeof loadDraftGuestSession>> = null;
       if (draftRoom) {
         const kind = get().view?.kind;
-        if ((kind && kind !== "Premier" && kind !== "Sealed")
+        if ((kind && !ordinaryP2PDraftRoute(kind, matchPairing.matchConfig))
           || !isDraftRoomLaunchForRoute(matchPairing, gameId, get().seatIndex ?? -1)) {
           throw new Error("Draft room does not match the installed seat");
         }
