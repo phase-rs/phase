@@ -730,7 +730,7 @@ impl CardDatabase {
     }
 
     /// Types every face on a lazily loaded database; a production scan reads
-    /// [`Self::face_headers`] / [`Self::face_headers_in_scan_order`] and types only the faces it
+    /// `face_headers` / `face_headers_in_scan_order` and types only the faces it
     /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn face_iter(&self) -> impl Iterator<Item = (&str, &CardFace)> {
         self.face_index.iter().map(|(k, v)| (k.as_str(), v))
@@ -746,7 +746,7 @@ impl CardDatabase {
     /// match across peers and replays.
     ///
     /// Types every face on a lazily loaded database; a production scan reads
-    /// [`Self::face_headers`] / [`Self::face_headers_in_scan_order`] and types only the faces it
+    /// `face_headers` / `face_headers_in_scan_order` and types only the faces it
     /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn faces_in_scan_order(&self) -> impl Iterator<Item = &CardFace> {
         self.face_iter_in_scan_order().map(|(_, face)| face)
@@ -755,7 +755,7 @@ impl CardDatabase {
     /// `face_iter` in the deterministic order `faces_in_scan_order` documents.
     ///
     /// Types every face on a lazily loaded database; a production scan reads
-    /// [`Self::face_headers`] / [`Self::face_headers_in_scan_order`] and types only the faces it
+    /// `face_headers` / `face_headers_in_scan_order` and types only the faces it
     /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn face_iter_in_scan_order(&self) -> impl Iterator<Item = (&str, &CardFace)> {
         self.search_face_keys

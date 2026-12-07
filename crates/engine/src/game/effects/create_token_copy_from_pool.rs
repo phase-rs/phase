@@ -198,7 +198,7 @@ pub fn resolve(
     Ok(())
 }
 
-/// Whether a typed `face` may be copied by this effect: [`header_is_eligible`] on the face's
+/// Whether a typed `face` may be copied by this effect: `header_is_eligible` on the face's
 /// header, then the type filter through the face-filter authority. Public so tests can assert
 /// the class-general property ("no costless back face is ever pickable") directly. The random
 /// draw applies the same two predicates to face headers, typing a candidate only when the type
@@ -254,7 +254,7 @@ fn header_is_eligible(header: FaceHeaderView<'_>, mv: Comparator, bound: i32) ->
     }
 }
 
-/// Whether the random draw must type a candidate to answer the effect's type filter.
+/// Whether the random draw types a candidate to answer the effect's type filter. Only a filter the face-filter evaluator admits without reading the face skips typing; every other filter, including those it rejects without reading the face (`TargetFilter::None` and the live-object forms), defers to that evaluator on the typed candidate so it stays the single authority.
 #[derive(Clone, Copy)]
 enum TypeFilterRead {
     /// The face-filter evaluator answers this filter without reading the face, and the
@@ -270,7 +270,7 @@ fn type_filter_read(filter: &TargetFilter) -> TypeFilterRead {
         // Restates `target_filter_face_state`'s `TargetFilter::Any => Some(true)` arm
         // (`game/filter.rs`): the evaluator answers `Any` without reading the face.
         TargetFilter::Any => TypeFilterRead::AdmitsEveryFace,
-        // Every other filter defers to the face-filter authority on the typed candidate (P2-B).
+        // Every other filter defers to the face-filter authority on the typed candidate.
         TargetFilter::None
         | TargetFilter::Player
         | TargetFilter::Controller

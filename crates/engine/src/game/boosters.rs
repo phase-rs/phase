@@ -665,7 +665,7 @@ mod tests {
         })
     }
 
-    /// CR 400.11 + CR 400.11b (rulings R1, R2): the header-first shelf stocks exactly the
+    /// CR 400.11 + CR 400.11b (Booster Tutor rulings: a pack may hold format-illegal cards, and its contents stay random and unknown): the header-first shelf stocks exactly the
     /// products and cards the typed scan stocked, for every seed: the candidate set (the
     /// whole corpus, format-illegal cards included), the bucket order and the RNG stream are
     /// unchanged.
