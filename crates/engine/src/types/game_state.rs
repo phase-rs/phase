@@ -2321,6 +2321,28 @@ pub struct ArrivalIdentity {
     pub controller: PlayerId,
 }
 
+/// CR 701.9a + CR 701.9c: A delivered discard and its characteristics, if known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledDiscard {
+    pub player: PlayerId,
+    pub public_departure: Option<Box<ZoneChangeRecord>>,
+}
+
+/// CR 608.2c: the settled result of one discard instruction, read by its later
+/// clauses. Held boxed because it is populated only within one resolution and
+/// `GameState`'s stack budget (`game_state_size.rs`) has no room for it inline.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SettledDiscardReceipt(pub Vec<SettledDiscard>);
+
+impl std::ops::Deref for SettledDiscardReceipt {
+    type Target = [SettledDiscard];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 /// CR 400.7: Snapshot of an object's properties at the time of a zone change,
 /// enabling data-driven filtered counting at resolution time and event-time
 /// trigger-filter evaluation (CR 603.10) after the object has moved zones.
@@ -4398,13 +4420,12 @@ pub struct PendingContinuation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) x_announcement: Option<ContinuationXAnnouncement>,
     /// CR 614.6 + CR 615.5 + CR 608.2c: `Some` when this is work a replacement's own action left
-    /// for a later `apply()` (a step after a child prompt), and that action owns an amount. The
+    /// for a later `apply()` (a step after a child prompt). The
     /// drain re-enters the action's scope, so its "that many" is still that amount, not the die
     /// result or trigger event of the resolution around it. Captured at stash time from the
     /// running scope (`quantity::current_replacement_action`), like `trigger_context`. A chain of
     /// another owner never merges into this frame (`effects::append_to_pending_continuation`,
-    /// `prepend_to_pending_continuation_with_producer`). An action that owns no amount (an
-    /// entering object's as-enters choices) leaves its work ordinary. Serde-defaulted: a save
+    /// `prepend_to_pending_continuation_with_producer`). Serde-defaulted: a save
     /// taken mid-prompt before this field existed resumes as ordinary work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) replacement_action: Option<ReplacementActionScope>,
@@ -4430,7 +4451,8 @@ pub struct PendingContinuation {
 pub struct ReplacementActionScope {
     /// The amount of the event the replacement replaced or prevented, bound when the
     /// replacement applied.
-    pub amount: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i32>,
 }
 
 /// CR 118.12 + CR 614.17b: how a resolution-time payment enters the single
@@ -7455,6 +7477,13 @@ pub struct PendingPlayerScopeChoice {
     /// left that zone is a new object (CR 400.7) and is not moved. Never
     /// projected to a viewer.
     pub selections: Vec<(PlayerId, ObjectIncarnationRef)>,
+    /// CR 101.4b: in a projected optional discard, these players have chosen
+    /// to discard. CR 101.4a keeps their selections private.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub announced_discarders: crate::types::display_only::DisplayOnly<Option<Vec<PlayerId>>>,
 }
 
 /// CR 101.4: the choices of a choose-all-then-act scoped unless poll
@@ -9987,13 +10016,16 @@ impl PendingBatchDeliveries {
         member: &StagedBatchMember,
         paused: Option<&PendingZoneChangeDelivery>,
     ) -> Result<(), String> {
-        let cleanup = member.request.cause == PendingBatchZoneChangeCause::CleanupDiscard;
-        if cleanup
+        let discard = matches!(
+            member.request.cause,
+            PendingBatchZoneChangeCause::Discard { .. }
+        );
+        if discard
             && (member.expected_origin != Some(Zone::Hand)
                 || member.request.destination != Zone::Graveyard
                 || member.operation != StagedMemberOperation::ZoneMove)
         {
-            return Err("cleanup discard does not describe a hand-to-graveyard proposal".into());
+            return Err("discard does not describe a hand-to-graveyard proposal".into());
         }
         if member.merged_departure.is_some()
             && (member.request.cause != PendingBatchZoneChangeCause::MergedComponentRouting
@@ -10016,14 +10048,23 @@ impl PendingBatchDeliveries {
             ProposedEvent::Discard {
                 object_id,
                 player_id,
-                caused_by_effect: false,
-                source_id: None,
+                caused_by_effect,
+                source_id,
+                source_controller,
                 discard_frame: None,
                 ..
-            } => cleanup && *object_id == member.identity.object_id && *player_id == member.owner,
+            } => {
+                matches!(
+                    member.request.cause,
+                    PendingBatchZoneChangeCause::Discard { source, source_controller: controller }
+                        if source == *source_id && controller == *source_controller
+                            && source.is_some() == *caused_by_effect
+                ) && *object_id == member.identity.object_id
+                    && *player_id == member.owner
+            }
             _ => false,
         };
-        if cleanup {
+        if discard {
             // CR 701.9a: retained outer consultations still name this owner's
             // exact hand occurrence, whether held or currently being answered.
             let held = member
@@ -10036,9 +10077,7 @@ impl PendingBatchDeliveries {
                 .map(|paused| &paused.expected_event);
             for event in held.into_iter().chain(asking) {
                 if matches!(event, ProposedEvent::Discard { .. }) && !approved_object(event) {
-                    return Err(
-                        "a cleanup discard consultation names another owner or occurrence".into(),
-                    );
+                    return Err("a discard consultation names another owner or occurrence".into());
                 }
             }
         }
@@ -10062,7 +10101,7 @@ impl PendingBatchDeliveries {
                                 outer: StagedDestroyOuterApproval::Approved,
                                 ..
                             })
-                        ) || cleanup
+                        ) || discard
                             || member.request.cause
                                 == PendingBatchZoneChangeCause::MergedComponentRouting))
                 }
@@ -10142,8 +10181,8 @@ impl PendingBatchDeliveries {
                 }
             }
             StagedBatchMemberState::OuterConsulting => {
-                // CR 616.1g: destruction and cleanup discards have outer events.
-                if !is_destroy && !cleanup {
+                // CR 616.1g: destruction and discards have outer events.
+                if !is_destroy && !discard {
                     return Err(
                         "a zone-move staged member is in the outer-consulting state".to_string()
                     );
@@ -10160,7 +10199,7 @@ impl PendingBatchDeliveries {
                             if approved_object(event)
                                 && ((is_destroy
                                     && matches!(event, ProposedEvent::Destroy { .. }))
-                                    || (cleanup
+                                    || (discard
                                         && matches!(
                                             event,
                                             ProposedEvent::Discard { .. }
@@ -10603,8 +10642,15 @@ pub enum PendingBatchZoneChangeCause {
     Cost {
         source: ObjectId,
     },
-    /// CR 514.1: a sourceless turn-based discard, not an effect or a cost.
-    CleanupDiscard,
+    /// CR 701.9a: a discard caused by the sourced effect or, without a source,
+    /// by cleanup (CR 514.1). Cleanup retains its historical wire tag.
+    #[serde(rename = "cleanup_discard")]
+    Discard {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ObjectId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_controller: Option<PlayerId>,
+    },
     SpellResolutionDefault,
     StateBasedAction,
     CommanderRuleReturn,
@@ -33470,6 +33516,11 @@ declare_game_state! {
     pub public_state_dirty: PublicStateDirty,
     #[serde(skip, default)]
     pub state_revision: u64,
+    /// Count of ordinary Priority windows opened by an applied action boundary; never a
+    /// game-rules fact; excluded from `PartialEq`. Runtime-only: not serialized, restarts at 0
+    /// for a restored game.
+    #[serde(skip, default)]
+    pub priority_windows_opened: u64,
 
     // Runtime continuous effects (from resolved spells/abilities, not printed card text)
     #[serde(default)]
@@ -35436,6 +35487,10 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub player_actions_this_way: HashSet<(PlayerId, PlayerActionKind)>,
+
+    /// CR 608.2c: The settled discard instruction read by its later clauses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_discards_this_way: Option<Box<SettledDiscardReceipt>>,
 
     /// CR 608.2c: Numeric result from the preceding effect in a sub_ability chain.
     /// Set after resolve_effect for effects producing a numeric result (life loss,
@@ -39285,6 +39340,11 @@ pub struct PostReplacementDrain {
     #[serde(default)]
     pub controller: Option<crate::types::player::PlayerId>,
 
+    /// CR 608.2c + CR 614.6: the enclosing instruction's settled discard
+    /// receipt, returned only after this replacement's paused work completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosing_discard_receipt: Option<Box<SettledDiscardReceipt>>,
+
     /// CR 603.6d + CR 614.12a: the entrants whose entry this paused continuation
     /// parked. Empty for every other drain. The binding dies with its drain
     /// unless a retire hands it on to the drain that owns the rest of the entry.
@@ -39422,6 +39482,7 @@ impl PostReplacementDrain {
             event_target: None,
             event_amount: None,
             controller: None,
+            enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
         }
     }
@@ -39438,6 +39499,7 @@ impl PostReplacementDrain {
             event_target: None,
             event_amount: None,
             controller: None,
+            enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
         }
     }
@@ -43049,6 +43111,14 @@ impl GameState {
         let paired_post_replacement = self
             .resolution_stack
             .has_active_post_replacement_draw_pair();
+        let restore_before_outer_tail = paired_post_replacement
+            && self
+                .active_post_replacement_drains()
+                .and_then(PostReplacementDrainStack::resident)
+                .is_some_and(|drain| drain.enclosing_discard_receipt.is_some())
+            && self
+                .outer_ability_continuation_of_active_post_replacement_draw()
+                .is_some_and(|frame| frame.pending.replacement_action.is_none());
         if paired_post_replacement {
             let Some(super::resolution::ResolutionFrame::PostReplacement(drains)) =
                 self.resolution_stack.active_predecessor()
@@ -43072,7 +43142,10 @@ impl GameState {
         self.resolution_stack
             .observe_draw_sequence_frame_id(next_frame_id);
         let completed = self.resolution_stack.take_active_multi_draw()?;
-        if paired_post_replacement {
+        // CR 608.2c + CR 614.6: a continuation outside this replacement
+        // reads its own receipt. Leave the paused drain on top so the draw
+        // epilogue restores the receipt before that continuation runs.
+        if paired_post_replacement && !restore_before_outer_tail {
             let _ = self.promote_paused_drain_tail_within_counter_cost_subtree()?;
         }
         Ok(completed)
@@ -43175,6 +43248,9 @@ impl GameState {
             .active_post_replacement_drains_mut()
             .and_then(PostReplacementDrainStack::finish_paused_dispatch);
         if let Some(finished) = finished {
+            if let Some(receipt) = finished.enclosing_discard_receipt {
+                self.settled_discards_this_way = Some(receipt);
+            }
             // CR 603.2: the continuation is over, so the entries it parked are
             // recorded here, the one completion authority of a paused dispatch.
             crate::game::engine_replacement::record_parked_entry_completion(
@@ -45631,6 +45707,7 @@ impl GameState {
             next_timestamp: 1,
             public_state_dirty: PublicStateDirty::all_dirty(),
             state_revision: 0,
+            priority_windows_opened: 0,
             transient_continuous_effects: im::Vector::new(),
             next_continuous_effect_id: 1,
             // CR 116.2c: 0 is never a valid `EndEffectGroupId`.
@@ -45859,6 +45936,7 @@ impl GameState {
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
             player_actions_this_way: HashSet::new(),
+            settled_discards_this_way: None,
             last_effect_amount: None,
             last_effect_excess_amount: None,
             die_result_this_resolution: None,
@@ -47190,6 +47268,8 @@ impl GameState {
         // the next action starts from it.
         clone.clear_player_action_transients();
         clone.state_revision = 0;
+        // Monotone window counter, not game position (CR 104.4b loop detection).
+        clone.priority_windows_opened = 0;
         clone.next_timestamp = 0;
         clone.next_object_id = 0;
         clone.next_spell_announcement = 0;
@@ -49880,6 +49960,8 @@ impl GameState {
             next_timestamp: _,
             public_state_dirty: _,
             state_revision: _,
+            // Monotone counter, not game position: excluded like the interaction ledger.
+            priority_windows_opened: _,
             transient_continuous_effects: _,
             next_continuous_effect_id: _,
             next_end_effect_group_id: _,
@@ -50069,6 +50151,7 @@ impl GameState {
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
             player_actions_this_way: _,
+            settled_discards_this_way: _,
             last_effect_amount: _,
             last_effect_excess_amount: _,
             die_result_this_resolution: _,
@@ -51524,6 +51607,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_timestamp: _,
         public_state_dirty: _,
         state_revision: _,
+        // Monotone counter, not game position: excluded like the interaction ledger.
+        priority_windows_opened: _,
         transient_continuous_effects: _,
         next_continuous_effect_id: _,
         next_end_effect_group_id: _,
@@ -51748,6 +51833,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
         player_actions_this_way: _,
+        settled_discards_this_way: _,
         last_effect_amount: _,
         last_effect_excess_amount: _,
         die_result_this_resolution: _,
@@ -52277,6 +52363,9 @@ impl PartialEq for GameState {
             && self.next_timestamp == other.next_timestamp
             && self.public_state_dirty == other.public_state_dirty
             && self.state_revision == other.state_revision
+            // `priority_windows_opened` is INTENTIONALLY excluded: a monotone counter, not game
+            // position. Unlike `state_revision` (compared above and copied by `same_position`),
+            // excluding it means `same_position` needs no copy.
             && self.day_night == other.day_night
             && self.spells_cast_this_turn == other.spells_cast_this_turn
             && self.most_spells_cast_by_one_previous_active_player
@@ -52501,6 +52590,7 @@ impl PartialEq for GameState {
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots
             && self.player_actions_this_way == other.player_actions_this_way
+            && self.settled_discards_this_way == other.settled_discards_this_way
             && self.last_effect_count == other.last_effect_count
             && self.last_effect_counts_by_player == other.last_effect_counts_by_player
             && self.current_trigger_match_count == other.current_trigger_match_count
@@ -71166,6 +71256,30 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             loop_states_equal(&base.normalize_for_loop(), &later.normalize_for_loop()),
             "states differing only in volatile counters must confirm as a repeat"
         );
+    }
+
+    /// CR 104.4b: the priority-window counter is runtime-only (never serialized) and
+    /// is not game position, so it perturbs neither `PartialEq` nor loop-detection equality.
+    #[test]
+    fn priority_windows_opened_is_runtime_only_and_not_game_position() {
+        let base = GameState::new_two_player(7);
+        let mut later = base.clone();
+        later.priority_windows_opened = 41;
+
+        // Reach guard: the counter really differs between the two states.
+        assert_ne!(base.priority_windows_opened, later.priority_windows_opened);
+        assert!(base == later, "PartialEq excludes the monotone counter");
+        assert!(
+            loop_states_equal(&base.normalize_for_loop(), &later.normalize_for_loop()),
+            "loop equality excludes the monotone counter"
+        );
+        assert_eq!(later.normalize_for_loop().priority_windows_opened, 0);
+
+        // Not serialized: a non-zero counter round-trips to 0.
+        let json = serde_json::to_value(&later).expect("state serializes");
+        assert!(json.get("priority_windows_opened").is_none());
+        let restored: GameState = serde_json::from_value(json).expect("state deserializes");
+        assert_eq!(restored.priority_windows_opened, 0);
     }
 
     /// CR 500.1 + CR 500.8: the tally counts each step under its own key. The

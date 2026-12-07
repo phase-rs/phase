@@ -163,7 +163,9 @@ pub struct LibraryTopArrangement {
 // `GameAction::cmp_stable` to order actions by variant before comparing
 // payloads, so deterministic AI/legal-action sorting never depends on
 // `HashSet`/`HashMap` iteration order (previously ordered via `Debug` strings).
-#[strum_discriminants(name(GameActionKind), derive(PartialOrd, Ord))]
+// `EnumIter` lets the interaction-continuity test walk every kind (a new action fails it until
+// classified).
+#[strum_discriminants(name(GameActionKind), derive(PartialOrd, Ord, strum::EnumIter))]
 pub enum GameAction {
     PassPriority,
     /// CR 608.2d + CR 701.42: select the exact pair to process for meld.
@@ -2122,10 +2124,12 @@ impl GameAction {
     /// capability grant authorizes the submitting connection — neither is such
     /// a choice, so controlling a player must not redirect either one.
     ///
-    /// Not `game::interaction::action_preserves_interaction`, whose
-    /// near-identical list answers a different question: this one decides
-    /// whether an action may skip the seat check, that one whether an action
-    /// leaves an open interaction standing. The two lists may diverge.
+    /// Not `game::interaction::action_interaction_continuity`, which answers a
+    /// different question: this one decides whether an action may skip the seat
+    /// check, that one whether an action leaves an open interaction standing.
+    /// Every non-`Fresh` continuity implies this predicate (pinned by
+    /// `continuity_table_is_exhaustive_and_exact`), but not the reverse: `Debug`,
+    /// `SayGotcha` and `TouchObject` at Priority are submitter-scoped yet `Fresh`.
     pub fn is_submitter_scoped(&self) -> bool {
         self.is_actor_scoped_preference()
             || matches!(

@@ -50925,7 +50925,9 @@ fn choose_two_target_creatures_controlled_by_different_players_sets_target_const
     assert_eq!(def.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
     assert_eq!(
         def.target_constraints,
-        vec![TargetSelectionConstraint::DifferentObjectControllers]
+        vec![TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare
+        }]
     );
     assert!(matches!(&*def.effect, Effect::TargetOnly { .. }));
     assert!(matches!(
@@ -108161,25 +108163,53 @@ fn you_may_exile_a_card_from_each_graveyard_decides_per_graveyard() {
     );
 }
 
-/// CR 608.2c: "each player who <unmodelled clause> …" (Kefka, Dancing Mad:
-/// "each player who owns a spell you cast this way loses life equal to its
-/// mana value") is an `unbound_subject` gap, never "each player". The
-/// relative clauses the parser does read keep their scopes (Kwain, Itinerant
-/// Meddler; Thornbow Archer), and a bare "each player" stays every player.
+#[test]
+fn cast_window_owner_life_loss_repeats_over_spells() {
+    let effect = parse_effect_chain(
+        "You may cast any number of spells from among cards exiled this way without paying their mana costs. Then each player who owns a spell you cast this way loses life equal to its mana value.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        &*effect.effect,
+        Effect::CastFromZone {
+            driver: CastFromZoneDriver::ResolutionWindow { .. },
+            ..
+        }
+    ));
+    let tail = effect.sub_ability.expect("the window has a life-loss tail");
+    assert_eq!(tail.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(tail.player_scope, None);
+    assert!(matches!(
+        &*tail.effect,
+        Effect::LoseLife {
+            target: Some(TargetFilter::ParentTargetOwner),
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::Target
+                }
+            }
+        }
+    ));
+    assert_eq!(
+        tail.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::StackSpell
+            },
+        })
+    );
+}
+
 #[test]
 fn an_unmodelled_player_relative_clause_is_an_unbound_subject() {
-    let kefka = parse_effect_chain(
+    let unbound = parse_effect_chain(
         "Each player who owns a spell you cast this way loses life equal to its mana value.",
         AbilityKind::Spell,
     );
     assert!(
-        matches!(
-            &*kefka.effect,
-            Effect::Unimplemented { name, description: Some(text) }
-                if name == "unbound_subject" && text.contains("who owns a spell")
-        ),
+        matches!(&*unbound.effect, Effect::Unimplemented { name, .. } if name == "unbound_subject"),
         "{:?}",
-        kefka.effect
+        unbound.effect
     );
     // Grim Reminder: "each opponent who cast a spell this turn with the same
     // name as that card loses 6 life".
@@ -118854,4 +118884,119 @@ fn akroan_war_chapter_three_keeps_target_binding() {
             Some(DamageSource::Target)
         )],
     );
+}
+
+#[test]
+fn discard_this_way_binds_mogs_draw_to_the_scoped_discard() {
+    use crate::types::event_kinds::PlayerActionKind;
+
+    let parsed = parse_oracle_text(
+        "Lifelink\nDance — At the beginning of your end step, each player may discard a card. Each player who discarded a card this way draws a card. If a creature card was discarded this way, you create a 1/2 white Moogle creature token with lifelink. Then if a noncreature card was discarded this way, put a +1/+1 counter on each Moogle you control.",
+        "Mog, Moogle Warrior",
+        &["Lifelink".into()],
+        &["Creature".into()],
+        &["Moogle".into(), "Warrior".into()],
+    );
+    let discard = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Dance trigger");
+    assert!(matches!(discard.effect.as_ref(), Effect::Discard { .. }));
+    assert_eq!(discard.player_scope, Some(PlayerFilter::All));
+    assert!(discard.optional);
+    let draw = discard.sub_ability.as_deref().expect("discarders draw");
+    assert!(
+        matches!(draw.effect.as_ref(), Effect::Draw { .. }),
+        "{draw:?}"
+    );
+    assert_eq!(
+        draw.player_scope,
+        Some(PlayerFilter::PerformedActionThisWay {
+            relation: crate::types::ability::PlayerRelation::All,
+            action: PlayerActionKind::Discard,
+        })
+    );
+    let token = draw.sub_ability.as_deref().expect("creature discard rider");
+    let counters = token
+        .sub_ability
+        .as_deref()
+        .expect("noncreature discard rider");
+    for rider in [token, counters] {
+        assert!(
+            matches!(
+                rider.condition.as_ref(),
+                Some(AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::FilteredTrackedSetSize {
+                            caused_by: Some(crate::types::ability::ThisWayCause::Discarded),
+                            ..
+                        },
+                    },
+                    ..
+                })
+            ),
+            "{rider:?}"
+        );
+    }
+}
+
+#[test]
+fn discard_this_way_binds_borderland_explorers_optional_search_and_shuffle() {
+    use crate::types::ability::PlayerRelation;
+    use crate::types::event_kinds::PlayerActionKind;
+
+    let parsed = parse_oracle_text(
+        "When this creature enters, each player may discard a card. Each player who discarded a card this way may search their library for a basic land card, reveal it, put it into their hand, then shuffle.",
+        "Borderland Explorer",
+        &[],
+        &["Creature".into()],
+        &["Elf".into(), "Scout".into()],
+    );
+    let discard = parsed.triggers[0].execute.as_deref().expect("ETB trigger");
+    let search = discard
+        .sub_ability
+        .as_deref()
+        .expect("discarders may search");
+    assert!(search.optional);
+    assert_eq!(
+        search.player_scope,
+        Some(PlayerFilter::PerformedActionThisWay {
+            relation: PlayerRelation::All,
+            action: PlayerActionKind::Discard,
+        })
+    );
+    assert!(
+        matches!(
+            search.effect.as_ref(),
+            Effect::SearchLibrary {
+                reveal: true,
+                target_player: None,
+                ..
+            }
+        ),
+        "{search:?}"
+    );
+    let delivery = search.sub_ability.as_deref().expect("hand delivery");
+    assert!(
+        matches!(
+            delivery.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "{delivery:?}"
+    );
+    let shuffle = delivery.sub_ability.as_deref().expect("searchers shuffle");
+    assert!(matches!(shuffle.effect.as_ref(), Effect::Shuffle { .. }));
+    assert_eq!(
+        shuffle.player_scope,
+        Some(PlayerFilter::PerformedActionThisWay {
+            relation: PlayerRelation::All,
+            action: PlayerActionKind::SearchedLibrary,
+        })
+    );
+    assert!(shuffle.sub_ability.is_none());
 }

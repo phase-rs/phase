@@ -11,6 +11,7 @@
 pub mod support;
 
 mod anzrag_must_be_blocked;
+mod black_market_first_main_mana;
 
 mod a_girl_and_her_dogs;
 mod a_killer_among_us;
@@ -170,6 +171,7 @@ mod best_of_three_ceiling;
 mod bidirectional_declared_target_prevent_fails_closed;
 mod bilbo_fellow_conspirator_token_replacement;
 mod birgi;
+mod bitter_work_attack_trigger;
 mod black_bolt_lethal_voice_destroys_triggering_opponents_permanent;
 mod black_cat_exile_two_face_down;
 mod blessed_orator_other_anthem;
@@ -187,6 +189,7 @@ mod bombur_gentle_dreamer_conditional_untap;
 mod boneyard_parley_pile_separation;
 mod boon_reflection_gain_life_drain;
 mod booster_tutor_open_pack;
+mod borderland_explorer_relative_discard;
 mod borg_cube_assimilate;
 mod borg_queen_assimilate;
 mod borg_queen_exile_until_assimilate;
@@ -224,6 +227,7 @@ mod call_damage_control_modal_return;
 mod call_forth_tempest_and_rootha;
 mod call_to_the_kindred;
 mod canker_abomination_enters_with_counters;
+mod cannibalize_the_other;
 mod cant_be_countered_this_turn;
 mod cant_draw_blocks_draw_replacement;
 mod capped_free_cast_during_resolution;

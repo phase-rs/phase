@@ -788,7 +788,7 @@ fn discard_cast(code: &str) -> (GameRunner, ObjectId, ObjectId) {
     (runner, spell, fodder)
 }
 
-fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId, fodder: ObjectId) {
+fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -809,11 +809,8 @@ fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId, fodder: ObjectId)
     runner
         .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("choose to discard");
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![fodder],
-        })
-        .expect("discard the fodder");
+    // CR 701.9b + CR 400.2: the fodder is the only other card in hand, so the
+    // discard is forced and the cast goes straight to mana payment.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "reach: the cast waits at mana payment, got {:?}",
@@ -836,7 +833,7 @@ fn cancelling_a_discard_paid_cast_returns_the_printed_card_exactly() {
         "reach: no record before the cast"
     );
 
-    pay_by_discarding(&mut runner, spell, fodder);
+    pay_by_discarding(&mut runner, spell);
     assert_eq!(
         runner.state().objects[&fodder].zone,
         Zone::Graveyard,
@@ -866,8 +863,8 @@ fn cancelling_a_discard_paid_cast_returns_the_printed_card_exactly() {
     );
 
     // Twins that differ only in the discarded card's printing are one state.
-    let (mut twin, twin_spell, twin_fodder) = discard_cast("STBB");
-    pay_by_discarding(&mut twin, twin_spell, twin_fodder);
+    let (mut twin, twin_spell, _) = discard_cast("STBB");
+    pay_by_discarding(&mut twin, twin_spell);
     assert!(
         runner.state() == twin.state(),
         "CR 104.4b: printing-only discard casts are one state"

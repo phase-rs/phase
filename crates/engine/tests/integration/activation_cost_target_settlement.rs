@@ -462,6 +462,51 @@ fn an_unaffordable_target_reverses_the_whole_activation_to_priority() {
     assert_eq!(stack_len(&r), 1);
 }
 
+/// CR 602.2b: the typed reversal restored the pre-activation state, so it applied nothing and
+/// opens no new priority window; the legal activation that follows (CR 117.3c) does.
+#[test]
+fn a_reversed_activation_opens_no_priority_window_but_the_legal_one_does() {
+    let (mut r, src, merfolk, bear, fodder) = sacrifice_board(2);
+    let activate = || GameAction::ActivateAbility {
+        source_id: src,
+        ability_index: 0,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+    };
+    // A non-zero, real count, so "unchanged" is not the initial value.
+    r.state_mut().priority_windows_opened = 6;
+    let before = r.state().priority_windows_opened;
+
+    act(&mut r, activate()).expect("offered: the Bear is affordable");
+    let result = r
+        .act(GameAction::SelectTargets {
+            targets: vec![object(merfolk)],
+        })
+        .expect("a reversal is a result, not a rejection");
+    assert!(!result.disposition.is_applied(), "reach: typed reversal");
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert_eq!(
+        r.state().priority_windows_opened,
+        before,
+        "a reversed boundary opens no window"
+    );
+
+    act(&mut r, activate()).expect("a fresh activation");
+    act(
+        &mut r,
+        GameAction::SelectTargets {
+            targets: vec![object(bear)],
+        },
+    )
+    .expect("the untaxed target is affordable");
+    finish(&mut r, &[fodder]);
+    assert_eq!(
+        stack_len(&r),
+        1,
+        "reach: the legal activation is on the stack"
+    );
+    assert_eq!(r.state().priority_windows_opened, before + 1);
+}
+
 /// The same reversal keeps an accumulating loop period and a real manual
 /// mana-undo window exactly as they were: nothing was accepted before the lock.
 #[test]
