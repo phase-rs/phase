@@ -671,13 +671,22 @@ one, and the container logs a warning at start when only one is set (a value
 dropped for a line break counts as unset). The project's auth redirect
 allow-list must include the site's origin, or Supabase sends players to the
 project's Site URL instead of back to this site. The anon key is public by
-design, as Row-Level Security is the access control. Because `/config.js` is
-served to every visitor, the container writes `PHASE_SUPABASE_ANON_KEY` only
-when it is recognizably a browser key: a publishable key (`sb_publishable_…`)
-or a legacy JWT key whose role is `anon`. A secret key (`sb_secret_…`), the
-`service_role` JWT or anything else, including a value holding more than one
-key, is left out with a start-log line naming the variable, and the client
-keeps its build-time project.
+design, as Row-Level Security is the access control.
+
+Because `/config.js` is served to every visitor, the container writes each
+Supabase value only in a shape that cannot carry a secret. Anything else is
+left out with a start-log line naming the variable, never its value, and the
+client keeps its build-time project:
+
+- `PHASE_SUPABASE_URL` must be an `http` or `https` URL of a host, an optional
+  port and an optional path, such as `https://<ref>.supabase.co` or
+  `http://localhost:8000`. A user or password, a query or a fragment is
+  refused, and so is a key put in this variable by mistake.
+- `PHASE_SUPABASE_ANON_KEY` must be one publishable key in Supabase's
+  documented shape, `sb_publishable_<22 characters>_<8-character checksum>`.
+  A secret key (`sb_secret_…`), a legacy JWT key of any role, or a value
+  holding more than one key is refused. A deployment still on a legacy `anon`
+  JWT can mount its own `config.js` instead.
 
 The [version rule](#serving-the-web-client) applies here too: run the web image
 of the same release as the server it points at.

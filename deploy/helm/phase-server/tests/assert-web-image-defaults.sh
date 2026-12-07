@@ -12,8 +12,8 @@ set -euo pipefail
 #     files are evaluated and their window.__PHASE_CONFIG__ objects compared,
 #     because comments and layout are free to differ.
 #   - The Supabase variables, which have no chart value yet, reach /config.js
-#     as a pair, a lone one is reported at start, and only a browser key
-#     (publishable, or an anon JWT) is ever written to the public file.
+#     as a pair, a lone one is reported at start, and only a plain http(s)
+#     project URL and one publishable key are ever written to the public file.
 #
 # Needs helm and node (both on GitHub's ubuntu runners).
 
@@ -164,18 +164,22 @@ x" "PHASE_PREVIEW_SITE_URL=$preview_url")" = "{\"previewSiteUrl\":\"$preview_url
 
 # ── Supabase: image only, the chart has no value for these yet ──────────────
 supabase_url=https://project-ref.example.test
-supabase_key=sb_publishable_example
+# The documented shape, sb_publishable_<22 random>_<8 checksum>, with - and _
+# inside both parts.
+supabase_key=sb_publishable_AbCdEfGhIjKlMnOpQr-_St_Ab-_12cD
+[ ${#supabase_key} -eq 46 ] || fail "the publishable key fixture is not the documented 46 characters"
 
 # Runs the start script with the given VAR=value arguments as its whole
-# environment. Sets $warnings to what it said on stderr and $written to the
-# window.__PHASE_CONFIG__ it wrote, both from that one run, and fails the test
-# if it exits non-zero (which would stop the container from starting).
+# environment. From that one run, sets $warnings to its stderr, $printed to its
+# stdout and $written to the window.__PHASE_CONFIG__ it wrote, and fails the
+# test if it exits non-zero (which would stop the container from starting).
 start_script() {
   local out="$work_dir/start-config"
-  rm -rf "$out"
+  rm -rf "$out" "$work_dir/start-stdout"
   warnings=$({ env -i PATH="$PATH" PHASE_WEB_CONFIG_DIR="$out" "$@" \
-    sh "$image_dir/40-phase-web-config.sh" >/dev/null; } 2>&1) ||
+    sh "$image_dir/40-phase-web-config.sh" >"$work_dir/start-stdout"; } 2>&1) ||
     fail "the start script exits non-zero with: ${*:-nothing set}"
+  printed=$(cat "$work_dir/start-stdout")
   written=$(evaluate_config "$out/config.js")
   written_file="$out/config.js"
 }
@@ -192,7 +196,6 @@ expect_written() {
 }
 
 pair_warning='name one project'
-refused_warning='is not a Supabase publishable or anon key'
 
 # <label> <expected keys, space-separated key=value> <pair warning: yes|no> <VAR=value>...
 supabase_case() {
@@ -209,8 +212,8 @@ supabase_case() {
   fi
 }
 
-# Positive controls first: the "no warning" and "key absent" cases below would
-# pass against a script that never warns or never writes these keys.
+# Positive controls first: the "no warning" and "value absent" cases below
+# would pass against a script that never warns or never writes these keys.
 supabase_case "pair" "supabaseUrl=$supabase_url supabaseAnonKey=$supabase_key" no \
   "PHASE_SUPABASE_URL=$supabase_url" "PHASE_SUPABASE_ANON_KEY=$supabase_key"
 supabase_case "URL only" "supabaseUrl=$supabase_url" yes "PHASE_SUPABASE_URL=$supabase_url"
@@ -222,43 +225,61 @@ x" "PHASE_SUPABASE_ANON_KEY=$supabase_key"
 grep -qF "ignoring PHASE_SUPABASE_URL: it contains a line break" <<<"$warnings" ||
   fail "a Supabase URL with a line break is dropped without saying why"
 
-# /config.js is public, so only a key meant for browsers may reach it.
-# A legacy key is a JWT; its role claim tells the anon key from service_role.
+# Self-hosted projects sit at any http(s) host, port and path.
+for url in http://localhost:8000 https://supabase.example.test/ \
+  https://supabase.example.test:8443/api/v1 https://abcdefghijklmnopqrst.supabase.co; do
+  supabase_case "project URL $url" "supabaseUrl=$url supabaseAnonKey=$supabase_key" no \
+    "PHASE_SUPABASE_URL=$url" "PHASE_SUPABASE_ANON_KEY=$supabase_key"
+done
+
+# /config.js is public. A refused value must be absent from it and from both
+# output streams, and the start log must say which variable was left out.
+# <variable> <value> <the other variable's VAR=value> <what the other writes>
+refused_case() {
+  local var=$1 value=$2 other=$3 other_written=$4
+  supabase_case "$var refuses '$value'" "$other_written" yes "$var=$value" "$other"
+  grep -qF "ignoring $var: it is not" <<<"$warnings" || fail "$var '$value' is dropped without saying why"
+  ! grep -qF -- "$value" "$written_file" || fail "$var '$value' still appears in config.js"
+  ! grep -qF -- "$value" <<<"$warnings$printed" || fail "$var '$value' appears in the start output"
+}
+
+# A legacy key is a JWT. None is accepted, whatever its claims: a session
+# token can carry "anon" in nested metadata, and the payload may not be JSON.
 jwt() {
   node -e '
     const b64url = (text) => Buffer.from(text).toString("base64url");
     console.log([b64url(JSON.stringify({ alg: "HS256", typ: "JWT" })), b64url(process.argv[1]), "c2lnbmF0dXJl"].join("."));
   ' "$1"
 }
-# Three payload lengths in a row cover every base64url padding case, and the
-# last payload encodes to both base64url-only characters, - and _.
-anon_payloads=(
-  '{"iss":"supabase","ref":"a","role":"anon"}'
-  '{"iss":"supabase","ref":"ab","role":"anon"}'
-  '{"iss":"supabase","ref":"abc","role":"anon"}'
-  '{"role":"anon","x":"???~~~>>>"}'
-)
-anon_jwt=$(jwt "${anon_payloads[3]}")
-[[ ${anon_jwt%.*} == *-* && ${anon_jwt%.*} == *_* ]] ||
-  fail "the fixture meant to carry - and _ no longer does: $anon_jwt"
-for payload in "${anon_payloads[@]}"; do
-  anon_jwt=$(jwt "$payload")
-  supabase_case "anon JWT key $payload" "supabaseUrl=$supabase_url supabaseAnonKey=$anon_jwt" no \
-    "PHASE_SUPABASE_URL=$supabase_url" "PHASE_SUPABASE_ANON_KEY=$anon_jwt"
-done
+anon_jwt=$(jwt '{"iss":"supabase","ref":"abc","role":"anon"}')
 service_role_jwt=$(jwt '{"iss":"supabase","ref":"abc","role":"service_role"}')
-# A refused value is one key that is not for browsers, or a browser key with a
-# second key (or an env file's inline comment) after it.
-for secret in sb_secret_example "$service_role_jwt" not-a-supabase-key \
-  "$supabase_key sb_secret_example" "${supabase_key}sb_secret_example" \
-  "${supabase_key}.sb_secret_example" "${supabase_key}$service_role_jwt" \
-  "$service_role_jwt$supabase_key" "$supabase_key # the browser key" \
-  "$anon_jwt $service_role_jwt" "$anon_jwt.$service_role_jwt"; do
-  supabase_case "refused key $secret" "supabaseUrl=$supabase_url" yes \
-    "PHASE_SUPABASE_URL=$supabase_url" "PHASE_SUPABASE_ANON_KEY=$secret"
-  grep -qF "$refused_warning" <<<"$warnings" || fail "refused key $secret: dropped without saying why"
-  ! grep -qF "$secret" "$written_file" || fail "refused key $secret: it still appears in config.js"
-  ! grep -qF "$secret" <<<"$warnings" || fail "refused key $secret: the start log repeats it"
+nested_anon_jwt=$(jwt '{"role":"authenticated","user_metadata":{"role":"anon"}}')
+text_jwt=$(jwt 'role anon')
+# A secret key of the same shape, built from the publishable fixture's random
+# part and checksum so that no key-shaped literal sits in the source (GitHub
+# push protection rejects one, even a fake).
+secret_key=sb_secret_${supabase_key#sb_publishable_}
+for value in "$secret_key" "$anon_jwt" "$service_role_jwt" "$nested_anon_jwt" "$text_jwt" \
+  sb_publishable_ "${supabase_key%?}" "${supabase_key}x" "${supabase_key/_Ab-_/xAb-_}" \
+  "${supabase_key/AbCd/Ab.d}" "$supabase_key $secret_key" "$supabase_key$secret_key" \
+  "$supabase_key # the browser key" not-a-supabase-key; do
+  refused_case PHASE_SUPABASE_ANON_KEY "$value" "PHASE_SUPABASE_URL=$supabase_url" "supabaseUrl=$supabase_url"
 done
+
+# A URL with credentials, a query or a fragment, or a key in the URL variable.
+for value in "$secret_key" "$service_role_jwt" \
+  https://user:password@supabase.example.test https://supabase.example.test@evil.example.test \
+  "https://supabase.example.test/?apikey=$secret_key" https://supabase.example.test/#token \
+  "https://supabase.example.test/$secret_key%" ftp://supabase.example.test https:// \
+  https://:8000 https://supabase.example.test: https://supabase.example.test:80a \
+  "https://supabase example.test" https://-supabase.example.test "javascript:alert(1)"; do
+  refused_case PHASE_SUPABASE_URL "$value" "PHASE_SUPABASE_ANON_KEY=$supabase_key" "supabaseAnonKey=$supabase_key"
+done
+# The two values swapped: each variable refuses the other's value, so nothing
+# is written and no lone key is left to warn about.
+supabase_case "swapped URL and key" "" no \
+  "PHASE_SUPABASE_URL=$supabase_key" "PHASE_SUPABASE_ANON_KEY=$supabase_url"
+[ "$(grep -c "ignoring PHASE_SUPABASE_.*: it is not" <<<"$warnings")" -eq 2 ] ||
+  fail "swapped URL and key: both variables must be reported as left out"
 
 echo "assert-web-image-defaults: PASS"
