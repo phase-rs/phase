@@ -20,11 +20,12 @@ import {
 import { LIFE_BAR_MIN_HEIGHT } from "../../../hooks/useLifeBarFits.ts";
 import { PlayerHud } from "../PlayerHud.tsx";
 
-/** The stacked plate (below `lg`): the desktop mounts the slim bar instead. */
+/** The stacked plate on a portrait tablet (below `lg`, and wide enough for a
+ *  life bar): the desktop mounts the slim bar instead. */
 function useStackedPlate() {
   const width = window.innerWidth;
   beforeEach(() => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
   });
   afterEach(() => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
@@ -136,7 +137,7 @@ describe("PlayerHud", () => {
   });
 
   describe("life bar hide threshold (Howard 2026-12-06)", () => {
-    useStackedPlate();
+    // A desktop this short keeps the stacked plate, so no narrow width is needed.
     const originalHeight = window.innerHeight;
     afterEach(() => {
       Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
@@ -272,6 +273,11 @@ describe("PlayerHud", () => {
     expect(bar).not.toHaveTextContent("Main 1 ·");
     // The old floating row and its three groups are gone on the normal desktop.
     expect(screen.queryByTestId("hud-phase-row")).toBeNull();
+  });
+
+  it("floats life changes from the docked bar's own number", () => {
+    render(<PlayerHud />);
+    expect(document.querySelector('[data-hud-plate] [data-life-pop-host="0"]')).not.toBeNull();
   });
 
   it("gives the phase tiles' room back first, then moves the badges into the bar popover", () => {
