@@ -250,15 +250,9 @@ test.describe("the bar's controls on a touch tablet", () => {
         const bar = page.locator("[data-player-bar-layout]");
         const side = page.locator("[data-player-hud-side-controls] button");
         await expect(side).toHaveCount(2);
-        // 44px both ways for the menu buttons and Manual. Undo, under it and
-        // 4px away, gets what is left down to the screen edge.
+        // 44px both ways for every control, Manual and Undo included.
         const finger = { width: 44, height: 44 };
-        const undo = side.and(page.locator("[data-undo-button]"));
-        const manual = side.and(page.locator(":not([data-undo-button])"));
-        await expect.poll(() => manual.evaluateAll(smallTargets, finger)).toEqual([]);
-        await expect.poll(() => undo.evaluateAll(smallTargets, { width: 44, height: 31 })).toEqual([]);
-        const [upper, lower] = [(await manual.boundingBox())!, (await undo.boundingBox())!];
-        expect(Math.round(lower.y - upper.y - upper.height)).toBe(4);
+        await expect.poll(() => side.evaluateAll(smallTargets, finger)).toEqual([]);
         // The step the click moved to has reached the bar, and its row fits once
         // the slot has settled: the row is read after the change, not during it.
         await expect(bar.locator("[data-phase-current]:visible")).toHaveAttribute("aria-label", /combat/i);
@@ -266,10 +260,9 @@ test.describe("the bar's controls on a touch tablet", () => {
         expect(await bar.locator("[data-hud-bar-content]").evaluate(
           (node) => node.scrollWidth - node.clientWidth,
         )).toBeLessThanOrEqual(0);
-        // Stop tiles sit 31px apart: 44px tall, and their whole pitch wide.
         const tiles = bar.locator("button[aria-pressed]:visible");
         expect(await tiles.count()).toBeGreaterThan(0);
-        expect(await tiles.evaluateAll(smallTargets, { width: 30, height: 44 })).toEqual([]);
+        expect(await tiles.evaluateAll(smallTargets, finger)).toEqual([]);
         const triggers = bar.locator('button[aria-haspopup]:visible');
         expect(await triggers.evaluateAll(smallTargets, finger)).toEqual([]);
         if (await triggers.count()) {
@@ -280,6 +273,20 @@ test.describe("the bar's controls on a touch tablet", () => {
         }
       });
     }
+  }
+});
+
+// Portrait tablets keep Manual and Undo beside the stacked plate.
+test.describe("beside the plate on a portrait touch tablet", () => {
+  test.use({ hasTouch: true });
+  for (const [width, height] of [[744, 1133], [820, 1180]] as const) {
+    test(`Manual and Undo take a finger at ${width}x${height}`, async ({ page }) => {
+      await load(page, width, height, "closed");
+      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
+      const side = page.locator("[data-player-hud-side-controls] button");
+      await expect(side).toHaveCount(2);
+      await expect.poll(() => side.evaluateAll(smallTargets, { width: 44, height: 44 })).toEqual([]);
+    });
   }
 });
 

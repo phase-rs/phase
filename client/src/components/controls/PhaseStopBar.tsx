@@ -221,9 +221,9 @@ function PhaseDot({
   // The slim bar uses 28px tiles (mock-up `.tile`); the row density stays the
   // landscape phone's larger, tap-friendlier size.
   const sizing = density === "bar"
-    // On a tablet the tap area is 44px tall and takes half of each gap beside
-    // it; the drawn tile stays 28px.
-    ? `h-7 rounded-[7px] p-0 touch-tablet:before:absolute touch-tablet:before:-inset-x-[2.5px] touch-tablet:before:-inset-y-[9px] touch-tablet:before:content-[''] ${isActive ? "w-auto min-w-0 gap-1.5 px-2" : "w-7"}`
+    // On a touch tablet the tap area is 44px both ways: the tiles spread to give
+    // each its own half of the gap beside it, and the drawn tile stays 28px.
+    ? `h-7 rounded-[7px] p-0 touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-[''] ${isActive ? "w-auto min-w-0 gap-1.5 px-2 touch-tablet:min-w-7" : "w-7"}`
     : `h-6 w-6 gap-1.5 rounded-[7px] lg:h-8 lg:p-1 ${
         isActive ? "lg:w-auto lg:min-w-8 lg:px-2" : "lg:w-8"
       }`;
@@ -331,7 +331,7 @@ export function PhaseBarTiles({ className = "" }: { className?: string } = {}) {
   return (
     <div
       data-testid="bar-phase-tiles"
-      className={`flex items-center gap-[3px] ${className}`}
+      className={`flex items-center gap-[3px] touch-tablet:gap-[18px] ${className}`}
     >
       {PHASE_TILE_ORDER.map((phase) => (
         <Fragment key={phase}>

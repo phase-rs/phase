@@ -191,9 +191,12 @@ export function PlayerHud({ ref }: PlayerHudProps) {
     <div
       ref={slimBar ? reserveSideControls : undefined}
       data-player-hud-side-controls=""
-      className={slimBar
-        ? "pointer-events-none absolute left-full bottom-0 z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:[&>button]:relative touch-tablet:[&>button]:before:absolute touch-tablet:[&>button]:before:left-0 touch-tablet:[&>button]:before:-right-2 touch-tablet:[&>button]:before:top-auto touch-tablet:[&>button]:before:-bottom-0.5 touch-tablet:[&>button]:before:h-11 touch-tablet:[&>button]:before:content-[''] touch-tablet:[&>button[data-undo-button]]:before:-top-0.5 touch-tablet:[&>button[data-undo-button]]:before:-bottom-1.5 touch-tablet:[&>button[data-undo-button]]:before:h-auto"
-        : "pointer-events-none absolute left-full top-1/2 z-20 ml-1 flex -translate-y-1/2 flex-col items-start gap-1 [&>*]:pointer-events-auto"}
+      // On a touch tablet each button takes a tap 44px tall and 44px wide: the
+      // two are spaced so those areas meet without overlapping, and the docked
+      // column sits clear of the screen edge.
+      className={`pointer-events-none absolute left-full z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:[&>button]:relative touch-tablet:[&>button]:before:absolute touch-tablet:[&>button]:before:left-0 touch-tablet:[&>button]:before:-right-2 touch-tablet:[&>button]:before:top-1/2 touch-tablet:[&>button]:before:h-11 touch-tablet:[&>button]:before:-translate-y-1/2 touch-tablet:[&>button]:before:content-[''] ${
+        slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"
+      }`}
     >
       <ManualManaToggle />
       <SandboxLifeCorrection />

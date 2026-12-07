@@ -487,7 +487,7 @@ export function PlayerBar({
                   {t("phaseStop.sheetTitle")}
                 </span>
                 <div data-testid="bar-phase-stops" className="flex flex-wrap gap-[3px]">
-                  <PhaseBarTiles className="flex-wrap touch-tablet:gap-[18px] touch-tablet:[&_button]:before:-inset-x-[9px]" />
+                  <PhaseBarTiles className="flex-wrap" />
                 </div>
               </div>
             )}
@@ -528,7 +528,7 @@ export function PlayerBar({
                   {nextUp}
                 </div>
                 <div data-testid="bar-phase-stops" className="flex flex-wrap gap-[3px]">
-                  <PhaseBarTiles className="flex-wrap touch-tablet:gap-[18px] touch-tablet:[&_button]:before:-inset-x-[9px]" />
+                  <PhaseBarTiles className="flex-wrap" />
                 </div>
               </div>
             )}
