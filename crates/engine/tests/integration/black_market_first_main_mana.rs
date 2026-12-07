@@ -53,6 +53,9 @@ fn black_market_counters_earned_from_real_deaths_feed_first_main_mana() {
         scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db),
     ];
     let mut runner = scenario.build();
+    // CR 704.5g: two damage on each 2/2 Grizzly Bears is lethal, so state-based
+    // actions destroy both. CR 700.4: each is put into a graveyard from the
+    // battlefield, so each "dies" and triggers Black Market.
     for id in bears {
         runner
             .state_mut()
@@ -63,6 +66,8 @@ fn black_market_counters_earned_from_real_deaths_feed_first_main_mana() {
     }
     runner.advance_to_phase(Phase::Draw);
     runner.advance_until_stack_empty();
+    // Black Market: "Whenever a creature dies, put a charge counter on this
+    // enchantment." Two deaths, two counters.
     let charge = runner.state().objects[&market]
         .counters
         .get(&CounterType::Generic("charge".to_string()))
@@ -70,6 +75,8 @@ fn black_market_counters_earned_from_real_deaths_feed_first_main_mana() {
         .unwrap_or(0);
     assert_eq!(charge, 2, "each death put a charge counter");
 
+    // CR 106.4: the added mana goes into the controller's mana pool and stays
+    // there until the phase ends, so the pool still holds it at first-main priority.
     runner.advance_to_phase(Phase::PreCombatMain);
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
