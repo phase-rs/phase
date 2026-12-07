@@ -560,9 +560,10 @@ describe("DamageDealt under reduced motion", () => {
 
     for (const effect of effects) presentEffect(effect, context);
 
-    // The number, sound and vignette keep the hit's landing clock; the life
-    // total and its flash resolve the same delay, so the two cannot drift.
-    expect(delays).toHaveLength(2);
+    // The hit (number, sound and vignette), the life total and the life change's
+    // own presentation each take a timer, all on the hit's landing clock, so
+    // they cannot drift.
+    expect(delays).toHaveLength(3);
     expect(new Set(delays).size).toBe(1);
     expect(delays[0]).toBeGreaterThan(0);
 
