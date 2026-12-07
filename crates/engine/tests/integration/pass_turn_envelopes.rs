@@ -239,7 +239,7 @@ fn window_fragment(runner: &mut GameRunner, viewer: PlayerId, scenario: &str) ->
         .expect("serializes");
     value["waitingFor"] = wire["state"]["waiting_for"].clone();
     value["passDestination"] = wire["derived"]["pass_destination"].clone();
-    value["autoPassRefused"] = json!(wire["derived"]["auto_pass_refused"] == json!(true));
+    value["autoPassRefusal"] = wire["derived"]["auto_pass_refusal"].clone();
     value
 }
 
@@ -517,7 +517,7 @@ fn envelopes_of_a_shortened_shortcut_before_and_after_divergence() {
         })
         .expect("shorten at the issued boundary");
     let shortened = window_fragment(&mut runner, P1, "shortened shortcut, obliged seat");
-    assert_eq!(shortened["autoPassRefused"], json!(true));
+    assert_eq!(shortened["autoPassRefusal"], json!("ShortenedShortcut"));
     check_fixture("shortened-window", &shortened);
     assert!(runner.act(plain()).is_err(), "the reducer refuses it too");
 
@@ -536,7 +536,7 @@ fn envelopes_of_a_shortened_shortcut_before_and_after_divergence() {
         })
         .expect("complete the Bolt cast");
     let diverged = window_fragment(&mut runner, P1, "shortened shortcut, after divergence");
-    assert_eq!(diverged["autoPassRefused"], json!(false));
+    assert_eq!(diverged["autoPassRefusal"], Value::Null);
     check_fixture("shortened-diverged", &diverged);
     runner.act(plain()).expect("Pass turn is accepted again");
 }

@@ -1,0 +1,19 @@
+/**
+ * A control inside a `[data-card-hover]` element that is its own target, not the card (a stack
+ * ability's bolt tab): the pointer on it does not keep the card's preview open.
+ */
+export const CARD_HOVER_EXEMPT_ATTRIBUTE = "data-card-hover-exempt";
+
+/**
+ * Whether the pointer is over an inspectable card (or its info panel), by the browser's own
+ * `:hover` hit-test, and not on a control inside it marked `data-card-hover-exempt`.
+ */
+export function pointerOverCardHover(): boolean {
+  const card = document.querySelector("[data-card-hover]:hover");
+  return card != null && card.querySelector(`[${CARD_HOVER_EXEMPT_ATTRIBUTE}]:hover`) == null;
+}
+
+/** Whether an element is part of an inspectable card, not a control of its own inside one. */
+export function elementInCardHover(element: Element | null | undefined): boolean {
+  return element?.closest("[data-card-hover]") != null && element.closest(`[${CARD_HOVER_EXEMPT_ATTRIBUTE}]`) == null;
+}

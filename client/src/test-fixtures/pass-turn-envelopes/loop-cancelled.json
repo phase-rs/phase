@@ -1,6 +1,6 @@
 {
   "autoPass": null,
-  "autoPassRefused": false,
+  "autoPassRefusal": null,
   "passDestination": {
     "type": "Resolve"
   },

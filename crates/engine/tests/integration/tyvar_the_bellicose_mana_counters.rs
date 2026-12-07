@@ -224,15 +224,14 @@ fn tyvar_triggers_for_a_discard_cost_mana_ability() {
         .id();
     let mut runner = scenario.build();
 
-    let prompt = activate(&mut runner, skirge);
+    // CR 701.9b + CR 400.2: the Bears are the whole hand, so the discard is
+    // paid without a prompt.
+    let activated = activate(&mut runner, skirge);
     assert!(
-        matches!(prompt.waiting_for, WaitingFor::PayCost { ref choices, .. } if choices.as_slice() == [discard])
+        !matches!(activated.waiting_for, WaitingFor::PayCost { .. }),
+        "the only card is discarded without a prompt, got {:?}",
+        activated.waiting_for
     );
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discard],
-        })
-        .expect("discard the only choice");
     assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
     assert!(!runner.state().objects[&skirge].tapped);
     resolve_only_trigger(&mut runner, skirge, 1);

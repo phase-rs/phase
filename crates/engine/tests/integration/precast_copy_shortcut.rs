@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use engine::database::card_db::CardDatabase;
+use engine::game::derived_views::{derive_views, AutoPassRefusal};
 use engine::game::engine::{apply, apply_as_current};
 use engine::game::game_object::GameObject;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -19,7 +20,9 @@ use engine::types::ability::{
 use engine::types::actions::{GameAction, PrecastCopyShortcutResponse, ResolveAllScope};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, GameState, TrustedGameStateEnvelope, WaitingFor};
+use engine::types::game_state::{
+    AutoPassRequest, CastPaymentMode, GameState, TrustedGameStateEnvelope, TurnBoundary, WaitingFor,
+};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
@@ -1426,5 +1429,205 @@ fn a_shortened_precast_route_materializes_during_a_controlled_turn() {
             WaitingFor::Priority { player: P1 }
         );
         assert!(runner.state().priority_passes.contains(&P0));
+    }
+}
+
+/// CR 732.2c: the viewer's published end-of-turn refusal follows the public
+/// shortening sequence the reducer enforces, and clears once the holder takes a
+/// different action.
+#[test]
+fn precast_shorten_publishes_the_end_of_turn_refusal_until_the_holder_diverges() {
+    // Printed costs, paid from lands: Chain of Smog {1}{B}, Lightning Bolt {R}.
+    let db = crate::support::shared_card_db().expect("the committed integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(
+        P0,
+        "Witherbloom Apprentice",
+        Zone::Battlefield,
+        witherbloom_db(),
+    );
+    let chain = scenario.add_real_card(P0, "Chain of Smog", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
+    }
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_basic_land(P1, engine::types::mana::ManaColor::Red);
+    let mut runner = scenario.build();
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    let breakpoint = match runner.state().waiting_for.clone() {
+        WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } => breakpoint_ids[0],
+        other => panic!("expected responder window, got {other:?}"),
+    };
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint,
+            },
+        })
+        .expect("shorten at the issued boundary");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+
+    let arm = GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
+        },
+    };
+    assert_eq!(
+        derive_views(runner.state(), Some(P1)).auto_pass_refusal,
+        Some(AutoPassRefusal::ShortenedShortcut)
+    );
+    assert_eq!(
+        derive_views(runner.state(), Some(P0)).auto_pass_refusal,
+        None
+    );
+    assert!(apply(&mut runner.state().clone(), P1, arm.clone()).is_err());
+
+    let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a different instant is a meaningful divergence");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("complete the ordinary Bolt cast");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    assert_eq!(
+        derive_views(runner.state(), Some(P1)).auto_pass_refusal,
+        None
+    );
+    let mut armed = runner.state().clone();
+    apply(&mut armed, P1, arm).expect("P1 arms once it has done something else");
+    assert_eq!(
+        armed.auto_pass.get(&P1),
+        Some(
+            &engine::types::game_state::AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            }
+        )
+    );
+    assert!(armed.priority_passes.contains(&P1), "arming passes for P1");
+}
+
+/// CR 723.5 + CR 732.2c: the same refusal on a turn controlled through Worst
+/// Fears (P1 controls P0). Whoever shortens owes the different action: it is
+/// published to that player and to nobody else, whether that is the turn
+/// controller or the third player.
+#[test]
+fn a_shortened_route_on_a_controlled_turn_refuses_only_the_player_who_shortened() {
+    for shortener in [P1, P2] {
+        let db = crate::support::shared_card_db().expect("the committed integration card fixture");
+        let mut scenario = GameScenario::new_n_player(3, 4_242);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(
+            P0,
+            "Witherbloom Apprentice",
+            Zone::Battlefield,
+            witherbloom_db(),
+        );
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
+        }
+        // P0 draws the Chain on the controlled turn.
+        scenario.add_real_card(P0, "Chain of Smog", Zone::Library, db);
+        for seat in [P1, P2] {
+            scenario.with_library_top(seat, &["Swamp", "Swamp", "Swamp"]);
+        }
+        for _ in 0..8 {
+            scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+        }
+        let fears = scenario.add_real_card(P1, "Worst Fears", Zone::Hand, db);
+        // Each possible shortener holds a payable instant (CR 732.2b): a real
+        // Lightning Bolt and a Mountain, added after the Swamps that pay for
+        // Worst Fears.
+        let bolts = [P1, P2].map(|seat| {
+            scenario.add_basic_land(seat, engine::types::mana::ManaColor::Red);
+            scenario.add_real_card(seat, "Lightning Bolt", Zone::Hand, db)
+        });
+        let mut runner = scenario.build();
+        pass_until(&mut runner, |state| main_phase_of(state, P1));
+        runner.cast(fears).target_player(P0).resolve();
+        pass_until(&mut runner, |state| main_phase_of(state, P0));
+        assert_eq!(runner.state().turn_decision_controller, Some(P1));
+        let chain = runner.state().players[0].hand[0];
+
+        let epoch = cast_to_offer(&mut runner, chain);
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+            })
+            .expect("the controller proposes for P0");
+        while let WaitingFor::RespondToPrecastCopyShortcut {
+            player,
+            epoch,
+            breakpoint_ids,
+            ..
+        } = runner.state().waiting_for.clone()
+        {
+            let response = if player == shortener {
+                PrecastCopyShortcutResponse::Shorten {
+                    breakpoint_id: breakpoint_ids[0],
+                }
+            } else {
+                PrecastCopyShortcutResponse::Accept
+            };
+            runner
+                .act(GameAction::PrecastCopyShortcut { epoch, response })
+                .expect("respond to the shortcut");
+        }
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: shortener }
+        );
+
+        let (actions, _, _) =
+            engine::ai_support::legal_actions_for_viewer(runner.state(), shortener);
+        let bolt = bolts[usize::from(shortener == P2)];
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bolt)
+            ),
+            "{shortener:?} is offered the Bolt after shortening: {actions:?}"
+        );
+
+        for viewer in [P0, P1, P2] {
+            assert_eq!(
+                derive_views(runner.state(), Some(viewer)).auto_pass_refusal,
+                (viewer == shortener).then_some(AutoPassRefusal::ShortenedShortcut),
+                "{shortener:?} shortened, viewer {viewer:?}"
+            );
+        }
+        assert!(apply(
+            &mut runner.state().clone(),
+            shortener,
+            GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: Default::default(),
+                },
+            },
+        )
+        .is_err());
     }
 }

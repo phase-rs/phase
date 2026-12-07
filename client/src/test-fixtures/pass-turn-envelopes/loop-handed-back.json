@@ -5,7 +5,7 @@
       "until": "EndOfCurrentTurn"
     }
   },
-  "autoPassRefused": false,
+  "autoPassRefusal": null,
   "passDestination": {
     "type": "Resolve"
   },

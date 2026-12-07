@@ -290,6 +290,122 @@ describe("StackDisplay real grouped surfaces", () => {
     expect(useGameStore.getState().gameState).toBe(state);
   });
 
+  // Sol, 2026-12-06: a bubble shut on a member of a split group stays shut while owner
+  // printings fold that member into its group and unfold it again: it never left the stack.
+  it("keeps a split member's shut bubble shut through hiding and showing owner printings", () => {
+    seed({ sourceKind: "emblem" });
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    const expanded = () => renderedIds().filter((id) =>
+      row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+    // Reach guard: the default bubble belongs to a member that is not the group's representative.
+    const [shut] = expanded();
+    expect(shut).toBeDefined();
+    expect(shut).not.toBe(10);
+    act(() => row(shut).focus());
+    fireEvent.keyDown(row(shut), { key: "Escape" });
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    expect(expanded()).toEqual([]);
+
+    act(() => usePreferencesStore.getState().setShowOwnerPrintings(false));
+    expect(renderedIds()).toEqual([10]);
+    act(() => usePreferencesStore.getState().setShowOwnerPrintings(true));
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    expect(expanded()).toEqual([]);
+    // Asked for again, it opens.
+    act(() => row(shut).focus());
+    expect(expanded()).toEqual([shut]);
+  });
+
+  // Review, 2026-12-06: a group card drawn for several stack entries is shut when any of them is,
+  // and shutting it shuts all of them, so folding or unfolding owner printings opens nothing unasked.
+  it.each(["shut a member, then fold", "shut the folded group, then unfold"] as const)(
+    "opens no bubble unasked when owner printings %s", (order) => {
+      seed({ sourceKind: "emblem" });
+      render(
+        <>
+          <button type="button">Elsewhere</button>
+          <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+        </>,
+      );
+      const expanded = () => renderedIds().filter((id) =>
+        row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+      const shutDefault = () => {
+        const [open] = expanded();
+        // Reach guard: a default bubble is open before it is shut.
+        expect(open).toBeDefined();
+        act(() => row(open).focus());
+        fireEvent.keyDown(row(open), { key: "Escape" });
+        act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+        expect(expanded()).toEqual([]);
+        return open;
+      };
+      const fold = (on: boolean) => act(() => usePreferencesStore.getState().setShowOwnerPrintings(on));
+
+      if (order === "shut a member, then fold") {
+        expect(renderedIds()).toEqual([10, 11, 12]);
+        expect(shutDefault()).not.toBe(10);
+        fold(false);
+        expect(renderedIds()).toEqual([10]);
+        expect(expanded()).toEqual([]);
+        fold(true);
+        expect(expanded()).toEqual([]);
+      } else {
+        fold(false);
+        expect(renderedIds()).toEqual([10]);
+        expect(shutDefault()).toBe(10);
+        fold(true);
+        expect(renderedIds()).toEqual([10, 11, 12]);
+        expect(expanded()).toEqual([]);
+        // Asked for again, a member opens.
+        act(() => row(12).focus());
+        expect(expanded()).toEqual([12]);
+      }
+    });
+
+  // Review, 2026-12-07 (F5): asking for a folded group's card asks for every member, so it opens
+  // even when the shut member is not the one drawn, and stays open once printings unfold.
+  it("reopens a shut folded group when asked for, and keeps it open through unfolding", () => {
+    seed({ sourceKind: "emblem" });
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+    const expanded = () => renderedIds().filter((id) =>
+      row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+    const elsewhere = () => act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    const showOwnerPrintings = (on: boolean) => act(() => usePreferencesStore.getState().setShowOwnerPrintings(on));
+
+    // Shut the default bubble while printings are shown: a member other than the group's card.
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    const [shut] = expanded();
+    expect(shut).toBeDefined();
+    expect(shut).not.toBe(10);
+    act(() => row(shut).focus());
+    fireEvent.keyDown(row(shut), { key: "Escape" });
+    elsewhere();
+
+    showOwnerPrintings(false);
+    expect(renderedIds()).toEqual([10]);
+    expect(expanded()).toEqual([]);
+    // Asked for while still folded, the group's card opens.
+    act(() => row(10).focus());
+    expect(expanded()).toEqual([10]);
+    elsewhere();
+    expect(expanded()).toEqual([10]);
+
+    showOwnerPrintings(true);
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    expect(expanded()).toEqual([shut]);
+  });
+
   it.each([
     ["equal captured pairs", [printingA, { ...printingA }], [10]],
     ["absent captured pairs", [null, undefined], [10]],
@@ -472,6 +588,8 @@ describe("StackDisplay real grouped surfaces", () => {
     const hud = document.createElement("div");
     hud.dataset.playerHud = "1";
     document.body.appendChild(hud);
+    // A covered row takes the hover once the pointer rests on it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
       for (const enabled of [true, false, true]) {
@@ -483,6 +601,7 @@ describe("StackDisplay real grouped surfaces", () => {
         expect(targetArc).toHaveAttribute("d", expect.stringMatching(enabled ? / 440 160$/ : / 140 160$/));
         for (const id of renderedIds()) {
           fireEvent.mouseEnter(row(id));
+          act(() => vi.advanceTimersByTime(200));
           frame();
           expect(row(id)).toHaveStyle({ zIndex: renderedIds().length + 1 });
           const rectX = id === 10 ? 140 : id === 11 ? 440 : 840;
@@ -495,6 +614,7 @@ describe("StackDisplay real grouped surfaces", () => {
         }
       }
     } finally {
+      vi.useRealTimers();
       hud.remove();
     }
   });
@@ -557,6 +677,9 @@ describe("StackDisplay real grouped surfaces", () => {
       expect(active).toHaveLength(1);
       expect(active[0]).toHaveAttribute("d", expect.stringMatching(`^M ${140 + (id - 10) * 300} 160 `));
     };
+    // A covered row takes the hover once the pointer rests on it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const rest = () => act(() => vi.advanceTimersByTime(200));
     try {
       render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
       expectActive(12);
@@ -565,6 +688,7 @@ describe("StackDisplay real grouped surfaces", () => {
       fireEvent.click(row(10));
       expectActive(pointerType === "mouse" ? 12 : 10);
       fireEvent.mouseEnter(row(11));
+      rest();
       expectActive(11);
       fireEvent.mouseLeave(row(11));
       expectActive(pointerType === "mouse" ? 12 : 10);
@@ -577,9 +701,11 @@ describe("StackDisplay real grouped surfaces", () => {
       expectActive(12);
       // No mouseleave accompanies removal of the hovered top entry.
       fireEvent.mouseEnter(row(12));
+      rest();
       act(() => useGameStore.setState({ gameState: { ...state, stack: [state.stack[1]] } }));
       expectActive(11);
     } finally {
+      vi.useRealTimers();
       hud.remove();
     }
   });

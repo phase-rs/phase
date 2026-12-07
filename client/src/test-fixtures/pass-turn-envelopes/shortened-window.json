@@ -1,6 +1,6 @@
 {
   "autoPass": null,
-  "autoPassRefused": true,
+  "autoPassRefusal": "ShortenedShortcut",
   "passDestination": null,
   "scenario": "shortened shortcut, obliged seat",
   "viewer": 1,

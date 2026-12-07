@@ -9,6 +9,7 @@ import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStor
 import { useUiStore } from "../stores/uiStore";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
 import { dispatchPassTurn } from "../game/passTurnRequest";
+import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
 import { isSpectatorModeNow } from "./useSpectatorMode";
 import { useAltToggle } from "./useAltToggle";
@@ -106,11 +107,12 @@ export function useKeyboardShortcuts({
       // Capture already cancelled any native activation of a held key.
       if (suppressedKeys.has(e.code || e.key)) return;
 
-      // Nested dialog/stack controls must not also invoke global game shortcuts.
+      // Nested dialog/stack controls must not also invoke global game shortcuts. A stack
+      // ability's callout is portaled to <body>, outside its entry, so it is named too.
       if (
         isActivationKey(e.key) &&
         target instanceof Element &&
-        target.closest("[role=dialog], [data-stack-entry]") !== null
+        target.closest("[role=dialog], [data-stack-entry], [data-stack-callout]") !== null
       ) {
         return;
       }
@@ -199,8 +201,10 @@ export function useKeyboardShortcuts({
 
         case " ":
           if (waitingFor?.type === "Priority" && getCanActForWaitingState()) {
+            // Space stays claimed so it cannot activate a focused button instead.
             e.preventDefault();
-            dispatchAction({ type: "PassPriority" });
+            // Same one answer as the pass buttons: nothing is sent while the pass is withheld.
+            if (!isPassWithheld(useGameStore.getState())) dispatchAction({ type: "PassPriority" });
           }
           break;
 
@@ -211,7 +215,9 @@ export function useKeyboardShortcuts({
           // current turn's end.
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refused) {
+          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal) {
+            // The same engine answer as the Pass turn button, not the manual-pass one: a seat that already passed may
+            // still arm its own auto-pass.
             void dispatchPassTurn();
           }
           break;

@@ -416,7 +416,7 @@ describe("ActionButton at a shortened shortcut (the engine's real envelopes)", (
       players: buildPlayers([0, 1]),
       seat_order: [0, 1],
       stack: [buildStackEntry({ id: 1, controller: 0 })],
-      derived: { pass_destination: env.passDestination, auto_pass_refused: env.autoPassRefused },
+      derived: { pass_destination: env.passDestination, auto_pass_refusal: env.autoPassRefusal ?? undefined },
     });
     seatLocalPlayer(env.viewer, state);
     useGameStore.setState({ viewerInteraction: env.viewerInteraction });

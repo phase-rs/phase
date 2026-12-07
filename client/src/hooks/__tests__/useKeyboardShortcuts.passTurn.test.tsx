@@ -256,7 +256,7 @@ describe("Enter at a shortened shortcut (the engine's real envelopes)", () => {
     mountSeat(
       env.viewer,
       seatState(env.viewer, {
-        derived: { pass_destination: env.passDestination, auto_pass_refused: env.autoPassRefused },
+        derived: { pass_destination: env.passDestination, auto_pass_refusal: env.autoPassRefusal ?? undefined },
       }),
       env.viewerInteraction,
     );
