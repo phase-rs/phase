@@ -319,6 +319,29 @@ vi.stubGlobal("localStorage", {
   removeItem: vi.fn(),
 });
 
+// An attached adapter pings on a real interval until it is disposed. One left
+// alive here can tick after the file's DOM is torn down and fail the whole run.
+const pingingAdapters = new Set<WebSocketAdapter>();
+const pingOwner = WebSocketAdapter.prototype as unknown as {
+  startPing(this: WebSocketAdapter): void;
+};
+const startPing = pingOwner.startPing;
+// A renamed method would leave nothing tracked and the hook below passing.
+if (typeof startPing !== "function") throw new Error("WebSocketAdapter.startPing is gone");
+pingOwner.startPing = function () {
+  pingingAdapters.add(this);
+  startPing.call(this);
+};
+
+afterEach(() => {
+  for (const pinging of pingingAdapters) pinging.dispose();
+  const leaked = [...pingingAdapters].filter(
+    (pinging) => (pinging as unknown as { pingInterval: unknown }).pingInterval !== null,
+  );
+  pingingAdapters.clear();
+  expect(leaked).toHaveLength(0);
+});
+
 function createMockState(): GameState {
   return {
     turn_number: 1,
@@ -4259,7 +4282,8 @@ describe("WebSocketAdapter", () => {
 
     it("sends the action frame and keeps the promise pending on a healthy socket", () => {
       ws.send.mockClear();
-      void adapter.submitAction({ type: "PassPriority" }, 0);
+      // Disposal after the test rejects the still-pending submission.
+      void adapter.submitAction({ type: "PassPriority" }, 0).catch(() => undefined);
       expect(ws.send).toHaveBeenCalledWith(
         JSON.stringify({
           type: "Action",
