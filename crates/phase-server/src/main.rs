@@ -83,12 +83,12 @@ use server_core::client_message_wire_guard::{
     guard_broker_projection_inbound, guard_client_message_before_dispatch, wire_rejection_message,
 };
 use server_core::draft_action_payload_guard::guard_draft_action_payload;
-#[cfg(test)]
-use server_core::draft_session::should_rearm_pick_timer;
 use server_core::draft_session::{
-    native_create_policy, native_flow, DraftMatchPlayer, DraftMatchSpawn, DraftSchedule,
-    DraftSession, DraftSessionManager, NativeRowFlow, PickTimer, DRAFT_HOST_SEAT,
+    native_create_policy, DraftMatchPlayer, DraftMatchSpawn, DraftSchedule, DraftSession,
+    DraftSessionManager, NativeRowFlow, PickTimer, DRAFT_HOST_SEAT,
 };
+#[cfg(test)]
+use server_core::draft_session::{native_flow, should_rearm_pick_timer};
 use server_core::draft_wire_guard::{
     guard_chaos_layout_for_kind, guard_create_draft_with_settings, guard_draft_action,
     guard_join_draft_with_password, guard_reconnect_draft,
@@ -168,8 +168,8 @@ const PERSISTED_SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60
 enum RowRetry {
     /// A resident pod whose refresh failed.
     Refresh,
-    /// A valid FIFO row the startup could not save again, so not resident:
-    /// it is restored from its row, never refreshed.
+    /// A valid row of either flow the startup could not save again, so not
+    /// resident: it is restored from its row, never refreshed.
     Restore,
 }
 
@@ -247,7 +247,7 @@ impl StaleSessionReaper {
         for (code, retry) in entries {
             let outcome = match retry {
                 RowRetry::Refresh => fifo_scheduler::refresh_draft_row(scheduler, &code).await,
-                RowRetry::Restore => fifo_scheduler::retry_fifo_restore(scheduler, &code).await,
+                RowRetry::Restore => fifo_scheduler::retry_row_restore(scheduler, &code).await,
             };
             match outcome {
                 Ok(()) => {
@@ -543,64 +543,33 @@ type SharedDraftSpectators = Arc<
 type GameSpectatorRegistry = HashMap<String, Vec<crate::socket_mailbox::Sender>>;
 type SharedGameSpectators = Arc<Mutex<GameSpectatorRegistry>>;
 
-/// Deserializing a persisted session is deeply nested and stack-hungry — and
-/// boxing a field does not help here, because `Box<T>::deserialize` still
-/// builds `T` on the stack before moving it into the allocation. It needs a
-/// large stack, and it now has one without a platform fork: the sole caller
-/// runs inside `serve()`, which `main` drives on the `phase-server-runtime`
-/// thread at `RUNTIME_THREAD_STACK_BYTES`. The former `#[cfg(windows)]` arm
-/// hopped onto a purpose-sized 16 MiB thread; against a 32 MiB runtime owner
-/// that is a *downgrade* on the one platform that reported the overflow, so
-/// both arms are gone and the restore runs inline.
-/// Admit a persisted draft row only when its SQLite key names the enclosed
-/// session, then prepare its post-admission startup data.
-///
-/// The persisted wrapper and core session validate each other in `server-core`,
-/// but the database row key is a separate authority used by startup lookups and
-/// lobby registration. Validate it before admission so a corrupt row cannot
-/// leave the manager indexed under one code and the caller looking up another.
-fn restore_persisted_draft_session(
-    row_draft_code: &str,
-    persisted: server_core::persist::PersistedDraftSession,
-    drafts: &mut DraftSessionManager,
-    lob: &mut lobby_broker::lobby::LobbyManager,
-) -> Result<draft_core::types::DraftStatus, String> {
-    if persisted.draft_code != row_draft_code {
-        return Err("persisted draft code does not match its database row".to_string());
-    }
-    drafts.restore_persisted_session(persisted)?;
-    let restored = drafts
-        .sessions
-        .get(row_draft_code)
-        .ok_or_else(|| "admitted persisted draft session is missing".to_string())?;
-    if let Some(request) =
-        server_core::persist::restored_draft_lobby_register_request(&restored.to_persisted())
-    {
-        lob.register_game(row_draft_code, request, &SysEnv);
-        lob.mark_host_away(row_draft_code);
-    }
-    Ok(restored.session.status)
-}
-
 /// What the startup draft restore did.
 #[derive(Debug, Default)]
 struct DraftRestoreReport {
     /// Rows restored, of both flows.
     restored: u32,
-    /// Codes of valid FIFO rows retained only because their re-save failed.
+    /// Codes of valid rows retained only because their re-save failed.
     unsaved: Vec<String>,
 }
 
-/// Restores every persisted draft row, each by its flow: a legacy or
-/// shared-stack row through the public restore (re-arming the pick timer of
-/// a pod restored mid-draft), a FIFO row through the FIFO restore.
+/// Restores every persisted draft row, of either flow, through the one
+/// native startup restore: its key checked, its human seats marked not
+/// connected and saved before the pod is installed (re-arming the pick timer
+/// of a legacy pod restored mid-draft). Once the lobby guard is released,
+/// each restored drafting pod runs its bot step.
+///
+/// Deserializing a persisted session is deeply nested and stack-hungry, and
+/// boxing a field does not help, because `Box<T>::deserialize` still builds
+/// `T` on the stack; the sole caller runs inside `serve()`, which `main`
+/// drives on the `phase-server-runtime` thread at
+/// `RUNTIME_THREAD_STACK_BYTES`, so the restore runs inline.
 ///
 /// Deletes no row: a row it cannot parse, and a row its restore refuses (a
-/// malformed FIFO row, a wrapper or key mismatch, an invalid snapshot, a code
-/// a resident holds), is retained for recovery with a warning, never installed
+/// malformed row, a wrapper or key mismatch, an invalid snapshot, a code a
+/// resident holds), is retained for recovery with a warning, never installed
 /// and never registered, and its code is reserved so no new pod takes it. A
-/// valid FIFO row whose re-save fails is retained and reserved the same way,
-/// and reported as unsaved.
+/// valid row whose re-save fails is retained and reserved the same way, and
+/// reported as unsaved.
 async fn restore_persisted_drafts(
     scheduler: &fifo_scheduler::FifoScheduler,
     pick_seconds: u32,
@@ -617,6 +586,7 @@ async fn restore_persisted_drafts(
     let mut dsm = scheduler.draft_state.lock().await;
     let mut lob_guard = scheduler.lobby.lock().await;
     let restored_at = Instant::now();
+    let mut restored_codes = Vec::new();
     for (draft_code, json) in &persisted_drafts {
         let ps = match serde_json::from_str::<server_core::persist::PersistedDraftSession>(json) {
             Ok(ps) => ps,
@@ -626,50 +596,37 @@ async fn restore_persisted_drafts(
                 continue;
             }
         };
-        match native_flow(&ps.session) {
-            NativeRowFlow::Legacy => {
-                match restore_persisted_draft_session(
-                    draft_code,
-                    ps,
-                    &mut dsm,
-                    lob_guard.lobby_mut(),
-                ) {
-                    Ok(status) => {
-                        // Armed under this guard, so the full window is
-                        // stored before any reader can see the pod.
-                        if status == draft_core::types::DraftStatus::Drafting {
-                            spawn_pick_timer(&mut dsm, scheduler, draft_code, pick_seconds);
-                        }
-                        report.restored += 1;
-                    }
-                    Err(error) => {
-                        warn!(draft = %draft_code, error = %error, "persisted draft session not admitted; row retained for recovery");
-                        dsm.retain_code(draft_code);
-                    }
-                }
+        match fifo_scheduler::restore_row_locked(
+            &mut dsm,
+            scheduler,
+            &mut lob_guard,
+            draft_code,
+            ps,
+            restored_at,
+            pick_seconds,
+        )
+        .await
+        {
+            Ok(()) => {
+                report.restored += 1;
+                restored_codes.push(draft_code.clone());
             }
-            NativeRowFlow::Fifo => match fifo_scheduler::restore_fifo_row_locked(
-                &mut dsm,
-                scheduler,
-                &mut lob_guard,
-                draft_code,
-                ps,
-                restored_at,
-            )
-            .await
-            {
-                Ok(()) => report.restored += 1,
-                Err(FifoInstallError::Refused(error)) => {
-                    warn!(draft = %draft_code, error = %error, "persisted FIFO draft session not admitted; row retained for recovery");
-                    dsm.retain_code(draft_code);
-                }
-                Err(FifoInstallError::Unsaved(error)) => {
-                    warn!(draft = %draft_code, error = %error, "persisted FIFO draft session not saved again; row retained and retried");
-                    dsm.retain_code(draft_code);
-                    report.unsaved.push(draft_code.clone());
-                }
-            },
+            Err(FifoInstallError::Refused(error)) => {
+                warn!(draft = %draft_code, error = %error, "persisted draft session not admitted; row retained for recovery");
+                dsm.retain_code(draft_code);
+            }
+            Err(FifoInstallError::Unsaved(error)) => {
+                warn!(draft = %draft_code, error = %error, "persisted draft session not saved again; row retained and retried");
+                dsm.retain_code(draft_code);
+                report.unsaved.push(draft_code.clone());
+            }
         }
+    }
+    // A legacy settle takes the lobby guard, so the restored drafting pods'
+    // bot steps run once it is released, still under the draft guard.
+    drop(lob_guard);
+    for draft_code in &restored_codes {
+        fifo_scheduler::step_restored_pod_locked(&mut dsm, scheduler, draft_code).await;
     }
     if report.restored > 0 {
         info!(count = report.restored, "restored draft sessions from disk");
@@ -678,7 +635,7 @@ async fn restore_persisted_drafts(
 }
 
 /// The startup draft restore, then the reaper's refresh-then-sweep: each
-/// valid FIFO row the restore could not save again is entered for the
+/// valid row the restore could not save again is entered for the
 /// reaper's restore retry first, so the sweep never deletes it.
 async fn restore_drafts_then_clean(
     scheduler: &fifo_scheduler::FifoScheduler,
@@ -3237,10 +3194,11 @@ async fn attach_current_draft_match(
 /// connected and must not remove its sender from broadcasts or match launches.
 ///
 /// The sender's removal, the wrapper's flag and the reconnect grace are
-/// process-local and happen at once. On a legacy pod core's connection mark
-/// is a change to the pod: it is owed and staged through the fence, so it is
-/// saved before anything announces it, and the host's listing moves only once
-/// a saved commit marks the host away.
+/// process-local and happen at once. On either flow core's connection mark is
+/// a change to the pod: it is owed and staged through the fence, so it is
+/// saved before anything publishes it. A legacy host's listing moves only once
+/// a saved commit marks the host away; a FIFO host's listing is marked away
+/// at once.
 async fn disconnect_draft_seat_if_current(
     scheduler: &fifo_scheduler::FifoScheduler,
     identity: &SocketIdentity,
@@ -3276,39 +3234,31 @@ async fn disconnect_draft_seat_if_current(
 
     players.remove(&player_id);
     drop(conns);
-    match resident_flow(&manager, draft_code) {
-        Some(NativeRowFlow::Legacy) => {
-            manager.mark_seat_departed(draft_code, seat, disconnected_at);
-            manager.owe_change(
-                draft_code,
-                server_core::draft_session::OwedChange::ConnectionMark {
-                    seat,
-                    connected: false,
-                },
-            );
-            if let Err(error) =
-                fifo_scheduler::run_owed_locked(&mut manager, scheduler, draft_code).await
-            {
-                warn!(draft = %draft_code, seat, %error, "draft seat's connection mark held unsaved");
-            }
-        }
-        Some(NativeRowFlow::Fifo) | None => {
-            manager.handle_disconnect(draft_code, seat, disconnected_at);
-            // Not status-gated: the registry holds a draft code only while its
-            // pod is in `Lobby`, apart from the gap between `StartDraft`'s
-            // status change and its unregister, where a seat-0 transition can
-            // emit one extra listing delta that the status refusal makes
-            // harmless.
-            if seat == DRAFT_HOST_SEAT {
-                transition_listing(
-                    &scheduler.lobby,
-                    &scheduler.lobby_subscribers,
-                    draft_code,
-                    |lob| lob.mark_host_away(draft_code),
-                )
-                .await;
-            }
-        }
+    manager.mark_seat_departed(draft_code, seat, disconnected_at);
+    // A FIFO pod's listing is not settled by its commits, so its host is
+    // marked away at once. Not status-gated: the registry holds a draft code
+    // only while its pod is in `Lobby`, apart from the gap between
+    // `StartDraft`'s status change and its unregister, where a seat-0
+    // transition can emit one extra listing delta that the status refusal
+    // makes harmless.
+    if resident_flow(&manager, draft_code) == Some(NativeRowFlow::Fifo) && seat == DRAFT_HOST_SEAT {
+        transition_listing(
+            &scheduler.lobby,
+            &scheduler.lobby_subscribers,
+            draft_code,
+            |lob| lob.mark_host_away(draft_code),
+        )
+        .await;
+    }
+    manager.owe_change(
+        draft_code,
+        server_core::draft_session::OwedChange::ConnectionMark {
+            seat,
+            connected: false,
+        },
+    );
+    if let Err(error) = fifo_scheduler::run_owed_locked(&mut manager, scheduler, draft_code).await {
+        warn!(draft = %draft_code, seat, %error, "draft seat's connection mark held unsaved");
     }
 }
 
@@ -4818,14 +4768,60 @@ mod lifecycle_tests {
 
 #[cfg(test)]
 mod restored_draft_startup_tests {
-    use super::restore_persisted_draft_session;
+    use super::fifo_scheduler::{restore_row_locked, FifoInstallError};
+    use super::fifo_scheduler_tests::{fixture, Fixture};
+    use super::DRAFT_PICK_TIMER_SECONDS;
     use draft_core::types::{
         DeckAddableCards, DraftConfig, DraftKind, DraftSource, PodPolicy, SpectatorVisibility,
         TournamentFormat,
     };
-    use lobby_broker::lobby::LobbyManager;
-    use server_core::draft_session::DraftSessionManager;
+    use server_core::draft_session::{DraftSessionManager, DRAFT_CODE_RESIDENT};
     use server_core::persist::{PersistedDraftSession, PersistedLobbyMeta};
+    use std::time::Instant;
+
+    /// Every saved draft row, by code.
+    fn saved_rows(fx: &Fixture) -> Vec<(String, String)> {
+        fx.scheduler.game_db.load_all_drafts().expect("load rows")
+    }
+
+    /// The startup restore of one row under `row_code`, under the fixture's
+    /// draft and lobby guards.
+    async fn restore(
+        fx: &Fixture,
+        row_code: &str,
+        persisted: PersistedDraftSession,
+    ) -> Result<(), FifoInstallError> {
+        let s = &fx.scheduler;
+        let mut manager = s.draft_state.lock().await;
+        let mut lob_guard = s.lobby.lock().await;
+        restore_row_locked(
+            &mut manager,
+            s,
+            &mut lob_guard,
+            row_code,
+            persisted,
+            Instant::now(),
+            DRAFT_PICK_TIMER_SECONDS,
+        )
+        .await
+    }
+
+    async fn has_game(fx: &Fixture, code: &str) -> bool {
+        fx.scheduler.lobby.lock().await.lobby().has_game(code)
+    }
+
+    /// The lobby's rows and `code`'s registration: the row count, whether
+    /// the code is registered, its seated count, and whether it is listed.
+    async fn listing(fx: &Fixture, code: &str) -> (usize, bool, Option<u32>, bool) {
+        let lob_guard = fx.scheduler.lobby.lock().await;
+        let lob = lob_guard.lobby();
+        (
+            lob.len(),
+            lob.has_game(code),
+            lob.seated_player_count(code),
+            lob.public_game(code).is_some(),
+        )
+    }
 
     fn uniform_lobby_snapshot() -> PersistedDraftSession {
         let config = DraftConfig {
@@ -4858,36 +4854,40 @@ mod restored_draft_startup_tests {
         drafts.sessions[&draft_code].to_persisted()
     }
 
-    #[test]
-    fn persisted_draft_row_key_must_match_before_admission_or_lobby_registration() {
+    #[tokio::test]
+    async fn persisted_draft_row_key_must_match_before_admission_or_lobby_registration() {
         let snapshot = uniform_lobby_snapshot();
-        let mut restored = DraftSessionManager::new();
-        let mut lob = LobbyManager::new();
+        let fx = fixture();
 
-        assert!(restore_persisted_draft_session(
-            "WRONG1",
-            snapshot.clone(),
-            &mut restored,
-            &mut lob
-        )
-        .is_err());
-        assert!(!lob.has_game("WRONG1"));
-        assert!(!lob.has_game(&snapshot.draft_code));
-        assert!(restored.sessions.is_empty());
+        assert!(matches!(
+            restore(&fx, "WRONG1", snapshot.clone()).await,
+            Err(FifoInstallError::Refused(_))
+        ));
+        assert!(!has_game(&fx, "WRONG1").await);
+        assert!(!has_game(&fx, &snapshot.draft_code).await);
+        assert!(fx.scheduler.draft_state.lock().await.sessions.is_empty());
+        assert!(saved_rows(&fx).is_empty());
 
-        restore_persisted_draft_session(
-            &snapshot.draft_code,
-            snapshot.clone(),
-            &mut restored,
-            &mut lob,
-        )
-        .expect("a valid Uniform snapshot restores under its own row key");
-        assert!(lob.has_game(&snapshot.draft_code));
-        assert!(restored.sessions.contains_key(&snapshot.draft_code));
+        restore(&fx, &snapshot.draft_code, snapshot.clone())
+            .await
+            .expect("a valid Uniform snapshot restores under its own row key");
+        assert!(has_game(&fx, &snapshot.draft_code).await);
+        assert!(fx
+            .scheduler
+            .draft_state
+            .lock()
+            .await
+            .sessions
+            .contains_key(&snapshot.draft_code));
+        let codes: Vec<String> = saved_rows(&fx).into_iter().map(|(code, _)| code).collect();
+        assert_eq!(codes, std::slice::from_ref(&snapshot.draft_code));
     }
 
-    #[test]
-    fn dormant_fifo_startup_restore_never_registers_or_replaces_legacy() {
+    /// A startup restore never replaces a resident pod or its listing: a
+    /// FIFO row under the code a restored legacy pod holds is refused before
+    /// any write, and a row under a wrong key is refused.
+    #[tokio::test]
+    async fn dormant_fifo_startup_restore_never_registers_or_replaces_legacy() {
         use draft_core::types::{DraftAction, DraftFlow, DraftSessionId};
         let legacy = uniform_lobby_snapshot();
         let mut payload = legacy.clone();
@@ -4911,24 +4911,22 @@ mod restored_draft_startup_tests {
         )
         .unwrap();
         payload.session.validate_persisted_snapshot().unwrap();
-        let mut manager = DraftSessionManager::new();
-        let mut lob = LobbyManager::new();
-        restore_persisted_draft_session(&legacy.draft_code, legacy.clone(), &mut manager, &mut lob)
+        let fx = fixture();
+        restore(&fx, &legacy.draft_code, legacy.clone())
+            .await
             .unwrap();
-        assert!(lob.has_game(&legacy.draft_code));
-        let before =
-            serde_json::to_value(manager.sessions[&legacy.draft_code].to_persisted()).unwrap();
+        assert!(has_game(&fx, &legacy.draft_code).await);
+        let listed_before = listing(&fx, &legacy.draft_code).await;
+        let rows_before = saved_rows(&fx);
+        let before = serde_json::to_value(
+            fx.scheduler.draft_state.lock().await.sessions[&legacy.draft_code].to_persisted(),
+        )
+        .unwrap();
         assert_eq!(
-            restore_persisted_draft_session(
-                &payload.draft_code,
-                payload.clone(),
-                &mut manager,
-                &mut lob,
-            )
-            .err()
-            .unwrap(),
-            "FIFO drafting is not supported by this runtime"
+            restore(&fx, &payload.draft_code, payload.clone()).await,
+            Err(FifoInstallError::Refused(DRAFT_CODE_RESIDENT.to_string()))
         );
+        let manager = fx.scheduler.draft_state.lock().await;
         assert_eq!(
             serde_json::to_value(manager.sessions[&legacy.draft_code].to_persisted()).unwrap(),
             before
@@ -4939,10 +4937,15 @@ mod restored_draft_startup_tests {
             manager.draft_for_token(token),
             Some(legacy.draft_code.as_str())
         );
-        assert!(
-            restore_persisted_draft_session("WRONG1", payload, &mut manager, &mut lob).is_err()
-        );
-        assert_eq!(manager.sessions.len(), 1);
+        drop(manager);
+        assert_eq!(saved_rows(&fx), rows_before);
+        assert_eq!(listing(&fx, &legacy.draft_code).await, listed_before);
+        assert!(matches!(
+            restore(&fx, "WRONG1", payload).await,
+            Err(FifoInstallError::Refused(_))
+        ));
+        assert_eq!(fx.scheduler.draft_state.lock().await.sessions.len(), 1);
+        assert_eq!(saved_rows(&fx), rows_before);
     }
 }
 
@@ -7081,33 +7084,16 @@ async fn sweep_draft_seat_expiry(
                 }
             }
         }
-        let mut freed: Vec<String> = Vec::new();
+        // Each release's commit counts its listing; a failed release is
+        // logged and recorded for the next sweep by the release itself.
         for (code, seat) in sweep.lapsed_lobby_guests {
-            if fifo_scheduler::release_lobby_seat_locked(
+            let _ = fifo_scheduler::release_lobby_seat_locked(
                 &mut manager,
                 &scheduler,
                 &code,
                 seat,
                 as_of,
             )
-            .await
-            .is_ok()
-                && !freed.contains(&code)
-            {
-                freed.push(code);
-            }
-        }
-        for code in &freed {
-            let claimed = manager.sessions.get(code).map_or(0, |session| {
-                session
-                    .player_tokens
-                    .iter()
-                    .filter(|t| !t.is_empty())
-                    .count()
-            });
-            transition_listing(lobby, lobby_subscribers, code, |lob| {
-                lob.set_current_players(code, claimed as u32, &SysEnv)
-            })
             .await;
         }
         reaped
@@ -8765,9 +8751,10 @@ mod fifo_scheduler {
     use draft_core::pack_source::PackSource;
     use draft_core::types::DraftAction;
     use server_core::draft_session::{
-        CommittedResult, DraftActor, FifoStaged, FifoWakeRegistration, HeldSeatCommand, PickTimer,
-        PickTimerFollowUp, Publication, SeatCommandAnswer, SeatCommandStage, ServerChange,
-        StagedFifoSession, DRAFT_CODE_RESIDENT, NOT_A_LEGACY_SESSION,
+        AutoPickSeats, BotSelection, CommittedResult, DraftActor, FifoStaged, FifoWakeRegistration,
+        HeldSeatCommand, PickTimer, PickTimerFollowUp, PickTimerRule, SeatCommandAnswer,
+        SeatCommandStage, ServerChange, StagedFifoSession, DRAFT_CODE_RESIDENT,
+        NOT_A_LEGACY_SESSION,
     };
     use server_core::persist::PersistedDraftSession;
     use server_core::protocol::{
@@ -8997,8 +8984,10 @@ mod fifo_scheduler {
 
     /// Sends each seat sender of a pod its committed view, then each
     /// spectator its committed spectator view (closed spectator senders are
-    /// pruned). `connections` is released before `draft_spectators` is taken,
-    /// in the declared order.
+    /// pruned). The sender of a seat the committed core holds as a bot is
+    /// dropped first: its replaced player's socket receives no view of the
+    /// seat. `connections` is released before `draft_spectators` is taken, in
+    /// the declared order.
     pub(super) async fn publish_draft_views_locked(
         manager: &DraftSessionManager,
         scheduler: &FifoScheduler,
@@ -9008,8 +8997,15 @@ mod fifo_scheduler {
             return;
         };
         {
-            let conns = scheduler.connections.lock().await;
-            if let Some(players) = conns.get(draft_code) {
+            let mut conns = scheduler.connections.lock().await;
+            if let Some(players) = conns.get_mut(draft_code) {
+                // CR 905.1c: during the draft a player can look only at the pack they are drafting from, the cards they have drafted, and revealed or face-up drafted cards; a replaced player's credential no longer reaches the seat's pack or picks.
+                players.retain(|player, _| {
+                    !matches!(
+                        session.session.seats.get(usize::from(player.0)),
+                        Some(draft_core::types::DraftSeat::Bot { .. })
+                    )
+                });
                 send_draft_views(session, players);
             }
         }
@@ -9047,36 +9043,194 @@ mod fifo_scheduler {
         Ok(HeldSaved::Committed { result })
     }
 
-    /// A committed result's publication, by its `Publication`, then on a
-    /// legacy pod its follow-ups (the listing, then the pick timer).
+    /// A committed result's post-commit path, by flow, under the draft guard
+    /// that committed it. On a legacy pod the bot step runs first (each bot
+    /// pick saved, then committed, none published), then the committed state
+    /// is published once, then the listing and the pick timer settle with the
+    /// trigger's follow-up combined with the step's, so the fan-out and the
+    /// re-arm read the state after the step. On a FIFO pod the trigger's
+    /// commit is published first, then a pod in `Lobby` has its listing
+    /// counted, then the bot step runs, each selection saved, committed and
+    /// published; the caller's wake reconcile follows.
     pub(super) async fn publish_and_settle_locked(
         manager: &mut DraftSessionManager,
         scheduler: &FifoScheduler,
         draft_code: &str,
-        result: &CommittedResult,
+        pick_timer: PickTimerFollowUp,
     ) {
-        match result.publication {
-            Publication::Publish => {
+        let Some(bound) = manager
+            .sessions
+            .get(draft_code)
+            .map(|session| session.bot_step_bound())
+        else {
+            return;
+        };
+        match resident_flow(manager, draft_code) {
+            Some(NativeRowFlow::Legacy) => {
+                let step = run_bot_step_locked(manager, scheduler, draft_code, bound).await;
+                log_bot_step_end(draft_code, &step);
                 publish_draft_views_locked(manager, scheduler, draft_code).await;
+                let pick_timer = match (pick_timer, step.pick_timer) {
+                    (PickTimerFollowUp::Keep, PickTimerFollowUp::Keep) => PickTimerFollowUp::Keep,
+                    (PickTimerFollowUp::Rearm, _) | (_, PickTimerFollowUp::Rearm) => {
+                        PickTimerFollowUp::Rearm
+                    }
+                };
+                settle_legacy_followups_locked(manager, scheduler, draft_code, pick_timer).await;
             }
-            Publication::Silent => {}
-        }
-        if is_legacy(manager, draft_code) {
-            settle_legacy_followups_locked(manager, scheduler, draft_code, result.pick_timer).await;
+            Some(NativeRowFlow::Fifo) => {
+                publish_draft_views_locked(manager, scheduler, draft_code).await;
+                if let Some(occupied) = lobby_occupancy(manager, draft_code) {
+                    let mut lob_guard = scheduler.lobby.lock().await;
+                    count_lobby_listing_locked(
+                        &mut lob_guard,
+                        &scheduler.lobby_subscribers,
+                        draft_code,
+                        occupied,
+                    )
+                    .await;
+                }
+                let step = run_bot_step_locked(manager, scheduler, draft_code, bound).await;
+                log_bot_step_end(draft_code, &step);
+            }
+            None => {}
         }
     }
 
-    /// Every commit's follow-ups, whichever path made it: publication and the
-    /// legacy settle, then the changes owed behind the committed result,
-    /// staged and saved in arrival order. A drained change whose own save
-    /// fails is the held result now; the rest stay owed.
+    /// How a bot step ended. Every selection it committed stays committed.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) enum BotStepEnd {
+        /// No bot seat owes a selection.
+        Quiescent,
+        /// A bot selection's save failed: it is the held result now.
+        Held(String),
+        /// Core refused, or staged nothing for, the selection the reader named.
+        Refused(String),
+        /// The step made `bound` applications and a bot still owes one.
+        BoundReached,
+    }
+
+    /// What one bot step did.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) struct BotStep {
+        pub(super) applied: usize,
+        /// `Rearm` if any of its legacy commits began a new pick window.
+        pub(super) pick_timer: PickTimerFollowUp,
+        pub(super) end: BotStepEnd,
+    }
+
+    /// The bot step, under the draft guard of the commit that triggered it:
+    /// while the reader names a bot seat that owes a selection, core's own
+    /// selection for it is staged as a server change (no seat stream, no
+    /// receipt), saved, then committed, and on a FIFO pod published. It reads
+    /// the host clock once, so every selection is made at one instant, and
+    /// runs no clock operation of its own. It stops when no bot owes one, at
+    /// the first save that fails (that selection is held), at the first
+    /// selection core refuses or stages nothing for, and after `bound`
+    /// applications.
+    pub(super) async fn run_bot_step_locked(
+        manager: &mut DraftSessionManager,
+        scheduler: &FifoScheduler,
+        draft_code: &str,
+        bound: usize,
+    ) -> BotStep {
+        let now_ms = scheduler.clock.now_ms();
+        let mut step = BotStep {
+            applied: 0,
+            pick_timer: PickTimerFollowUp::Keep,
+            end: BotStepEnd::Quiescent,
+        };
+        loop {
+            let Some(selection) = manager
+                .sessions
+                .get(draft_code)
+                .and_then(|session| session.next_bot_selection(now_ms))
+            else {
+                step.end = BotStepEnd::Quiescent;
+                return step;
+            };
+            if step.applied == bound {
+                step.end = BotStepEnd::BoundReached;
+                return step;
+            }
+            let staged = match selection {
+                BotSelection::Fifo { action, .. } => manager.stage_fifo_operation(
+                    draft_code,
+                    DraftActor::Server,
+                    action,
+                    None,
+                    now_ms,
+                ),
+                BotSelection::Legacy { seat } => manager.stage_server_change(
+                    draft_code,
+                    ServerChange::AutoPick {
+                        seats: AutoPickSeats::Seat(seat),
+                        pick_timer: PickTimerRule::OnNewWindow,
+                    },
+                    None,
+                ),
+            };
+            match staged {
+                Ok(FifoStaged::Pending) => {}
+                Ok(FifoStaged::Unchanged) => {
+                    step.end =
+                        BotStepEnd::Refused("the bot selection left the pod as it was".to_string());
+                    return step;
+                }
+                Err(error) => {
+                    step.end = BotStepEnd::Refused(error);
+                    return step;
+                }
+            }
+            let result = match save_and_commit_pending_locked(manager, scheduler, draft_code) {
+                Ok(result) => result,
+                Err(PendingNotCommitted::Unsaved(error)) => {
+                    step.end = BotStepEnd::Held(error);
+                    return step;
+                }
+                Err(failure) => {
+                    step.end = BotStepEnd::Refused(failure.into_message());
+                    return step;
+                }
+            };
+            step.applied += 1;
+            if result.pick_timer == PickTimerFollowUp::Rearm {
+                step.pick_timer = PickTimerFollowUp::Rearm;
+            }
+            if is_fifo(manager, draft_code) {
+                publish_draft_views_locked(manager, scheduler, draft_code).await;
+            }
+        }
+    }
+
+    /// Logs a bot step that did not end quiescent: a held selection at
+    /// `warn!`, a refusal or the bound at `error!`.
+    fn log_bot_step_end(draft_code: &str, step: &BotStep) {
+        match &step.end {
+            BotStepEnd::Quiescent => {}
+            BotStepEnd::Held(error) => {
+                warn!(draft = %draft_code, applied = step.applied, %error, "bot selection held unsaved");
+            }
+            BotStepEnd::Refused(error) => {
+                error!(draft = %draft_code, applied = step.applied, %error, "bot selection refused");
+            }
+            BotStepEnd::BoundReached => {
+                error!(draft = %draft_code, applied = step.applied, "bot step reached its bound");
+            }
+        }
+    }
+
+    /// Every commit's follow-ups, whichever path made it: publication, the
+    /// bot step and the legacy settle, then the changes owed behind the
+    /// committed result, staged and saved in arrival order. A drained change
+    /// whose own save fails is the held result now; the rest stay owed.
     pub(super) async fn after_commit_locked(
         manager: &mut DraftSessionManager,
         scheduler: &FifoScheduler,
         draft_code: &str,
         result: &CommittedResult,
     ) {
-        publish_and_settle_locked(manager, scheduler, draft_code, result).await;
+        publish_and_settle_locked(manager, scheduler, draft_code, result.pick_timer).await;
         if let Err(error) = drain_owed_locked(manager, scheduler, draft_code).await {
             warn!(draft = %draft_code, %error, "owed draft change held unsaved");
         }
@@ -9150,7 +9304,8 @@ mod fifo_scheduler {
     /// A legacy pod's listing after a commit, read from what only a saved
     /// commit moves: a pod past `Lobby` is delisted (idempotent); a `Lobby`
     /// pod whose host the committed core no longer marks present is marked
-    /// away (idempotent: an away listing announces nothing again).
+    /// away (idempotent: an away listing announces nothing again), and a
+    /// `Lobby` pod has its listing counted.
     pub(super) async fn settle_legacy_listing_locked(
         manager: &DraftSessionManager,
         scheduler: &FifoScheduler,
@@ -9163,18 +9318,62 @@ mod fifo_scheduler {
         else {
             return;
         };
+        let mut lob_guard = scheduler.lobby.lock().await;
         if session.session.status != draft_core::types::DraftStatus::Lobby {
-            let mut lob_guard = scheduler.lobby.lock().await;
             let announce =
                 delist_destroyed_sessions(lob_guard.lobby_mut(), std::iter::once(draft_code));
             announce_delisted(&lob_guard, &scheduler.lobby_subscribers, announce).await;
-        } else if !session.host_marked_present() {
-            transition_listing(
-                &scheduler.lobby,
+            return;
+        }
+        if !session.host_marked_present() {
+            transition_listing_locked(
+                &mut lob_guard,
                 &scheduler.lobby_subscribers,
                 draft_code,
                 |lob| lob.mark_host_away(draft_code),
             )
+            .await;
+        }
+        count_lobby_listing_locked(
+            &mut lob_guard,
+            &scheduler.lobby_subscribers,
+            draft_code,
+            session.occupied_seat_count(),
+        )
+        .await;
+    }
+
+    /// The occupied seats of a pod whose committed core is in `Lobby`, bot
+    /// seats included; `None` for a pod past `Lobby` or no pod.
+    fn lobby_occupancy(manager: &DraftSessionManager, draft_code: &str) -> Option<usize> {
+        manager
+            .sessions
+            .get(draft_code)
+            .filter(|session| session.session.status == draft_core::types::DraftStatus::Lobby)
+            .map(|session| session.occupied_seat_count())
+    }
+
+    /// A `Lobby` pod's listing count, of either flow, under the caller's
+    /// lobby guard: set to the committed pod's occupied seats, bot seats
+    /// included, only when it differs from the listing. Every lobby commit
+    /// reaches it through [`publish_and_settle_locked`], so the count a
+    /// returning host's relist shows is the committed one. A code the lobby
+    /// holds no row for is left as it is.
+    async fn count_lobby_listing_locked(
+        lob_guard: &mut LobbyGuard<'_>,
+        lobby_subscribers: &SharedLobbySubscribers,
+        draft_code: &str,
+        occupied: usize,
+    ) {
+        let occupied = u32::try_from(occupied).unwrap_or(u32::MAX);
+        if lob_guard
+            .lobby()
+            .seated_player_count(draft_code)
+            .is_some_and(|listed| listed != occupied)
+        {
+            transition_listing_locked(lob_guard, lobby_subscribers, draft_code, |lob| {
+                lob.set_current_players(draft_code, occupied, &SysEnv)
+            })
             .await;
         }
     }
@@ -9207,7 +9406,8 @@ mod fifo_scheduler {
                 FifoStaged::Pending => {
                     let result = save_and_commit_pending_locked(manager, scheduler, draft_code)
                         .map_err(PendingNotCommitted::into_message)?;
-                    publish_and_settle_locked(manager, scheduler, draft_code, &result).await;
+                    publish_and_settle_locked(manager, scheduler, draft_code, result.pick_timer)
+                        .await;
                     if is_fifo(manager, draft_code) {
                         reconcile_fifo_wake_locked(manager, scheduler, draft_code);
                     }
@@ -9610,10 +9810,12 @@ mod fifo_scheduler {
     /// that already holds the seat included. A held result is saved first (a
     /// failed save refuses the attachment and changes nothing), then its
     /// commit's follow-ups run, then a FIFO wake is reconciled. Then the
-    /// seat's next generation is saved (on a legacy pod with core's connection
-    /// mark for the seat) and only then installed and returned; a failed grant
-    /// save grants nothing and leaves the held result's commit standing. A
-    /// grant touches no wake and publishes nothing.
+    /// seat's next generation is saved, with core's connection mark for the
+    /// seat, and only then installed and returned; a failed grant save grants
+    /// nothing and leaves the held result's commit standing. A grant that
+    /// changed the core (a claim, or a return that moved the seat's mark) is
+    /// then published to every attached seat, the bot step runs, and a FIFO
+    /// wake is reconciled; a grant that changed nothing publishes nothing.
     ///
     /// A join claims the first open seat after the join admission every join
     /// applies, and is saved once, before it is answered: a failed save claims
@@ -9652,8 +9854,19 @@ mod fifo_scheduler {
             }
         };
         let seat = grant.seat();
+        let changes_core = grant.changes_core();
         save_draft_row(&scheduler.game_db, draft_code, grant.row())?;
         let generation = manager.commit_stream_grant(draft_code, grant)?;
+        // The attaching socket's sender is installed only after this returns,
+        // so the publication reaches every other attached seat; it reads its
+        // own view in its answer.
+        if changes_core {
+            publish_and_settle_locked(manager, scheduler, draft_code, PickTimerFollowUp::Keep)
+                .await;
+            if is_fifo(manager, draft_code) {
+                reconcile_fifo_wake_locked(manager, scheduler, draft_code);
+            }
+        }
         let outcome = pending
             .map(|key| manager.committed_command_outcome(draft_code, &token, key))
             .transpose()?;
@@ -9666,8 +9879,7 @@ mod fifo_scheduler {
     }
 
     /// A seat's return, on a new socket or on the one that holds it, under
-    /// the held draft guard: the one return entry of either flow. A FIFO seat
-    /// is granted, then its grace consulted and consumed. A legacy seat's
+    /// the held draft guard: the one return entry of either flow. The seat's
     /// grace is read first without consuming it (a lapsed seat is refused
     /// with nothing staged), because its grant's row carries its connection
     /// mark; then it is granted, and only after that commit is the grace
@@ -9682,32 +9894,19 @@ mod fifo_scheduler {
         pending: Option<DraftCommandKey>,
         received_at: Instant,
     ) -> Result<SeatAttached, String> {
-        match resident_flow(manager, draft_code) {
-            None => Err("Invalid player token".to_string()),
-            Some(NativeRowFlow::Fifo) => {
-                let attached = attach_seat_locked(
-                    manager,
-                    scheduler,
-                    draft_code,
-                    SeatAttachment::Reattach { token, pending },
-                )
-                .await?;
-                manager.mark_seat_attached(draft_code, token, received_at)?;
-                Ok(attached)
-            }
-            Some(NativeRowFlow::Legacy) => {
-                manager.admit_legacy_return(draft_code, token, received_at)?;
-                let attached = attach_seat_locked(
-                    manager,
-                    scheduler,
-                    draft_code,
-                    SeatAttachment::Reattach { token, pending },
-                )
-                .await?;
-                manager.mark_seat_attached(draft_code, token, received_at)?;
-                Ok(attached)
-            }
+        if resident_flow(manager, draft_code).is_none() {
+            return Err("Invalid player token".to_string());
         }
+        manager.admit_return(draft_code, token, received_at)?;
+        let attached = attach_seat_locked(
+            manager,
+            scheduler,
+            draft_code,
+            SeatAttachment::Reattach { token, pending },
+        )
+        .await?;
+        manager.mark_seat_attached(draft_code, token, received_at)?;
+        Ok(attached)
     }
 
     /// Takes the draft guard and runs one operation through the fence.
@@ -9813,20 +10012,27 @@ mod fifo_scheduler {
         Ok(())
     }
 
-    /// The startup restore of one FIFO row, under the held draft and lobby
-    /// guards: the row is staged (classification, snapshot, timer and stream
-    /// checks) and installed (saved again first, so the database row always
-    /// equals the installed snapshot, and its wake registered for the earliest
-    /// running deadline); then any lobby row under the code is delisted, each
-    /// claimed seat's grace starts at `restored_at`, and an unstarted pod's
-    /// listing is registered with its host away, as a legacy restore's.
-    pub(super) async fn restore_fifo_row_locked(
+    /// The startup restore of one row of either flow, under the held draft
+    /// and lobby guards: the row's key is checked; the row is staged through
+    /// the one native restore (classification and validation, then every
+    /// human seat marked not connected) and installed (saved again first, so
+    /// the database row always equals the installed snapshot with its marks,
+    /// and a FIFO wake registered for the earliest running deadline; a failed
+    /// save installs nothing); then any lobby row under the code is delisted,
+    /// each claimed seat's grace starts at `restored_at`, an unstarted pod's
+    /// listing is registered with its host away and counting every occupied
+    /// seat, bot seats included, and a legacy pod restored drafting has its
+    /// pick timer armed for a full window of `pick_seconds` under this guard.
+    /// The bot step of a restored drafting pod is its caller's, once the
+    /// lobby guard is released.
+    pub(super) async fn restore_row_locked(
         manager: &mut DraftSessionManager,
         scheduler: &FifoScheduler,
         lob_guard: &mut LobbyGuard<'_>,
         row_draft_code: &str,
         persisted: PersistedDraftSession,
         restored_at: Instant,
+        pick_seconds: u32,
     ) -> Result<(), FifoInstallError> {
         if persisted.draft_code != row_draft_code {
             return Err(FifoInstallError::Refused(
@@ -9834,31 +10040,64 @@ mod fifo_scheduler {
             ));
         }
         let staged = manager
-            .stage_restored_fifo(persisted)
+            .stage_native_restore(persisted)
             .map_err(FifoInstallError::Refused)?;
         install_staged_locked(manager, scheduler, staged).await?;
         let announce =
             delist_destroyed_sessions(lob_guard.lobby_mut(), std::iter::once(row_draft_code));
         announce_delisted(lob_guard, &scheduler.lobby_subscribers, announce).await;
         manager.record_restored_seats_disconnected(row_draft_code, restored_at);
-        if let Some(request) = manager.sessions.get(row_draft_code).and_then(|session| {
-            server_core::persist::restored_draft_lobby_register_request(&session.to_persisted())
-        }) {
+        if let Some((mut request, occupied)) =
+            manager.sessions.get(row_draft_code).and_then(|session| {
+                server_core::persist::restored_draft_lobby_register_request(&session.to_persisted())
+                    .map(|request| (request, session.occupied_seat_count()))
+            })
+        {
+            request.current_players = u32::try_from(occupied).unwrap_or(u32::MAX);
             let lob = lob_guard.lobby_mut();
             lob.register_game(row_draft_code, request, &SysEnv);
             lob.mark_host_away(row_draft_code);
         }
+        let legacy_drafting = is_legacy(manager, row_draft_code)
+            && manager.sessions.get(row_draft_code).is_some_and(|session| {
+                session.session.status == draft_core::types::DraftStatus::Drafting
+            });
+        if legacy_drafting {
+            spawn_pick_timer(manager, scheduler, row_draft_code, pick_seconds);
+        }
         Ok(())
     }
 
-    /// Retries the startup restore of one FIFO row whose re-save failed, from
-    /// its database row, under the draft guard and then the lobby guard. `Ok`
-    /// resolves the reaper's entry: the row restored, or refused (left to the
-    /// stale window, with a warning). `Err` keeps it: the re-save failed again,
-    /// or the read failed (an `Err` from the reader, or a read that returns no
-    /// readable row under the code, which while the entry stands is a read
-    /// failure, never the row's own absence).
-    pub(super) async fn retry_fifo_restore(
+    /// The post-commit path of a restored drafting pod, under the draft
+    /// guard once the lobby guard is released: its publication, its bot step
+    /// and on a legacy pod its settle, then a FIFO wake reconciled. A pod not
+    /// drafting is left as it is.
+    pub(super) async fn step_restored_pod_locked(
+        manager: &mut DraftSessionManager,
+        scheduler: &FifoScheduler,
+        draft_code: &str,
+    ) {
+        if !manager.sessions.get(draft_code).is_some_and(|session| {
+            session.session.status == draft_core::types::DraftStatus::Drafting
+        }) {
+            return;
+        }
+        publish_and_settle_locked(manager, scheduler, draft_code, PickTimerFollowUp::Keep).await;
+        if is_fifo(manager, draft_code) {
+            reconcile_fifo_wake_locked(manager, scheduler, draft_code);
+        }
+    }
+
+    /// Retries the startup restore of one row of either flow whose re-save
+    /// failed, from its database row, under the draft guard and then the
+    /// lobby guard; a restored drafting pod then runs its bot step once the
+    /// lobby guard is released. `Ok` resolves the reaper's entry: the row
+    /// restored, or refused (left to the stale window, with a warning). `Err`
+    /// keeps it: the re-save failed again, or the read failed (an `Err` from
+    /// the reader, or a read that returns no readable row under the code,
+    /// which while the entry stands is a read failure, never the row's own
+    /// absence).
+    pub(super) async fn retry_row_restore(
         scheduler: &FifoScheduler,
         draft_code: &str,
     ) -> Result<(), String> {
@@ -9874,22 +10113,25 @@ mod fifo_scheduler {
             .map_err(|error| format!("the row under this code is unreadable: {error}"))?;
         let mut manager = scheduler.draft_state.lock().await;
         let mut lob_guard = scheduler.lobby.lock().await;
-        match restore_fifo_row_locked(
+        let restored = restore_row_locked(
             &mut manager,
             scheduler,
             &mut lob_guard,
             draft_code,
             persisted,
             Instant::now(),
+            DRAFT_PICK_TIMER_SECONDS,
         )
-        .await
-        {
+        .await;
+        drop(lob_guard);
+        match restored {
             Ok(()) => {
-                info!(draft = %draft_code, "restored a FIFO draft row on retry");
+                info!(draft = %draft_code, "restored a draft row on retry");
+                step_restored_pod_locked(&mut manager, scheduler, draft_code).await;
                 Ok(())
             }
             Err(FifoInstallError::Refused(error)) => {
-                warn!(draft = %draft_code, %error, "FIFO draft row refused on retry; row retained");
+                warn!(draft = %draft_code, %error, "draft row refused on retry; row retained");
                 Ok(())
             }
             Err(FifoInstallError::Unsaved(error)) => Err(error),
@@ -10005,7 +10247,12 @@ mod fifo_scheduler {
         held_first_locked(manager, scheduler, draft_code).await?;
         let release = manager.stage_seat_release(draft_code, seat)?;
         save_draft_row(&scheduler.game_db, draft_code, release.row())?;
-        manager.commit_seat_release(draft_code, release)
+        manager.commit_seat_release(draft_code, release)?;
+        publish_and_settle_locked(manager, scheduler, draft_code, PickTimerFollowUp::Keep).await;
+        if is_fifo(manager, draft_code) {
+            reconcile_fifo_wake_locked(manager, scheduler, draft_code);
+        }
+        Ok(())
     }
 
     /// A native pod's match step, of either flow, under the owned draft guard
@@ -11259,14 +11506,28 @@ mod fifo_scheduler_tests {
             assert!(manager.reconnect.is_disconnected(&fifo_lobby, PlayerId(0)));
             assert!(!manager.reconnect.is_disconnected(&fifo_lobby, PlayerId(1)));
             // The legacy row restores as the public restore alone restores
-            // it, apart from the pick timer: the startup restore arms the full
-            // window (within the countdown's first ticks) under its guard,
-            // where the public restore keeps the row's value.
+            // it, with every human seat marked not connected (no socket is
+            // attached after a restart), apart from the pick timer: the
+            // startup restore arms the full window (within the countdown's
+            // first ticks) under its guard, where the public restore keeps
+            // the row's value.
             let mut public_restore = DraftSessionManager::new();
             let legacy_row: PersistedDraftSession = serde_json::from_str(&before[&legacy]).unwrap();
             public_restore
                 .restore_persisted_session(legacy_row)
                 .unwrap();
+            let public_core = &mut public_restore.sessions.get_mut(&legacy).unwrap().session;
+            for seat in 0..8 {
+                draft_core::session::apply(
+                    public_core,
+                    DraftAction::SetSeatConnected {
+                        seat,
+                        connected: false,
+                    },
+                    None,
+                )
+                .unwrap();
+            }
             let without_timer = |row: PersistedDraftSession| {
                 let mut row = serde_json::to_value(row).unwrap();
                 row.as_object_mut().unwrap().remove("timer_remaining_ms");
@@ -11311,6 +11572,38 @@ mod fifo_scheduler_tests {
             }
             assert!(!manager.reconnect.is_disconnected("FIFOFT", PlayerId(0)));
             assert_eq!(manager.current_fifo_wake("FIFOFT"), None);
+            // Every restored row was saved at its install, with its marks:
+            // the saved row is the installed snapshot (a legacy pod's
+            // process-local pick timer aside).
+            let after: HashMap<String, String> =
+                db.load_all_drafts().unwrap().into_iter().collect();
+            for code in [
+                legacy.as_str(),
+                winston.as_str(),
+                "LEGSTR",
+                "FIFOOK",
+                "FIFODR",
+                fifo_lobby.as_str(),
+            ] {
+                let saved: PersistedDraftSession = serde_json::from_str(&after[code]).unwrap();
+                assert_eq!(
+                    without_timer(saved),
+                    without_timer(manager.sessions[code].to_persisted()),
+                    "row {code} saved at install"
+                );
+            }
+            for code in ["FIFOOK", "FIFODR", fifo_lobby.as_str()] {
+                let saved: serde_json::Value = serde_json::from_str(&after[code]).unwrap();
+                let marks = saved["session"]["connected_seats"]
+                    .as_array()
+                    .unwrap()
+                    .clone();
+                assert_eq!(marks.len(), 8, "{code}");
+                assert!(
+                    marks.iter().all(|mark| *mark == false),
+                    "{code} marks {marks:?}"
+                );
+            }
         }
         let after: HashMap<String, String> = db.load_all_drafts().unwrap().into_iter().collect();
         let lobby = fx.scheduler.lobby.lock().await;
@@ -11330,10 +11623,10 @@ mod fifo_scheduler_tests {
             assert!(!lobby.lobby().has_game(code));
         }
         // The legacy row with valid streams restored unregistered (it carries
-        // no lobby metadata) and its row unchanged (a legacy restore writes
-        // nothing); the one with a stream short was refused for its count.
+        // no lobby metadata) and saved again with its marks (above); the one
+        // with a stream short was refused for its count.
         assert!(!lobby.lobby().has_game("LEGSTR"));
-        assert_eq!(after.get("LEGSTR"), before.get("LEGSTR"));
+        assert_ne!(after.get("LEGSTR"), before.get("LEGSTR"));
         drop(lobby);
         assert_eq!(
             DraftSessionManager::new().restore_persisted_session(legacy_bad_streams),
@@ -13888,11 +14181,17 @@ mod fifo_scheduler_tests {
         assert!(s.lobby.lock().await.lobby().has_game(&pod.code));
     }
 
+    /// CR 905.1c: the human the host replaced with a bot no longer reaches
+    /// the seat. Its attached socket receives no view after the replacement,
+    /// its return is refused before any grant, and its close changes nothing.
     #[tokio::test]
-    async fn a_replaced_seats_return_is_granted_and_its_mark_changes_nothing() {
+    async fn a_replaced_seats_return_is_refused_and_its_close_changes_nothing() {
         let fx = fixture();
         let s = &fx.scheduler;
         let pod = fenced_legacy_pod(&fx, DraftKind::Winston, false).await;
+        let (guest, guest_tx, mut guest_rx) = socket_seat(&fx, &pod.code, &pod.tokens[1]).await;
+        assert_eq!(saved(&fx, &pod.code)["command_streams"][1]["generation"], 2);
+        drain(&mut guest_rx);
         let replaced = command(
             &fx,
             &pod.code,
@@ -13906,59 +14205,1912 @@ mod fifo_scheduler_tests {
         )
         .await;
         applied_view(&replaced).expect("the replacement is applied");
-        let is_bot =
-            |core: &draft_core::types::DraftSession| matches!(core.seats[1], DraftSeat::Bot { .. });
-        assert!(is_bot(&saved_pod(&fx, &pod.code).session));
-        let (guest, guest_tx, _guest_rx) = socket_seat(&fx, &pod.code, &pod.tokens[1]).await;
-        assert_eq!(saved(&fx, &pod.code)["command_streams"][1]["generation"], 2);
-        assert!(is_bot(
-            &s.draft_state.lock().await.sessions[&pod.code].session
+        assert!(matches!(
+            saved_pod(&fx, &pod.code).session.seats[1],
+            DraftSeat::Bot { .. }
         ));
-        // Sibling: the guest's close stages no mark and saves nothing.
+        assert!(seat_views(&drain(&mut guest_rx)).is_empty());
+
         let before = row(&fx, &pod.code);
-        close_socket(&fx, &guest, &guest_tx).await;
+        assert_eq!(
+            reattach_seat(&fx, &pod.code, &pod.tokens[1]).await.err(),
+            Some("Invalid player token".to_string())
+        );
+        assert_eq!(saved(&fx, &pod.code)["command_streams"][1]["generation"], 2);
         assert!(!pending(&fx, &pod.code).await);
         assert_eq!(row(&fx, &pod.code), before);
-        assert!(!s.draft_state.lock().await.sessions[&pod.code].connected[1]);
+
+        close_socket(&fx, &guest, &guest_tx).await;
+        assert!(!pending(&fx, &pod.code).await);
+        assert!(!s.draft_state.lock().await.has_owed(&pod.code));
+        assert_eq!(row(&fx, &pod.code), before);
         // Paired positive: the host's close saves its mark.
         let (host, host_tx, _host_rx) = socket_seat(&fx, &pod.code, &pod.tokens[0]).await;
         close_socket(&fx, &host, &host_tx).await;
         assert_eq!(row_marks(&fx, &pod.code)[0], false);
     }
 
+    /// A row an earlier build wrote can hold a bot host seat that still
+    /// carries its replaced human's token. After the startup restore that
+    /// token attaches nothing and moves no listing; the pod has no human host
+    /// who can return, so the host seat's lapse reaps it and deletes its row.
     #[tokio::test]
-    async fn a_bot_host_seats_close_moves_its_listing_with_nothing_saved() {
+    async fn a_restored_bot_host_seat_attaches_nothing_and_its_pod_is_reaped() {
         let fx = fixture();
         let s = &fx.scheduler;
-        let pod = fenced_legacy_pod(&fx, DraftKind::Winston, false).await;
-        let mut sub = listed_with_subscriber(&fx, &pod.code).await;
-        let (host, host_tx, _host_rx) = socket_seat(&fx, &pod.code, &pod.tokens[0]).await;
-        drain(&mut sub);
-        let replaced = command(
+        let mut scratch = DraftSessionManager::new();
+        let (code, host_token, _) =
+            scratch.create_draft(kind_config(DraftKind::Winston), "Host".into());
+        let (guest_token, _, _) = scratch.join_draft(&code, "Guest".into(), None).unwrap();
+        scratch.sessions.get_mut(&code).unwrap().lobby_meta = Some(public_meta());
+        scratch
+            .apply_system_action(
+                &code,
+                DraftAction::ReplaceSeatWithBot {
+                    seat: 0,
+                    name: None,
+                },
+                None,
+            )
+            .unwrap();
+        let mut earlier = scratch.sessions[&code].to_persisted();
+        earlier.command_streams = None;
+        s.game_db
+            .save_draft_session(&code, &serde_json::to_string(&earlier).unwrap())
+            .unwrap();
+        restore_persisted_drafts(s, DRAFT_PICK_TIMER_SECONDS).await;
+        assert!(s.lobby.lock().await.lobby().has_game(&code));
+        assert!(!listed(&fx, &code).await);
+
+        let mut sub = listed_with_subscriber(&fx, "ANOTHER").await;
+        let before = row(&fx, &code);
+        assert_eq!(
+            reattach_seat(&fx, &code, &host_token).await.err(),
+            Some("Invalid player token".to_string())
+        );
+        assert!(!pending(&fx, &code).await);
+        assert_eq!(row(&fx, &code), before);
+        assert!(listing_moves(&mut sub, &code).is_empty());
+        assert!(!listed(&fx, &code).await);
+        // Positive: the restored human guest's token in the same row attaches.
+        reattach_seat(&fx, &code, &guest_token)
+            .await
+            .expect("the guest returns");
+
+        // The host seat's grace, started at the restore, lapses.
+        s.draft_state.lock().await.reconnect.record_disconnect(
+            &code,
+            PlayerId(DRAFT_HOST_SEAT as u8),
+            Duration::ZERO,
+            Instant::now(),
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        sweep_seats(&fx).await;
+        assert!(!s.draft_state.lock().await.sessions.contains_key(&code));
+        assert!(row(&fx, &code).is_none());
+        assert!(!s.lobby.lock().await.lobby().has_game(&code));
+    }
+
+    fn replace(seat: u8) -> DraftAction {
+        DraftAction::ReplaceSeatWithBot { seat, name: None }
+    }
+
+    fn report_result(match_id: &str, winner: PlayerId) -> DraftAction {
+        DraftAction::ReportMatchResult {
+            match_id: match_id.to_string(),
+            winner_seat: Some(winner.0),
+        }
+    }
+
+    /// The game `game` ends with `winner` and reports through production.
+    async fn report_game(fx: &Fixture, game: &str, winner: PlayerId) {
+        report_draft_game_over(&fx.scheduler, &match_context(fx), game, Some(winner)).await;
+    }
+
+    /// The spawned games whose pairing does not hold the host's seat.
+    async fn guest_games(fx: &Fixture, code: &str) -> Vec<(String, [PlayerId; 2], String)> {
+        spawned_games(fx, code)
+            .await
+            .into_iter()
+            .filter(|(_, players, _)| !players.contains(&PlayerId(DRAFT_HOST_SEAT as u8)))
+            .collect()
+    }
+
+    fn saved_seat_is_bot(fx: &Fixture, code: &str, seat: u8) -> bool {
+        matches!(
+            saved_pod(fx, code).session.seats[usize::from(seat)],
+            DraftSeat::Bot { .. }
+        )
+    }
+
+    fn game_still_runs() -> Option<String> {
+        Some(server_core::draft_session::REPLACE_WAITS_FOR_THE_SEATS_GAME.to_string())
+    }
+
+    /// The host's keyed commands on a fenced pod: its first generation and
+    /// the next request id.
+    struct HostCommands<'a> {
+        fx: &'a Fixture,
+        code: String,
+        token: String,
+        last_id: u64,
+    }
+
+    impl<'a> HostCommands<'a> {
+        fn of(fx: &'a Fixture, pod: &LegacyPod, last_id: u64) -> Self {
+            Self {
+                fx,
+                code: pod.code.clone(),
+                token: pod.tokens[DRAFT_HOST_SEAT].clone(),
+                last_id,
+            }
+        }
+
+        async fn send(&mut self, action: DraftAction) -> Vec<ServerMessage> {
+            self.last_id += 1;
+            command(
+                self.fx,
+                &self.code,
+                &self.token,
+                Some(1),
+                self.last_id,
+                action,
+            )
+            .await
+        }
+
+        /// Sends `action`, which must be refused with nothing changed: the
+        /// refusal's reason.
+        async fn refused(&mut self, action: DraftAction) -> Option<String> {
+            let before = row(self.fx, &self.code);
+            let frames = self.send(action).await;
+            assert_eq!(row(self.fx, &self.code), before, "a refusal saves nothing");
+            assert!(!pending(self.fx, &self.code).await);
+            rejection(&frames)
+        }
+
+        async fn applied(&mut self, action: DraftAction) -> draft_core::view::DraftPlayerView {
+            let frames = self.send(action).await;
+            applied_view(&frames).unwrap_or_else(|| panic!("not applied: {frames:?}"))
+        }
+    }
+
+    /// A seat whose current match game runs is not replaced until that game
+    /// reports its result: the host's override of the pairing does not end
+    /// the refusal, and the game's own report retires its entry with its
+    /// result, the same winner included.
+    #[tokio::test]
+    async fn a_running_games_seat_is_replaced_only_after_its_report() {
+        let fx = fixture();
+        let (pod, _receivers) = sealed_pod_with_decks(&fx).await;
+        match_step(&fx, &pod.code).await;
+        assert_eq!(spawned_games(&fx, &pod.code).await.len(), 4);
+        let mut host = HostCommands::of(&fx, &pod, 2);
+        let games = guest_games(&fx, &pod.code).await;
+        assert_eq!(games.len(), 3);
+
+        let (match_id, players, game) = games[0].clone();
+        let seat = players[1].0;
+        assert_eq!(host.refused(replace(seat)).await, game_still_runs());
+        host.applied(report_result(&match_id, players[0])).await;
+        assert_eq!(
+            saved_pairing(&fx, &pod.code, &match_id).status,
+            PairingStatus::Complete
+        );
+        assert!(saved_pod(&fx, &pod.code)
+            .active_matches
+            .contains_key(&match_id));
+        assert_eq!(host.refused(replace(seat)).await, game_still_runs());
+        report_game(&fx, &game, PlayerId(1)).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert!(!saved.active_matches.contains_key(&match_id));
+        assert_eq!(saved.active_matches.len(), 3);
+        assert_eq!(
+            saved_pairing(&fx, &pod.code, &match_id).winner,
+            Some(players[1])
+        );
+        host.applied(replace(seat)).await;
+        assert!(saved_seat_is_bot(&fx, &pod.code, seat));
+
+        // The same winner: the override already recorded what the game
+        // reports, so the report leaves the core as it was and still retires
+        // the game's entry.
+        let (match_id, players, game) = games[1].clone();
+        host.applied(report_result(&match_id, players[0])).await;
+        let core = saved_pod(&fx, &pod.code).session;
+        report_game(&fx, &game, PlayerId(0)).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(saved.session, core);
+        assert!(!saved.active_matches.contains_key(&match_id));
+        host.applied(replace(players[1].0)).await;
+        assert!(saved_seat_is_bot(&fx, &pod.code, players[1].0));
+
+        // The games still running keep their entries and their seats.
+        let (match_id, players, _) = games[2].clone();
+        assert_eq!(host.refused(replace(players[0].0)).await, game_still_runs());
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(saved.active_matches.len(), 2);
+        assert!(saved.active_matches.contains_key(&match_id));
+    }
+
+    /// The host's override of a pairing whose game runs completes the round
+    /// but not the game: its seats stay refused in `RoundComplete` and in the
+    /// `Pairing` after the host advances the round; once the next round is
+    /// paired, a seat is refused only while its own current game runs.
+    #[tokio::test]
+    async fn an_overridden_games_seat_stays_refused_until_its_round_moves_on() {
+        let fx = fixture();
+        let (pod, _receivers) = sealed_pod_with_decks(&fx).await;
+        match_step(&fx, &pod.code).await;
+        let mut host = HostCommands::of(&fx, &pod, 2);
+        let (match_id, players, game) = guest_games(&fx, &pod.code).await[0].clone();
+        let seat = players[1].0;
+        for (other, _, other_game) in spawned_games(&fx, &pod.code).await {
+            if other != match_id {
+                report_game(&fx, &other_game, PlayerId(0)).await;
+            }
+        }
+        host.applied(report_result(&match_id, players[0])).await;
+        assert_eq!(
+            saved_pod(&fx, &pod.code).session.status,
+            DraftStatus::RoundComplete
+        );
+        assert_eq!(host.refused(replace(seat)).await, game_still_runs());
+
+        host.applied(DraftAction::AdvanceRound).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(saved.session.status, DraftStatus::Pairing);
+        assert_eq!(saved.session.current_round, 1);
+        assert_eq!(host.refused(replace(seat)).await, game_still_runs());
+
+        // The overridden game's report is refused by core in `Pairing`; its
+        // match step pairs round 2, and the round-1 entry stands.
+        report_game(&fx, &game, PlayerId(1)).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(saved.session.status, DraftStatus::MatchInProgress);
+        assert_eq!(saved.session.current_round, 2);
+        assert!(saved.active_matches.contains_key(&match_id));
+        let (next_id, _, next_game) = spawned_games(&fx, &pod.code)
+            .await
+            .into_iter()
+            .find(|(id, players, _)| *id != match_id && players.contains(&PlayerId(seat)))
+            .expect("the seat's round-2 game");
+        assert_eq!(host.refused(replace(seat)).await, game_still_runs());
+        report_game(&fx, &next_game, PlayerId(0)).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert!(!saved.active_matches.contains_key(&next_id));
+        assert!(saved.active_matches.contains_key(&match_id));
+        host.applied(replace(seat)).await;
+        assert!(saved_seat_is_bot(&fx, &pod.code, seat));
+    }
+
+    /// A final-round game the host overrode while it ran leaves the pod
+    /// `Complete` with the game's entry standing: its seats stay refused, and
+    /// the game's own report, which core refuses in `Complete`, retires
+    /// nothing.
+    #[tokio::test]
+    async fn a_completed_pods_running_game_keeps_its_seats_refused() {
+        let fx = fixture();
+        let (pod, _receivers) = sealed_pod_with_decks(&fx).await;
+        match_step(&fx, &pod.code).await;
+        let mut host = HostCommands::of(&fx, &pod, 2);
+        for _ in 1..=2 {
+            for (_, _, game) in spawned_games(&fx, &pod.code).await {
+                report_game(&fx, &game, PlayerId(0)).await;
+            }
+            assert_eq!(
+                saved_pod(&fx, &pod.code).session.status,
+                DraftStatus::RoundComplete
+            );
+            host.applied(DraftAction::AdvanceRound).await;
+            match_step(&fx, &pod.code).await;
+        }
+        assert_eq!(saved_pod(&fx, &pod.code).session.current_round, 3);
+        let (match_id, players, game) = guest_games(&fx, &pod.code).await[0].clone();
+        for (other, _, other_game) in spawned_games(&fx, &pod.code).await {
+            if other != match_id {
+                report_game(&fx, &other_game, PlayerId(0)).await;
+            }
+        }
+        host.applied(report_result(&match_id, players[0])).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(saved.session.status, DraftStatus::Complete);
+        assert!(saved.active_matches.contains_key(&match_id));
+        assert_eq!(host.refused(replace(players[1].0)).await, game_still_runs());
+
+        report_game(&fx, &game, PlayerId(1)).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(saved.session.status, DraftStatus::Complete);
+        assert!(saved.active_matches.contains_key(&match_id));
+        assert_eq!(host.refused(replace(players[1].0)).await, game_still_runs());
+    }
+
+    /// One FIFO seat command through the fence on 2-card packs, answered on
+    /// `reply`.
+    async fn fifo_command_on(
+        fx: &Fixture,
+        code: &str,
+        token: &str,
+        key: (u64, u64),
+        action: DraftAction,
+        reply: &crate::socket_mailbox::Sender,
+    ) {
+        let (generation, request_id) = key;
+        let source = source();
+        let mut manager = fx.scheduler.draft_state.lock().await;
+        let now = fx.scheduler.clock.now_ms();
+        fifo_scheduler::answer_seat_command_locked(
+            &mut manager,
+            &fx.scheduler,
+            code,
+            token,
+            Some(server_core::protocol::DraftStreamGeneration::try_from(generation).unwrap()),
+            DraftRequestId::try_from(request_id).unwrap(),
+            action,
+            Some(&source),
+            now,
+            reply,
+        )
+        .await;
+    }
+
+    /// One FIFO seat command through the fence: the frames its reply carried.
+    async fn fifo_command(
+        fx: &Fixture,
+        code: &str,
+        token: &str,
+        request_id: u64,
+        action: DraftAction,
+    ) -> Vec<ServerMessage> {
+        let (tx, mut rx) = crate::socket_mailbox::channel();
+        fifo_command_on(fx, code, token, (1, request_id), action, &tx).await;
+        drain(&mut rx)
+    }
+
+    /// A public FIFO pod of `pod_size` seats built through the fence: created
+    /// and saved, every other seat joined and saved. Not started.
+    async fn fenced_fifo_pod(fx: &Fixture, config: DraftConfig) -> LegacyPod {
+        let s = &fx.scheduler;
+        let pod_size = usize::from(config.pod_size);
+        let (code, mut tokens) = {
+            let mut manager = s.draft_state.lock().await;
+            let staged = manager
+                .stage_public_fifo(config, "Host".into(), public_meta())
+                .expect("a FIFO pod");
+            let host = staged.player_tokens()[DRAFT_HOST_SEAT].clone();
+            let code = fifo_scheduler::install_staged_locked(&mut manager, s, staged)
+                .await
+                .expect("saved and installed");
+            (code, vec![host])
+        };
+        for seat in 1..pod_size {
+            let mut manager = s.draft_state.lock().await;
+            let attached = fifo_scheduler::attach_seat_locked(
+                &mut manager,
+                s,
+                &code,
+                fifo_scheduler::SeatAttachment::Join {
+                    display_name: format!("Player {seat}"),
+                    password: None,
+                },
+            )
+            .await
+            .expect("a saved join");
+            tokens.push(attached.token);
+        }
+        LegacyPod { code, tokens }
+    }
+
+    /// The FIFO fixture's pick clock off, at `pod_size` seats.
+    fn untimed_fifo(pod_size: u8) -> DraftConfig {
+        DraftConfig {
+            pod_size,
+            ..fifo_off_config()
+        }
+    }
+
+    /// On the FIFO flow, a game's report naming the winner the host's
+    /// override already recorded leaves the core as it was (staged at the
+    /// core's own clock) and still retires the game's entry, so the seat's
+    /// replacement then applies.
+    #[tokio::test(start_paused = true)]
+    async fn a_fifo_same_winner_report_retires_its_games_entry() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_off_config()).await;
+        while s.draft_state.lock().await.sessions[&code].session.status == DraftStatus::Drafting {
+            for seat in 0..8 {
+                let owes = draft_core::pick_pass::legal_auto_selection(
+                    &s.draft_state.lock().await.sessions[&code].session,
+                    seat,
+                )
+                .is_some();
+                if owes {
+                    assert_eq!(
+                        select_head(&fx, &code, seat, 1000).await,
+                        Ok(FifoStaged::Pending)
+                    );
+                }
+            }
+        }
+        let tokens = s.draft_state.lock().await.sessions[&code]
+            .player_tokens
+            .clone();
+        for (seat, token) in tokens.iter().enumerate() {
+            let deck = DraftAction::SubmitDeck {
+                seat: seat as u8,
+                main_deck: vec!["Plains".to_string(); 40],
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+            };
+            run_fifo_operation(s, &code, DraftActor::Seat { token }, deck, None, 1000)
+                .await
+                .expect("a submitted deck");
+        }
+        match_step(&fx, &code).await;
+        assert_eq!(s.clock.now_ms(), 1000);
+        assert_eq!(
+            saved_pod(&fx, &code).session.status,
+            DraftStatus::MatchInProgress
+        );
+        assert_eq!(spawned_games(&fx, &code).await.len(), 4);
+        let (match_id, players, game) = guest_games(&fx, &code).await[0].clone();
+        let host = DraftActor::Seat { token: &tokens[0] };
+        assert_eq!(
+            run_fifo_operation(
+                s,
+                &code,
+                host,
+                report_result(&match_id, players[0]),
+                None,
+                1000
+            )
+            .await,
+            Ok(FifoStaged::Pending)
+        );
+        assert_eq!(
+            run_fifo_operation(s, &code, host, replace(players[1].0), None, 1000).await,
+            Err(server_core::draft_session::REPLACE_WAITS_FOR_THE_SEATS_GAME.to_string())
+        );
+
+        let revision_before = revision(&fx, &code).await;
+        let core_before = saved_pod(&fx, &code).session;
+        assert_eq!(core_before.fifo.as_ref().unwrap().last_now_ms, 1000);
+        report_game(&fx, &game, PlayerId(0)).await;
+        // The report changed nothing in core: the stage's comparison of the
+        // record is what retired the entry.
+        assert_eq!(revision(&fx, &code).await, revision_before);
+        let saved = saved_pod(&fx, &code);
+        assert_eq!(saved.session, core_before);
+        assert!(!saved.active_matches.contains_key(&match_id));
+        assert_eq!(
+            run_fifo_operation(s, &code, host, replace(players[1].0), None, 1000).await,
+            Ok(FifoStaged::Pending)
+        );
+        assert!(saved_seat_is_bot(&fx, &code, players[1].0));
+    }
+
+    /// The host's commands the server serves, on the `DraftAction` carrier
+    /// of both flows, are the host's alone: FIFO pause and resume; a legacy
+    /// `Control` refused with the shared FIFO text; a replacement in every
+    /// status the server serves it, refused only for a seat whose game runs;
+    /// the override that ends a pairing holding a bot seat; and the advance
+    /// of a completed round.
+    #[tokio::test]
+    async fn the_native_host_controls_are_the_hosts_alone_on_both_flows() {
+        let fx = fixture();
+        let only_host = Some("Only the draft host can perform this action".to_string());
+
+        // FIFO: pause and resume.
+        let fifo = fenced_fifo_pod(&fx, untimed_fifo(4)).await;
+        let mut guest_rx = attach_seat(&fx, &fifo.code, 1).await;
+        applied_view(
+            &fifo_command(&fx, &fifo.code, &fifo.tokens[0], 1, DraftAction::StartDraft).await,
+        )
+        .expect("the start is applied");
+        drain(&mut guest_rx);
+        assert_eq!(
+            rejection(&fifo_command(&fx, &fifo.code, &fifo.tokens[1], 1, pause()).await),
+            only_host
+        );
+        let paused =
+            applied_view(&fifo_command(&fx, &fifo.code, &fifo.tokens[0], 2, pause()).await)
+                .expect("the pause is applied");
+        assert_eq!(paused.status, DraftStatus::Paused);
+        assert_eq!(
+            seat_views(&drain(&mut guest_rx))
+                .last()
+                .map(|view| view.status),
+            Some(DraftStatus::Paused)
+        );
+        let resume = DraftAction::Control {
+            control: DraftControl::Resume,
+        };
+        let resumed =
+            applied_view(&fifo_command(&fx, &fifo.code, &fifo.tokens[0], 3, resume).await)
+                .expect("the resume is applied");
+        assert_eq!(resumed.status, DraftStatus::Drafting);
+
+        // Legacy: `Control` is FIFO-only.
+        let drafting = fenced_legacy_pod(&fx, DraftKind::Premier, true).await;
+        let mut host = HostCommands::of(&fx, &drafting, 1);
+        assert_eq!(
+            host.refused(pause()).await,
+            Some(draft_core::types::FIFO_UNSUPPORTED_BY_RUNTIME.to_string())
+        );
+        // A replacement in `Drafting`.
+        host.applied(replace(7)).await;
+        assert!(saved_seat_is_bot(&fx, &drafting.code, 7));
+
+        // A Sealed pod: `Lobby`, `Deckbuilding`, `Pairing`.
+        let pod = fenced_legacy_pod(&fx, DraftKind::Sealed, false).await;
+        let mut host = HostCommands::of(&fx, &pod, 0);
+        host.applied(replace(7)).await;
+        host.applied(DraftAction::StartDraft).await;
+        assert_eq!(
+            saved_pod(&fx, &pod.code).session.status,
+            DraftStatus::Deckbuilding
+        );
+        host.applied(replace(6)).await;
+        for seat in 0..6u8 {
+            let deck = DraftAction::SubmitDeck {
+                seat,
+                main_deck: vec!["Plains".to_string(); 40],
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+            };
+            if usize::from(seat) == DRAFT_HOST_SEAT {
+                host.applied(deck).await;
+            } else {
+                let frames = command(
+                    &fx,
+                    &pod.code,
+                    &pod.tokens[usize::from(seat)],
+                    Some(1),
+                    1,
+                    deck,
+                )
+                .await;
+                applied_view(&frames).expect("a submitted deck");
+            }
+        }
+        assert_eq!(
+            saved_pod(&fx, &pod.code).session.status,
+            DraftStatus::Pairing
+        );
+        host.applied(replace(5)).await;
+        match_step(&fx, &pod.code).await;
+        let bots = [5u8, 6, 7].map(PlayerId);
+        let pairings = saved_pod(&fx, &pod.code).session.pairings;
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(saved.session.status, DraftStatus::MatchInProgress);
+        for pairing in &pairings {
+            let holds_bot = pairing.players.iter().any(|player| bots.contains(player));
+            assert_eq!(
+                saved.active_matches.contains_key(&pairing.match_id),
+                !holds_bot,
+                "a pairing spawns a game exactly when it holds no bot seat"
+            );
+        }
+
+        // `MatchInProgress`: a seat whose game runs is refused; once its game
+        // reports, it is replaced. The seat is a guest's: the host's own seat
+        // is refused for being the host's.
+        let (match_id, players, game) = spawned_games(&fx, &pod.code)
+            .await
+            .into_iter()
+            .next()
+            .expect("a spawned game");
+        let partner = players
+            .iter()
+            .find(|player| usize::from(player.0) != DRAFT_HOST_SEAT)
+            .expect("a guest seat")
+            .0;
+        assert_eq!(host.refused(replace(partner)).await, game_still_runs());
+        report_game(&fx, &game, PlayerId(1)).await;
+        assert!(!saved_pod(&fx, &pod.code)
+            .active_matches
+            .contains_key(&match_id));
+        host.applied(replace(partner)).await;
+
+        // The override ends a pairing that holds a bot seat: the host's alone.
+        let bot_pairing = pairings
+            .iter()
+            .find(|pairing| pairing.players.iter().any(|player| bots.contains(player)))
+            .expect("a pairing holding a bot seat")
+            .clone();
+        // Two guest seats that are still human: one sends the refused
+        // commands, the other is replaced in `RoundComplete`.
+        let mut humans = (1..5u8).filter(|seat| *seat != partner);
+        let guest_seat = humans.next().expect("a human guest seat");
+        let round_complete_seat = humans.next().expect("another human guest seat");
+        let guest = &pod.tokens[usize::from(guest_seat)];
+        let guest_override = command(
+            &fx,
+            &pod.code,
+            guest,
+            Some(1),
+            2,
+            report_result(&bot_pairing.match_id, bot_pairing.players[0]),
+        )
+        .await;
+        assert_eq!(rejection(&guest_override), only_host);
+        host.applied(report_result(&bot_pairing.match_id, bot_pairing.players[0]))
+            .await;
+        assert_eq!(
+            saved_pairing(&fx, &pod.code, &bot_pairing.match_id).status,
+            PairingStatus::Complete
+        );
+
+        // Every other pairing ends: `RoundComplete`.
+        for pairing in &pairings {
+            let saved = saved_pod(&fx, &pod.code);
+            if let Some(game) = saved.active_matches.get(&pairing.match_id) {
+                report_game(&fx, game, PlayerId(0)).await;
+            } else if saved_pairing(&fx, &pod.code, &pairing.match_id).status
+                != PairingStatus::Complete
+            {
+                host.applied(report_result(&pairing.match_id, pairing.players[0]))
+                    .await;
+            }
+        }
+        assert_eq!(
+            saved_pod(&fx, &pod.code).session.status,
+            DraftStatus::RoundComplete
+        );
+        host.applied(replace(round_complete_seat)).await;
+        assert!(saved_seat_is_bot(&fx, &pod.code, round_complete_seat));
+        let guest_advance =
+            command(&fx, &pod.code, guest, Some(1), 3, DraftAction::AdvanceRound).await;
+        assert_eq!(rejection(&guest_advance), only_host);
+        host.applied(DraftAction::AdvanceRound).await;
+        assert_eq!(
+            saved_pod(&fx, &pod.code).session.status,
+            DraftStatus::Pairing
+        );
+    }
+
+    /// A fenced legacy Premier pod whose seats 5-7 the host replaced with
+    /// bots in `Lobby`, started by the host when `start`: the pod and the
+    /// host's commands.
+    async fn legacy_pod_with_bots(fx: &Fixture, start: bool) -> (LegacyPod, HostCommands<'_>) {
+        let pod = fenced_legacy_pod(fx, DraftKind::Premier, false).await;
+        let mut host = HostCommands::of(fx, &pod, 0);
+        for seat in 5..8 {
+            host.applied(replace(seat)).await;
+        }
+        if start {
+            host.applied(DraftAction::StartDraft).await;
+        }
+        (pod, host)
+    }
+
+    /// A fenced untimed FIFO pod of four seats whose seats 2 and 3 the host
+    /// replaced with bots in `Lobby` (the host's requests 1 and 2).
+    async fn fifo_pod_with_bots(fx: &Fixture, config: DraftConfig) -> LegacyPod {
+        let pod = fenced_fifo_pod(fx, config).await;
+        for (request_id, seat) in [(1, 2), (2, 3)] {
+            applied_view(
+                &fifo_command(fx, &pod.code, &pod.tokens[0], request_id, replace(seat)).await,
+            )
+            .expect("the replacement is applied");
+        }
+        pod
+    }
+
+    /// A seat's head pick through its own keyed command.
+    async fn pick_head(fx: &Fixture, pod: &LegacyPod, seat: usize, request_id: u64) {
+        let card = committed_card(fx, &pod.code, seat).await;
+        let frames = command(
+            fx,
+            &pod.code,
+            &pod.tokens[seat],
+            Some(1),
+            request_id,
+            pick(seat, card),
+        )
+        .await;
+        applied_view(&frames).unwrap_or_else(|| panic!("the pick is refused: {frames:?}"));
+    }
+
+    /// The committed core's pools, by seat.
+    async fn committed_core(fx: &Fixture, code: &str) -> draft_core::types::DraftSession {
+        fx.scheduler.draft_state.lock().await.sessions[code]
+            .session
+            .clone()
+    }
+
+    /// The FIFO revisions of the seat views among `frames`.
+    fn frame_revisions(frames: &[ServerMessage]) -> Vec<u64> {
+        seat_views(frames)
+            .iter()
+            .filter_map(|view| view.fifo.as_ref().map(|fifo| fifo.state.revision))
+            .collect()
+    }
+
+    fn no_receipts(fx: &Fixture, code: &str, seat: usize) -> bool {
+        saved(fx, code)["command_streams"][seat]["receipts"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    }
+
+    /// FIFO bot selections follow their trigger through the fence: the
+    /// trigger is answered and published first, then each bot selection is
+    /// saved, committed and published as its own operation, with no receipt.
+    /// A bot selection whose save fails stops the step with nothing more
+    /// published; the next human command saves it first, the step resumes,
+    /// and the human's selection applies to the state after the step.
+    #[tokio::test]
+    async fn fifo_bot_selections_follow_their_trigger_through_the_fence() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        // Only humans owe: the start's step applies nothing.
+        let humans = fenced_fifo_pod(&fx, untimed_fifo(4)).await;
+        let (tx, mut rx) = crate::socket_mailbox::channel();
+        s.connections
+            .lock()
+            .await
+            .entry(humans.code.clone())
+            .or_default()
+            .insert(PlayerId(0), tx.clone());
+        fifo_command_on(
+            &fx,
+            &humans.code,
+            &humans.tokens[0],
+            (1, 1),
+            DraftAction::StartDraft,
+            &tx,
+        )
+        .await;
+        let frames = drain(&mut rx);
+        let started = applied_view(&frames).expect("the start is applied");
+        let r = started.fifo.as_ref().unwrap().state.revision;
+        assert_eq!(frame_revisions(&frames), [r]);
+
+        // Bots: the start's answer, its view, then each bot's view.
+        let pod = fifo_pod_with_bots(&fx, untimed_fifo(4)).await;
+        let (tx, mut rx) = crate::socket_mailbox::channel();
+        s.connections
+            .lock()
+            .await
+            .entry(pod.code.clone())
+            .or_default()
+            .insert(PlayerId(0), tx.clone());
+        fifo_command_on(
             &fx,
             &pod.code,
             &pod.tokens[0],
-            Some(2),
-            1,
-            DraftAction::ReplaceSeatWithBot {
-                seat: 0,
-                name: None,
+            (1, 3),
+            DraftAction::StartDraft,
+            &tx,
+        )
+        .await;
+        let frames = drain(&mut rx);
+        assert!(matches!(
+            frames.first(),
+            Some(ServerMessage::DraftCommandAccepted { .. })
+        ));
+        let r = applied_view(&frames).unwrap().fifo.unwrap().state.revision;
+        let published = frame_revisions(&frames);
+        assert!(published.len() >= 3, "{published:?}");
+        assert_eq!(
+            published,
+            (r..r + published.len() as u64).collect::<Vec<_>>()
+        );
+        assert_eq!(row_revision(&fx, &pod.code), *published.last().unwrap());
+        let core = committed_core(&fx, &pod.code).await;
+        assert!(!core.pools[2].is_empty() && !core.pools[3].is_empty());
+        assert!(core.pools[0].is_empty() && core.pools[1].is_empty());
+        assert!(no_receipts(&fx, &pod.code, 2) && no_receipts(&fx, &pod.code, 3));
+
+        // The first bot selection's save fails: nothing is published after
+        // the trigger's view, and that selection is held.
+        let pod = fifo_pod_with_bots(&fx, untimed_fifo(4)).await;
+        let r0 = revision(&fx, &pod.code).await;
+        let conn = fault_when(
+            &fx.db_path,
+            &pod.code,
+            &format!(
+                "json_extract(NEW.session_json, '$.session.fifo.revision') = {}",
+                r0 + 2
+            ),
+        );
+        let (tx, mut rx) = crate::socket_mailbox::channel();
+        s.connections
+            .lock()
+            .await
+            .entry(pod.code.clone())
+            .or_default()
+            .insert(PlayerId(0), tx.clone());
+        fifo_command_on(
+            &fx,
+            &pod.code,
+            &pod.tokens[0],
+            (1, 3),
+            DraftAction::StartDraft,
+            &tx,
+        )
+        .await;
+        let frames = drain(&mut rx);
+        applied_view(&frames).expect("the start is applied");
+        assert_eq!(frame_revisions(&frames), [r0 + 1]);
+        assert!(pending(&fx, &pod.code).await);
+        assert_eq!(s.draft_state.lock().await.held_command(&pod.code), None);
+        release(conn);
+        // The next human command saves the held selection first; the step
+        // resumes; the human's selection applies to the post-step state.
+        let selection = head(s, &pod.code, 1).await;
+        let frames = fifo_command(&fx, &pod.code, &pod.tokens[1], 1, selection).await;
+        applied_view(&frames).expect("the human's selection is applied");
+        assert!(!pending(&fx, &pod.code).await);
+        let core = committed_core(&fx, &pod.code).await;
+        assert!(!core.pools[2].is_empty() && !core.pools[3].is_empty());
+        assert_eq!(core.pools[1].len(), 1);
+        assert!(revision(&fx, &pod.code).await >= r0 + 4);
+        assert_eq!(row_revision(&fx, &pod.code), revision(&fx, &pod.code).await);
+    }
+
+    /// A legacy pod's bot picks follow the trigger's commit inside its draft
+    /// guard, each saved, before the one fan-out and the pick timer's
+    /// re-arm, so both read the state after the step. A bot pick whose save
+    /// fails leaves the fan-out showing the committed state, and the next
+    /// entry saves the held pick.
+    #[tokio::test]
+    async fn legacy_bot_picks_are_saved_before_the_fan_out_and_rearm() {
+        let fx = fixture();
+        let (pod, _host) = legacy_pod_with_bots(&fx, true).await;
+        assert_eq!(saved_pools(&fx, &pod.code), [0, 0, 0, 0, 0, 1, 1, 1]);
+        let mut rx = attach_seat(&fx, &pod.code, 0).await;
+        pick_head(&fx, &pod, 0, 5).await;
+        for seat in 1..4 {
+            pick_head(&fx, &pod, seat, 1).await;
+        }
+        drain(&mut rx);
+        pick_head(&fx, &pod, 4, 1).await;
+        let views = seat_views(&drain(&mut rx));
+        assert_eq!(views.len(), 1, "one fan-out");
+        let drafted: Vec<usize> = views[0]
+            .seats
+            .iter()
+            .map(|seat| seat.drafted_card_count)
+            .collect();
+        assert_eq!(drafted, [1, 1, 1, 1, 1, 2, 2, 2]);
+        assert_eq!(saved_pools(&fx, &pod.code), drafted);
+        assert!(pick_timer_id(&fx, &pod.code).await.is_some());
+        assert_eq!(
+            timer_remaining(&fx, &pod.code).await,
+            Some(DRAFT_PICK_TIMER_SECONDS * 1000)
+        );
+
+        // The first bot pick of the next window fails to save.
+        let (pod, _host) = legacy_pod_with_bots(&fx, true).await;
+        let mut rx = attach_seat(&fx, &pod.code, 0).await;
+        pick_head(&fx, &pod, 0, 5).await;
+        for seat in 1..4 {
+            pick_head(&fx, &pod, seat, 1).await;
+        }
+        let conn = fault_when(
+            &fx.db_path,
+            &pod.code,
+            "json_array_length(NEW.session_json, '$.session.pools[5]') = 2",
+        );
+        drain(&mut rx);
+        pick_head(&fx, &pod, 4, 1).await;
+        let views = seat_views(&drain(&mut rx));
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].seats[5].drafted_card_count, 1);
+        assert_eq!(saved_pools(&fx, &pod.code), [1, 1, 1, 1, 1, 1, 1, 1]);
+        assert!(pending(&fx, &pod.code).await);
+        release(conn);
+        retry(&fx).await;
+        assert!(!pending(&fx, &pod.code).await);
+        assert_eq!(saved_pools(&fx, &pod.code), [1, 1, 1, 1, 1, 2, 2, 2]);
+    }
+
+    /// A start lets every bot seat draft at once, on both flows; a human
+    /// seat's head waits for its human.
+    #[tokio::test]
+    async fn bots_draft_at_once_after_a_start() {
+        let fx = fixture();
+        let (pod, _host) = legacy_pod_with_bots(&fx, true).await;
+        assert_eq!(saved_pools(&fx, &pod.code), [0, 0, 0, 0, 0, 1, 1, 1]);
+
+        let pod = fifo_pod_with_bots(&fx, untimed_fifo(4)).await;
+        applied_view(
+            &fifo_command(&fx, &pod.code, &pod.tokens[0], 3, DraftAction::StartDraft).await,
+        )
+        .expect("the start is applied");
+        let core = committed_core(&fx, &pod.code).await;
+        for seat in [2u8, 3] {
+            assert!(!core.pools[usize::from(seat)].is_empty());
+            assert_eq!(
+                draft_core::pick_pass::legal_auto_selection(&core, seat),
+                None
+            );
+        }
+        for seat in [0u8, 1] {
+            assert!(core.pools[usize::from(seat)].is_empty());
+            assert!(draft_core::pick_pass::legal_auto_selection(&core, seat).is_some());
+        }
+        assert_eq!(saved_pod(&fx, &pod.code).session, core);
+    }
+
+    /// A seat the host replaces mid-draft drafts its head in the
+    /// replacement's own follow-ups, on both flows.
+    #[tokio::test]
+    async fn a_seat_replaced_mid_draft_picks_at_once() {
+        let fx = fixture();
+        let pod = fenced_legacy_pod(&fx, DraftKind::Premier, true).await;
+        HostCommands::of(&fx, &pod, 1).applied(replace(3)).await;
+        assert_eq!(saved_pools(&fx, &pod.code), [0, 0, 0, 1, 0, 0, 0, 0]);
+
+        let pod = fenced_fifo_pod(&fx, untimed_fifo(4)).await;
+        applied_view(
+            &fifo_command(&fx, &pod.code, &pod.tokens[0], 1, DraftAction::StartDraft).await,
+        )
+        .expect("the start is applied");
+        applied_view(&fifo_command(&fx, &pod.code, &pod.tokens[0], 2, replace(2)).await)
+            .expect("the replacement is applied");
+        let saved = saved_pod(&fx, &pod.code).session;
+        assert!(!saved.pools[2].is_empty());
+        assert_eq!(draft_core::pick_pass::legal_auto_selection(&saved, 2), None);
+    }
+
+    /// A bot selection held by a failed save is committed by the pod's next
+    /// seat event, and the step resumes: a return, then (on another pod) a
+    /// disconnect.
+    #[tokio::test]
+    async fn a_held_bot_selection_is_saved_by_the_next_seat_event() {
+        let fx = fixture();
+        for leg in ["return", "disconnect"] {
+            let pod = fifo_pod_with_bots(&fx, untimed_fifo(4)).await;
+            let guest = socket_seat(&fx, &pod.code, &pod.tokens[1]).await;
+            let r0 = revision(&fx, &pod.code).await;
+            let conn = fault_when(
+                &fx.db_path,
+                &pod.code,
+                &format!(
+                    "json_extract(NEW.session_json, '$.session.fifo.revision') = {}",
+                    r0 + 2
+                ),
+            );
+            applied_view(
+                &fifo_command(&fx, &pod.code, &pod.tokens[0], 3, DraftAction::StartDraft).await,
+            )
+            .expect("the start is applied");
+            assert!(pending(&fx, &pod.code).await, "{leg}");
+            let held = committed_core(&fx, &pod.code).await;
+            assert!(held.pools[2].is_empty() && held.pools[3].is_empty());
+            release(conn);
+            match leg {
+                "return" => {
+                    reattach_seat(&fx, &pod.code, &pod.tokens[1])
+                        .await
+                        .expect("the guest returns");
+                }
+                _ => close_socket(&fx, &guest.0, &guest.1).await,
+            }
+            assert!(!pending(&fx, &pod.code).await, "{leg}");
+            let saved = saved_pod(&fx, &pod.code).session;
+            assert!(
+                !saved.pools[2].is_empty() && !saved.pools[3].is_empty(),
+                "{leg}"
+            );
+        }
+    }
+
+    /// A legacy drafting seat's lapse auto-picks it through the fence; when
+    /// that pick completes the round, the bots pick the next window at once,
+    /// all saved.
+    #[tokio::test]
+    async fn a_lapsed_seats_auto_pick_lets_the_bots_pick() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let (pod, _host) = legacy_pod_with_bots(&fx, true).await;
+        for seat in 1..5 {
+            pick_head(&fx, &pod, seat, 1).await;
+        }
+        let (host, host_tx, _host_rx) = socket_seat(&fx, &pod.code, &pod.tokens[0]).await;
+        s.draft_state.lock().await.reconnect.grace_period = Duration::ZERO;
+        close_socket(&fx, &host, &host_tx).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        sweep_seats(&fx).await;
+        assert_eq!(saved_pools(&fx, &pod.code), [1, 1, 1, 1, 1, 2, 2, 2]);
+    }
+
+    /// The legacy pick timer's expiry auto-picks every owing seat; the bots
+    /// then pick the new window, and the timer is re-armed after them.
+    #[tokio::test(start_paused = true)]
+    async fn a_timer_expiry_lets_the_bots_pick_before_the_rearm() {
+        let fx = fixture();
+        let (pod, _host) = legacy_pod_with_bots(&fx, true).await;
+        assert_eq!(saved_pools(&fx, &pod.code), [0, 0, 0, 0, 0, 1, 1, 1]);
+        let armed = pick_timer_id(&fx, &pod.code).await;
+        assert!(armed.is_some());
+        advance_secs(u64::from(DRAFT_PICK_TIMER_SECONDS) + 1).await;
+        assert_eq!(saved_pools(&fx, &pod.code), [1, 1, 1, 1, 1, 2, 2, 2]);
+        let rearmed = pick_timer_id(&fx, &pod.code).await;
+        assert!(rearmed.is_some());
+        assert_ne!(rearmed, armed);
+    }
+
+    /// A FIFO wake whose `AdvanceClock` expires the human heads passes their
+    /// packs on; the bot heads it hands out are selected at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_that_expires_a_head_lets_the_bots_pick() {
+        let fx = fixture();
+        let pod = fifo_pod_with_bots(
+            &fx,
+            DraftConfig {
+                pod_size: 4,
+                ..fifo_config()
             },
         )
         .await;
-        applied_view(&replaced).expect("the replacement is applied");
-        assert!(matches!(
-            saved_pod(&fx, &pod.code).session.seats[0],
-            DraftSeat::Bot { .. }
-        ));
-        assert!(listed(&fx, &pod.code).await);
-        let before = row(&fx, &pod.code);
-        close_socket(&fx, &host, &host_tx).await;
-        assert!(!pending(&fx, &pod.code).await);
-        assert!(!s.draft_state.lock().await.has_owed(&pod.code));
-        assert_eq!(row(&fx, &pod.code), before);
-        assert_eq!(listing_moves(&mut sub, &pod.code), ["Removed"]);
-        assert!(!listed(&fx, &pod.code).await);
+        applied_view(
+            &fifo_command(&fx, &pod.code, &pod.tokens[0], 3, DraftAction::StartDraft).await,
+        )
+        .expect("the start is applied");
+        let bot_cards =
+            |core: &draft_core::types::DraftSession| core.pools[2].len() + core.pools[3].len();
+        let before = committed_core(&fx, &pod.code).await;
+        assert!(bot_cards(&before) >= 2);
+        assert!(before.pools[0].is_empty() && before.pools[1].is_empty());
+        tokio::time::advance(Duration::from_millis(1001)).await;
+        yield_a_few().await;
+        let after = committed_core(&fx, &pod.code).await;
+        assert!(
+            !after.pools[0].is_empty(),
+            "the wake expired the human head"
+        );
+        assert!(bot_cards(&after) > bot_cards(&before));
+        for seat in [2u8, 3] {
+            assert_eq!(
+                draft_core::pick_pass::legal_auto_selection(&after, seat),
+                None
+            );
+        }
+        assert_eq!(saved_pod(&fx, &pod.code).session, after);
+    }
+
+    /// Clears the fixture's process-local state, as a restart loses it.
+    async fn clear_process_state(fx: &Fixture) {
+        let s = &fx.scheduler;
+        *s.draft_state.lock().await = DraftSessionManager::new();
+        s.connections.lock().await.clear();
+        s.draft_spectators.lock().await.clear();
+        *s.lobby.lock().await = Broker::new();
+    }
+
+    /// Clears the fixture's process-local state and runs the startup restore
+    /// over its database, as a restart would.
+    async fn restart_in_place(fx: &Fixture) -> DraftRestoreReport {
+        clear_process_state(fx).await;
+        restore_persisted_drafts(&fx.scheduler, DRAFT_PICK_TIMER_SECONDS).await
+    }
+
+    /// A join through the fence: the claimed seat.
+    async fn join_seat(fx: &Fixture, code: &str, name: &str) -> Result<usize, String> {
+        let mut manager = fx.scheduler.draft_state.lock().await;
+        fifo_scheduler::attach_seat_locked(
+            &mut manager,
+            &fx.scheduler,
+            code,
+            fifo_scheduler::SeatAttachment::Join {
+                display_name: name.into(),
+                password: None,
+            },
+        )
+        .await
+        .map(|attached| attached.seat)
+    }
+
+    /// A public legacy pod of `config`, created and saved with only its host.
+    async fn hosted_legacy_pod(fx: &Fixture, config: DraftConfig) -> LegacyPod {
+        let s = &fx.scheduler;
+        let mut manager = s.draft_state.lock().await;
+        let staged = manager
+            .stage_public_legacy(config, "Host".into(), public_meta())
+            .expect("a legacy pod");
+        let host = staged.player_tokens()[DRAFT_HOST_SEAT].clone();
+        let code = fifo_scheduler::install_staged_locked(&mut manager, s, staged)
+            .await
+            .expect("saved and installed");
+        LegacyPod {
+            code,
+            tokens: vec![host],
+        }
+    }
+
+    /// Both flows' fenced pods for the publication rows, not started: a
+    /// legacy Premier pod of eight seats and an untimed FIFO pod of four.
+    async fn pods_of_both_flows(fx: &Fixture) -> [LegacyPod; 2] {
+        [
+            fenced_legacy_pod(fx, DraftKind::Premier, false).await,
+            fenced_fifo_pod(fx, untimed_fifo(4)).await,
+        ]
+    }
+
+    /// A legacy join is published to every other attached seat once its
+    /// claim is saved; a claim whose save fails publishes nothing and claims
+    /// nothing.
+    #[tokio::test]
+    async fn a_legacy_join_publishes_every_other_seat_after_its_save() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let pod = hosted_legacy_pod(&fx, kind_config(DraftKind::Premier)).await;
+        assert_eq!(join_seat(&fx, &pod.code, "First").await, Ok(1));
+        let mut host_rx = attach_seat(&fx, &pod.code, 0).await;
+        let mut first_rx = attach_seat(&fx, &pod.code, 1).await;
+
+        let conn = fault(&fx.db_path, Some(&pod.code));
+        assert!(join_seat(&fx, &pod.code, "Second").await.is_err());
+        assert!(seat_views(&drain(&mut host_rx)).is_empty());
+        assert!(seat_views(&drain(&mut first_rx)).is_empty());
+        assert_eq!(
+            s.draft_state.lock().await.sessions[&pod.code].first_open_seat(),
+            Some(2)
+        );
+        release(conn);
+
+        assert_eq!(join_seat(&fx, &pod.code, "Second").await, Ok(2));
+        for rx in [&mut host_rx, &mut first_rx] {
+            let views = seat_views(&drain(rx));
+            assert_eq!(views.len(), 1);
+            assert_eq!(views[0].seats[2].display_name, "Second");
+            assert!(views[0].seats[2].connected);
+        }
+        assert_eq!(row_marks(&fx, &pod.code)[2], true);
+        // The joiner reads its own view in its answer.
+        assert!(
+            s.draft_state.lock().await.sessions[&pod.code]
+                .view_for_seat(2)
+                .seats[2]
+                .connected
+        );
+    }
+
+    /// A seat's departure is published to the other attached seats once its
+    /// mark is saved, on both flows. A mark whose save fails is the held
+    /// result, published by nothing until it is saved; the wrapper's flag is
+    /// cleared at once.
+    #[tokio::test]
+    async fn a_disconnect_is_published_once_its_mark_is_saved() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        for pod in pods_of_both_flows(&fx).await {
+            let (first, first_tx, _first_rx) = socket_seat(&fx, &pod.code, &pod.tokens[1]).await;
+            let (second, second_tx, _second_rx) = socket_seat(&fx, &pod.code, &pod.tokens[2]).await;
+            let mut host_rx = attach_seat(&fx, &pod.code, 0).await;
+
+            close_socket(&fx, &first, &first_tx).await;
+            let views = seat_views(&drain(&mut host_rx));
+            assert_eq!(views.len(), 1);
+            assert!(!views[0].seats[1].connected);
+            assert_eq!(row_marks(&fx, &pod.code)[1], false);
+
+            let conn = fault(&fx.db_path, Some(&pod.code));
+            close_socket(&fx, &second, &second_tx).await;
+            assert!(!s.draft_state.lock().await.sessions[&pod.code].connected[2]);
+            assert!(seat_views(&drain(&mut host_rx)).is_empty());
+            assert!(pending(&fx, &pod.code).await);
+            assert!(!s.draft_state.lock().await.has_owed(&pod.code));
+            assert_eq!(row_marks(&fx, &pod.code)[2], true);
+            release(conn);
+            retry(&fx).await;
+            let views = seat_views(&drain(&mut host_rx));
+            assert_eq!(views.len(), 1);
+            assert!(!views[0].seats[2].connected);
+            assert_eq!(row_marks(&fx, &pod.code)[2], false);
+        }
+    }
+
+    /// A seat's return is published to the other attached seats once its
+    /// grant, which carries its mark, is saved, on both flows. A grant that
+    /// changes nothing publishes nothing, and a lapsed return is refused
+    /// before any grant.
+    #[tokio::test]
+    async fn a_return_is_published_to_the_other_seats_once_saved() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        for pod in pods_of_both_flows(&fx).await {
+            s.draft_state.lock().await.reconnect.grace_period = Duration::from_secs(60);
+            let (guest, guest_tx, _guest_rx) = socket_seat(&fx, &pod.code, &pod.tokens[1]).await;
+            let mut host_rx = attach_seat(&fx, &pod.code, 0).await;
+            close_socket(&fx, &guest, &guest_tx).await;
+            drain(&mut host_rx);
+
+            reattach_seat(&fx, &pod.code, &pod.tokens[1])
+                .await
+                .expect("the guest returns");
+            let views = seat_views(&drain(&mut host_rx));
+            assert_eq!(views.len(), 1);
+            assert!(views[0].seats[1].connected);
+            assert_eq!(row_marks(&fx, &pod.code)[1], true);
+
+            // A second grant to a seat already marked connected changes
+            // nothing in core: no view is published.
+            reattach_seat(&fx, &pod.code, &pod.tokens[1])
+                .await
+                .expect("a second tab");
+            assert!(seat_views(&drain(&mut host_rx)).is_empty());
+
+            // A lapsed return: refused before any grant, nothing saved or
+            // published.
+            s.draft_state.lock().await.reconnect.grace_period = Duration::ZERO;
+            let (lapsed, lapsed_tx, _lapsed_rx) = socket_seat(&fx, &pod.code, &pod.tokens[2]).await;
+            close_socket(&fx, &lapsed, &lapsed_tx).await;
+            drain(&mut host_rx);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            let before = row(&fx, &pod.code);
+            assert_eq!(
+                reattach_seat(&fx, &pod.code, &pod.tokens[2]).await.err(),
+                Some("Reconnect grace period expired".to_string())
+            );
+            assert_eq!(row(&fx, &pod.code), before);
+            assert!(seat_views(&drain(&mut host_rx)).is_empty());
+        }
+    }
+
+    /// A lapsed lobby seat's release is published once saved, on both flows:
+    /// the seat unnamed and not connected. A release whose save fails
+    /// publishes nothing, and its lapse is recorded again.
+    #[tokio::test]
+    async fn a_lobby_release_is_published_once_saved() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        for pod in pods_of_both_flows(&fx).await {
+            let (guest, guest_tx, _guest_rx) = socket_seat(&fx, &pod.code, &pod.tokens[1]).await;
+            let mut host_rx = attach_seat(&fx, &pod.code, 0).await;
+            s.draft_state.lock().await.reconnect.grace_period = Duration::ZERO;
+            close_socket(&fx, &guest, &guest_tx).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            drain(&mut host_rx);
+
+            let conn = fault(&fx.db_path, Some(&pod.code));
+            sweep_seats(&fx).await;
+            assert!(seat_views(&drain(&mut host_rx)).is_empty());
+            assert!(s
+                .draft_state
+                .lock()
+                .await
+                .reconnect
+                .is_disconnected(&pod.code, PlayerId(1)));
+            release(conn);
+
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            sweep_seats(&fx).await;
+            let views = seat_views(&drain(&mut host_rx));
+            assert_eq!(views.len(), 1);
+            assert_eq!(views[0].seats[1].display_name, "");
+            assert!(!views[0].seats[1].connected);
+            assert_eq!(saved_pod(&fx, &pod.code).player_tokens[1], "");
+            s.draft_state.lock().await.reconnect.grace_period = Duration::from_secs(60);
+        }
+    }
+
+    /// After a restart, every human seat of a restored lobby is published
+    /// not connected, as its saved row marks it, and the server's start
+    /// check agrees: the returned host's start is refused until the seats
+    /// return. A bot seat is published connected.
+    #[tokio::test]
+    async fn a_restored_lobby_publishes_every_absent_seat_not_connected() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let [legacy, fifo] = pods_of_both_flows(&fx).await;
+        HostCommands::of(&fx, &legacy, 0).applied(replace(7)).await;
+        applied_view(&fifo_command(&fx, &fifo.code, &fifo.tokens[0], 1, replace(3)).await)
+            .expect("the replacement is applied");
+        assert_eq!(row_marks(&fx, &legacy.code)[1], true);
+        restart_in_place(&fx).await;
+
+        for (pod, bot) in [(&legacy, 7usize), (&fifo, 3)] {
+            let marks = row_marks(&fx, &pod.code);
+            let view = s.draft_state.lock().await.sessions[&pod.code].view_for_seat(0);
+            for (seat, published) in view.seats.iter().enumerate() {
+                if seat == bot {
+                    assert!(published.is_bot && published.connected);
+                } else {
+                    assert!(!published.connected, "seat {seat}");
+                    assert_eq!(marks[seat], false, "seat {seat}");
+                }
+            }
+            // The host returns: the guests are still away, so its start is
+            // refused before core.
+            socket_seat(&fx, &pod.code, &pod.tokens[0]).await;
+            assert!(
+                !s.draft_state.lock().await.sessions[&pod.code]
+                    .view_for_seat(0)
+                    .seats[1]
+                    .connected
+            );
+            let start = |pod: &LegacyPod, request_id| {
+                let fifo = pod.code == fifo.code;
+                let (fx, code, token) = (&fx, pod.code.clone(), pod.tokens[0].clone());
+                async move {
+                    if fifo {
+                        let (tx, mut rx) = crate::socket_mailbox::channel();
+                        fifo_command_on(
+                            fx,
+                            &code,
+                            &token,
+                            (2, request_id),
+                            DraftAction::StartDraft,
+                            &tx,
+                        )
+                        .await;
+                        drain(&mut rx)
+                    } else {
+                        command(
+                            fx,
+                            &code,
+                            &token,
+                            Some(2),
+                            request_id,
+                            DraftAction::StartDraft,
+                        )
+                        .await
+                    }
+                }
+            };
+            assert_eq!(
+                rejection(&start(pod, 1).await),
+                Some(server_core::draft_session::START_NEEDS_EVERY_SEAT_FILLED.to_string())
+            );
+            for (seat, token) in pod.tokens.iter().enumerate().skip(1) {
+                if seat != bot {
+                    socket_seat(&fx, &pod.code, token).await;
+                }
+            }
+            applied_view(&start(pod, 2).await).expect("the start applies");
+        }
+    }
+
+    /// A restore whose save fails installs nothing (no view, listing or
+    /// spectator reads the pod), reserves the code and is retried by the
+    /// reaper, on both flows; the retry restores the row with its marks.
+    #[tokio::test]
+    async fn a_restore_whose_save_fails_installs_nothing_and_retries() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let pods = pods_of_both_flows(&fx).await;
+        let codes: Vec<String> = pods.iter().map(|pod| pod.code.clone()).collect();
+        // Every row's save fails while the restore runs.
+        let conn = fault(&fx.db_path, None);
+        clear_process_state(&fx).await;
+        let mut reaper = StaleSessionReaper::default();
+        let mut report = restore_drafts_then_clean(s, &mut reaper, DRAFT_PICK_TIMER_SECONDS).await;
+        report.unsaved.sort();
+        let mut expected = codes.clone();
+        expected.sort();
+        assert_eq!(report.unsaved, expected);
+        for code in &codes {
+            let manager = s.draft_state.lock().await;
+            assert!(!manager.sessions.contains_key(code));
+            assert!(manager.holds_code(code));
+            drop(manager);
+            assert!(!s.lobby.lock().await.lobby().has_game(code));
+            assert_eq!(reaper.failed.get(code), Some(&RowRetry::Restore));
+            assert_eq!(row_marks(&fx, code)[1], true);
+        }
+        release(conn);
+        reaper.cleanup_if_due(s, None, &s.game_db).await;
+        assert!(reaper.failed.is_empty());
+        for code in &codes {
+            assert!(s.draft_state.lock().await.sessions.contains_key(code));
+            assert_eq!(row_marks(&fx, code)[1], false);
+        }
+    }
+
+    /// CR 905.1c: the human the host replaced with a bot neither acts for
+    /// the seat nor receives its view, on both flows. A replacement whose
+    /// save fails releases nothing: the guest still holds the seat.
+    #[tokio::test]
+    async fn a_replaced_seats_credential_neither_acts_nor_receives_its_view() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        for pod in pods_of_both_flows(&fx).await {
+            let fifo = s.draft_state.lock().await.sessions[&pod.code]
+                .legacy_schedule()
+                .is_none();
+            let (guest, guest_tx, mut guest_rx) = socket_seat(&fx, &pod.code, &pod.tokens[1]).await;
+            let mut host_rx = attach_seat(&fx, &pod.code, 0).await;
+            drain(&mut guest_rx);
+            let host_replaces = |request_id| {
+                let (fx, code, token) = (&fx, pod.code.clone(), pod.tokens[0].clone());
+                async move {
+                    if fifo {
+                        fifo_command(fx, &code, &token, request_id, replace(1)).await
+                    } else {
+                        command(fx, &code, &token, Some(1), request_id, replace(1)).await
+                    }
+                }
+            };
+
+            // The replacement's save fails: the guest still holds the seat.
+            let conn = fault(&fx.db_path, Some(&pod.code));
+            assert!(is_unsaved(&host_replaces(1).await));
+            {
+                let manager = s.draft_state.lock().await;
+                assert_eq!(
+                    manager.sessions[&pod.code].seat_for_token(&pod.tokens[1]),
+                    Some(1)
+                );
+                assert!(manager.sessions[&pod.code].connected[1]);
+            }
+            assert!(socket_is_current(&fx, &guest, &guest_tx).await);
+            assert!(seat_views(&drain(&mut guest_rx)).is_empty());
+            release(conn);
+
+            // Saved and committed: the replaced guest is cut off.
+            retry(&fx).await;
+            assert!(saved_seat_is_bot(&fx, &pod.code, 1));
+            assert!(seat_views(&drain(&mut guest_rx)).is_empty());
+            let views = seat_views(&drain(&mut host_rx));
+            assert!(views.last().is_some_and(|view| view.seats[1].is_bot));
+            assert!(!s.draft_state.lock().await.sessions[&pod.code].connected[1]);
+            assert!(!socket_is_current(&fx, &guest, &guest_tx).await);
+            let before = row(&fx, &pod.code);
+            let frames = command(&fx, &pod.code, &pod.tokens[1], Some(2), 1, pause()).await;
+            assert_eq!(rejection(&frames), Some("Invalid player token".to_string()));
+            assert_eq!(row(&fx, &pod.code), before);
+            assert!(!pending(&fx, &pod.code).await);
+        }
+    }
+
+    /// Whether the socket still holds its seat: the socket arm's currency
+    /// check, under the draft guard.
+    async fn socket_is_current(
+        fx: &Fixture,
+        identity: &SocketIdentity,
+        tx: &crate::socket_mailbox::Sender,
+    ) -> bool {
+        let manager = fx.scheduler.draft_state.lock().await;
+        draft_socket_is_current_while_state_locked(
+            &manager,
+            &fx.scheduler.connections,
+            identity,
+            tx,
+        )
+        .await
+    }
+
+    /// No join claims a bot seat, in either race order with the host's
+    /// replacement.
+    #[tokio::test]
+    async fn a_join_never_claims_a_bot_seat() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let three = || DraftConfig {
+            pod_size: 3,
+            ..kind_config(DraftKind::Premier)
+        };
+        // The replacement first: the join takes the next open seat, and with
+        // none left is refused.
+        let pod = hosted_legacy_pod(&fx, three()).await;
+        HostCommands::of(&fx, &pod, 0).applied(replace(1)).await;
+        assert_eq!(join_seat(&fx, &pod.code, "Joiner").await, Ok(2));
+        assert_eq!(
+            join_seat(&fx, &pod.code, "Late").await,
+            Err("Draft is already full".to_string())
+        );
+        assert!(saved_seat_is_bot(&fx, &pod.code, 1));
+
+        // The join first: the replacement takes the joined human's seat.
+        let pod = hosted_legacy_pod(&fx, three()).await;
+        assert_eq!(join_seat(&fx, &pod.code, "Joiner").await, Ok(1));
+        let joiner = s.draft_state.lock().await.sessions[&pod.code].player_tokens[1].clone();
+        HostCommands::of(&fx, &pod, 0).applied(replace(1)).await;
+        {
+            let manager = s.draft_state.lock().await;
+            assert_eq!(manager.sessions[&pod.code].seat_for_token(&joiner), None);
+            assert!(!manager.sessions[&pod.code].connected[1]);
+        }
+        assert_eq!(join_seat(&fx, &pod.code, "Next").await, Ok(2));
+        assert_eq!(
+            join_seat(&fx, &pod.code, "Late").await,
+            Err("Draft is already full".to_string())
+        );
+    }
+
+    /// Cogwork Librarian, CNS 58, mana value 4, "Artifact Creature —
+    /// Construct": "Draft this card face up. As you draft a card, you may
+    /// draft an additional card from that booster pack. If you do, put this
+    /// card into that booster pack." Its instance for `seat`.
+    fn cogwork_librarian(seat: u8) -> draft_core::types::DraftCardInstance {
+        draft_core::types::DraftCardInstance {
+            instance_id: format!("librarian-{seat}"),
+            name: "Cogwork Librarian".into(),
+            set_code: "CNS".into(),
+            collector_number: "58".into(),
+            rarity: "common".into(),
+            colors: Vec::new(),
+            cmc: 4,
+            type_line: "Artifact Creature — Construct".into(),
+            draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
+        }
+    }
+
+    /// The fixture's 2-card packs, with each named seat's first pack led by
+    /// Cogwork Librarian.
+    struct LibrarianSource {
+        seats: Vec<u8>,
+        led: std::sync::Mutex<Vec<u8>>,
+    }
+
+    impl draft_core::pack_source::PackSource for LibrarianSource {
+        fn generate_pack(
+            &self,
+            rng: &mut dyn rand::RngCore,
+            seat: u8,
+            pack_number: u8,
+        ) -> draft_core::types::DraftPack {
+            let mut pack = source().generate_pack(rng, seat, pack_number);
+            let mut led = self.led.lock().unwrap();
+            if self.seats.contains(&seat) && !led.contains(&seat) {
+                led.push(seat);
+                pack.0[0] = cogwork_librarian(seat);
+            }
+            pack
+        }
+    }
+
+    /// A bot's selection is core's own automatic one: the kind's count from
+    /// the front of its head, with no draft-effect card. A bot that drafted
+    /// Cogwork Librarian keeps it in its pool and never returns it to a pack;
+    /// a human holding one may select with it, returning it to the pack.
+    #[tokio::test]
+    async fn bot_selections_spend_no_draft_effect_card() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let (code, tokens) = create_private_fifo(s, fifo_off_config(), names())
+            .await
+            .expect("a private FIFO pod");
+        run_fifo_operation(s, &code, DraftActor::Server, replace(3), None, 1000)
+            .await
+            .expect("the replacement");
+        let librarians = LibrarianSource {
+            seats: vec![0, 3],
+            led: std::sync::Mutex::new(Vec::new()),
+        };
+        run_fifo_operation(
+            s,
+            &code,
+            DraftActor::Server,
+            DraftAction::StartDraft,
+            Some(&librarians),
+            1000,
+        )
+        .await
+        .expect("the start");
+        let core = committed_core(&fx, &code).await;
+        assert_eq!(core.pools[3][0].name, "Cogwork Librarian");
+        let returned = |core: &draft_core::types::DraftSession| {
+            core.fifo.as_ref().unwrap().returned_effects.clone()
+        };
+        assert!(returned(&core).is_empty());
+
+        let mut used = false;
+        for _ in 0..200 {
+            let core = committed_core(&fx, &code).await;
+            if core.status != DraftStatus::Drafting {
+                break;
+            }
+            assert!(!returned(&core).contains_key("librarian-3"));
+            let seat = (0..8u8)
+                .filter(|seat| *seat != 3)
+                .find(|seat| draft_core::pick_pass::legal_auto_selection(&core, *seat).is_some())
+                .expect("a human owes a selection");
+            let effect = vec!["librarian-0".to_string()];
+            let with_effect = (seat == 0 && !used)
+                .then(|| draft_core::pick_pass::selection_requirements(&core, 0, &effect).ok())
+                .flatten();
+            match with_effect {
+                Some(requirements) => {
+                    let DraftAction::Select {
+                        prompt_id,
+                        picked_card_instance_ids,
+                        ..
+                    } = draft_core::pick_pass::legal_auto_selection(&core, 0).unwrap()
+                    else {
+                        unreachable!("a FIFO head's selection");
+                    };
+                    let head = core.head_pack(0).unwrap();
+                    assert!(picked_card_instance_ids.len() < requirements.picks);
+                    let select = DraftAction::Select {
+                        seat: 0,
+                        prompt_id,
+                        picked_card_instance_ids: head
+                            .0
+                            .iter()
+                            .take(requirements.picks)
+                            .map(|card| card.instance_id.clone())
+                            .collect(),
+                        burned_card_instance_ids: Vec::new(),
+                        effect_card_instance_ids: effect,
+                    };
+                    run_fifo_operation(
+                        s,
+                        &code,
+                        DraftActor::Seat { token: &tokens[0] },
+                        select,
+                        None,
+                        1000,
+                    )
+                    .await
+                    .expect("the human selects with its Librarian");
+                    used = true;
+                    assert!(returned(&committed_core(&fx, &code).await).contains_key("librarian-0"));
+                }
+                None => {
+                    select_head(&fx, &code, seat, 1000)
+                        .await
+                        .expect("a human selection");
+                }
+            }
+        }
+        assert!(used, "the human's Librarian selection was reached");
+        let core = committed_core(&fx, &code).await;
+        assert_eq!(core.status, DraftStatus::Deckbuilding);
+        assert!(core.pools[3]
+            .iter()
+            .any(|card| card.instance_id == "librarian-3"));
+        assert!(!returned(&core).contains_key("librarian-3"));
+    }
+
+    /// An untimed FIFO pod takes a bot seat: the replacement and the start
+    /// apply, and the bot's head is selected at once with no wake registered.
+    #[tokio::test]
+    async fn an_untimed_fifo_pod_takes_a_bot_seat() {
+        let fx = fixture();
+        let pod = fenced_fifo_pod(&fx, untimed_fifo(4)).await;
+        applied_view(&fifo_command(&fx, &pod.code, &pod.tokens[0], 1, replace(3)).await)
+            .expect("the replacement is applied");
+        applied_view(
+            &fifo_command(&fx, &pod.code, &pod.tokens[0], 2, DraftAction::StartDraft).await,
+        )
+        .expect("the start is applied");
+        let core = committed_core(&fx, &pod.code).await;
+        assert!(!core.pools[3].is_empty());
+        assert_eq!(draft_core::pick_pass::legal_auto_selection(&core, 3), None);
+        assert_eq!(current_wake(&fx, &pod.code).await, None);
+    }
+
+    /// A lobby whose open seat the host replaced counts the bot seat across
+    /// a restart: the restore registers it with every occupied seat, and the
+    /// host's return relists that count.
+    #[tokio::test]
+    async fn a_restored_lobby_counts_its_bot_seat() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let pod = hosted_legacy_pod(&fx, kind_config(DraftKind::Winston)).await;
+        HostCommands::of(&fx, &pod, 0).applied(replace(1)).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(
+            saved
+                .player_tokens
+                .iter()
+                .filter(|token| !token.is_empty())
+                .count(),
+            1
+        );
+        restart_in_place(&fx).await;
+        assert_eq!(
+            s.lobby.lock().await.lobby().seated_player_count(&pod.code),
+            Some(2)
+        );
+        socket_seat(&fx, &pod.code, &pod.tokens[0]).await;
+        let listed = s.lobby.lock().await.lobby().public_game(&pod.code);
+        assert_eq!(listed.map(|game| game.current_players), Some(2));
+    }
+
+    /// The restore of a drafting pod runs the bot step, on both flows and on
+    /// the reaper's retry; a row whose every seat is a bot drafts to
+    /// deckbuilding within its bound.
+    #[tokio::test]
+    async fn a_restored_drafting_pod_lets_its_bots_pick() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        // A legacy row whose bot seats owe their first picks.
+        let mut scratch = DraftSessionManager::new();
+        let (legacy, _, _) = scratch.create_draft(legacy_config(), "Host".into());
+        for seat in 1..8 {
+            scratch
+                .join_draft(&legacy, format!("Player {seat}"), None)
+                .unwrap();
+        }
+        for seat in 5..8 {
+            scratch
+                .apply_system_action(&legacy, replace(seat), None)
+                .unwrap();
+        }
+        scratch
+            .apply_system_action(&legacy, DraftAction::StartDraft, Some(&pack14()))
+            .unwrap();
+        // A row an earlier build wrote whose every seat is a bot.
+        let (all_bots, _, _) = scratch.create_draft(legacy_config(), "Host".into());
+        for seat in 0..8 {
+            scratch
+                .apply_system_action(&all_bots, replace(seat), None)
+                .unwrap();
+        }
+        scratch
+            .apply_system_action(&all_bots, DraftAction::StartDraft, Some(&pack14()))
+            .unwrap();
+        for code in [&legacy, &all_bots] {
+            let mut row = scratch.sessions[code].to_persisted();
+            row.command_streams = None;
+            s.game_db
+                .save_draft_session(code, &serde_json::to_string(&row).unwrap())
+                .unwrap();
+        }
+        // FIFO rows whose seats 6 and 7 are bots; one row's re-save fails.
+        let fifo_row = |code: &str| {
+            let mut row = started_fifo_row(code, fifo_off_config());
+            for seat in [6, 7] {
+                draft_core::session::apply_at(&mut row.session, replace(seat), None, 1000).unwrap();
+            }
+            row
+        };
+        for code in ["FIFOAA", "FIFOBB"] {
+            s.game_db
+                .save_draft_session(code, &serde_json::to_string(&fifo_row(code)).unwrap())
+                .unwrap();
+        }
+        let conn = fault(&fx.db_path, Some("FIFOBB"));
+        let report = restart_in_place(&fx).await;
+        assert_eq!(report.unsaved, ["FIFOBB".to_string()]);
+        assert_eq!(saved_pools(&fx, &legacy), [0, 0, 0, 0, 0, 1, 1, 1]);
+        assert_eq!(
+            saved_pod(&fx, &all_bots).session.status,
+            DraftStatus::Deckbuilding
+        );
+        let fifo = saved_pod(&fx, "FIFOAA").session;
+        assert!(!fifo.pools[6].is_empty() && !fifo.pools[7].is_empty());
+        assert!(fifo.pools[0].is_empty());
+        let unsaved = saved_pod(&fx, "FIFOBB").session;
+        assert!(unsaved.pools[6].is_empty());
+
+        release(conn);
+        fifo_scheduler::retry_row_restore(s, "FIFOBB")
+            .await
+            .expect("the retry restores the row");
+        let retried = saved_pod(&fx, "FIFOBB").session;
+        assert!(!retried.pools[6].is_empty() && !retried.pools[7].is_empty());
+    }
+
+    /// The step stops at its bound with every selection it made saved and
+    /// committed; the production bound reaches quiescence.
+    #[tokio::test]
+    async fn a_bot_step_at_its_bound_stops_and_keeps_its_commits() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_legacy_pod(&fx).await;
+        let mut manager = s.draft_state.lock().await;
+        for seat in 5..8 {
+            manager
+                .apply_system_action(&code, replace(seat), None)
+                .unwrap();
+        }
+        let step = fifo_scheduler::run_bot_step_locked(&mut manager, s, &code, 2).await;
+        assert_eq!(step.applied, 2);
+        assert_eq!(step.end, fifo_scheduler::BotStepEnd::BoundReached);
+        let committed: Vec<usize> = manager.sessions[&code]
+            .session
+            .pools
+            .iter()
+            .map(Vec::len)
+            .collect();
+        assert_eq!(committed, [0, 0, 0, 0, 0, 1, 1, 0]);
+        assert_eq!(saved_pools(&fx, &code), committed);
+        let bound = manager.sessions[&code].bot_step_bound();
+        let step = fifo_scheduler::run_bot_step_locked(&mut manager, s, &code, bound).await;
+        assert_eq!(step.applied, 1);
+        assert_eq!(step.end, fifo_scheduler::BotStepEnd::Quiescent);
+        drop(manager);
+        assert_eq!(saved_pools(&fx, &code), [0, 0, 0, 0, 0, 1, 1, 1]);
+    }
+
+    /// A shared-stack bot seat's turn takes core's forced decision: after the
+    /// human's turn the bot's turn is driven back to the human's, saved
+    /// before the one fan-out.
+    #[tokio::test]
+    async fn a_bot_shared_stack_turn_takes_the_forced_decision() {
+        let fx = fixture();
+        let pod = fenced_legacy_pod(&fx, DraftKind::Winston, false).await;
+        let mut host = HostCommands::of(&fx, &pod, 0);
+        host.applied(replace(1)).await;
+        host.applied(DraftAction::StartDraft).await;
+        // Whichever seat began, the start's step leaves the human's turn.
+        let active = |core: &draft_core::types::DraftSession| {
+            core.shared_stack.as_ref().map(|state| state.active_seat)
+        };
+        assert_eq!(active(&committed_core(&fx, &pod.code).await), Some(0));
+        let bot_pool = committed_core(&fx, &pod.code).await.pools[1].len();
+        let mut rx = attach_seat(&fx, &pod.code, 0).await;
+        // The human decides until its turn ends; the decision that ends it
+        // lets the bot take its whole turn in the same command's follow-ups.
+        for _ in 0..8 {
+            let core = committed_core(&fx, &pod.code).await;
+            if core.pools[1].len() > bot_pool {
+                break;
+            }
+            let state = core.shared_stack.as_ref().expect("a shared stack");
+            assert_eq!(state.active_seat, 0, "the human's turn");
+            let decision =
+                draft_core::shared_stack::forced_decision(state, 0).expect("the human's decision");
+            drain(&mut rx);
+            host.applied(DraftAction::SharedStackDecision {
+                seat: 0,
+                pile: state.cursor,
+                decision,
+            })
+            .await;
+        }
+        let core = committed_core(&fx, &pod.code).await;
+        assert!(core.pools[1].len() > bot_pool, "the bot took a pile");
+        assert!(core.status != DraftStatus::Drafting || active(&core) == Some(0));
+        assert_eq!(saved_pod(&fx, &pod.code).session, core);
+        let views = seat_views(&drain(&mut rx));
+        assert_eq!(views.len(), 1, "one fan-out, after the bot's turn");
+        assert_eq!(
+            views[0].shared_stack.as_ref().map(|view| view.active_seat),
+            active(&core)
+        );
+    }
+
+    /// The host's replacement of the last seat yet to submit a deck moves
+    /// the pod on: the saved and published status is `Pairing`, and the match
+    /// step then pairs the round, spawning no game for the bot's pairing.
+    #[tokio::test]
+    async fn a_replacement_of_the_last_unsubmitted_seat_moves_the_pod_on() {
+        let fx = fixture();
+        let pod = fenced_legacy_pod(&fx, DraftKind::Sealed, true).await;
+        let mut host_rx = attach_seat(&fx, &pod.code, 0).await;
+        for (seat, token) in pod.tokens.iter().enumerate().take(7) {
+            let deck = DraftAction::SubmitDeck {
+                seat: seat as u8,
+                main_deck: vec!["Plains".to_string(); 40],
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+            };
+            let request_id = if seat == DRAFT_HOST_SEAT { 2 } else { 1 };
+            applied_view(&command(&fx, &pod.code, token, Some(1), request_id, deck).await)
+                .expect("a submitted deck");
+        }
+        assert_eq!(
+            saved_pod(&fx, &pod.code).session.status,
+            DraftStatus::Deckbuilding
+        );
+        drain(&mut host_rx);
+        let mut host = HostCommands::of(&fx, &pod, 2);
+        let answered = host.applied(replace(7)).await;
+        assert_eq!(answered.status, DraftStatus::Pairing);
+        assert_eq!(
+            saved_pod(&fx, &pod.code).session.status,
+            DraftStatus::Pairing
+        );
+        assert_eq!(
+            seat_views(&drain(&mut host_rx))
+                .last()
+                .map(|view| view.status),
+            Some(DraftStatus::Pairing)
+        );
+        match_step(&fx, &pod.code).await;
+        let saved = saved_pod(&fx, &pod.code);
+        assert_eq!(saved.session.status, DraftStatus::MatchInProgress);
+        assert_eq!(saved.active_matches.len(), 3);
+        let bot_pairing = saved
+            .session
+            .pairings
+            .iter()
+            .find(|pairing| pairing.players.contains(&PlayerId(7)))
+            .expect("the bot seat's pairing");
+        assert!(!saved.active_matches.contains_key(&bot_pairing.match_id));
+        assert_eq!(bot_pairing.status, PairingStatus::Pending);
     }
 
     #[tokio::test]
@@ -20024,6 +22176,23 @@ async fn handle_client_message(
                             tx,
                         )
                         .await;
+                        // The creation is published after its save and after
+                        // `Created`, still under the create's draft guard, so
+                        // the creator reads its lobby view next.
+                        fifo_scheduler::publish_and_settle_locked(
+                            &mut mgr,
+                            &scheduler,
+                            &draft_code,
+                            server_core::draft_session::PickTimerFollowUp::Keep,
+                        )
+                        .await;
+                        if flow == draft_core::types::DraftFlow::FifoAsync {
+                            fifo_scheduler::reconcile_fifo_wake_locked(
+                                &mut mgr,
+                                &scheduler,
+                                &draft_code,
+                            );
+                        }
                         // The pod's lobby row is registered here, unlisted, under the guard that
                         // created the pod and issued its host's credentials, and after `Created` is
                         // sent: every reconnect, join and departure acts on the row under this guard,
@@ -20244,29 +22413,7 @@ async fn handle_client_message(
                     identity.draft_token = Some(player_token);
                     #[cfg(test)]
                     socket.before_bootstrap_cutover().await;
-
-                    // Update lobby seats_filled count
-                    {
-                        let mgr = draft_state.lock().await;
-                        if let Some(session) = mgr.sessions.get(&draft_code) {
-                            let filled = session
-                                .player_tokens
-                                .iter()
-                                .filter(|t| !t.is_empty())
-                                .count();
-                            let mut lob_guard = lobby.lock().await;
-                            let lob = lob_guard.lobby_mut();
-                            lob.set_current_players(&draft_code, filled as u32, &SysEnv);
-                            if let Some(game) = lob.public_game(&draft_code) {
-                                broadcast_to_lobby_subscribers(
-                                    &lob_guard,
-                                    lobby_subscribers,
-                                    ServerMessage::LobbyGameUpdated { game },
-                                )
-                                .await;
-                            }
-                        }
-                    }
+                    // The join's commit counted its listing.
                 }
                 Err(reason) => {
                     let msg = if reason == "password_required" {
@@ -28706,6 +30853,19 @@ mod issue_4548_full_create_tests {
                 DraftCommandResult::Created { .. }
             ));
             assert_eq!(app.draft_sessions.lock().await.sessions.len(), 1);
+            // The creation is published to its creator right after `Created`:
+            // the host connected, every other seat unclaimed and not
+            // connected.
+            match next_draft_result(&mut socket).await {
+                ServerMessage::DraftStateUpdate { view } => {
+                    assert!(!view.seats[0].display_name.is_empty());
+                    assert!(view.seats[0].connected);
+                    assert!(view.seats[1..]
+                        .iter()
+                        .all(|seat| seat.display_name.is_empty() && !seat.connected));
+                }
+                other => panic!("expected the creation's view, got {other:?}"),
+            }
 
             // A spectator frame awaits no outcome and keeps the uncorrelated
             // `Error` for its bounds.
@@ -29967,15 +32127,26 @@ mod issue_4548_full_create_tests {
                 other => panic!("expected the join, got {other:?}"),
             }
 
-            // A held start on another pod: the join saves it first, so it is
-            // published before the join's reply, and the join is refused.
+            // A held replacement of the last open seat on another pod: the
+            // join saves it first, so it is published before the join's
+            // reply, and the join is refused, claiming nothing.
             let (held, mut host) = create_fifo(&url, &fifo_frame(4, false)).await;
+            let _first = join_fifo(&url, &held).await;
+            let _second = join_fifo(&url, &held).await;
             let conn = super::fifo_scheduler_tests::fault_when(
                 &db_path(&dir),
                 &held,
-                "json_extract(NEW.session_json, '$.session.status') = 'Drafting'",
+                "json_extract(NEW.session_json, '$.session.seats[3].type') = 'Bot'",
             );
-            let frames = host.act(&held, DraftAction::StartDraft).await;
+            let frames = host
+                .act(
+                    &held,
+                    DraftAction::ReplaceSeatWithBot {
+                        seat: 3,
+                        name: None,
+                    },
+                )
+                .await;
             assert!(matches!(
                 answer(&frames),
                 ServerMessage::DraftCommandRefused {
@@ -29983,31 +32154,434 @@ mod issue_4548_full_create_tests {
                     ..
                 }
             ));
+            assert_eq!(
+                saved_json(&app, &held)["session"]["seats"][3]["type"],
+                "Human"
+            );
             super::fifo_scheduler_tests::release(conn);
             let mut late = connect_as(&url, "build-a").await;
             let refusal = exchange(&mut late, &draft_join(&held)).await;
-            let statuses: Vec<_> = host
+            assert_eq!(rejected(&refusal), "Draft is already full");
+            let views: Vec<_> = host
                 .drain()
                 .await
                 .into_iter()
                 .filter_map(|frame| match frame {
-                    ServerMessage::DraftStateUpdate { view } => Some(view.status),
+                    ServerMessage::DraftStateUpdate { view } => Some(view),
                     _ => None,
                 })
                 .collect();
-            assert_eq!(statuses, [draft_core::types::DraftStatus::Drafting]);
-            assert_eq!(rejected(&refusal), "Draft has already started");
+            assert!(views.last().is_some_and(|view| view.seats[3].is_bot));
             let drafts = app.draft_sessions.lock().await;
             let pod = &drafts.sessions[&held];
-            assert_eq!(pod.session.status, draft_core::types::DraftStatus::Drafting);
-            assert!(pod.player_tokens[1].is_empty());
-            assert_eq!(pod.command_streams()[1].generation(), None);
+            assert_eq!(pod.session.status, draft_core::types::DraftStatus::Lobby);
+            assert!(pod.player_tokens[3].is_empty());
+            assert_eq!(pod.command_streams()[3].generation(), None);
             assert_eq!(
                 saved_json(&app, &held),
                 serde_json::to_value(pod.to_persisted()).unwrap()
             );
             drop(drafts);
-            assert!(!app.connections.lock().await[&held].contains_key(&PlayerId(1)));
+            assert!(!app.connections.lock().await[&held].contains_key(&PlayerId(3)));
+        })
+        .await;
+    }
+
+    /// The seat views among `frames`.
+    fn views_of(frames: Vec<ServerMessage>) -> Vec<draft_core::view::DraftPlayerView> {
+        frames
+            .into_iter()
+            .filter_map(|frame| match frame {
+                ServerMessage::DraftStateUpdate { view } => Some(view),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A seat's own socket for a returning seat: reattached over a new
+    /// socket, with the generation its return was granted.
+    async fn returning_seat(url: &str, code: &str, token: &str, seat: usize) -> FifoSeat {
+        let mut sock = connect_as(url, "build-a").await;
+        let result = reconnect_result(&exchange(&mut sock, &reattach(code, token, None)).await);
+        FifoSeat {
+            sock,
+            token: token.to_string(),
+            seat,
+            generation: granted(&result),
+            next_id: 0,
+        }
+    }
+
+    /// A FIFO join is published to the seats already attached, after its
+    /// save and with its revision moved, and not to the joiner, whose own
+    /// answer carries its view. A join whose save fails publishes nothing.
+    #[tokio::test]
+    async fn a_fifo_join_is_published_to_the_seats_already_there() {
+        let (url, server, dir, _app) = spawn_fifo_server().await;
+        timed(server, async {
+            let (code, mut host) = create_fifo(&url, &fifo_frame(4, true)).await;
+            let created = view_revisions(&host.drain().await);
+            let created = *created.last().expect("the creation's view");
+
+            let conn = super::fifo_scheduler_tests::fault(&db_path(&dir), Some(&code));
+            let mut sock = connect_as(&url, "build-a").await;
+            let reason = rejected(&exchange(&mut sock, &draft_join(&code)).await);
+            assert!(
+                reason.starts_with("failed to save draft result"),
+                "{reason}"
+            );
+            assert!(view_revisions(&host.drain().await).is_empty());
+            super::fifo_scheduler_tests::release(conn);
+
+            let mut joiner = join_fifo(&url, &code).await;
+            let views = views_of(host.drain().await);
+            assert_eq!(views.len(), 1);
+            assert!(!views[0].seats[1].display_name.is_empty());
+            assert!(views[0].seats[1].connected);
+            assert!(views[0].fifo.as_ref().unwrap().state.revision > created);
+            assert!(view_revisions(&joiner.drain().await).is_empty());
+        })
+        .await;
+    }
+
+    /// The creator reads its lobby view right after `Created`, on both
+    /// flows: its own seat claimed and connected, every other seat unclaimed
+    /// and not connected.
+    #[tokio::test]
+    async fn a_created_pod_sends_its_creator_its_lobby() {
+        let (url, server, _dir, _app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut legacy = fifo_frame(4, false);
+            if let ClientMessage::CreateDraftWithSettings {
+                kind,
+                pod_size,
+                timer_seconds,
+                ..
+            } = &mut legacy
+            {
+                *kind = draft_core::types::DraftKind::Winston;
+                *pod_size = draft_core::types::DraftKind::Winston.procedure().pod_size;
+                *timer_seconds = None;
+            }
+            for frame in [fifo_frame(4, false), legacy] {
+                let (_code, mut host) = create_fifo(&url, &frame).await;
+                let frames = host.drain().await;
+                let view = match frames.first() {
+                    Some(ServerMessage::DraftStateUpdate { view }) => view.clone(),
+                    other => panic!("expected the creation's view, got {other:?}"),
+                };
+                assert!(!view.seats[0].display_name.is_empty() && view.seats[0].connected);
+                assert!(view.seats[1..]
+                    .iter()
+                    .all(|seat| seat.display_name.is_empty() && !seat.connected));
+            }
+        })
+        .await;
+    }
+
+    /// A start racing a departure: the departure's view reaches the host
+    /// before the start's refusal, and the pod stays in its lobby until the
+    /// seat returns.
+    #[tokio::test]
+    async fn a_start_after_a_departure_is_refused_after_its_publication() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod = fifo_pod(&url, 2, false).await;
+            let code = pod.code.clone();
+            pod.seats[0].drain().await;
+            let guest = pod.seats.remove(1);
+            let token = guest.token.clone();
+            drop(guest);
+            await_draft_seat_departed(&app, &code, 1).await;
+            let frames = pod.seats[0].act(&code, DraftAction::StartDraft).await;
+            let departed = frames
+                .iter()
+                .position(|frame| {
+                    matches!(frame, ServerMessage::DraftStateUpdate { view } if !view.seats[1].connected)
+                })
+                .expect("the departure's view");
+            assert!(departed < frames.len() - 1);
+            assert_eq!(
+                rejected(&frames),
+                server_core::draft_session::START_NEEDS_EVERY_SEAT_FILLED
+            );
+            assert_eq!(pod_status(&app, &code).await, draft_core::types::DraftStatus::Lobby);
+
+            let _returned = returning_seat(&url, &code, &token, 1).await;
+            applied(&pod.seats[0].act(&code, DraftAction::StartDraft).await);
+            assert_eq!(
+                pod_status(&app, &code).await,
+                draft_core::types::DraftStatus::Drafting
+            );
+        })
+        .await;
+    }
+
+    /// A spectator's bootstrap after a restart reads every human seat not
+    /// connected, as the restore saved them; after a seat returns, a new
+    /// spectator reads it connected.
+    #[tokio::test]
+    async fn a_restored_pods_spectator_reads_its_seats_not_connected() {
+        let (url, server, dir, app) = spawn_fifo_server().await;
+        let (code, guest) = {
+            let pod = fifo_pod(&url, 2, false).await;
+            (pod.code.clone(), pod.seats[1].token.clone())
+        };
+        server.abort();
+        drop(app);
+        let (url, server, _app) = spawn_server_at(
+            dir.path(),
+            super::fifo_scheduler_tests::basic_land_database(),
+            &mut StaleSessionReaper::default(),
+        )
+        .await;
+        timed(server, async {
+            let spectate = |url: String, code: String| async move {
+                let mut sock = connect_as(&url, "build-a").await;
+                send_test_message(
+                    &mut sock,
+                    &ClientMessage::SpectateDraft { draft_code: code },
+                    false,
+                )
+                .await;
+                loop {
+                    if let ServerMessage::DraftSpectatorView { view } =
+                        recv_server_message(&mut sock).await
+                    {
+                        return view;
+                    }
+                }
+            };
+            let view = spectate(url.clone(), code.clone()).await;
+            assert!(view.seats.iter().all(|seat| !seat.connected));
+            let _returned = returning_seat(&url, &code, &guest, 1).await;
+            let view = spectate(url.clone(), code.clone()).await;
+            assert!(view.seats[1].connected);
+        })
+        .await;
+    }
+
+    /// On the FIFO flow over sockets, the host's replacement of a seat whose
+    /// game runs is refused, across a restart too (the entry is in the
+    /// saved row), until the game's report retires the entry.
+    #[tokio::test]
+    async fn a_running_fifo_games_seat_is_replaced_only_after_its_report() {
+        let (url, server, dir, app) = spawn_fifo_server().await;
+        let (code, host_token, game, seat) = {
+            let mut pod = pod_before_its_last_deck(&url, &app).await;
+            let code = pod.code.clone();
+            let frames = submit_last_deck(&mut pod).await;
+            seat_match_starts(&mut pod, frames).await;
+            let (guests, hosts) = {
+                let drafts = app.draft_sessions.lock().await;
+                let session = &drafts.sessions[&code];
+                let pairing = |with_host: bool| {
+                    session
+                        .session
+                        .pairings
+                        .iter()
+                        .find(|pairing| pairing.players.contains(&PlayerId(0)) == with_host)
+                        .cloned()
+                        .expect("a pairing")
+                };
+                let guests = pairing(false);
+                let game = session.active_matches[&guests.match_id].clone();
+                ((guests, game), pairing(true))
+            };
+            let (guests, game) = guests;
+            let seat = guests.players[1].0;
+            let before = saved_row(&app, &code);
+            let waits = server_core::draft_session::REPLACE_WAITS_FOR_THE_SEATS_GAME;
+            let host = &mut pod.seats[0];
+            assert_eq!(rejected(&host.act(&code, replace_seat(seat)).await), waits);
+            // The host's own pairing: the host's seat is refused first for
+            // being the host's, its partner for its running game.
+            let partner = hosts.players.iter().find(|p| p.0 != 0).unwrap().0;
+            assert_eq!(
+                rejected(&host.act(&code, replace_seat(partner)).await),
+                waits
+            );
+            assert_eq!(
+                rejected(&host.act(&code, replace_seat(0)).await),
+                server_core::draft_session::HOST_SEAT_STAYS_HUMAN
+            );
+            assert_eq!(saved_row(&app, &code), before);
+            (code, pod.seats[0].token.clone(), game, seat)
+        };
+        server.abort();
+        drop(app);
+        let (url, server, app) = spawn_server_at(
+            dir.path(),
+            super::fifo_scheduler_tests::basic_land_database(),
+            &mut StaleSessionReaper::default(),
+        )
+        .await;
+        timed(server, async {
+            let mut host = returning_seat(&url, &code, &host_token, 0).await;
+            assert_eq!(
+                rejected(&host.act(&code, replace_seat(seat)).await),
+                server_core::draft_session::REPLACE_WAITS_FOR_THE_SEATS_GAME
+            );
+            report(&app, &game, Some(PlayerId(0))).await;
+            let matches = row_matches(&app, &code);
+            assert!(!matches.values().any(|code| *code == game));
+            applied(&host.act(&code, replace_seat(seat)).await);
+            assert_eq!(
+                saved_json(&app, &code)["session"]["seats"][usize::from(seat)]["type"],
+                "Bot"
+            );
+        })
+        .await;
+    }
+
+    fn replace_seat(seat: u8) -> DraftAction {
+        DraftAction::ReplaceSeatWithBot { seat, name: None }
+    }
+
+    /// The host's displaced tab acts on nothing: its replacement is refused
+    /// by the socket's currency check, while the current tab's applies.
+    #[tokio::test]
+    async fn a_displaced_host_tab_replaces_nothing() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod = fifo_pod(&url, 3, false).await;
+            let code = pod.code.clone();
+            let token = pod.seats[0].token.clone();
+            let mut current = returning_seat(&url, &code, &token, 0).await;
+            let before = saved_row(&app, &code);
+            assert_eq!(
+                rejected(&pod.seats[0].act(&code, replace_seat(2)).await),
+                DRAFT_SOCKET_AUTHORITY_REJECTION
+            );
+            assert_eq!(saved_row(&app, &code), before);
+            applied(&current.act(&code, replace_seat(2)).await);
+            assert_eq!(
+                saved_json(&app, &code)["session"]["seats"][2]["type"],
+                "Bot"
+            );
+        })
+        .await;
+    }
+
+    /// The count of the next listing update for `code` a subscriber reads.
+    async fn next_listed_count(sub: &mut TestWs, code: &str) -> u32 {
+        loop {
+            if let ServerMessage::LobbyGameUpdated { game } = recv_server_message(sub).await {
+                if game.game_code == code {
+                    return game.current_players;
+                }
+            }
+        }
+    }
+
+    /// The listing counts a bot seat: the host's replacement of an open lobby
+    /// seat raises the listed count by one, as a join does.
+    #[tokio::test]
+    async fn a_lobby_replacement_counts_the_bot_seat_in_the_listing() {
+        let (url, server, _dir, _app) = spawn_fifo_server().await;
+        timed(server, async {
+            let (code, mut host) = create_fifo(&url, &fifo_frame(4, true)).await;
+            let (mut sub, games) = subscribe_as(&url, "build-a").await;
+            let listed = |games: &[server_core::protocol::LobbyGame]| {
+                games
+                    .iter()
+                    .find(|game| game.game_code == code)
+                    .map(|game| game.current_players)
+            };
+            assert_eq!(listed(&games), Some(1));
+            applied(&host.act(&code, replace_seat(1)).await);
+            assert_eq!(next_listed_count(&mut sub, &code).await, 2);
+            let _joiner = join_fifo(&url, &code).await;
+            assert_eq!(next_listed_count(&mut sub, &code).await, 3);
+        })
+        .await;
+    }
+
+    /// The count `code`'s public listing shows, or `None` while it is not
+    /// listed.
+    async fn public_listed_count(app: &AppState, code: &str) -> Option<u32> {
+        app.lobby
+            .lock()
+            .await
+            .lobby()
+            .public_game(code)
+            .map(|game| game.current_players)
+    }
+
+    /// A lobby replacement whose save fails is counted wherever it later
+    /// commits, on both flows: by the reaper's retry of the held result, or
+    /// by the host's close, whose connection mark saves the held replacement
+    /// first, after which the host's return relists the pod at the committed
+    /// count.
+    #[tokio::test]
+    async fn a_held_lobby_replacement_is_counted_where_it_commits() {
+        let (url, server, dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut legacy = pod_frame(4, true);
+            if let ClientMessage::CreateDraftWithSettings { kind, .. } = &mut legacy {
+                *kind = draft_core::types::DraftKind::Sealed;
+            }
+            let mut listed = Vec::new();
+            let mut committed = Vec::new();
+            for (flow, frame) in [("fifo", fifo_frame(4, true)), ("legacy", legacy)] {
+                for by_return in [false, true] {
+                    let (code, mut host) = create_fifo(&url, &frame).await;
+                    let token = host.token.clone();
+                    for _ in 0..400 {
+                        if public_listed_count(&app, &code).await.is_some() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    assert_eq!(
+                        public_listed_count(&app, &code).await,
+                        Some(1),
+                        "reach guard: {flow} listed at creation"
+                    );
+                    let conn = super::fifo_scheduler_tests::fault_when(
+                        &db_path(&dir),
+                        &code,
+                        "json_extract(NEW.session_json, '$.session.seats[1].type') = 'Bot'",
+                    );
+                    assert!(matches!(
+                        answer(&host.act(&code, replace_seat(1)).await),
+                        ServerMessage::DraftCommandRefused {
+                            refusal: DraftCommandRefusal::ResultUnsaved,
+                            ..
+                        }
+                    ));
+                    assert_eq!(
+                        saved_json(&app, &code)["session"]["seats"][1]["type"],
+                        "Human"
+                    );
+                    super::fifo_scheduler_tests::release(conn);
+                    let _host = if by_return {
+                        drop(host);
+                        await_draft_seat_departed(&app, &code, 0).await;
+                        assert_eq!(
+                            public_listed_count(&app, &code).await,
+                            None,
+                            "reach guard: {flow} unlisted while its host is away"
+                        );
+                        returning_seat(&url, &code, &token, 0).await
+                    } else {
+                        super::fifo_scheduler::retry_held_results(&private_scheduler(&app), None)
+                            .await;
+                        host
+                    };
+                    assert_eq!(
+                        saved_json(&app, &code)["session"]["seats"][1]["type"],
+                        "Bot",
+                        "reach guard: {flow} replacement committed"
+                    );
+                    let occupied =
+                        app.draft_sessions.lock().await.sessions[&code].occupied_seat_count();
+                    assert_eq!(occupied, 2, "reach guard: {flow} bot seat occupied");
+                    listed.push((flow, by_return, public_listed_count(&app, &code).await));
+                    committed.push((flow, by_return, u32::try_from(occupied).ok()));
+                }
+            }
+            assert_eq!(listed, committed);
         })
         .await;
     }
@@ -30387,7 +32961,9 @@ mod issue_4548_full_create_tests {
                 committed_outcome(&result),
                 row_receipt(&app, &code, 1, command_key(1, 1))
             );
-            assert_eq!(committed_revision(&app, &code).await, before + 1);
+            // The selection, the lost socket's close (its seat's mark) and
+            // the fresh socket's return (the reverse mark).
+            assert_eq!(committed_revision(&app, &code).await, before + 3);
             // A reconnect asking nothing is told nothing.
             let mut other = connect_as(&url, "build-a").await;
             let plain =
@@ -30675,9 +33251,11 @@ mod issue_4548_full_create_tests {
                 app.draft_sessions.lock().await.sessions[&legacy].to_persisted(),
             )
             .unwrap();
-            let before = committed_revision(&app, &pod.code).await;
             drop(pod.seats.remove(1));
             await_draft_seat_departed(&app, &pod.code, 1).await;
+            // The close's mark commits under the guard that clears the flag,
+            // so the departure has moved the revision before the sweep.
+            let before = committed_revision(&app, &pod.code).await;
             tokio::time::sleep(Duration::from_millis(10)).await;
             sweep_seats(&app).await;
             assert_eq!(committed_revision(&app, &pod.code).await, before);

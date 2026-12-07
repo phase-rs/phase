@@ -2313,7 +2313,13 @@ fn apply_replace_seat_with_bot(
         name: name.unwrap_or_else(|| format!("Seat {}", seat + 1)),
     };
 
-    Ok(vec![DraftDelta::SeatReplacedWithBot { seat }])
+    let mut deltas = vec![DraftDelta::SeatReplacedWithBot { seat }];
+    // A bot seat submits no deck, so replacing the last human yet to submit
+    // completes deckbuilding exactly as that human's own submission would.
+    if session.status == DraftStatus::Deckbuilding {
+        complete_deckbuilding_if_every_human_submitted(session, &mut deltas);
+    }
+    Ok(deltas)
 }
 
 /// Mark a human seat as connected or disconnected. The new flag becomes the
@@ -2773,6 +2779,18 @@ fn apply_submit_deck(
         return Ok(deltas);
     }
 
+    complete_deckbuilding_if_every_human_submitted(session, &mut deltas);
+    Ok(deltas)
+}
+
+/// Deckbuilding completes once every human seat has submitted a deck: the
+/// pod moves on by its procedure's post-draft play, recorded in `deltas`.
+/// Read by the last submission and by the replacement of the last human yet
+/// to submit; called only in `Deckbuilding`.
+fn complete_deckbuilding_if_every_human_submitted(
+    session: &mut DraftSession,
+    deltas: &mut Vec<DraftDelta>,
+) {
     // Check if all human seats have submitted
     let human_count = session
         .seats
@@ -2809,8 +2827,6 @@ fn apply_submit_deck(
             status: next_status,
         });
     }
-
-    Ok(deltas)
 }
 
 #[cfg(test)]
@@ -6448,5 +6464,160 @@ mod tests {
             }),
             "{errors:?}"
         );
+    }
+
+    /// A deck of forty basic lands: legal from any pool, since basics are
+    /// addable in any number.
+    fn basic_deck() -> Vec<String> {
+        std::iter::repeat_n("Plains".to_string(), 40).collect()
+    }
+
+    fn replace(seat: u8) -> DraftAction {
+        DraftAction::ReplaceSeatWithBot { seat, name: None }
+    }
+
+    fn completes_deckbuilding(deltas: &[DraftDelta]) -> bool {
+        deltas
+            .iter()
+            .any(|delta| matches!(delta, DraftDelta::TransitionedTo { .. }))
+    }
+
+    /// A bot seat submits no deck, so the replacement of the last human yet
+    /// to submit completes deckbuilding as that human's submission would: by
+    /// the kind's post-draft play, with its transition recorded.
+    #[test]
+    fn replacing_the_last_human_yet_to_submit_completes_deckbuilding() {
+        // Premier: tournament pairings follow. Seat 0 submits through the
+        // reducer; seats 1 and 2 are replaced while seat 3 has yet to submit,
+        // which leaves the pod deckbuilding; seat 3's replacement completes it.
+        let mut session = deckbuilding_session(DraftKind::Premier);
+        apply(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: basic_deck(),
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+            },
+            None,
+        )
+        .expect("seat 0's deck is legal");
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        for seat in [1, 2] {
+            let deltas = apply(&mut session, replace(seat), None).unwrap();
+            assert!(!completes_deckbuilding(&deltas));
+            assert_eq!(session.status, DraftStatus::Deckbuilding);
+        }
+        let deltas = apply(&mut session, replace(3), None).unwrap();
+        assert_eq!(session.status, DraftStatus::Pairing);
+        assert_eq!(
+            deltas,
+            vec![
+                DraftDelta::SeatReplacedWithBot { seat: 3 },
+                DraftDelta::TransitionedTo {
+                    status: DraftStatus::Pairing
+                },
+            ]
+        );
+
+        // Commander Draft: the pod completes, with no tournament pairings.
+        let mut session = deckbuilding_session(DraftKind::CommanderDraft);
+        session.submitted_decks.insert(
+            PlayerId(0),
+            DraftDeckSubmission {
+                seat: 0,
+                main_deck: Vec::new(),
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+            },
+        );
+        for seat in [1, 2] {
+            apply(&mut session, replace(seat), None).unwrap();
+            assert_eq!(session.status, DraftStatus::Deckbuilding);
+        }
+        let deltas = apply(&mut session, replace(3), None).unwrap();
+        assert_eq!(session.status, DraftStatus::Complete);
+        assert!(deltas.contains(&DraftDelta::TransitionedTo {
+            status: DraftStatus::Complete
+        }));
+
+        // Outside deckbuilding a replacement moves nothing, even when every
+        // human left would have submitted.
+        let mut session = deckbuilding_session(DraftKind::Premier);
+        session.status = DraftStatus::Drafting;
+        session.submitted_decks.insert(
+            PlayerId(0),
+            DraftDeckSubmission {
+                seat: 0,
+                main_deck: Vec::new(),
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+            },
+        );
+        for seat in [1, 2, 3] {
+            let deltas = apply(&mut session, replace(seat), None).unwrap();
+            assert!(!completes_deckbuilding(&deltas));
+        }
+        assert_eq!(session.status, DraftStatus::Drafting);
+
+        // The FIFO flow reaches the same check through `apply_at`: a two-seat
+        // pod drafted to deckbuilding, seat 0's deck submitted, seat 1
+        // replaced.
+        let config = DraftConfig {
+            flow: crate::types::DraftFlow::FifoAsync,
+            clock_policy: crate::types::DraftClockPolicy {
+                pick: crate::types::PickClockPolicy::Off,
+                review_duration_ms: 0,
+            },
+            pod_size: 2,
+            cards_per_pack: 2,
+            pack_count: 1,
+            ..test_session(2).0.config
+        };
+        let seats = (0..2)
+            .map(|seat| DraftSeat::Human {
+                player_id: PlayerId(seat),
+                display_name: format!("Player {seat}"),
+            })
+            .collect();
+        let mut session = DraftSession::new_fifo(
+            config,
+            seats,
+            "TEST-FIFO".to_string(),
+            crate::types::DraftSessionId("fifo-replace".to_string()),
+        )
+        .unwrap();
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 2,
+        };
+        apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1000).unwrap();
+        while session.status == DraftStatus::Drafting {
+            let selection = (0..2)
+                .find_map(|seat| crate::pick_pass::legal_auto_selection(&session, seat))
+                .expect("a drafting seat owes a selection");
+            apply_at(&mut session, selection, None, 1000).unwrap();
+        }
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        apply_at(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: basic_deck(),
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+            },
+            None,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        let deltas = apply_at(&mut session, replace(1), None, 1000).unwrap();
+        assert_eq!(session.status, DraftStatus::Pairing);
+        assert!(completes_deckbuilding(&deltas));
     }
 }

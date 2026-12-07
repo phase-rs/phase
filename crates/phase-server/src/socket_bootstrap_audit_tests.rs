@@ -145,6 +145,15 @@ fn draft_join_bootstrap_precedes_a_concurrent_host_mutation() {
             )
             .await;
             gate.entered.notified().await;
+            // The join is published inside its draft guard, after its save,
+            // to every seat already attached: the host reads it first.
+            match next_draft_result(&mut host).await {
+                ServerMessage::DraftStateUpdate { view } => {
+                    assert_eq!(view.seats[1].display_name, "guest");
+                    assert!(view.seats[1].connected);
+                }
+                other => panic!("expected the join's view, got {other:?}"),
+            }
             replace_bot(&mut host, &code).await;
             match next_draft_result(&mut guest).await {
                 ServerMessage::DraftStateUpdate { .. } => {
