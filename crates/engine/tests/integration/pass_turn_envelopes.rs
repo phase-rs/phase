@@ -320,25 +320,6 @@ fn envelope_of_a_window_the_loop_guard_hands_back() {
         .expect("P1 chooses to pass");
     hands_back(&mut runner);
 
-    // Once every trigger of the loop has spent its rounds the record stops
-    // changing, so the loop's states can still compare equal (CR 104.4b).
-    for _ in 0..8 {
-        runner.act(GameAction::PassPriority).expect("pass the lap");
-    }
-    let settled = runner.state().pass_turn_shortcuts[&P1]
-        .passed_triggers
-        .clone();
-    for _ in 0..8 {
-        runner
-            .act(GameAction::PassPriority)
-            .expect("pass another lap");
-    }
-    assert_eq!(
-        runner.state().pass_turn_shortcuts[&P1].passed_triggers,
-        settled,
-        "a spent record no longer changes"
-    );
-
     // Stop passing gives P1 that window: no request, no automatic pass.
     runner
         .act(GameAction::CancelAutoPass)
@@ -744,4 +725,28 @@ fn pass_turn_hands_a_controlled_seats_loop_window_to_its_controller() {
         runner.act(GameAction::PassPriority).expect("pass");
     }
     panic!("the loop was never handed to the controller");
+}
+
+/// Once every trigger of the loop has spent its rounds the record stops
+/// changing, so the loop's states can still compare equal (CR 104.4b).
+#[test]
+fn pass_turn_a_spent_record_stops_changing() {
+    let Some(db) = shared_card_db() else { return };
+    let mut runner = armed_against_the_loop(db, 2, &[P1]);
+    assert_eq!(run_until_held(&mut runner), P1);
+    let lap = |runner: &mut GameRunner| {
+        for _ in 0..8 {
+            runner.act(GameAction::PassPriority).expect("pass the lap");
+        }
+        runner.state().pass_turn_shortcuts[&P1]
+            .passed_triggers
+            .clone()
+    };
+    let settled = lap(&mut runner);
+    assert!(!settled.is_empty(), "reach guard: the loop's triggers");
+    assert_eq!(
+        lap(&mut runner),
+        settled,
+        "a spent record no longer changes"
+    );
 }
