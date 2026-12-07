@@ -85,6 +85,7 @@ fn captain_nghathrod_end_step_skips_eliminated_opponent_graveyard() {
             keywords: vec![],
             trigger_definitions: vec![],
             trigger_source_context: None,
+            departure_copy: None,
             power: Some(2),
             toughness: Some(2),
             base_power: Some(2),

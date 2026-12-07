@@ -157,7 +157,7 @@ fn block(runner: &mut GameRunner, blocks: &[(ObjectId, ObjectId)]) {
         .expect("legal blocker declaration");
     assert!(
         result.events.iter().any(|event| matches!(
-            event, GameEvent::BlockersDeclared { assignments } if assignments == blocks
+            event, GameEvent::BlockersDeclared { assignments, .. } if assignments == blocks
         )),
         "{:?}",
         result.events
