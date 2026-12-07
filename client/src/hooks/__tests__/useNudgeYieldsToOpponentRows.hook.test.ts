@@ -142,7 +142,8 @@ beforeEach(() => {
     const box = rects.get(this);
     return box ? (box.bottom - box.top) / (this === rail ? railScale : 1) : 0;
   });
-  // jsdom computes no pseudo-elements: a test's generated content stands in.
+  // The test DOM (happy-dom) computes no pseudo-elements: a test's generated
+  // content stands in.
   const elementStyle = window.getComputedStyle.bind(window);
   vi.spyOn(window, "getComputedStyle").mockImplementation((target: Element, pseudo?: string | null) => {
     if (!pseudo) return elementStyle(target);
@@ -617,8 +618,9 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
   });
 
   it("does not count what sits at opacity 0, itself or inside a parent, and counts it once it shows", async () => {
-    // A card clear of the band, and an attack arrow mounting at opacity 0 below
-    // it, its chevrons reaching into the band.
+    // A card clear of the band, and an element at opacity 0 below it, reaching
+    // into the band, with no animation. Its opacity is written as a style here;
+    // the shipped arrow's native fade is the next test.
     rows.removeAttribute("data-opponent-rows");
     rows.setAttribute("data-opponent-cards", "");
     const card = element({ "data-permanent-card": "7" }, rows);
@@ -630,7 +632,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     arrow.style.opacity = "0";
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
     expect(result.current).toBe(false);
-    // Its fade-in writes its style: the first visible step counts.
+    // A fade that writes its style: the first visible step counts.
     arrow.style.opacity = "0.2";
     await flushMutations();
     expect(result.current).toBe(true);
@@ -639,6 +641,73 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     arrow.style.opacity = "";
     chevrons.style.opacity = "0";
     await flushMutations();
+    expect(result.current).toBe(false);
+  });
+
+  it("counts an element at opacity 0 once a native fade starts on it, on the next frame, with no style written", async () => {
+    // AttackArrow (PermanentCard.tsx:1518-1521) mounts at opacity 0 and fades
+    // in over 0.2 s. Motion may play that as a native animation, started a
+    // frame after the mount, that writes no style until it ends.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const card = element({ "data-permanent-card": "7" }, rows);
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
+    const arrow = element({ "data-attack-arrow": "down" }, card);
+    rects.set(arrow, { left: 1402, right: 1458, top: 184, bottom: 214 });
+    arrow.style.opacity = "0";
+    let animations: Pick<Animation, "pending" | "playState">[] = [];
+    Object.assign(arrow, { getAnimations: () => animations });
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const runFrame = () => act(() => {
+      for (const callback of frames.splice(0)) callback(0);
+    });
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(false);
+    expect(frames).toHaveLength(1);
+    // The first frame: Motion has not started the fade yet.
+    runFrame();
+    expect(result.current).toBe(false);
+    // It starts; the next frame's read counts the arrow, before that frame is
+    // painted, with no mutation to report it.
+    animations = [{ pending: true, playState: "running" }];
+    runFrame();
+    expect(result.current).toBe(true);
+  });
+
+  it("reads again on three frames after a change while something sits at opacity 0 with no animation, then stops", async () => {
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const card = element({ "data-permanent-card": "7" }, rows);
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
+    const faded = element({}, card);
+    rects.set(faded, { left: 1402, right: 1458, top: 184, bottom: 214 });
+    faded.style.opacity = "0";
+    const frames: FrameRequestCallback[] = [];
+    let requested = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      requested += 1;
+      return frames.push(callback);
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const runFrames = (count: number) => {
+      for (let frame = 0; frame < count; frame += 1) {
+        act(() => {
+          for (const callback of frames.splice(0)) callback(0);
+        });
+      }
+    };
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    runFrames(10);
+    expect(frames, "the re-reads after mounting have stopped").toHaveLength(0);
+    // One change: three frames read again, then nothing more is asked for.
+    const before = requested;
+    faded.setAttribute("class", "still-faded");
+    await flushMutations();
+    runFrames(10);
+    expect(requested - before).toBe(3);
+    expect(frames).toHaveLength(0);
     expect(result.current).toBe(false);
   });
 

@@ -1400,6 +1400,93 @@ test("4-seat split: a first-run hint over an opponent's veiled creature yields o
   await expect(hint).toHaveCount(1);
 });
 
+// Each fade below starts a frame after the mount, as Motion starts it; the
+// second waits 120 ms first, longer than the frames read again after a change,
+// so only the running animation, not a visible opacity, tells the hook.
+for (const delay of [0, 120]) test(`4-seat split, reduced motion: a first-run hint over an attack arrow mounting at opacity 0 yields before any frame paints the arrow's native fade-in (delay ${delay} ms)`, async ({ page }) => {
+  // AttackArrow (PermanentCard.tsx:1518-1521) mounts at opacity 0 and fades in
+  // over 0.2 s, ease-out; with reduced motion nothing else about it changes.
+  // Motion plays that fade natively, starting it a frame after the mount and
+  // writing no style until it ends (seen on this board's combat scene: the
+  // arrow's style keeps `opacity: 0` while its computed opacity rises). That is
+  // reproduced here inside seat 3's Grizzly Bears, veiled so the arrow is all
+  // that is under the hint: nothing else moves.
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "split", motion: "reduced" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const card = page.locator('[data-testid="player-area-3"] [data-permanent-card="104"]');
+  await expect(hint).toHaveCount(1);
+  await expect(card).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const cardBox = (await card.boundingBox())!;
+  const centre = { x: cardBox.x + cardBox.width / 2, y: cardBox.y + cardBox.height / 2 };
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  await card.evaluate((element) => {
+    (element as HTMLElement).style.visibility = "hidden";
+  });
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  const over = (await hint.boundingBox())!;
+  expect(over.y, "premise: the shown hint covers the veiled card's centre").toBeLessThan(centre.y);
+  expect(over.y + over.height).toBeGreaterThan(centre.y);
+
+  // Record every frame as painted (read after its animation callbacks and
+  // layout, before paint): whether the hint is drawn, and the arrow's computed
+  // opacity. Then mount the arrow at opacity 0, and start its fade natively on
+  // the next frame.
+  await page.evaluate(({ cardSelector, delay }) => {
+    const record = { frames: [] as { drawn: boolean; opacity: number }[], running: true };
+    Object.assign(window, { __fadeFrames: record });
+    const probe = document.createElement("div");
+    probe.style.cssText = "position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none";
+    document.body.appendChild(probe);
+    const sample = new ResizeObserver(() => {
+      const arrow = document.querySelector("[data-e2e-fading-arrow]");
+      record.frames.push({
+        drawn: document.querySelector("[data-mobile-action-right] [data-rail-nudge]") !== null,
+        opacity: arrow ? Number(getComputedStyle(arrow).opacity) : 0,
+      });
+    });
+    sample.observe(probe);
+    let wide = false;
+    const tick = () => {
+      if (!record.running) {
+        sample.disconnect();
+        probe.remove();
+        return;
+      }
+      wide = !wide;
+      probe.style.width = wide ? "2px" : "1px";
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    const root = document.querySelector<HTMLElement>(cardSelector)!;
+    if (getComputedStyle(root).position === "static") root.style.position = "relative";
+    const arrow = document.createElement("div");
+    arrow.setAttribute("data-e2e-fading-arrow", "");
+    arrow.style.cssText = "position: absolute; inset: 0; visibility: visible; background-color: rgb(103, 220, 242); opacity: 0";
+    root.appendChild(arrow);
+    requestAnimationFrame(() => {
+      arrow.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay, easing: "ease-out", fill: "forwards" });
+    });
+  }, { cardSelector: '[data-testid="player-area-3"] [data-permanent-card="104"]', delay });
+  await expect(hint).toHaveCount(0);
+  await page.waitForTimeout(400 + delay);
+  const frames = await page.evaluate(() => {
+    const record = (window as unknown as { __fadeFrames: { frames: { drawn: boolean; opacity: number }[]; running: boolean } }).__fadeFrames;
+    record.running = false;
+    return record.frames;
+  });
+  expect(frames.some((frame) => frame.opacity > 0), "premise: the fade was painted").toBe(true);
+  expect(frames.some((frame) => frame.opacity === 1), "premise: the fade ran to its end").toBe(true);
+  expect(frames.filter((frame) => frame.drawn && frame.opacity > 0), "frames with the hint over the fading arrow").toEqual([]);
+  expect(await page.locator("[data-e2e-fading-arrow]").evaluate((arrow) => arrow.getAttribute("style")), "the fade wrote no opacity").toContain("opacity: 0");
+});
+
 test("4-seat split, collapsed lands: a first-run hint yields over an opponent's lands summary, which stays tappable, and returns with room", async ({ page }) => {
   // Each opponent controls only a Forest, and lands are collapsed: seat 3's
   // middle row holds its lands summary button and no permanent card.

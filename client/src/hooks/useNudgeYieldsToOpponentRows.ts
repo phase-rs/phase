@@ -114,8 +114,8 @@ const OUT_OF_FLOW: ReadonlySet<string> = new Set(["absolute", "fixed"]);
  * colour whose alpha, where it has one, is 0 or 0%. The alpha is the fourth
  * part of a comma form (`rgba(0, 0, 0, 0)`) or what follows the slash of a
  * space form (`rgb(0 0 0 / 0)`, `color(srgb 1 0 0 / 0)`); a colour with
- * neither (`rgb(255, 0, 0)`) is opaque. An empty value is jsdom's for an
- * unset property; a browser always computes one.
+ * neither (`rgb(255, 0, 0)`) is opaque. An empty value is what a test DOM
+ * without a cascade returns for an unset property; a browser always computes one.
  */
 export function isClearColor(color: string): boolean {
   const value = color.trim().toLowerCase();
@@ -157,6 +157,19 @@ function drawsNothingItself(element: Element): boolean {
 }
 
 /**
+ * Whether an element runs an animation, or is about to: a fade-in Motion plays
+ * as a native (WAAPI) animation writes no style until it ends, so its computed
+ * `opacity` is the only sign of it.
+ */
+function isAnimating(element: Element): boolean {
+  return typeof element.getAnimations === "function"
+    && element.getAnimations().some((animation) => animation.pending || animation.playState === "running");
+}
+
+/** Frames to read again after a change while an element sits at `opacity: 0` with no animation yet. */
+const FADE_START_FRAMES = 3;
+
+/**
  * Every box an opponent row shows: each element under a surface root, as much
  * of it as its scrollports show. Boxes are kept apart (never one union), and
  * empty ones are skipped, so a hidden element never stretches a box. Three
@@ -164,9 +177,12 @@ function drawsNothingItself(element: Element): boolean {
  * - one whose computed `visibility` is `hidden` or `collapse`: a card veiled
  *   while its flight or animation stands in for it, and its exile ghosts. A
  *   child that sets `visibility: visible` inside it still counts;
- * - one at `opacity: 0`, or inside one up to and including the row: an attack
- *   arrow as it mounts. Its fade-in writes its style, so the card row's
- *   observer measures again as it shows;
+ * - one at `opacity: 0` with no animation running or pending, or inside one up
+ *   to and including the row: an attack arrow as it mounts. Its fade-in counts
+ *   from its first frame. Motion may play it natively, writing no style until
+ *   it ends, and may start it a frame after the mount; so while anything is
+ *   skipped this way (`transparentSeen.found`), the hook reads again on the
+ *   next few frames;
  * - a wrapper around only those: an element that nobody presses or focuses,
  *   with no text of its own, that draws nothing itself (no background, border,
  *   outline, shadow or generated content), whose children in the flow (the
@@ -178,7 +194,7 @@ function drawsNothingItself(element: Element): boolean {
  * drag or focus, counts by its box alone: what it paints there (a font glyph
  * drawn by a pseudo-element, a transparent touch target) is never guessed at.
  */
-function paintedBoxes(holder: Element): DOMRect[] {
+function paintedBoxes(holder: Element, transparentSeen: { found: boolean }): DOMRect[] {
   const elements = new Set<Element>();
   for (const root of Array.from(holder.querySelectorAll(SURFACE_ROOT_SELECTOR))) {
     if (elements.has(root)) continue;
@@ -191,8 +207,9 @@ function paintedBoxes(holder: Element): DOMRect[] {
     const known = transparent.get(element);
     if (known !== undefined) return known;
     const parent = element.parentElement;
-    const answer = getComputedStyle(element).opacity === "0"
-      || (element !== holder && parent !== null && isTransparent(parent));
+    const clear = getComputedStyle(element).opacity === "0" && !isAnimating(element);
+    if (clear) transparentSeen.found = true;
+    const answer = clear || (element !== holder && parent !== null && isTransparent(parent));
     transparent.set(element, answer);
     return answer;
   };
@@ -322,16 +339,21 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
     // still gets its mutation subscription when it lies on another path.
     const sized = new Set<Element>();
     const mutated = new Set<Element>();
-    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
+    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => change());
     // A drag, a Flex Layout scale or a band resize moves the rail or a row by
     // writing an ancestor's style, without resizing the rail or the row.
-    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
+    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => change());
     // A card turns by writing its own transform, and a decoration (an attack
     // arrow, an exile ghost, a badge) mounts or changes class without resizing
     // anything, so each card row's subtree is watched for all three. One
     // observer per effect: a second observe() call on the same target with the
     // path observer would replace that observer's options there.
-    const cardObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
+    const cardObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => change());
+    // Set by each read: whether it skipped an element at opacity 0 with no
+    // animation yet, which a native fade may start on a coming frame.
+    const transparentSeen = { found: false };
+    let fadeFrame = 0;
+    let fadeChecksLeft = 0;
     const cardRows = new Set<Element>();
     const observeSize = (element: Element) => {
       if (sized.has(element)) return;
@@ -402,9 +424,10 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
           cardObserver?.observe(holder, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class"] });
         }
       }
+      transparentSeen.found = false;
       const boxes = [
         ...rows.map((row) => row.getBoundingClientRect()),
-        ...cardHolders.flatMap(paintedBoxes),
+        ...cardHolders.flatMap((holder) => paintedBoxes(holder, transparentSeen)),
       ];
       return nudgeWouldCoverOpponentRows(
         railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewport), scale, boxes);
@@ -420,7 +443,7 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       // A hint that just yielded has left the document: let it go now.
       forgetDetached();
     };
-    const measure = () => {
+    const measureOnce = () => {
       const covers = read();
       if (covers === null) return;
       if (!applyNow) {
@@ -436,17 +459,36 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       // most two answers instead of going back and forth.
       if (!covers && read() === true) apply(true);
     };
-    measure();
-    const stopViewport = observeViewportSize(measure);
+    // While a read skipped something at opacity 0 with no animation, read
+    // again on each of the next few frames after the change that led to it,
+    // before each is painted: a native fade starting there counts from its
+    // first frame. With nothing so skipped, or the frames spent, it stops.
+    const measure = () => {
+      measureOnce();
+      if (!transparentSeen.found || fadeFrame !== 0 || fadeChecksLeft <= 0) return;
+      if (typeof requestAnimationFrame === "undefined") return;
+      fadeChecksLeft -= 1;
+      fadeFrame = requestAnimationFrame(() => {
+        fadeFrame = 0;
+        measure();
+      });
+    };
+    const change = () => {
+      fadeChecksLeft = FADE_START_FRAMES;
+      measure();
+    };
+    change();
+    const stopViewport = observeViewportSize(change);
     // The measures above ran in this layout effect, already before paint.
     applyNow = true;
-    document.addEventListener("scroll", measure, { capture: true, passive: true });
+    document.addEventListener("scroll", change, { capture: true, passive: true });
     return () => {
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       cardObserver?.disconnect();
       stopViewport();
-      document.removeEventListener("scroll", measure, { capture: true });
+      document.removeEventListener("scroll", change, { capture: true });
+      if (fadeFrame !== 0) cancelAnimationFrame(fadeFrame);
     };
   }, [wantedNudge, boardLayout]);
 
