@@ -76,11 +76,9 @@ fn seen(events: &[GameEvent], player: PlayerId) -> Vec<Seen> {
                 amount,
                 new_total,
                 damage_source,
-            } if *player_id == player => Some(Seen::Life(
-                *amount,
-                new_total.total(),
-                damage_source.0,
-            )),
+            } if *player_id == player => {
+                Some(Seen::Life(*amount, new_total.total(), damage_source.0))
+            }
             GameEvent::DamageDealt {
                 source_id,
                 target: TargetRef::Player(damaged),
@@ -183,10 +181,7 @@ fn an_infect_attacker_adds_damage_but_no_life_loss() {
 
 /// Casts the Archangel in `angel` kicked once ({B}), aims its trigger at its own
 /// controller P0, and passes until the stack settles.
-fn cast_kicked_angel_at_its_controller(
-    runner: &mut GameRunner,
-    angel: ObjectId,
-) -> Vec<GameEvent> {
+fn cast_kicked_angel_at_its_controller(runner: &mut GameRunner, angel: ObjectId) -> Vec<GameEvent> {
     let card_id = runner.state().objects[&angel].card_id;
     let mut events = runner
         .act(GameAction::CastSpell {
