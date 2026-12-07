@@ -1038,6 +1038,7 @@ fn declaration_offerable_with_payment_root(
             player,
             pending.object_id,
             &joint_costs,
+            pending.ability.chosen_x,
         ) {
             return Ok(false);
         }
@@ -12097,7 +12098,7 @@ pub(super) fn bind_activation_tap_count(cost: &AbilityCost, chosen_x: u32) -> Ab
     }
 }
 
-fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
+pub(super) fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
     match cost {
         AbilityCost::Blight { count } => AbilityCost::Blight {
             count: crate::types::ability::BlightCount::Fixed(count.with_announced_x(chosen_x)),
@@ -14529,6 +14530,7 @@ pub(super) fn required_declaration_offerable_under_alternative(
             player,
             pending.object_id,
             &joint_costs,
+            pending.ability.chosen_x,
         )
     {
         return Ok(false);
@@ -15206,6 +15208,18 @@ fn pay_additional_cost_with_source(
                     "Minimum legal X value {min} exceeds maximum payable X value {max}"
                 )));
             }
+            // CR 118.3 + CR 118.9d + CR 601.2h: the cast's other unpaid object
+            // costs (Escape's "exile three other cards") can take objects this
+            // X cost could also take, so the cap is the largest X that leaves
+            // them payable.
+            let Some(max) =
+                largest_x_payable_beside_companions(state, player, &pending, &cost, min, max)?
+            else {
+                super::casting::handle_cancel_cast(state, &pending, events);
+                return Err(EngineError::ActionNotAllowed(format!(
+                    "No X from {min} to {max} leaves the spell's other costs payable"
+                )));
+            };
             // CR 601.6 + CR 601.3a: no announceable X lets the spell be cast.
             if super::casting::every_announceable_x_is_prohibited(state, player, &pending, min, max)
             {
@@ -16482,6 +16496,67 @@ pub(super) fn activation_tap_x_max(
 pub(super) struct TapCountEligibility<'a> {
     pub(super) excluded: &'a [ObjectId],
     pub(super) mana_can_change_taps: bool,
+}
+
+/// CR 107.3a + CR 118.3 + CR 118.9d + CR 601.2h: the largest X in `min..=max`
+/// for which `cost`, with that X announced, still has a disjoint object
+/// assignment beside the cast's other unpaid required costs: its cast variant's
+/// residual (Escape's exile) and the required additional costs declared after
+/// it. Skeletal Scrying's "exile X cards from your graveyard" escaped with four
+/// graveyard cards caps X at 1, leaving three for Escape. `None` when no X in
+/// the range does; `max` when the cast has no such companion cost.
+///
+/// Each such cost needs at least as many objects (or as much life) for a larger
+/// X, so payability only falls as X grows and the largest payable X is found by
+/// bisection.
+fn largest_x_payable_beside_companions(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    cost: &AbilityCost,
+    min: u32,
+    max: u32,
+) -> Result<Option<u32>, EngineError> {
+    let residual = cast_variant_cost_residual(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+        pending.alternative_cost_keyword.as_ref(),
+    )?;
+    let later_required = match pending.additional_cost_flow.as_ref() {
+        Some(AdditionalCost::Required(next)) => Some(next),
+        _ => None,
+    };
+    let mut costs = vec![cost];
+    costs.extend(residual.as_ref());
+    costs.extend(later_required);
+    if costs.len() == 1 {
+        return Ok(Some(max));
+    }
+    let payable = |x: u32| {
+        super::cost_payability::spell_costs_have_disjoint_object_assignment(
+            state,
+            player,
+            pending.object_id,
+            &costs,
+            Some(x),
+        )
+    };
+    if !payable(min) {
+        return Ok(None);
+    }
+    // Invariant: `payable(low)`.
+    let (mut low, mut high) = (min, max);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if payable(mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    Ok(Some(low))
 }
 
 fn additional_cost_x_max(

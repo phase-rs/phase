@@ -543,10 +543,18 @@ enum ObjectLegDemand {
     /// player can't steer which cards it takes, so it still fails closed when
     /// it shares a candidate with another leg under the overlap policy.
     AtRandom(usize),
-    /// A count the joint model doesn't represent: an announced X, "any number",
-    /// an aggregate threshold, a dynamic quantity, or an unchosen `OneOf`
-    /// branch. Such a leg may never compete with another leg for an object (it
-    /// fails closed instead).
+    /// CR 107.3a + CR 601.2b + CR 601.2h: a count the player chooses, of at
+    /// least this many objects: an X not yet announced (X=0 is legal), "any
+    /// number", "one or more". The player can always choose the minimum, so
+    /// the leg is payable when this many objects remain for it beside the
+    /// other legs: the joint assignment reserves exactly the minimum. Once X is
+    /// announced the leg is [`Self::Exactly`]. The activation overlap policy
+    /// still fails closed when such a leg shares a candidate, since its prompt
+    /// isn't narrowed to a joint completion.
+    ChosenAtLeast(usize),
+    /// A count the joint model doesn't represent: an aggregate threshold, a
+    /// dynamic quantity, or an unchosen `OneOf` branch. Such a leg may never
+    /// compete with another leg for an object (it fails closed instead).
     Unmodeled,
 }
 
@@ -555,7 +563,9 @@ impl ObjectLegDemand {
     /// leg; `None` for a count the model can't represent.
     fn assignment_slots(self) -> Option<usize> {
         match self {
-            Self::Exactly(count) | Self::AtRandom(count) => Some(count),
+            Self::Exactly(count) | Self::AtRandom(count) | Self::ChosenAtLeast(count) => {
+                Some(count)
+            }
             Self::Unmodeled => None,
         }
     }
@@ -761,14 +771,15 @@ fn object_leg_demand_and_candidates(
                 SacrificeRequirement::ObjectCount {
                     bounds: CostObjectCount::Exactly { count },
                 } => ObjectLegDemand::Exactly(*count as usize),
-                // CR 107.3a: the X sentinel is announced later. The joint
-                // model also cannot reserve the surplus of a ranged payment.
-                SacrificeRequirement::Variable
-                | SacrificeRequirement::ObjectCount {
-                    bounds: CostObjectCount::AtLeast { .. },
+                // CR 107.3a: the X sentinel is announced later, and X=0 is
+                // legal. A ranged payment ("one or more") needs its minimum.
+                SacrificeRequirement::Variable => ObjectLegDemand::ChosenAtLeast(0),
+                SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::AtLeast { count },
+                } => ObjectLegDemand::ChosenAtLeast(*count as usize),
+                SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => {
+                    ObjectLegDemand::Unmodeled
                 }
-                | SacrificeRequirement::Aggregate { .. }
-                | SacrificeRequirement::All => ObjectLegDemand::Unmodeled,
             };
             (demand, candidates)
         }
@@ -846,8 +857,10 @@ fn object_leg_demand_and_candidates(
                     *count,
                 ),
             };
+            // CR 107.3a + CR 601.2b: an unannounced X and "any number" both
+            // admit zero, mirroring the per-leg gate.
             let demand = if *count == EXILE_COST_X || *count == EXILE_COST_ANY_NUMBER {
-                ObjectLegDemand::Unmodeled
+                ObjectLegDemand::ChosenAtLeast(0)
             } else {
                 ObjectLegDemand::Exactly(*count as usize)
             };
@@ -1130,16 +1143,31 @@ pub(crate) fn object_cost_legs_jointly_payable(
 /// Any `OneOf` inside `costs` is satisfied if at least one of its branches
 /// admits a disjoint assignment with the rest. A random discard reserves its
 /// fixed count after the chosen legs (Retrace's land discard beside Sonic
-/// Seizure's "discard a card at random" needs two cards), and a leg whose
-/// count the model can't represent fails closed if it shares a candidate.
+/// Seizure's "discard a card at random" needs two cards). A leg whose count the
+/// player chooses reserves its minimum: before `announced_x` is known, Skeletal
+/// Scrying's "exile X cards from your graveyard" beside Escape's three needs
+/// three cards (X=0), and once X is announced it needs X + 3. A leg whose count
+/// the model can't represent fails closed if it shares a candidate.
 pub(crate) fn spell_costs_have_disjoint_object_assignment(
     state: &GameState,
     player: PlayerId,
     source: ObjectId,
     costs: &[&AbilityCost],
+    announced_x: Option<u32>,
 ) -> bool {
     let mut leaves = Vec::new();
     expand_spell_cost_disjunctions(costs, &mut leaves, &mut |flat| {
+        // CR 107.3a + CR 601.2b: an announced X fixes the count of every leg
+        // that reads it.
+        let flat: Vec<std::borrow::Cow<'_, AbilityCost>> = flat
+            .iter()
+            .map(|&leaf| match announced_x {
+                Some(x) => {
+                    std::borrow::Cow::Owned(super::casting_costs::concretize_chosen_x_cost(leaf, x))
+                }
+                None => std::borrow::Cow::Borrowed(leaf),
+            })
+            .collect();
         if !flat
             .iter()
             .all(|leaf| leaf.is_payable_for_spell(state, player, source))
@@ -1147,7 +1175,7 @@ pub(crate) fn spell_costs_have_disjoint_object_assignment(
             return false;
         }
         let mut legs = Vec::new();
-        for leaf in flat {
+        for leaf in &flat {
             collect_object_cost_legs(
                 state,
                 player,
@@ -3543,45 +3571,148 @@ mod tests {
         let costs = [&random, &chosen_island];
         let (state, source) = joint_discard_state(&[true]);
         assert!(!spell_costs_have_disjoint_object_assignment(
-            &state, P0, source, &costs
+            &state, P0, source, &costs, None
         ));
         let (state, source) = joint_discard_state(&[true, false]);
         assert!(spell_costs_have_disjoint_object_assignment(
-            &state, P0, source, &costs
+            &state, P0, source, &costs, None
         ));
     }
 
-    /// CR 118.3 + CR 601.2h: a leg whose count the joint model can't represent
-    /// (Skeletal Scrying's "exile X cards from your graveyard", X announced
-    /// later) reserves no slot, so it fails closed when it could take a card
-    /// another leg needs, however many cards there are.
-    #[test]
-    fn spell_joint_assignment_fails_closed_on_unmodeled_overlap() {
+    /// `cards` graveyard cards of mana value 1 for P0 and a source spell in
+    /// hand.
+    fn graveyard_cards_state(cards: usize) -> (GameState, ObjectId) {
         let mut scenario = GameScenario::new();
         let source = scenario.add_card_to_hand(P0, "Source Spell");
-        for i in 0..4 {
-            scenario.add_creature_to_graveyard(P0, &format!("Graveyard Card {i}"), 1, 1);
+        for i in 0..cards {
+            scenario
+                .add_creature_to_graveyard(P0, &format!("Graveyard Card {i}"), 1, 1)
+                .with_mana_cost(ManaCost::Cost {
+                    generic: 1,
+                    shards: vec![],
+                });
         }
-        let state = scenario.state;
-        let graveyard_exile = |count| AbilityCost::Exile {
+        (scenario.state, source)
+    }
+
+    fn graveyard_exile(count: u32) -> AbilityCost {
+        AbilityCost::Exile {
             count,
             zone: Some(Zone::Graveyard),
             filter: None,
+        }
+    }
+
+    /// CR 107.3a + CR 118.9d + CR 601.2b + CR 601.2h: Skeletal Scrying's
+    /// "exile X cards from your graveyard" beside Escape's "exile three other
+    /// cards". Before X is announced the player may still choose X=0, so the
+    /// X leg reserves nothing and three cards suffice; two don't. Once X is
+    /// announced the leg needs exactly X cards of its own.
+    #[test]
+    fn spell_joint_assignment_reserves_an_x_legs_minimum_then_its_announced_count() {
+        let (exile_x, escape) = (graveyard_exile(EXILE_COST_X), graveyard_exile(3));
+        let costs = [&exile_x, &escape];
+        for (cards, announced_x, payable) in [
+            (2, None, false),
+            (3, None, true),
+            (3, Some(0), true),
+            (3, Some(1), false),
+            (4, Some(1), true),
+            (4, Some(2), false),
+        ] {
+            let (state, source) = graveyard_cards_state(cards);
+            assert_eq!(
+                spell_costs_have_disjoint_object_assignment(
+                    &state,
+                    P0,
+                    source,
+                    &costs,
+                    announced_x
+                ),
+                payable,
+                "{cards} cards, X = {announced_x:?}"
+            );
+        }
+    }
+
+    /// CR 601.2h: "any number" and a "one or more" sacrifice are counts the
+    /// player chooses; each reserves its minimum beside a fixed leg instead of
+    /// refusing the shared candidates.
+    #[test]
+    fn spell_joint_assignment_reserves_chosen_count_minimums() {
+        let any_number = graveyard_exile(EXILE_COST_ANY_NUMBER);
+        let escape = graveyard_exile(3);
+        let (state, source) = graveyard_cards_state(3);
+        assert!(spell_costs_have_disjoint_object_assignment(
+            &state,
+            P0,
+            source,
+            &[&any_number, &escape],
+            None
+        ));
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_card_to_hand(P0, "Source Spell");
+        for i in 0..2 {
+            scenario.add_creature(P0, &format!("Creature {i}"), 1, 1);
+        }
+        let state = scenario.state;
+        let sacrifice = |requirement| {
+            AbilityCost::Sacrifice(SacrificeCost {
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                requirement,
+            })
         };
-        let (exile_x, exile_one) = (graveyard_exile(EXILE_COST_X), graveyard_exile(1));
+        let one_or_more = sacrifice(SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::AtLeast { count: 1 },
+        });
+        let one = sacrifice(SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::Exactly { count: 1 },
+        });
+        let two = sacrifice(SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::Exactly { count: 2 },
+        });
+        assert!(spell_costs_have_disjoint_object_assignment(
+            &state,
+            P0,
+            source,
+            &[&one_or_more, &one],
+            None
+        ));
         assert!(!spell_costs_have_disjoint_object_assignment(
             &state,
             P0,
             source,
-            &[&exile_x, &exile_one]
+            &[&one_or_more, &two],
+            None
+        ));
+    }
+
+    /// CR 118.3 + CR 601.2h: a leg whose count the joint model can't represent
+    /// (collect evidence's mana-value threshold) reserves no slot, so it fails
+    /// closed when it could take a card another leg needs, however many cards
+    /// there are.
+    #[test]
+    fn spell_joint_assignment_fails_closed_on_unmodeled_overlap() {
+        let (state, source) = graveyard_cards_state(6);
+        let (evidence, exile_one) = (
+            AbilityCost::CollectEvidence { amount: 1 },
+            graveyard_exile(1),
+        );
+        assert!(!spell_costs_have_disjoint_object_assignment(
+            &state,
+            P0,
+            source,
+            &[&evidence, &exile_one],
+            None
         ));
         // Reach: each leg alone is payable, so only the overlap refuses.
-        for leg in [&exile_x, &exile_one] {
+        for leg in [&evidence, &exile_one] {
             assert!(spell_costs_have_disjoint_object_assignment(
                 &state,
                 P0,
                 source,
-                &[leg]
+                &[leg],
+                None
             ));
         }
     }

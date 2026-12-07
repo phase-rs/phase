@@ -3019,3 +3019,196 @@ fn free_sonic_seizure_discards_at_random_without_a_mana_window() {
     assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
     assert!(!runner.state().objects[&mountain].tapped);
 }
+
+const SKELETAL_SCRYING: &str = "As an additional cost to cast this spell, exile X cards from your graveyard.\nYou draw X cards and you lose X life.";
+
+/// Underworld Breach, `{X}{B}` Skeletal Scrying in P0's graveyard beside
+/// `swamps` Swamps and two library cards, with `pool` floating.
+fn skeletal_scrying_escape_board(
+    swamps: usize,
+    pool: &[(ManaType, usize)],
+) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        });
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Skeletal Scrying", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::X, ManaCostShard::Black],
+        })
+        .with_color(vec![ManaColor::Black])
+        .from_oracle_text(SKELETAL_SCRYING)
+        .id();
+    let swamps = (0..swamps)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    for i in 0..2 {
+        scenario.add_card_to_library_top(P0, &format!("Library Card {i}"));
+    }
+    scenario.with_mana_pool(P0, mana(pool));
+    (scenario.build(), spell, swamps)
+}
+
+/// Answer every graveyard exile prompt of an announced cast with the first
+/// `count` offered cards, returning each prompt's selection in order.
+fn pay_graveyard_exile_prompts(runner: &mut GameRunner) -> Vec<Vec<ObjectId>> {
+    let mut selections = Vec::new();
+    for _ in 0..4 {
+        let WaitingFor::PayCost {
+            kind:
+                PayCostKind::ExileFromZone {
+                    zone: ExileCostSourceZone::Graveyard,
+                },
+            count,
+            choices,
+            ..
+        } = runner.state().waiting_for.clone()
+        else {
+            break;
+        };
+        let cards: Vec<ObjectId> = choices.into_iter().take(count).collect();
+        assert_eq!(
+            cards.len(),
+            count,
+            "each exile prompt must offer enough cards"
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: cards.clone(),
+            })
+            .expect("exiling offered graveyard cards must be accepted");
+        selections.push(cards);
+    }
+    selections
+}
+
+/// CR 107.3a + CR 118.9d + CR 601.2b + CR 601.2h: escaping Skeletal Scrying
+/// with Underworld Breach owes "exile X cards from your graveyard" beside
+/// escape's "exile three other cards". X is announced after the cast is
+/// offered, so the offer must not refuse the shared graveyard: with four
+/// Swamps and `{1}{B}`, X=1 pays one Swamp for Scrying and three for escape.
+#[test]
+fn escape_skeletal_scrying_offers_x_and_exiles_four_distinct_swamps() {
+    let (mut runner, spell, swamps) =
+        skeletal_scrying_escape_board(4, &[(ManaType::Black, 1), (ManaType::Colorless, 1)]);
+    assert!(
+        offers_cast(&runner, spell),
+        "CR 118.9d: the escape cast is payable at X=1 and must be offered"
+    );
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("escaping Skeletal Scrying must start");
+    let WaitingFor::ChooseXValue { min, max, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "CR 601.2b: expected the X announcement, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        min <= 1 && 1 <= max,
+        "X=1 must be announceable: {min}..={max}"
+    );
+    runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("announcing X=1 must be accepted");
+
+    let selections = pay_graveyard_exile_prompts(&mut runner);
+    let mut counts: Vec<usize> = selections.iter().map(Vec::len).collect();
+    counts.sort_unstable();
+    assert_eq!(
+        counts,
+        vec![1, 3],
+        "CR 601.2h: one Swamp pays X=1 and three pay escape: {selections:?}"
+    );
+    let mut exiled: Vec<ObjectId> = selections.into_iter().flatten().collect();
+    exiled.sort_unstable();
+    exiled.dedup();
+    assert_eq!(exiled.len(), 4, "CR 118.3: four distinct Swamps");
+
+    assert_cast_committed(&runner, spell);
+    assert!(
+        swamps
+            .iter()
+            .all(|id| runner.state().objects[id].zone == Zone::Exile),
+        "all four Swamps must be exiled"
+    );
+}
+
+/// CR 118.3 + CR 601.2h: the X leg's minimum still counts. With three Swamps
+/// the escape cast is offered (X=0 leaves three for escape), but with two no X
+/// can pay escape's three-card exile, so it is not offered.
+#[test]
+fn escape_skeletal_scrying_reserves_escape_cards_beside_x() {
+    let (runner, spell, _) =
+        skeletal_scrying_escape_board(3, &[(ManaType::Black, 1), (ManaType::Colorless, 1)]);
+    assert!(
+        offers_cast(&runner, spell),
+        "X=0 leaves three Swamps for escape"
+    );
+    let (runner, spell, _) =
+        skeletal_scrying_escape_board(2, &[(ManaType::Black, 1), (ManaType::Colorless, 1)]);
+    assert!(
+        !offers_cast(&runner, spell),
+        "CR 601.2h: two Swamps can't pay escape's three-card exile at any X"
+    );
+}
+
+/// CR 107.3a + CR 118.9d + CR 601.2b + CR 601.2h: the X announcement is capped
+/// by the cards escape leaves. Five Swamps and `{4}{B}` would allow X=4 by mana
+/// and X=5 by graveyard size, but escape takes three of the five, so X=2 is the
+/// largest payable X; X=3 is refused, and X=2 exiles five distinct Swamps.
+#[test]
+fn escape_skeletal_scrying_caps_x_at_the_cards_escape_leaves() {
+    let (mut runner, spell, swamps) =
+        skeletal_scrying_escape_board(5, &[(ManaType::Black, 1), (ManaType::Colorless, 4)]);
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("escaping Skeletal Scrying must start");
+    let WaitingFor::ChooseXValue { max, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "CR 601.2b: expected the X announcement, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(max, 2, "CR 601.2h: escape needs three of the five Swamps");
+    assert!(
+        runner.act(GameAction::ChooseX { value: 3 }).is_err(),
+        "X=3 would leave two Swamps for escape's three-card exile"
+    );
+    runner
+        .act(GameAction::ChooseX { value: 2 })
+        .expect("announcing X=2 must be accepted");
+    let selections = pay_graveyard_exile_prompts(&mut runner);
+    let mut counts: Vec<usize> = selections.iter().map(Vec::len).collect();
+    counts.sort_unstable();
+    assert_eq!(counts, vec![2, 3], "{selections:?}");
+    assert_cast_committed(&runner, spell);
+    assert!(
+        swamps
+            .iter()
+            .all(|id| runner.state().objects[id].zone == Zone::Exile),
+        "CR 118.3: all five distinct Swamps must be exiled"
+    );
+}
