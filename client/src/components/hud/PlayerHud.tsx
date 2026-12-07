@@ -185,12 +185,14 @@ export function PlayerHud({ ref }: PlayerHudProps) {
   // them keeps a pointer that just misses from zooming the card behind.
   const phaseLeeway = "before:absolute before:-inset-x-6 before:-top-7 before:bottom-0 before:-z-10 before:content-['']";
   const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
+  // On a touch tablet the buttons stay 4px apart and their tap areas meet half
+  // way: the upper ones reach 44px upward, and Undo down to the screen edge.
   const sideControls = (
     <div
       ref={slimBar ? reserveSideControls : undefined}
       data-player-hud-side-controls=""
       className={slimBar
-        ? "pointer-events-none absolute left-full bottom-0 z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-5 touch-tablet:[&>button]:relative touch-tablet:[&>button]:before:absolute touch-tablet:[&>button]:before:left-0 touch-tablet:[&>button]:before:-right-2 touch-tablet:[&>button]:before:top-auto touch-tablet:[&>button]:before:bottom-0 touch-tablet:[&>button]:before:h-11 touch-tablet:[&>button]:before:content-['']"
+        ? "pointer-events-none absolute left-full bottom-0 z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:[&>button]:relative touch-tablet:[&>button]:before:absolute touch-tablet:[&>button]:before:left-0 touch-tablet:[&>button]:before:-right-2 touch-tablet:[&>button]:before:top-auto touch-tablet:[&>button]:before:-bottom-0.5 touch-tablet:[&>button]:before:h-11 touch-tablet:[&>button]:before:content-[''] touch-tablet:[&>button[data-undo-button]]:before:-top-0.5 touch-tablet:[&>button[data-undo-button]]:before:-bottom-1.5 touch-tablet:[&>button[data-undo-button]]:before:h-auto"
         : "pointer-events-none absolute left-full top-1/2 z-20 ml-1 flex -translate-y-1/2 flex-col items-start gap-1 [&>*]:pointer-events-auto"}
     >
       <ManualManaToggle />

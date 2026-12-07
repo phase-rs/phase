@@ -250,9 +250,15 @@ test.describe("the bar's controls on a touch tablet", () => {
         const bar = page.locator("[data-player-bar-layout]");
         const side = page.locator("[data-player-hud-side-controls] button");
         await expect(side).toHaveCount(2);
-        // 44px both ways for the side buttons and the menu buttons.
+        // 44px both ways for the menu buttons and Manual. Undo, under it and
+        // 4px away, gets what is left down to the screen edge.
         const finger = { width: 44, height: 44 };
-        await expect.poll(() => side.evaluateAll(smallTargets, finger)).toEqual([]);
+        const undo = side.and(page.locator("[data-undo-button]"));
+        const manual = side.and(page.locator(":not([data-undo-button])"));
+        await expect.poll(() => manual.evaluateAll(smallTargets, finger)).toEqual([]);
+        await expect.poll(() => undo.evaluateAll(smallTargets, { width: 44, height: 31 })).toEqual([]);
+        const [upper, lower] = [(await manual.boundingBox())!, (await undo.boundingBox())!];
+        expect(Math.round(lower.y - upper.y - upper.height)).toBe(4);
         // Stop tiles sit 31px apart: 44px tall, and their whole pitch wide.
         const tiles = bar.locator("button[aria-pressed]:visible");
         expect(await tiles.count()).toBeGreaterThan(0);

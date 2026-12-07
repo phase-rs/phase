@@ -5,7 +5,7 @@
  * and stores so the copy is what a player sees.
  */
 import { cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { DerivedViews, FormatConfig } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
