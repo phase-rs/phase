@@ -1863,7 +1863,8 @@ async function stripPoint(entry: Locator) {
     for (let y = box.top + 2; y < box.bottom - 2; y += 4) {
       for (let x = box.left + 2; x < box.right - 2; x += 8) {
         const hit = document.elementFromPoint(x, y);
-        if (hit?.closest("[data-stack-entry]") !== element || hit.closest("button")) continue;
+        // Not a control, nor a raised card's stand-in for a covered card's bolt.
+        if (hit?.closest("[data-stack-entry]") !== element || hit.closest("button, [data-covered-entry]")) continue;
         const room = clearance(x, y);
         if (!best || room > best.room) best = { x, y, room };
       }
@@ -1985,7 +1986,9 @@ test("bolt tab: a raised covered card never covers the tabs of the cards over it
   await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
   await waitForStill(page.getByTestId("stack-panel"));
   const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
-  const tabs = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
+  // The drawn tabs show through the raised card; the bolts are the buttons around them.
+  const tabs = entries.map((entry) => entry.getByTestId("stack-callout-toggle-tab"));
+  const bolts = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
   for (const [lower, higher] of [[0, 1], [0, 2], [1, 2]]) {
     // The pointer rests on the lower card's strip, long enough to raise it.
     const point = await stripPoint(entries[lower]);
@@ -1994,7 +1997,7 @@ test("bolt tab: a raised covered card never covers the tabs of the cards over it
     await hitTest(tabs[higher]);
     const box = await rectangle(tabs[higher]);
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(tabs[higher]).toHaveAttribute("aria-expanded", "true");
+    await expect(bolts[higher]).toHaveAttribute("aria-expanded", "true");
     await page.mouse.move(1, 1);
     await page.mouse.click(1, 1);
   }
@@ -2047,10 +2050,165 @@ test("bolt tab: a covered card raised by a tap never covers the tabs of the card
   const point = await stripPoint(entries[0]);
   await page.touchscreen.tap(point.x, point.y);
   await expect.poll(() => raisedOver(entries[0])).toBe(true);
-  const tab = entries[2].getByTestId("stack-callout-toggle");
-  await tap(page, tab);
-  await expect(tab).toHaveAttribute("aria-expanded", "true");
+  await tap(page, entries[2].getByTestId("stack-callout-toggle-tab"));
+  await expect(entries[2].getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
 });
+
+// Matt's third review F1, Howard 2026-12-07: on a touch screen up to an iPad's width each bolt
+// takes taps in a 44x44 box of its own, also while a neighbouring card is raised over it. Docked
+// right, the name tag moves in beside it to make room; docked left nothing visible moves.
+/** Which of the bolt's 44x44 box's centre and inset corners reach that bolt: the bolt itself, or
+ *  the raised card's stand-in for it. Also the box's size. */
+const boltReach = (bolt: Locator, id: number) => bolt.evaluate((element, id) => {
+  const box = element.getBoundingClientRect();
+  const inset = 2;
+  const points = [
+    [box.left + box.width / 2, box.top + box.height / 2],
+    [box.left + inset, box.top + inset], [box.right - inset, box.top + inset],
+    [box.left + inset, box.bottom - inset], [box.right - inset, box.bottom - inset],
+  ];
+  const misses = points.filter(([x, y]) => {
+    const hit = document.elementFromPoint(x, y);
+    return !(hit && (element.contains(hit) || hit.closest(`[data-covered-entry="${id}"]`)));
+  });
+  return { width: box.width, height: box.height, misses };
+}, id);
+const overlaps = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
+  Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x) && Math.min(a.y + a.height, b.y + b.height) > Math.max(a.y, b.y);
+for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
+  for (const dock of ["left", "right"] as const) {
+    test(`bolt tab: a 44x44 touch target per bolt with a neighbour raised, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+      await waitForStill(page.getByTestId("stack-panel"));
+      const ids = [200, 201, 202];
+      const entries = ids.map((id) => page.locator(`[data-stack-entry="${id}"]`));
+      const bolts = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
+      const names = entries.map((entry) => entry.getByTestId("stack-controller-name"));
+      // Nothing raised: every name tag and bolt is its own target, and they do not meet. Docked
+      // right the name tag sits beside the bolt's box; docked left it stays 7px in.
+      for (const [index, entry] of entries.entries()) {
+        const [card, bolt, name] = [await rectangle(entry), await rectangle(bolts[index]), await rectangle(names[index])];
+        expect(overlaps(bolt, name)).toBe(false);
+        await hitTest(names[index]);
+        expect(name.x - card.x).toBeCloseTo(dock === "right" ? 30 : 7, 0);
+      }
+      for (const raised of [0, 1]) {
+        for (const other of [0, 1, 2].filter((index) => index !== raised)) {
+          for (const corner of ["top-left", "bottom-right"] as const) {
+            // Raise the neighbour by a tap on its strip.
+            await page.touchscreen.tap(1, 1);
+            const point = await stripPoint(entries[raised]);
+            await page.touchscreen.tap(point.x, point.y);
+            await expect.poll(() => raisedOver(entries[raised])).toBe(true);
+            // The raised card's own name tag and bolt still take their own taps.
+            await hitTest(names[raised]);
+            expect((await boltReach(bolts[raised], ids[raised])).misses).toEqual([]);
+            const reach = await boltReach(bolts[other], ids[other]);
+            expect(reach.width).toBeGreaterThanOrEqual(44);
+            expect(reach.height).toBeGreaterThanOrEqual(44);
+            expect(reach.misses).toEqual([]);
+            // A tap in the box's corner works the bolt, not the card under it.
+            const before = await bolts[other].getAttribute("aria-expanded");
+            const box = await rectangle(bolts[other]);
+            const [x, y] = corner === "top-left" ? [box.x + 2, box.y + 2] : [box.x + box.width - 2, box.y + box.height - 2];
+            await page.touchscreen.tap(x, y);
+            await expect(bolts[other]).toHaveAttribute("aria-expanded", before === "true" ? "false" : "true");
+            await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+          }
+        }
+      }
+    });
+  }
+}
+// Where a raised spell's own targets button lies over the bolt box of the ability drawn just
+// after it, the spell's button keeps its taps; the rest of the box, and the drawn tab, still
+// work the bolt.
+function triggerOverShockState() {
+  const base = boardState(true, targetIds.length, false);
+  const [spell, trigger, shock] = base.stack;
+  return { ...base, stack: [spell, shock, trigger] };
+}
+for (const size of [{ width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
+  test(`bolt tab: a raised spell's targets button keeps its taps beside the next row's bolt, ${size.width}x${size.height}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await loadBoard(page, { scale: 1, logPanelLastChoice: "closed", custom: { state: triggerOverShockState(), count: 3 } });
+    await waitForStill(page.getByTestId("stack-panel"));
+    const shock = page.locator('[data-stack-entry="2"]');
+    const trigger = page.locator(`[data-stack-entry="${triggerId}"]`);
+    const point = await stripPoint(shock);
+    await page.touchscreen.tap(point.x, point.y);
+    await expect.poll(() => raisedOver(shock)).toBe(true);
+    const targets = shock.getByRole("button", { name: "All targets", exact: true });
+    const bolt = trigger.getByTestId("stack-callout-toggle");
+    // Premise: the two boxes meet.
+    expect(overlaps(await rectangle(targets), await rectangle(bolt))).toBe(true);
+    // The targets button takes every point of its own but the drawn tab, which shows through the
+    // raised card as it did before (a hole in the card, cut to the tab's shape).
+    const tab = trigger.getByTestId("stack-callout-toggle-tab");
+    await hitTest(tab);
+    const targetMisses = await targets.evaluate((element, tabBox) => {
+      const box = element.getBoundingClientRect();
+      const misses: { x: number; y: number; hit: string }[] = [];
+      for (let y = box.top + 1; y < box.bottom; y += 3) {
+        for (let x = box.left + 1; x < box.right; x += 3) {
+          if (x >= tabBox.x - 1 && x <= tabBox.x + tabBox.width + 1 && y >= tabBox.y - 1 && y <= tabBox.y + tabBox.height + 1) continue;
+          const hit = document.elementFromPoint(x, y);
+          if (!(hit && element.contains(hit))) misses.push({ x, y, hit: hit?.outerHTML.slice(0, 80) ?? "none" });
+        }
+      }
+      return misses;
+    }, await rectangle(tab));
+    expect(targetMisses).toEqual([]);
+    // Every point of the bolt's box outside the targets button reaches the bolt.
+    const outside = await bolt.evaluate((element, targetsBox) => {
+      const box = element.getBoundingClientRect();
+      const misses: number[][] = [];
+      for (let y = box.top + 1; y < box.bottom; y += 3) {
+        for (let x = box.left + 1; x < box.right; x += 3) {
+          const inTargets = x >= targetsBox.x && x <= targetsBox.x + targetsBox.width && y >= targetsBox.y && y <= targetsBox.y + targetsBox.height;
+          if (inTargets) continue;
+          const hit = document.elementFromPoint(x, y);
+          if (!(hit && (element.contains(hit) || hit.closest(`[data-covered-entry="${element.closest("[data-stack-entry]")!.getAttribute("data-stack-entry")}"]`)))) misses.push([x, y]);
+        }
+      }
+      return misses;
+    }, await rectangle(targets));
+    expect(outside).toEqual([]);
+    // A tap where the two meet opens the spell's targets and never presses the bolt. (The top
+    // card's bubble may show again by itself once the spell is no longer raised, so count the
+    // bolt's presses rather than read its state.)
+    await bolt.evaluate((element) => {
+      (window as unknown as { boltPresses: number }).boltPresses = 0;
+      element.addEventListener("click", () => { (window as unknown as { boltPresses: number }).boltPresses += 1; });
+    });
+    const [targetsBox, boltBox] = [await rectangle(targets), await rectangle(bolt)];
+    const meet = {
+      x: (Math.max(targetsBox.x, boltBox.x) + Math.min(targetsBox.x + targetsBox.width, boltBox.x + boltBox.width)) / 2,
+      y: (Math.max(targetsBox.y, boltBox.y) + Math.min(targetsBox.y + targetsBox.height, boltBox.y + boltBox.height)) / 2,
+    };
+    await page.touchscreen.tap(meet.x, meet.y);
+    await expect(page.getByRole("dialog", { name: "All targets", exact: true })).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { boltPresses: number }).boltPresses)).toBe(0);
+  });
+}
+
+// A mouse-sized screen keeps the name tag where it was.
+for (const dock of ["left", "right"] as const) {
+  test(`bolt tab: the name tag stays 7px in on a desktop screen, docked ${dock}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+    await waitForStill(page.getByTestId("stack-panel"));
+    for (const id of [200, 201, 202]) {
+      const entry = page.locator(`[data-stack-entry="${id}"]`);
+      const [card, name, tab] = [await rectangle(entry), await rectangle(entry.getByTestId("stack-controller-name")),
+        await rectangle(entry.getByTestId("stack-callout-toggle-tab"))];
+      expect(name.x - card.x).toBeCloseTo(7, 0);
+      expect([tab.width, tab.height]).toEqual([18, 26]);
+      expect(overlaps(await rectangle(entry.getByTestId("stack-callout-toggle")), name)).toBe(false);
+    }
+  });
+}
 
 // A touch screen 1024px wide or more (an iPad in landscape) takes hover from a mouse only. A tap's
 // emulated mouse events must not open the card preview after the hover rest: the first tap on a

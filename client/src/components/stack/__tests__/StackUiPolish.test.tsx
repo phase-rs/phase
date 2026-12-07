@@ -136,7 +136,8 @@ describe("stack target overflow", () => {
     mountEntry();
     const column = screen.getByTestId("stack-spell-column");
     const details = screen.getByTestId("stack-spell-details");
-    expect(column).toHaveClass("left-[7px]", "flex", "flex-col");
+    expect(column).toHaveClass("flex", "flex-col");
+    expect(column.style.left).toBe("7px");
     expect(column.className).not.toContain("pl-12");
     // The button row does not scroll: scrolling the modes never slides it under the name row.
     const buttonRow = column.firstElementChild!;
@@ -309,7 +310,8 @@ describe("stack X chip", () => {
   it("leaves the name button where it was when no X was chosen", () => {
     mountEntry();
     expect(screen.queryByTestId("stack-x-badge")).not.toBeInTheDocument();
-    expect(screen.getByTestId("stack-controller-name")).toHaveClass("absolute", "left-[7px]");
+    expect(screen.getByTestId("stack-controller-name")).toHaveClass("absolute");
+    expect(screen.getByTestId("stack-controller-name").style.left).toBe("7px");
   });
 });
 

@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
-import { stackCalloutToggleBox, stackFanStepPx, stackToggleHolesClipPath } from "./stackLayout.ts";
+import {
+  STACK_TOGGLE_ROOM_QUERY, stackCalloutToggleBox, stackCalloutToggleHitBox, stackFanStepPx, stackToggleHolesClipPath,
+} from "./stackLayout.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
 import { pressureMultiplier } from "../../utils/stackPressure.ts";
 import { effectiveStackPressure } from "../../utils/stackThroughput.ts";
@@ -708,6 +711,8 @@ export function StackDisplay({
             : `calc(var(--stack-safe-right) + ${rightOffsetPx}px + var(--game-right-rail-offset, 0px))`,
         }),
   };
+  // Touch screens up to an iPad's width give each bolt its full touch target.
+  const toggleRoom = useMediaQuery(STACK_TOGGLE_ROOM_QUERY);
   // Freeze the dock anchor while AnimatePresence retains the departing panel.
   const lastPanelAnchorStyle = useRef<CSSProperties | null>(null);
   useLayoutEffect(() => {
@@ -719,7 +724,7 @@ export function StackDisplay({
   // The card drawn over every other: the inspected one, else the last.
   const drawnOnTopId = inspectedEntryId ?? displayStack[displayStack.length - 1]?.id;
   const calloutSide = dockedLeft ? "right" : "left";
-  const entryStyles = displayStack.map((entry, index) => {
+  const entryLayouts = displayStack.map((entry, index) => {
     const raised = entry.id === inspectedEntryId;
     // A raised card leaves the bolt tabs of the cards drawn after it uncovered and pressable.
     const tabHoles = raised
@@ -733,7 +738,20 @@ export function StackDisplay({
         }];
       })
       : [];
-    return {
+    // ...and takes the presses for their bolts' touch targets where it covers them.
+    const coveredToggles = raised
+      ? displayStack.flatMap((other, otherIndex) => {
+        if (otherIndex <= index || other.kind.type === "Spell") return [];
+        const box = stackCalloutToggleHitBox(cardSize, otherIndex === displayStack.length - 1, calloutSide, toggleRoom);
+        return [{
+          ...box,
+          id: other.id,
+          x: box.x + (otherIndex - index) * staggerX,
+          y: box.y + entryTops[otherIndex] - entryTops[index],
+        }];
+      })
+      : [];
+    return { coveredToggles, style: {
       position: "absolute" as const,
       top: entryTops[index],
       left: index * staggerX,
@@ -742,7 +760,7 @@ export function StackDisplay({
       // remain readable even when it is below the top stack entry.
       zIndex: raised ? displayStack.length + 1 : index + 1,
       clipPath: stackToggleHolesClipPath(tabHoles, calloutSide),
-    };
+    } };
   });
 
   return (
@@ -944,7 +962,9 @@ export function StackDisplay({
                           setPinnedStackEntryId((current) => current === entry.id ? null : current);
                           setClaimedStackEntryId((current) => current === entry.id ? null : current);
                         }}
-                        style={entryStyles[index]}
+                        style={entryLayouts[index].style}
+                        coveredToggles={entryLayouts[index].coveredToggles}
+                        toggleRoom={toggleRoom}
                         pacingMultiplier={pacing}
                         groupCount={groupCount}
                         details={stackEntryDetails[String(entry.id)]}

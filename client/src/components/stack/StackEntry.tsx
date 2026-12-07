@@ -35,7 +35,7 @@ import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
   stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeTopPx, stackCornerBadgeLineHeightPx,
-  stackCalloutToggleBox,
+  stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -106,6 +106,14 @@ interface StackEntryProps {
    * until another entry is asked for, without moving focus.
    */
   onClaimCallout?: () => void;
+  /** Touch screens up to an iPad's width (`STACK_TOGGLE_ROOM_QUERY`): the bolt gets its full
+   *  44px touch target and the name tag moves in beside it. */
+  toggleRoom?: boolean;
+  /**
+   * While this card is raised over cards drawn after it: their bolts' touch targets, relative
+   * to this card, where it covers them. Each is pressable here and presses that card's bolt.
+   */
+  coveredToggles?: { id: ObjectId; x: number; y: number; width: number; height: number }[];
 }
 
 /**
@@ -131,7 +139,7 @@ function releaseStackPreview(owner: object) {
  *  cross the card to its bolt tab without opening it. */
 const STACK_HOVER_PREVIEW_DELAY_MS = 250;
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
@@ -724,6 +732,34 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // The Next badge's bottom edge (its line plus 2px padding above and below).
   // The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab).
   const toggleBox = stackCalloutToggleBox(cardSize, isTop, calloutSide);
+  // The bolt's pressable box around its tab: 44px tall, and 44px wide where there is room.
+  const toggleHitBox = stackCalloutToggleHitBox(cardSize, isTop, calloutSide, toggleRoom);
+  const nameTagLeft = stackNameTagLeftPx(cardSize, isTop, calloutSide, toggleRoom, !isSpell);
+  // While raised over cards drawn after it: stand-ins for their bolts' touch targets where this
+  // card covers them, each pressing that card's bolt. They are not controls of their own: the
+  // bolt itself stays the one button, for the keyboard and screen readers alike. `originX` and
+  // `originY` are where the stand-ins' container sits on the card. A spell draws them in its
+  // column, after its details, so they take the column's empty space while its targets button
+  // (z-30 there) keeps its own taps where the two meet.
+  const coveredToggleStandIns = (originX: number, originY: number) => coveredToggles.map((box) => (
+    <div
+      key={box.id}
+      aria-hidden="true"
+      data-testid="stack-covered-toggle"
+      data-covered-entry={box.id}
+      {...{ [CARD_HOVER_EXEMPT_ATTRIBUTE]: true }}
+      className="absolute"
+      style={{ left: box.x - originX, top: box.y - originY, width: box.width, height: box.height }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation();
+        // The covered card is a sibling of this one in the pile.
+        const pile = event.currentTarget.closest("[data-stack-entry]")?.parentElement;
+        pile?.querySelector<HTMLElement>(`[data-stack-entry="${box.id}"] [data-testid="stack-callout-toggle"]`)?.click();
+      }}
+    />
+  ));
   const metadata = (stormCopyCount !== undefined || revealedLabel !== undefined || paidLabels.length > 0 || contextLabels.length > 0) && (
     <div
       className={`${isSpell ? "" : "mt-1.5 "}flex flex-wrap items-start gap-1`}
@@ -780,9 +816,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         setShowControllerName((shown) => !shown);
       }}
       onBlur={() => setShowControllerName(false)}
-      className={`group z-20 flex items-start bg-transparent p-0 outline-none ${inRow ? "pointer-events-auto relative min-w-0" : "absolute left-[7px]"}`}
+      className={`group z-20 flex items-start bg-transparent p-0 outline-none ${inRow ? "pointer-events-auto relative min-w-0" : "absolute"}`}
       style={{
         ...(inRow ? {} : {
+          left: nameTagLeft,
           top: stackNameTagHitTopPx(cardSize.height),
           maxWidth: `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%)`,
         }),
@@ -988,12 +1025,14 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           aria-label={t(showCallout ? "stack.hideAbilityText" : "stack.showAbilityText")}
           aria-expanded={showCallout}
           aria-controls={showCallout ? calloutId : undefined}
-          className={`absolute z-30 flex items-center justify-center bg-violet-600/95 text-white shadow-md ring-1 ring-violet-300/70 hover:bg-violet-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-white ${calloutSide === "left" ? "rounded-l-full" : "rounded-r-full"}`}
+          // The button is the transparent touch target (toggleHitBox); the drawn tab inside it
+          // is the mock-up's 18x26 tab, which also carries its focus ring.
+          className="group absolute z-30 bg-transparent p-0 outline-none"
           style={{
-            left: toggleBox.x,
-            top: toggleBox.y,
-            width: toggleBox.width,
-            height: toggleBox.height,
+            left: toggleHitBox.x,
+            top: toggleHitBox.y,
+            width: toggleHitBox.width,
+            height: toggleHitBox.height,
           }}
           // Its own control: never the card's inspect, target choice or long-press. A mouse or
           // tap leaves focus where it was, so the press is not also focus arriving at the
@@ -1021,11 +1060,27 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             }
           }}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[11px] w-[11px]" fill="currentColor">
-            <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
-          </svg>
+          <span
+            data-testid="stack-callout-toggle-tab"
+            className={`absolute flex items-center justify-center bg-violet-600/95 text-white shadow-md ring-1 ring-violet-300/70 group-hover:bg-violet-500 group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-1 group-focus-visible:outline-white ${calloutSide === "left" ? "rounded-l-full" : "rounded-r-full"}`}
+            style={{
+              left: toggleBox.x - toggleHitBox.x,
+              top: toggleBox.y - toggleHitBox.y,
+              width: toggleBox.width,
+              height: toggleBox.height,
+            }}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[11px] w-[11px]" fill="currentColor">
+              <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+            </svg>
+          </span>
         </button>
       )}
+
+      {/* Raised over cards drawn after it, this card covers most of their bolts' touch targets
+          (only the tabs show through its holes). Each covered part takes the press for that
+          card's bolt. A spell's are in its column (coveredToggleStandIns). */}
+      {!isSpell && coveredToggleStandIns(0, 0)}
 
       {isSpell && (
         // The targets button is a fixed row under the name row; below it one scrolling
@@ -1033,8 +1088,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         // Scrolling the modes never slides the button under the name row.
         <div
           data-testid="stack-spell-column"
-          className="absolute bottom-0 left-[7px] right-1 isolate flex flex-col"
-          style={{ top: stackFanStepPx(cardSize.height) }}
+          className="absolute bottom-0 right-1 isolate flex flex-col"
+          // In line with the name tag's usual place; the stand-ins inside it are placed from here.
+          style={{ left: STACK_NAME_TAG_LEFT_PX, top: stackFanStepPx(cardSize.height) }}
         >
           {targetsPopover && <div className="shrink-0">{targetsPopover}</div>}
           <div data-testid="stack-spell-details" className="min-h-0 flex-1 overflow-y-auto">
@@ -1055,6 +1111,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             </section>
           )}
           </div>
+          {coveredToggleStandIns(STACK_NAME_TAG_LEFT_PX, stackFanStepPx(cardSize.height))}
         </div>
       )}
 
@@ -1065,12 +1122,13 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           the cost pips or the pill. */}
       {xValue === undefined ? nameTagButton(false) : (
         <div
-          className="pointer-events-none absolute left-[7px] z-20 flex items-start gap-1"
+          className="pointer-events-none absolute z-20 flex items-start gap-1"
           style={{
+            left: nameTagLeft,
             top: stackNameTagHitTopPx(cardSize.height),
             height: stackNameTagHitHeightPx(cardSize.height),
             // The X chip never shrinks; the name truncates only past the card's width less both margins.
-            maxWidth: "calc(100% - 14px)",
+            maxWidth: `calc(100% - ${nameTagLeft + 7}px)`,
           }}
         >
           <span

@@ -152,6 +152,56 @@ export function stackCalloutToggleBox(
   };
 }
 
+/** The smallest touch target a bolt gets where taps need room (44px, as the name tag's). */
+export const STACK_CALLOUT_TOGGLE_HIT_PX = 44;
+/** The name tag's left edge on a card where nothing moves it. */
+export const STACK_NAME_TAG_LEFT_PX = 7;
+/** Room between a bolt's touch target and the name tag beside it. */
+const TOGGLE_HIT_GUTTER_PX = 2;
+
+/** Screens where a bolt gets its full 44px touch target, so the name tag moves in to make
+ *  room for it: touch screens up to an iPad's width. A mouse, or a wider screen, keeps the
+ *  name tag where it was (Howard, 2026-12-07). */
+export const STACK_TOGGLE_ROOM_QUERY = "(pointer: coarse) and (max-width: 1366px)";
+
+/** A bolt's pressable box, relative to its card, around its drawn tab (`stackCalloutToggleBox`).
+ *  It is 44px tall, centred on the tab. On the panel's board side it reaches from the tab's
+ *  outer edge 44px into the card, so its name tag moves in (`stackNameTagLeftPx`), but only
+ *  where `roomy` (`STACK_TOGGLE_ROOM_QUERY`); elsewhere it stops short of the name tag. On the
+ *  other side it is 44px wide everywhere, as nothing else is there. */
+export function stackCalloutToggleHitBox(
+  cardSize: { width: number; height: number },
+  isTop: boolean,
+  side: "left" | "right",
+  roomy: boolean,
+): { x: number; y: number; width: number; height: number } {
+  const tab = stackCalloutToggleBox(cardSize, isTop, side);
+  const outer = side === "left" ? tab.x - 2 : tab.x + tab.width;
+  const width = side === "left" && !roomy
+    ? STACK_NAME_TAG_LEFT_PX - TOGGLE_HIT_GUTTER_PX - outer
+    : STACK_CALLOUT_TOGGLE_HIT_PX;
+  return {
+    x: side === "left" ? outer : outer - width,
+    y: tab.y + tab.height / 2 - STACK_CALLOUT_TOGGLE_HIT_PX / 2,
+    width,
+    height: STACK_CALLOUT_TOGGLE_HIT_PX,
+  };
+}
+
+/** The name tag's left edge: beside the bolt's touch target on an ability's card when the
+ *  bolt is on the left and needs room (see `stackCalloutToggleHitBox`), else 7px in. */
+export function stackNameTagLeftPx(
+  cardSize: { width: number; height: number },
+  isTop: boolean,
+  side: "left" | "right",
+  roomy: boolean,
+  hasToggle: boolean,
+): number {
+  if (!hasToggle || side !== "left" || !roomy) return STACK_NAME_TAG_LEFT_PX;
+  const hit = stackCalloutToggleHitBox(cardSize, isTop, side, roomy);
+  return hit.x + hit.width + TOGGLE_HIT_GUTTER_PX;
+}
+
 /** A clip path for a card raised over the cards drawn after it: everything but holes where
  *  their bolt tabs are, so a raised card never covers a tab (Howard, 2026-12-06). The holes
  *  are the tabs' own rounded shape; `boxes` are relative to the raised card. */

@@ -312,11 +312,13 @@ describe("StackDisplay revealed cards", () => {
     fireEvent.mouseEnter(covered);
     act(() => vi.advanceTimersByTime(200));
     expect(zOf(covered)).toBeGreaterThan(zOf(front));
-    const tab = within(front).getByTestId("stack-callout-toggle");
+    // The drawn tab sits inside the bolt's touch target; the hole is the drawn tab's shape.
+    const button = within(front).getByTestId("stack-callout-toggle");
+    const tab = within(front).getByTestId("stack-callout-toggle-tab");
     const fanStep = Number.parseFloat(front.style.top) - Number.parseFloat(covered.style.top);
     const stagger = Number.parseFloat(front.style.left) - Number.parseFloat(covered.style.left);
-    const holeTop = Number.parseFloat(tab.style.top) + fanStep;
-    const holeLeft = Number.parseFloat(tab.style.left) + stagger;
+    const holeTop = Number.parseFloat(button.style.top) + Number.parseFloat(tab.style.top) + fanStep;
+    const holeLeft = Number.parseFloat(button.style.left) + Number.parseFloat(tab.style.left) + stagger;
     expect(covered.style.clipPath).toContain("evenodd");
     expect(covered.style.clipPath).toContain(` H ${holeLeft + Number.parseFloat(tab.style.width)} V ${holeTop + Number.parseFloat(tab.style.height)} `);
     expect(front.style.clipPath).toBe("");
