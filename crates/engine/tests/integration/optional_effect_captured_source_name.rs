@@ -1,9 +1,11 @@
-//! CR 603.10a: a trigger's source is the object it observed, so the prompt that
-//! names it must use the captured source even after the live object changes.
+//! A triggered ability's source is the object whose ability triggered
+//! (CR 113.7). The ability exists independently of its source (CR 113.7a), and
+//! the prompt preserves the source name recorded on the stack.
 //!
 //! Clone enters as a copy of Solemn Simulacrum, then printed Murder destroys it:
 //! the graveyard object is a new object named Clone, but the dies trigger is
-//! Solemn Simulacrum's. A second row turns Solemn face down with printed Cyber
+//! Solemn Simulacrum's. Detection of the copied dies trigger is a look-back
+//! case (CR 603.10a). A second row turns Solemn face down with printed Cyber
 //! Conversion while its enters trigger is on the stack; the live name is then
 //! empty (CR 708.2), but the stack still belongs to Solemn Simulacrum.
 

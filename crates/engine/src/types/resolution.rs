@@ -117,7 +117,7 @@ pub struct ParkedOpponentMayPoll {
     pub decision_subject_id: Option<ObjectId>,
     pub source_id: ObjectId,
     /// Captured source display name, preserved so the re-offer names the same
-    /// source the first offer did (CR 603.10a). Display-only.
+    /// source the first offer did. Display-only.
     #[serde(
         default,
         skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"

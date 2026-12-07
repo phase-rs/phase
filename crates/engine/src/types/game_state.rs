@@ -27606,11 +27606,10 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
-        /// Engine-provided display name of the ability's captured source
-        /// (CR 603.10a). A live object can have reverted to its printed name
-        /// (a Clone in the graveyard) or been turned face down, so the display
-        /// layer must format this prompt with the captured name rather than
-        /// re-deriving one. Display-only: rules equality and AI keys ignore it.
+        /// Engine-provided display name of the ability's source. A triggered
+        /// ability exists independently of its source (CR 113.7a). The prompt
+        /// can use the recorded name when the live object changes.
+        /// Display-only. Rules equality and AI keys ignore it.
         #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
         source_display_name: DisplayOnly<Option<String>>,
         /// Human-readable description of the effect (e.g. "draw a card").
@@ -27671,8 +27670,8 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
-        /// Engine-provided display name of the ability's captured source
-        /// (CR 603.10a), as `OptionalEffectChoice` carries it.
+        /// Engine-provided display name of the ability's source, as
+        /// `OptionalEffectChoice` carries it.
         #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
         source_display_name: DisplayOnly<Option<String>>,
         /// Human-readable description of the effect.

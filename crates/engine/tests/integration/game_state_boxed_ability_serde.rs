@@ -589,7 +589,7 @@ fn optional_decision_subjects_round_trip_and_accept_legacy_payloads() {
     }
 }
 
-/// CR 603.10a display data must not enter rules identity or AI cache keys, but
+/// The captured source name must not enter rules identity or AI cache keys, but
 /// it must still reach the wire when populated.
 #[test]
 fn optional_effect_source_name_is_display_only_and_round_trips() {

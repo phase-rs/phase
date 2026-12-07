@@ -12534,9 +12534,9 @@ pub(crate) fn trigger_source_display_name(
 
 /// The display name for a prompt raised while a triggered ability resolves.
 ///
-/// Prefer the name the stack entry latched when the trigger fired. The live
-/// object can have changed since (turned face down, merged, or left the zone),
-/// but the prompt still belongs to the card the trigger observed (CR 603.10a).
+/// Prefer the source name recorded when the trigger was put on the stack. The
+/// triggered ability exists independently of its source (CR 113.7a). The prompt
+/// keeps the recorded display name if the live object changes.
 /// Non-trigger prompts fall back to the shared live/captured authority.
 pub(crate) fn prompt_source_display_name(
     state: &GameState,
