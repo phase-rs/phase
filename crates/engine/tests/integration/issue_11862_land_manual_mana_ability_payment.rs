@@ -673,8 +673,8 @@ fn manual_sunken_ruins_window_with_islands(islands: usize) -> (GameRunner, Objec
     (runner, ruins)
 }
 
-/// CR 107.4e (Graven Cairns ruling: a hybrid `{U/B}` cost may be paid with
-/// either half) + CR 118.3a via CR 601.2h + CR 602.2b: Sunken Ruins' "{U/B},
+/// CR 107.4e (a hybrid symbol "represents a cost that can be paid in one of
+/// two ways", so `{U/B}` may be paid with either half) + CR 118.3a via CR 601.2h + CR 602.2b: Sunken Ruins' "{U/B},
 /// {T}: Add {U}{U}, {U}{B}, or {B}{B}." tapped manually for {U}{U} is paid
 /// with the unit the player pins. The pin answers which half pays, so no
 /// hybrid-assignment prompt asks it again.
