@@ -11284,19 +11284,23 @@ fn inspect_stack_resolution_session(
 /// CR 117.1 + CR 117.4: whether `viewer`'s own committed Resolve All run waits
 /// on `viewer`'s explicit pass at the live window, read from
 /// `session_holder_stop`, the first gate of the decision the session runner
-/// applies there (`inspect_stack_resolution_session`). Only the
-/// viewer's own seat qualifies: the run's overlay is keyed by its
-/// representative seat and each viewer's snapshot keeps only its own overlay,
-/// so a run submitted for a controlled seat (CR 723.5) or a teammate's
-/// seat-local request (CR 805.5b) has no overlay of the viewer's to pair with.
-/// Whether the pass can be sent now is the separate pass offer.
+/// applies there (`inspect_stack_resolution_session`). The gate is read for
+/// the seat the runner itself asks about: the window holder's representative
+/// (CR 805.5b), the seat `select_auto_pass_drive` passes to the decision.
+/// CR 723.5: a controller answers a controlled seat's window with its own
+/// mode, so the window may belong to another seat as long as the viewer is its
+/// authorized actor. Only a run the viewer owns qualifies: the run's overlay is
+/// keyed by its representative seat and each viewer's snapshot keeps only its
+/// own overlay, so a run submitted for a controlled seat (CR 723.5) or a
+/// teammate's seat-local request (CR 805.5b) has no overlay of the viewer's to
+/// pair with. Whether the pass can be sent now is the separate pass offer.
 pub(crate) fn stack_run_pause(
     state: &GameState,
     viewer: PlayerId,
 ) -> Option<crate::game::derived_views::StackRunPause> {
-    if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+    let WaitingFor::Priority { player: holder } = state.waiting_for else {
         return None;
-    }
+    };
     let session = state.stack_resolution_session.as_ref()?;
     let viewer_owns_run = session.policy == StackResolutionPolicy::Committed
         && session.representatives.contains(&viewer)
@@ -11307,17 +11311,27 @@ pub(crate) fn stack_run_pause(
                 ..
             })
         );
-    let viewer_answers_own_seat = super::turn_control::pending_decision_bindings(state)
+    if !viewer_owns_run {
+        return None;
+    }
+    // CR 805.5b: the seat the runner asks the session about. A passed
+    // representative is skipped by `select_auto_pass_drive`, and a passed seat
+    // has no pending binding, so the clause below also covers that case.
+    let runner_seat = super::topology::priority_pass_representative(state, holder);
+    // CR 723.5: the window may be a controlled seat's, answered by the viewer.
+    let viewer_answers_runner_seat = super::turn_control::pending_decision_bindings(state)
         .iter()
-        .any(|binding| binding.semantic_owner == viewer && binding.authorized_actor == viewer);
-    if !viewer_owns_run || !viewer_answers_own_seat {
+        .any(|binding| binding.semantic_owner == runner_seat && binding.authorized_actor == viewer);
+    if !viewer_answers_runner_seat {
         return None;
     }
     // CR 117.1: the session's first gate (`session_holder_stop`, the one
     // `inspect_stack_resolution_session` applies to an automatic pass) stops
-    // the run at a Full Control owner's own window. The interruption latch is
-    // the gate's other reason and publishes no run pause.
-    match session_holder_stop(state, viewer)? {
+    // the run at the window of a seat whose answering player holds Full Control.
+    // The binding above makes that player the viewer, so this reads the viewer's
+    // own mode. The interruption latch is the gate's other reason and publishes
+    // no run pause.
+    match session_holder_stop(state, runner_seat)? {
         SessionHolderStop::FullControl => {
             Some(crate::game::derived_views::StackRunPause::FullControl)
         }

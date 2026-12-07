@@ -749,7 +749,7 @@ pub enum PassDestination {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StackRunPause {
     /// CR 117.1: the viewer holds Full Control, which no session passes for
-    /// them, so each of their windows in the run takes their own pass.
+    /// them, so each window they answer in the run takes their own pass.
     FullControl,
 }
 
@@ -796,7 +796,8 @@ pub struct DerivedViews {
     /// The same opaque pass as the exact choice, even if that list was omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_submission: Option<InteractionSubmission>,
-    /// The viewer's own Resolve All run is paused at the viewer's window and
+    /// The viewer's own Resolve All run is paused at a window the viewer
+    /// answers (their own seat, or a seat they control under CR 723.5) and
     /// waits on their explicit pass. Visibility only: whether the pass is
     /// offered now is `pass_destination`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

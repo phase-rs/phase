@@ -4851,7 +4851,7 @@ export interface DerivedViews {
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
   /** CR 117.1 + CR 117.4: the viewer's own Resolve All run waits on their
-   *  explicit pass at their window (absent otherwise). Visibility only:
+   *  explicit pass at a window they answer (absent otherwise). Visibility only:
    *  `pass_destination` says whether the pass can be sent now. */
   stack_run_pause?: StackRunPause;
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
