@@ -476,6 +476,7 @@ describe("GamePage opening turn position", () => {
       renderGamePage();
       finishDeal();
       expect(openingCards().every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+      const unchanged = openingCards().slice(0, 6);
 
       // The last card left the hand and came back (CR 400.7: a new object under
       // the same id). Both moves arrive in one snapshot: same ids, same order.
@@ -486,6 +487,8 @@ describe("GamePage opening turn position", () => {
       } }));
       expect(openingCards()).toHaveLength(7);
       expect(openingCards().every((card) => (card as HTMLButtonElement).disabled)).toBe(true);
+      // The six unchanged cards keep their elements; only the returned card remounts.
+      expect(openingCards().slice(0, 6).every((card, i) => card === unchanged[i])).toBe(true);
 
       // Only the returned card deals again: its old element unmounted, so its
       // new deal is the last of seven pending completions.
@@ -511,6 +514,7 @@ describe("GamePage opening turn position", () => {
           : player),
       } }));
       expect(openingCards()).toHaveLength(6);
+      expect(screen.queryByText("Selected 0 of 1")).not.toBeNull();
       expect(confirm().disabled).toBe(true);
       fireEvent.click(confirm());
       expect(dispatchMock).not.toHaveBeenCalled();
@@ -519,7 +523,35 @@ describe("GamePage opening turn position", () => {
       expect(confirm().disabled).toBe(false);
       fireEvent.click(confirm());
       expect(dispatchMock).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(dispatchMock.mock.calls[0])).not.toContain("106");
+      expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [100] } });
+    });
+
+    it("drops a selected card that leaves and returns under the same id, until it is chosen again", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      fireEvent.click(openingCards()[6]);
+      const confirm = () => screen.queryByRole("button", { name: "Confirm Selection" }) as HTMLButtonElement;
+      expect(confirm().disabled).toBe(false);
+
+      // The selected card left the hand and came back in one snapshot (CR 400.7:
+      // a new object under the same id). The choice was for the old object.
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 106: { ...state.objects[106], incarnation: 1 } },
+      } }));
+      finishDeal(6, 7);
+      expect(openingCards().every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+      expect(screen.queryByText("Selected 0 of 1")).not.toBeNull();
+      expect(confirm().disabled).toBe(true);
+      fireEvent.click(confirm());
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      fireEvent.click(openingCards()[6]);
+      expect(confirm().disabled).toBe(false);
+      fireEvent.click(confirm());
+      expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [106] } });
     });
 
     it("re-deals a review hand whose card returns under the same id in the same order", () => {
