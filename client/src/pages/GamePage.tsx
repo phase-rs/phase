@@ -1266,7 +1266,11 @@ function GamePageContent({
   // screens, so it needs the HUD's node. A callback ref into state (the setter
   // is stable, so the memo holds) hands over each node the HUD mounts with.
   const [playerHudElement, setPlayerHudElement] = useState<HTMLDivElement | null>(null);
-  const playerHud = useMemo(() => <PlayerHud ref={setPlayerHudElement} />, []);
+  const [sideControlsHost, setSideControlsHost] = useState<HTMLDivElement | null>(null);
+  const playerHud = useMemo(
+    () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} />,
+    [sideControlsHost],
+  );
 
   useAudioContext("battlefield");
 
@@ -1884,7 +1888,7 @@ function GamePageContent({
               ? {
                   // A quarter of a card more than the bar's own height, so
                   // most of each resting card shows above it.
-                  bottom: "calc(var(--player-bar-clearance, 0px) + var(--hud-side-lift, 0px) + var(--hand-card-h, 0px) * 0.25)",
+                  bottom: "calc(var(--player-bar-clearance, 0px) + var(--hand-card-h, 0px) * 0.25)",
                   height: "var(--game-player-row-height)",
                 }
               : undefined}
@@ -1953,7 +1957,7 @@ function GamePageContent({
               data-player-bar-slot=""
               className="@container pointer-events-none absolute inset-x-0 flex justify-center"
               style={{
-                bottom: "calc(var(--player-bar-bottom, 0px) + var(--hud-side-lift, 0px))",
+                bottom: "var(--player-bar-bottom, 0px)",
                 // This container's content width excludes only the piles and
                 // action rail. Moving Undo must never change the fit decision.
                 paddingLeft: "var(--hand-piles-reserve, 0px)",
@@ -1966,7 +1970,7 @@ function GamePageContent({
                 className="flex w-full min-w-0 justify-center"
                 style={{
                   // Mirror the side column only when there is room to centre
-                  // the bar. Narrow slots dock that column underneath instead.
+                  // the bar. Narrow slots lend that column to the action rail.
                   paddingLeft: "max(0px, min(var(--hud-side-reserve, 0px), 100% - var(--hud-side-reserve, 0px) * 2 - 17rem))",
                   paddingRight: "var(--hud-side-reserve, 0px)",
                 }}
@@ -2001,6 +2005,19 @@ function GamePageContent({
           transformOrigin: "bottom right",
         }}
       >
+        {slimBar && !isSpectatorMode && (
+          // First, and outside data-mobile-action-right: growing upward from
+          // the fixed bottom moves no existing chip, action or first-run hint,
+          // nor does it change the hint's independently measured footprint.
+          // Empty means display:none, so there is no unused row or flex gap.
+          // Zero width keeps control labels out of the rail/hand width reserve.
+          // Portaled controls follow the rail's drag/scale, not the HUD's drag.
+          <div
+            ref={setSideControlsHost}
+            data-player-hud-side-host=""
+            className="pointer-events-none flex w-0 flex-col items-end empty:hidden"
+          />
+        )}
         {!isSpectatorMode && (
           <div
             data-mobile-action-left

@@ -1,4 +1,5 @@
-import { useCallback, type Ref } from "react";
+import { useCallback, useLayoutEffect, useState, type Ref } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
@@ -9,6 +10,7 @@ import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { getWaitingForPlayerChoiceIds } from "../../viewmodel/gameStateView.ts";
@@ -34,45 +36,56 @@ interface PlayerHudProps {
    *  `data-player-hud-side-controls` column, to keep its status row clear of
    *  the plate and Undo on short landscape screens. */
   ref?: Ref<HTMLDivElement>;
+  /** Narrow slim-bar slots borrow the top of the bottom-anchored action rail. */
+  sideControlsHost?: HTMLDivElement | null;
 }
 
 /** Collapsed touch content needs at most 258px plus 16px of bar chrome.
  *  Round up so the phase face and both 44px chips never compete for room. */
 const MIN_SLIM_BAR_WIDTH_PX = 280;
 
-/** Fit against the slot BEFORE reserving the side column, never the bar.
- *  When both cannot fit, dock the column below the bar and lift the hand and
- *  bar together: no new control covers the hand or the action-rail reserve. */
-function reserveSideControls(column: HTMLDivElement | null) {
-  const slot = column?.closest<HTMLElement>("[data-player-bar-slot]");
-  const hud = column?.closest<HTMLElement>("[data-player-hud]");
-  const row = slot?.closest<HTMLElement>('[data-flex-zone="player-row"]');
-  if (!column || !slot || !hud || !row || typeof ResizeObserver === "undefined") return;
-  const publish = () => {
-    const style = getComputedStyle(slot);
-    const available = slot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-    const scale = hud.offsetHeight ? hud.getBoundingClientRect().height / hud.offsetHeight : 1;
-    const bounds = column.getBoundingClientRect();
-    const reserve = column.childElementCount ? bounds.width + 4 * scale : 0;
-    const below = reserve > 0 && available < MIN_SLIM_BAR_WIDTH_PX * scale + reserve;
-    column.dataset.placement = below ? "below" : "side";
-    slot.style.setProperty("--hud-side-reserve", `${below ? 0 : Math.ceil(reserve)}px`);
-    // 12px between drawn boxes leaves the column's upper touch extension clear
-    // of the bar; its existing bottom padding contains the lower extension.
-    row.style.setProperty("--hud-side-lift", `${below ? Math.ceil(bounds.height + 12 * scale) : 0}px`);
-  };
-  const observer = new ResizeObserver(publish);
-  observer.observe(column);
-  observer.observe(slot);
-  publish();
-  return () => {
-    observer.disconnect();
-    slot.style.removeProperty("--hud-side-reserve");
-    row.style.removeProperty("--hud-side-lift");
-  };
+/** Decide against the unreserved slot, using the column's HUD-sized width even
+ *  while it lives in the independently scaled rail. Neither docking nor Undo
+ *  mounting can feed a different available width back into this decision. */
+function useSideControlsDock(
+  anchor: HTMLDivElement | null,
+  column: HTMLDivElement | null,
+  host: HTMLDivElement | null | undefined,
+) {
+  const [docked, setDocked] = useState(false);
+  useLayoutEffect(() => {
+    const slot = anchor?.closest<HTMLElement>("[data-player-bar-slot]");
+    const hud = anchor?.closest<HTMLElement>("[data-player-hud]");
+    if (!column || !slot || !hud || !host || typeof ResizeObserver === "undefined") return;
+    const publish = () => {
+      const style = getComputedStyle(slot);
+      const available = slot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const scale = hud.offsetHeight ? hud.getBoundingClientRect().height / hud.offsetHeight : 1;
+      const reserve = column.childElementCount ? (column.offsetWidth + 4) * scale : 0;
+      const narrow = reserve > 0 && available < MIN_SLIM_BAR_WIDTH_PX * scale + reserve;
+      setDocked(narrow);
+      slot.style.setProperty("--hud-side-reserve", `${narrow ? 0 : Math.ceil(reserve)}px`);
+    };
+    const observer = new ResizeObserver(publish);
+    observer.observe(column);
+    observer.observe(slot);
+    observer.observe(hud);
+    // Flex Layout moves the HUD without resizing it. The rail's scale must
+    // never enter the fit calculation; its changed width resizes the slot.
+    const widget = hud.closest<HTMLElement>("[data-flex-zone]");
+    const styleObserver = new MutationObserver(publish);
+    if (widget) styleObserver.observe(widget, { attributes: true, attributeFilter: ["style"] });
+    publish();
+    return () => {
+      observer.disconnect();
+      styleObserver.disconnect();
+      slot.style.removeProperty("--hud-side-reserve");
+    };
+  }, [anchor, column, host]);
+  return !!host && docked;
 }
 
-export function PlayerHud({ ref }: PlayerHudProps) {
+export function PlayerHud({ ref, sideControlsHost }: PlayerHudProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
   // CR 805.4a: the engine's turn owner, resolved by the one display model, so a
@@ -133,6 +146,10 @@ export function PlayerHud({ ref }: PlayerHudProps) {
   // Below `lg`, and on a compact-height desktop, the stacked HUD is unchanged.
   // Only the normal-height desktop gets the docked slim bar.
   const slimBar = !compact;
+  const [sideControlsAnchor, setSideControlsAnchor] = useState<HTMLDivElement | null>(null);
+  const [sideControlsColumn, setSideControlsColumn] = useState<HTMLDivElement | null>(null);
+  const sideControlsDocked = useSideControlsDock(sideControlsAnchor, sideControlsColumn, sideControlsHost);
+  const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
   const label = getPlayerDisplayName(playerId, playerId);
   const targetClick = isValidTarget ? handleTargetClick : undefined;
   // The turn-owner line is the only part of the bar that can be empty before a
@@ -198,14 +215,17 @@ export function PlayerHud({ ref }: PlayerHudProps) {
     </>
   );
   const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
-  // Keep tablet hit boxes 44px tall without growing the drawn buttons. A narrow
-  // slim-bar slot moves the same column below the bar, inside its width.
+  // The rail copy stays in normal DOM/tab order, before its status/hand chips.
+  // Counter the rail's box scale so shrinking it cannot shrink the 44px touch
+  // extensions. Padding contains both extensions, including above a hint.
   const sideControls = (
     <div
-      ref={slimBar ? reserveSideControls : undefined}
+      ref={setSideControlsColumn}
       data-player-hud-side-controls=""
-      className={`pointer-events-none absolute left-full z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
-        slimBar ? "bottom-0 touch-tablet:pb-[11px] data-[placement=below]:bottom-auto data-[placement=below]:left-auto data-[placement=below]:right-0 data-[placement=below]:top-full data-[placement=below]:ml-0 data-[placement=below]:mt-3" : "top-1/2 -translate-y-1/2"
+      data-placement={sideControlsDocked ? "rail" : "side"}
+      style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / ${railScale})` } : undefined}
+      className={`pointer-events-none z-20 flex w-max flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
+        sideControlsDocked ? "relative touch-tablet:py-[11px]" : `absolute left-full ml-1 ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
       }`}
     >
       <SandboxLifeCorrection />
@@ -242,7 +262,8 @@ export function PlayerHud({ ref }: PlayerHudProps) {
             nextUp={nextUp}
             turnActive={isMyTurn}
           />
-          {sideControls}
+          <div ref={setSideControlsAnchor} className="contents" />
+          {sideControlsDocked && sideControlsHost ? createPortal(sideControls, sideControlsHost) : sideControls}
         </>
       ) : (
         <>

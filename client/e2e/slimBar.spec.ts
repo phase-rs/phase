@@ -1,6 +1,7 @@
 // The page callbacks below run in the browser; the Node project this spec is
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
+/// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { expectReach44 } from "./hitTargetReach";
@@ -192,6 +193,117 @@ for (const [width, height, log, seats] of [
   });
 }
 
+/** Sample painted frames, not only the final layout: a temporary lift is a jump
+ *  too. Include each chip and card as well as their enclosing surfaces. */
+function chromeBoxes(page: Page, frames = 30) {
+  return page.evaluate((frames) => {
+    const { promise, resolve } = Promise.withResolvers<Record<string, number[][]>[]>();
+    const seen: Record<string, number[][]>[] = [];
+    const tick = () => {
+      const selectors = {
+        bar: "[data-player-bar-layout]",
+        hand: "[data-player-hand]",
+        cards: "[data-hand-card]",
+        actions: '[data-testid="action-column"]',
+        status: '[data-testid="action-rail-status-row"]',
+        chips: '[data-testid="action-rail-status-row"] > *',
+        hints: "[data-rail-nudge]",
+      };
+      seen.push(Object.fromEntries(Object.entries(selectors).map(([name, selector]) => [
+        name, Array.from(document.querySelectorAll(selector), (node) => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return [x, y, width, height];
+        }),
+      ])));
+      if (seen.length < frames) requestAnimationFrame(tick);
+      else resolve(seen);
+    };
+    requestAnimationFrame(tick);
+    return promise;
+  }, frames);
+}
+
+for (const touch of [false, true]) test.describe(`Undo without jumping (${touch ? "touch" : "mouse"})`, () => {
+  test.use({ hasTouch: touch });
+  for (const height of [768, 1366]) {
+    test(`keeps every existing box fixed at 1024x${height} with the log open`, async ({ page }) => {
+      await load(page, 1024, height, "open");
+      const undo = page.locator("[data-undo-button]");
+      const rail = page.locator('[data-flex-zone="actionRail"]');
+      const host = rail.locator("[data-player-hud-side-host]");
+      await expect(undo).toHaveCount(0);
+      await expect(host).toBeHidden();
+      // Wait for the initial fit, then take the unchanged baseline.
+      expect(await barLayouts(page)).toHaveLength(1);
+      const [before] = await chromeBoxes(page, 1);
+      expect(before.bar).toHaveLength(1);
+      expect(before.hand).toHaveLength(1);
+      expect(before.cards).toHaveLength(7);
+      expect(before.actions).toHaveLength(1);
+      const appearance = chromeBoxes(page, 60);
+      await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
+      await expect(host.locator("[data-undo-button]")).toBeVisible();
+      for (const boxes of [...await appearance, ...await chromeBoxes(page)]) expect(boxes).toEqual(before);
+      const undoBox = (await undo.boundingBox())!;
+      const railBody = (await rail.locator("[data-mobile-action-right]").boundingBox())!;
+      expect(undoBox.y + undoBox.height / 2 - (touch ? 22 : undoBox.height / 2)).toBeGreaterThanOrEqual(0);
+      expect(undoBox.y + undoBox.height / 2 + (touch ? 22 : undoBox.height / 2)).toBeLessThanOrEqual(railBody.y);
+      expect(undoBox.x).toBeGreaterThanOrEqual(0);
+      expect(undoBox.x + undoBox.width + (touch ? 8 : 0)).toBeLessThanOrEqual(1024);
+      if (touch) await expectReach44(undo);
+      await undo.click({ trial: true });
+      await undo.focus();
+      await page.keyboard.press("Tab");
+      await expect(rail.getByRole("button", { name: /hand/i })).toBeFocused();
+      expect(await barLayouts(page)).toHaveLength(1);
+      const disappearance = chromeBoxes(page, 60);
+      await undo.click();
+      await expect(undo).toHaveCount(0);
+      await expect(host).toBeHidden();
+      for (const boxes of [...await disappearance, ...await chromeBoxes(page)]) expect(boxes).toEqual(before);
+    });
+  }
+
+  test("keeps Undo reachable while the HUD is dragged and the rail is scaled and dragged", async ({ page }) => {
+    await load(page, 1024, 768, "open");
+    const rail = page.locator('[data-flex-zone="actionRail"]');
+    const undo = page.locator("[data-undo-button]");
+    await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await expect(rail.locator("[data-undo-button]")).toBeVisible();
+    const home = (await undo.boundingBox())!;
+    const railHome = (await rail.boundingBox())!;
+    const drag = async (x: number, y: number, dx: number, dy: number) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, { steps: 12 });
+      await page.mouse.up();
+    };
+    await page.keyboard.press("Control+Shift+L");
+    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
+    await drag(bar.x + bar.width / 2, bar.y + 2, -35, -40);
+    expect(await undo.boundingBox()).toEqual(home);
+    // Shrink through the real grip: the dock must not halve the touch target.
+    const grip = (await rail.getByRole("slider", { name: "Resize" }).boundingBox())!;
+    await drag(grip.x + grip.width / 2, grip.y + grip.height / 2, 45, 0);
+    await expect.poll(() => rail.evaluate((node) => node.getBoundingClientRect().width / node.offsetWidth)).toBeLessThan(0.9);
+    // Scaling's pointer gesture can also carry the draggable rail. Restore
+    // its right edge and drag it upward, using the body rather than the portal.
+    const scaled = (await undo.boundingBox())!;
+    const railBox = (await rail.boundingBox())!;
+    const moved = (await rail.locator("[data-mobile-action-right]").boundingBox())!;
+    const dx = railHome.x + railHome.width - railBox.x - railBox.width;
+    await drag(moved.x + moved.width / 2, moved.y + 2, dx, -40);
+    await page.keyboard.press("Control+Shift+L");
+    await expect(rail.locator("[data-undo-button]")).toBeVisible();
+    const shifted = (await undo.boundingBox())!;
+    expect(Math.abs(shifted.x - scaled.x - dx)).toBeLessThan(2);
+    expect(Math.abs(shifted.y - scaled.y + 40)).toBeLessThan(2);
+    if (touch) await expectReach44(undo);
+    await undo.click();
+    await expect(undo).toHaveCount(0);
+  });
+});
+
 test.describe("on a touch tablet", () => {
   test.use({ hasTouch: true });
   for (const [width, height] of [[1024, 768], [768, 1024], [1366, 1024]] as const) {
@@ -344,11 +456,12 @@ test.describe("the bar's controls on a touch tablet", () => {
         await expect(current).toHaveAttribute("aria-label", /ombat/);
         await expectReach44(current);
         if (width === 1024 && log === "open") {
-          await expect(page.locator("[data-player-hud-side-controls]")).toHaveAttribute("data-placement", "below");
-          const barBox = (await bar.boundingBox())!, undoBox = (await side.first().boundingBox())!;
-          expect(undoBox.y + undoBox.height / 2 - 22).toBeGreaterThanOrEqual(barBox.y + barBox.height);
-          expect(undoBox.x).toBeGreaterThanOrEqual(barBox.x);
-          expect(undoBox.x + undoBox.width + 8).toBeLessThanOrEqual(barBox.x + barBox.width + 1);
+          await expect(page.locator("[data-player-hud-side-controls]")).toHaveAttribute("data-placement", "rail");
+          const railBox = (await page.locator("[data-mobile-action-right]").boundingBox())!;
+          const undoBox = (await side.first().boundingBox())!;
+          expect(undoBox.y + undoBox.height / 2 + 22).toBeLessThanOrEqual(railBox.y);
+          expect(undoBox.x).toBeGreaterThanOrEqual(railBox.x);
+          expect(undoBox.x + undoBox.width + 8).toBeLessThanOrEqual(railBox.x + railBox.width + 1);
         }
         await page.waitForTimeout(1500);
         expect(await bar.locator("[data-hud-bar-content]").evaluate(
