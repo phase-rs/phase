@@ -8,8 +8,8 @@
  * against its own when no worker could start. UI code reaches these only
  * through `WasmAdapter.query`, so every answer comes from the one engine the
  * tab already owns. A second instance costs a 40 MB module compile and, once it
- * loads the card database, about 540 MB of WASM memory — enough on its own to
- * get the tab killed on iOS.
+ * loads the card database, a second resident copy of it in WASM memory — enough
+ * to risk the tab being killed on iOS.
  */
 import type * as EngineWasm from "@wasm/engine";
 
