@@ -900,17 +900,19 @@ export interface DamageBlowParams {
   startMs: number;
   /** When the slam lands, in seconds after it started, before pace. */
   impactS: number;
-  /** Runs once, on the frame the blow lands; only a blow no slam draws has it. */
+  /** Runs once, on the frame the blow lands. */
   onImpact?(): void;
+  /** Only a blow no slam draws has it: whether the hit still waits to be shown. */
+  awaited?(): boolean;
 }
 
 /** Creates a blow landing on `to` as its slam, or a flurry of hits, strikes. */
-export function createDamageBlow(host: EffectHost, { from, to, amount, tier, pace, startMs, impactS, onImpact }: DamageBlowParams): SceneEffect {
+export function createDamageBlow(host: EffectHost, { from, to, amount, tier, pace, startMs, impactS, onImpact, awaited }: DamageBlowParams): SceneEffect {
   const T = worldPoint(to, 0.5, 0.5);
   const S = from && worldPoint(from, 0.5, 0.5);
   const dist = S ? Math.hypot(T[0] - S[0], T[1] - S[1]) : 0;
   const dir: Vec2 | null = S && dist > 0 ? [(T[0] - S[0]) / dist, (T[1] - S[1]) / dist] : null;
-  const impact = onImpact ? { atS: impactS, land: onImpact, showWhenLate: true } : null;
+  const impact = onImpact ? { atS: impactS, land: onImpact, redrawWhenLate: awaited } : null;
   const timing = { endS: impactS + BLOW_TAIL_S, pace, impact, startMs };
   const look = (parts: EffectParts) =>
     blowFrame({

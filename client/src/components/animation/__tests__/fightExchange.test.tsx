@@ -284,4 +284,29 @@ describe("a damage flurry through the real card effect layer", () => {
     await advance(1);
     expect(useAnimationStore.getState().activeStep).toBeNull();
   });
+
+  it("draws no stale impact once the run has been cancelled", async () => {
+    usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
+    useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
+    permanent(11, 100);
+    mountGame();
+    const hud = document.querySelector<HTMLElement>('[data-player-hud="1"]')!;
+    Object.defineProperty(hud, "offsetWidth", { configurable: true, value: 200 });
+    Object.defineProperty(hud, "offsetHeight", { configurable: true, value: 60 });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    enqueue([{ type: "CounterAdded", data: { object_id: 11, counter_type: "P1P1", count: 1 } }]);
+    fireEvent.load(document.querySelector('img[src="back.png"]')!);
+    await advance(2000);
+    expect(useAnimationStore.getState().cardVfxReady).toBe(true);
+
+    const frames = holdFrames();
+    enqueue(events);
+    await advance(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS + 2000);
+    act(() => useAnimationStore.getState().clearQueue());
+    drawnImpacts.length = 0;
+    await runFrames(frames);
+    expect(drawnImpacts).toEqual([false]);
+  });
 });

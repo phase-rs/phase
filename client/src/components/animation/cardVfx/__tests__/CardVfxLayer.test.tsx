@@ -1734,7 +1734,8 @@ describe("CardVfxLayer damage strike", () => {
     anchor({ "data-permanent-card": String(X) }, 40, 600);
     anchor({ "data-player-hud": "1" }, 400, 40);
     await advance(10_000);
-    present({
+    const drawn = calls("render").length;
+    const classic = present({
       kind: "blow",
       sourceId: X,
       target: { Player: 1 },
@@ -1744,6 +1745,8 @@ describe("CardVfxLayer damage strike", () => {
       impactDelayMs: 300,
     });
     await frames(1);
+    expect(classic).not.toHaveBeenCalled();
+    expect(calls("render").length).toBeGreaterThan(drawn);
     expect(last(calls("render"))?.children?.filter((child) => child.name === "damage-blow")).toHaveLength(0);
   });
 

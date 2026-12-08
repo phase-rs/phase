@@ -85,6 +85,8 @@ export interface DamageBlowSpec {
   startMs: number;
   /** When the slam lands, after `startMs`, already paced. */
   impactDelayMs: number;
+  /** Only a blow no slam draws has it: whether the hit still waits to be shown. */
+  awaited?(): boolean;
 }
 
 /** A permanent a creature's slam strikes, rocking back from the blow; the

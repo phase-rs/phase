@@ -278,14 +278,16 @@ describe("damage blow", () => {
     expect(effectHost.scene.children).toHaveLength(0);
   });
 
-  it("redraws a late contact only for a blow that reports it, never a slam's", () => {
+  it("redraws a late contact only while a hit still awaits it, never a slam's", () => {
     const late = 1000 + 5000;
     const slam = createDamageBlow(host(), blow());
     expect(slam.update(late)).toBe(false);
+    const cancelled = createDamageBlow(host(), blow({ from: null, onImpact: vi.fn(), awaited: () => false }));
+    expect(cancelled.update(late)).toBe(false);
 
     const effectHost = host();
     const onImpact = vi.fn();
-    const flurry = createDamageBlow(effectHost, blow({ from: null, onImpact }));
+    const flurry = createDamageBlow(effectHost, blow({ from: null, onImpact, awaited: () => true }));
     const group = named(effectHost.scene, "damage-blow") as Object3D;
     const ring = meshes(group).find((mesh) => "RING" in ((mesh.material as ShaderMaterial).defines ?? {}));
     expect(flurry.update(late)).toBe(true);
