@@ -448,7 +448,7 @@ interface UiStoreActions {
   setCombatClickHandler: (handler: ((id: ObjectId) => void) | null) => void;
   setPreviewSticky: (sticky: boolean) => void;
   setDragging: (dragging: boolean) => void;
-  flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean) => void;
+  flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean, isCurrent?: () => boolean) => void;
   /** Cancel visible and deferred banners at a game-session boundary. */
   resetTurnBanner: () => void;
   /** Show the dice-roll / coin-flip overlay for the engine's already-known
@@ -853,13 +853,20 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => set({ previewSticky: sticky }),
   setDragging: (dragging) => set({ isDragging: dragging }),
-  flashTurnBanner: (text, turnNumber, isYourTurn) => {
+  flashTurnBanner: (text, turnNumber, isYourTurn, isCurrent) => {
     // Only the latest turn matters when a background tab catches up. Replace
     // both the previous hide timer and any deferred visibility listener.
     cancelTurnBanner();
+    const deferred = typeof document !== "undefined" && document.visibilityState !== "visible";
     const show = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       cancelTurnBanner();
+      // Deferred turns may have been undone by an authoritative snapshot.
+      // Visible calls run before the remote snapshot commits, so do not gate them.
+      if (deferred && isCurrent && !isCurrent()) {
+        set({ showTurnBanner: false });
+        return;
+      }
       // Re-read pacing on return: switching to instant while hidden must not
       // resurrect a banner. Its full duration starts when it can be seen.
       const prefs = usePreferencesStore.getState();
@@ -879,7 +886,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         set({ showTurnBanner: false });
       }, duration);
     };
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+    if (deferred) {
       set({ showTurnBanner: false });
       pendingTurnBanner = show;
       document.addEventListener("visibilitychange", show);

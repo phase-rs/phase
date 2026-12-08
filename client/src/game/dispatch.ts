@@ -972,7 +972,10 @@ async function runAction(
     // CR 500: per-player turn count (skipped turns excluded). Engine increments
     // turns_taken before TurnStarted fires, so newState already has the value.
     const turnNumber = newState.players[turnPlayerId]?.turns_taken ?? 1;
-    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn);
+    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn, () => {
+      const gs = useGameStore.getState().gameState;
+      return gs?.turn_number === turnEvent.data.turn_number && gs.active_player === turnPlayerId;
+    });
   }
 
   // A hidden tab (e.g. a P2P host whose AI keeps acting in the background)
@@ -1581,7 +1584,10 @@ async function processRemoteUpdateInner(
     const bannerText = turnBannerText(turnPlayerId, isYourTurn);
     // CR 500: per-player turn count from the post-update state.
     const turnNumber = state.players[turnPlayerId]?.turns_taken ?? 1;
-    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn);
+    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn, () => {
+      const gs = useGameStore.getState().gameState;
+      return gs?.turn_number === turnEvent.data.turn_number && gs.active_player === turnPlayerId;
+    });
   }
 
   // A catch-up or stale batch queues no per-event notices; history is retained.
