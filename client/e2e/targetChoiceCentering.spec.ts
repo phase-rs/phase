@@ -69,7 +69,7 @@ async function loadTargetChoice(page: Page, fixture: TargetSave = save) {
 }
 
 const placement = (page: Page) => page.evaluate(({ actionRow, bottomHud, choiceName }) => {
-  const buttons = [...document.querySelectorAll(`${actionRow} button`)];
+  const buttons = Array.from(document.querySelectorAll(`${actionRow} button`));
   const boxes = buttons.map((button) => button.getBoundingClientRect());
   const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
   const plate = document.querySelector(bottomHud)!.getBoundingClientRect();

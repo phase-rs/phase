@@ -139,7 +139,7 @@ interface ErrorCaptureWindow extends Window {
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
-    const capture = window as ErrorCaptureWindow;
+    const capture = window as unknown as ErrorCaptureWindow;
     capture.resizeObserverErrors = [];
     window.addEventListener("error", (event) => {
       if (event.message?.includes("ResizeObserver")) capture.resizeObserverErrors.push(event.message);
@@ -148,7 +148,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterEach(async ({ page }) => {
-  expect(await page.evaluate(() => (window as ErrorCaptureWindow).resizeObserverErrors ?? [])).toEqual([]);
+  expect(await page.evaluate(() => (window as unknown as ErrorCaptureWindow).resizeObserverErrors ?? [])).toEqual([]);
 });
 
 const expectedClearance = {
