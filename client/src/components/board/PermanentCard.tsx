@@ -714,11 +714,12 @@ export const PermanentCard = memo(function PermanentCard({
     // change mid-flash must not cut it short or stretch it.
     const { sequence } = tapEdge;
     const timer = window.setTimeout(() => setExpiredTapFlash(sequence), 300 * tapEdge.pace);
-    // A hidden page spends the flash, even after its turn has settled (a layout
-    // change settles the turn and removes the turn's own visibility listener).
+    // A hidden page spends the flash, whether or not its turn is still running
+    // (a layout change settles the turn and removes the turn's own listener).
     const expireIfHidden = () => {
       if (document.visibilityState === "hidden") setExpiredTapFlash(sequence);
     };
+    expireIfHidden();
     document.addEventListener("visibilitychange", expireIfHidden);
     return () => {
       window.clearTimeout(timer);
@@ -871,9 +872,9 @@ export const PermanentCard = memo(function PermanentCard({
     const settleIfHidden = () => {
       if (document.visibilityState !== "hidden") return false;
       // RAF may be suspended even before Motion resolves its first keyframe.
-      // Stop the turn and spend its flash before either can replay on resume.
+      // Stop the turn before it can replay on resume; the flash effect spends
+      // the flash.
       settleTapTurn(sequence, rest);
-      setExpiredTapFlash(sequence);
       return true;
     };
     if (settleIfHidden()) return;
