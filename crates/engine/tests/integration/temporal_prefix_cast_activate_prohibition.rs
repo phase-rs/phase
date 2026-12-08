@@ -34,7 +34,9 @@ use engine::types::ability::{
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, CastingVariantFace, WaitingFor};
+use engine::types::game_state::{
+    AlternativeCastKeyword, CastPaymentMode, CastingVariantFace, WaitingFor,
+};
 use engine::types::game_state_kinds::CastingVariant;
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
@@ -1518,6 +1520,23 @@ fn v8_station_and_saddle_preflight_and_runtime_symmetry() {
     assert_eq!(pre_unlocked.saddle, 1);
     assert_eq!(pre_unlocked.preflight, PriorityPreflightSummary::Actionable);
 
+    // Unlocked legal_actions controls: object-specific Station and Saddle offers are present.
+    let unlocked_legal = legal_actions(&unlocked_state);
+    assert!(
+        unlocked_legal.contains(&GameAction::ActivateStation {
+            spacecraft_id: seedship,
+            creature_id: None,
+        }),
+        "unlocked legal_actions must offer ActivateStation for Sledge-Class Seedship; got {unlocked_legal:?}"
+    );
+    assert!(
+        unlocked_legal.contains(&GameAction::SaddleMount {
+            mount_id: possum,
+            creature_ids: vec![],
+        }),
+        "unlocked legal_actions must offer SaddleMount for Rambling Possum; got {unlocked_legal:?}"
+    );
+
     // Station unlocked clone: independently surfaces WaitingFor::StationTarget.
     let mut station_unlocked = GameRunner::from_state(unlocked_state.clone());
     station_unlocked
@@ -2013,5 +2032,246 @@ fn v11_triggered_abilities_unaffected_and_full_playability_yuriko_and_myrel() {
             assert!(tok.card_types.core_types.contains(&CoreType::Creature));
             assert!(tok.card_types.subtypes.iter().any(|st| st == "Soldier"));
         }
+    }
+}
+
+/// CR 702.37c + CR 708.4 + CR 101.2: Yuriko's combat-phase casting lock blocks
+/// every face-down casting entry point (`GameAction::PlayFaceDown` as well as
+/// `GameAction::CastSpell` auto-routed or via `AlternativeCastChoice::FaceDown`)
+/// and suppresses Priority preflight to `Actionless` without stranding the card
+/// blanked in hand.
+#[test]
+fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
+    let db = shared_card_db().expect("integration card fixture must load");
+
+    // Unlocked scenario: Leyline of Anticipation (grants flash) + Willbender (Morph)
+    // in hand during BeginCombat.
+    let mut s_unlocked = GameScenario::new();
+    s_unlocked.at_phase(Phase::BeginCombat);
+    s_unlocked.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
+    let willbender = s_unlocked.add_real_card(P0, "Willbender", Zone::Hand, db);
+    let mut unlocked = s_unlocked.build();
+    unlocked.state_mut().turn_number = 2;
+    set_priority_window(&mut unlocked, P0, Phase::BeginCombat, P0);
+    let card_id = unlocked.state().objects[&willbender].card_id;
+
+    let mut unlocked_3_state = unlocked.state().clone();
+    for _ in 0..3 {
+        unlocked_3_state.players[P0.0 as usize]
+            .mana_pool
+            .add(mana_unit(ManaType::Colorless));
+    }
+    let mut unlocked_3u_state = unlocked_3_state.clone();
+    unlocked_3u_state.players[P0.0 as usize]
+        .mana_pool
+        .add(mana_unit(ManaType::Blue));
+
+    // Unlocked controls: preflight is Actionable and legal_actions offers CastSpell for Willbender.
+    assert_eq!(
+        keyword_priority_preflight_for_tests(&unlocked_3u_state).preflight,
+        PriorityPreflightSummary::Actionable,
+        "unlocked combat window with Leyline + Willbender must be Actionable"
+    );
+    assert!(
+        legal_actions(&unlocked_3u_state).iter().any(
+            |a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == willbender)
+        ),
+        "unlocked legal_actions must offer CastSpell for Willbender"
+    );
+
+    // Clone A ({3} colorless mana): GameAction::PlayFaceDown casts onto stack face down for {3}
+    // and resolves onto the battlefield as a 2/2 face-down creature.
+    let mut clone_a = GameRunner::from_state(unlocked_3_state.clone());
+    assert_eq!(clone_a.state().players[P0.0 as usize].mana_pool.total(), 3);
+    clone_a
+        .act(GameAction::PlayFaceDown {
+            object_id: willbender,
+            card_id,
+        })
+        .expect("unlocked PlayFaceDown must succeed");
+    {
+        let obj = &clone_a.state().objects[&willbender];
+        assert_eq!(obj.zone, Zone::Stack);
+        assert_eq!(clone_a.state().stack.len(), 1);
+        assert!(obj.face_down);
+        assert!(obj.name.is_empty());
+        assert_eq!(obj.power, Some(2));
+        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(clone_a.state().players[P0.0 as usize].mana_pool.total(), 0);
+    }
+    resolve_all(&mut clone_a);
+    {
+        let obj = &clone_a.state().objects[&willbender];
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert!(obj.face_down);
+        assert!(obj.name.is_empty());
+        assert_eq!(obj.power, Some(2));
+        assert_eq!(obj.toughness, Some(2));
+    }
+
+    // Clone B ({3} colorless mana): GameAction::CastSpell auto-routes to face-down cast,
+    // puts Willbender on the stack face down, deducts {3}, and resolves onto the battlefield.
+    let mut clone_b = GameRunner::from_state(unlocked_3_state);
+    assert_eq!(clone_b.state().players[P0.0 as usize].mana_pool.total(), 3);
+    clone_b
+        .act(GameAction::CastSpell {
+            object_id: willbender,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("unlocked CastSpell with only {3} must auto-route to face-down cast");
+    {
+        let obj = &clone_b.state().objects[&willbender];
+        assert_eq!(obj.zone, Zone::Stack);
+        assert_eq!(clone_b.state().stack.len(), 1);
+        assert!(obj.face_down);
+        assert!(obj.name.is_empty());
+        assert_eq!(obj.power, Some(2));
+        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(clone_b.state().players[P0.0 as usize].mana_pool.total(), 0);
+    }
+    resolve_all(&mut clone_b);
+    {
+        let obj = &clone_b.state().objects[&willbender];
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert!(obj.face_down);
+        assert_eq!(obj.power, Some(2));
+        assert_eq!(obj.toughness, Some(2));
+    }
+
+    // Clone C ({3}{U} mana): GameAction::CastSpell surfaces AlternativeCastChoice::FaceDown;
+    // choosing Alternative casts face down for {3} (4 -> 1 mana) and resolves face down.
+    let mut clone_c = GameRunner::from_state(unlocked_3u_state);
+    assert_eq!(clone_c.state().players[P0.0 as usize].mana_pool.total(), 4);
+    clone_c
+        .act(GameAction::CastSpell {
+            object_id: willbender,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("unlocked CastSpell with {3}{U} must open AlternativeCastChoice");
+    assert!(
+        matches!(
+            clone_c.state().waiting_for,
+            WaitingFor::AlternativeCastChoice {
+                keyword: AlternativeCastKeyword::FaceDown,
+                object_id,
+                ..
+            } if object_id == willbender
+        ),
+        "expected AlternativeCastChoice::FaceDown; got {:?}",
+        clone_c.state().waiting_for
+    );
+    clone_c
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("choosing Alternative must cast Willbender face down");
+    {
+        let obj = &clone_c.state().objects[&willbender];
+        assert_eq!(obj.zone, Zone::Stack);
+        assert_eq!(clone_c.state().stack.len(), 1);
+        assert!(obj.face_down);
+        assert!(obj.name.is_empty());
+        assert_eq!(obj.power, Some(2));
+        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(clone_c.state().players[P0.0 as usize].mana_pool.total(), 1);
+    }
+    resolve_all(&mut clone_c);
+    {
+        let obj = &clone_c.state().objects[&willbender];
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert!(obj.face_down);
+        assert_eq!(obj.power, Some(2));
+        assert_eq!(obj.toughness, Some(2));
+    }
+
+    // Locked scenario: add printed Yuriko, Blade of the Mighty at Phase::BeginCombat with {3}{U}.
+    let mut s_locked = GameScenario::new();
+    s_locked.at_phase(Phase::BeginCombat);
+    add_yuriko(&mut s_locked, P0);
+    s_locked.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
+    let locked_willbender = s_locked.add_real_card(P0, "Willbender", Zone::Hand, db);
+    let mut locked = s_locked.build();
+    locked.state_mut().turn_number = 2;
+    for _ in 0..3 {
+        locked.state_mut().players[P0.0 as usize]
+            .mana_pool
+            .add(mana_unit(ManaType::Colorless));
+    }
+    locked.state_mut().players[P0.0 as usize]
+        .mana_pool
+        .add(mana_unit(ManaType::Blue));
+    set_priority_window(&mut locked, P0, Phase::BeginCombat, P0);
+    let locked_card_id = locked.state().objects[&locked_willbender].card_id;
+    let locked_state = locked.state().clone();
+
+    assert_eq!(
+        keyword_priority_preflight_for_tests(&locked_state).preflight,
+        PriorityPreflightSummary::Actionless,
+        "Yuriko's combat lock must suppress face-down casting preflight to Actionless"
+    );
+    let locked_legal = legal_actions(&locked_state);
+    assert!(
+        locked_legal.iter().all(|a| !matches!(
+            a,
+            GameAction::CastSpell { object_id, .. } | GameAction::PlayFaceDown { object_id, .. }
+                if *object_id == locked_willbender
+        )),
+        "Yuriko's combat lock must omit CastSpell and PlayFaceDown for Willbender; got {locked_legal:?}"
+    );
+
+    let expected_msg = "A static ability prevents casting during this phase/turn";
+
+    // Direct GameAction::PlayFaceDown must fail with the exact prohibition error and restore hand state.
+    let mut locked_pfd = GameRunner::from_state(locked_state.clone());
+    let pfd_err = locked_pfd
+        .act(GameAction::PlayFaceDown {
+            object_id: locked_willbender,
+            card_id: locked_card_id,
+        })
+        .expect_err("Yuriko's combat lock must reject PlayFaceDown");
+    assert!(
+        matches!(pfd_err, EngineError::ActionNotAllowed(ref msg) if msg == expected_msg),
+        "expected ActionNotAllowed({expected_msg:?}); got {pfd_err:?}"
+    );
+    {
+        let obj = &locked_pfd.state().objects[&locked_willbender];
+        assert_eq!(obj.zone, Zone::Hand);
+        assert!(!obj.face_down);
+        assert_eq!(obj.name, "Willbender");
+        assert!(locked_pfd.state().stack.is_empty());
+        assert_eq!(
+            locked_pfd.state().players[P0.0 as usize].mana_pool.total(),
+            4
+        );
+    }
+
+    // GameAction::CastSpell must fail with the exact same prohibition error and leave hand untouched.
+    let mut locked_cast = GameRunner::from_state(locked_state);
+    let cast_err = locked_cast
+        .act(GameAction::CastSpell {
+            object_id: locked_willbender,
+            card_id: locked_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect_err("Yuriko's combat lock must reject CastSpell");
+    assert!(
+        matches!(cast_err, EngineError::ActionNotAllowed(ref msg) if msg == expected_msg),
+        "expected ActionNotAllowed({expected_msg:?}); got {cast_err:?}"
+    );
+    {
+        let obj = &locked_cast.state().objects[&locked_willbender];
+        assert_eq!(obj.zone, Zone::Hand);
+        assert!(!obj.face_down);
+        assert_eq!(obj.name, "Willbender");
+        assert!(locked_cast.state().stack.is_empty());
+        assert_eq!(
+            locked_cast.state().players[P0.0 as usize].mana_pool.total(),
+            4
+        );
     }
 }

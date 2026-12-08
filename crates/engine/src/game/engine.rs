@@ -18351,18 +18351,16 @@ fn apply_non_priority_pass_action(
             {
                 return Err(EngineError::NotYourPriority);
             }
-            let p = team_priority_acting;
-            // Validate object_id matches card_id and is in hand
-            let valid = state.objects.get(&object_id).is_some_and(|obj| {
-                obj.card_id == card_id && obj.owner == p && obj.zone == Zone::Hand
-            });
-            if !valid {
-                return Err(EngineError::InvalidAction(
-                    "Card not found in hand".to_string(),
-                ));
-            }
-            super::morph::play_face_down(state, p, object_id, &mut events)?;
-            WaitingFor::Priority { player: p }
+            // CR 702.37c / CR 702.168b + CR 708.4: casting a card face down is a
+            // spell cast onto the stack for {3}, subject to the same timing,
+            // zone, prohibition, and payment authority as `GameAction::CastSpell`.
+            casting::handle_play_face_down(
+                state,
+                team_priority_acting,
+                object_id,
+                card_id,
+                &mut events,
+            )?
         }
         (WaitingFor::Priority { player }, GameAction::TurnFaceUp { object_id, x }) => {
             if state.priority_player
@@ -24393,8 +24391,10 @@ mod priority_principal_tests {
             .expect("the reconstructed face-down announcement must reduce successfully");
         assert!(projected.waiting_for.pending_cast_ref().is_none());
         assert!(projected.pending_cast.is_none());
-        assert_eq!(projected.objects[&morph].zone, Zone::Battlefield);
+        assert_eq!(projected.objects[&morph].zone, Zone::Stack);
+        assert_eq!(projected.stack.len(), 1);
         assert!(projected.objects[&morph].face_down);
+        assert_eq!(projected.players[0].mana_pool.total(), 0);
     }
 
     #[test]

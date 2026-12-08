@@ -119,12 +119,14 @@ fn zone_size(runner: &engine::game::scenario::GameRunner, zone: Zone) -> usize {
 /// CR 702.37c: cast `card` face down as a 2/2, landing it on the battlefield.
 fn play_face_down(runner: &mut engine::game::scenario::GameRunner, card: ObjectId) {
     let card_id = runner.state().objects[&card].card_id;
+    add_mana(runner, ManaType::Colorless, 3);
     runner
         .act(GameAction::PlayFaceDown {
             object_id: card,
             card_id,
         })
         .expect("play face down");
+    runner.advance_until_stack_empty();
     assert!(
         runner.state().objects[&card].face_down,
         "reach-guard: the card must actually be FACE DOWN on the battlefield, or nothing below \

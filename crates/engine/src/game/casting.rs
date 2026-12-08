@@ -20510,7 +20510,11 @@ pub(crate) fn face_down_cast_is_permitted(
 /// face-down block, which asks the same three questions before it offers the
 /// choice or auto-routes to the face-down cast — a cast the reducer would
 /// accept must also be offered.
-fn face_down_cast_is_feasible(state: &GameState, player: PlayerId, object_id: ObjectId) -> bool {
+pub(crate) fn face_down_cast_is_feasible(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
     object_has_effective_face_down_keyword(state, object_id)
         && face_down_cast_is_permitted(state, player, object_id)
         && can_afford_face_down_cast(
@@ -20519,6 +20523,54 @@ fn face_down_cast_is_feasible(state: &GameState, player: PlayerId, object_id: Ob
             object_id,
             &crate::types::mana::ManaCost::generic(3),
         )
+}
+
+/// CR 702.37c / CR 702.168b + CR 708.4: Handle `GameAction::PlayFaceDown`
+/// through the single face-down spell-casting authority so zone, timing,
+/// prohibition, stack announcement, and `{3}` cost payment all mirror
+/// `GameAction::CastSpell`.
+pub fn handle_play_face_down(
+    state: &mut GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    card_id: CardId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let obj = state.objects.get(&object_id).ok_or_else(|| {
+        EngineError::InvalidAction(format!("Object {:?} does not exist", object_id))
+    })?;
+    if obj.card_id != card_id {
+        return Err(EngineError::InvalidAction(format!(
+            "Object {:?} does not match card_id {:?}",
+            object_id, card_id
+        )));
+    }
+    if obj.face_down {
+        return Err(EngineError::InvalidAction(format!(
+            "Object {:?} is already face down",
+            object_id
+        )));
+    }
+    // CR 601.2a: Reject non-castable zones before blanking the object in
+    // `continue_cast_face_down`, so `apply_face_down_entry_profile` cannot
+    // overwrite `back_face` on a permanent or stack object.
+    match obj.zone {
+        Zone::Hand => {}
+        Zone::Command if state.format_config.command_zone && obj.uses_command_zone_rules() => {}
+        Zone::Exile | Zone::Graveyard | Zone::Library => {}
+        zone => {
+            return Err(EngineError::InvalidAction(format!(
+                "Cannot cast {:?} from {:?} — not a castable zone",
+                object_id, zone,
+            )));
+        }
+    }
+    if !object_has_effective_face_down_keyword(state, object_id) {
+        return Err(EngineError::ActionNotAllowed(
+            "Card does not have morph, megamorph, or disguise".to_string(),
+        ));
+    }
+    continue_cast_face_down(state, player, object_id, CastPaymentMode::Auto, events)
 }
 
 fn continue_cast_face_down(
@@ -20548,7 +20600,15 @@ fn continue_cast_face_down(
         }
     };
     prepared.payment_mode = payment_mode;
-    continue_with_prepared(state, player, prepared, events)
+    match continue_with_prepared(state, player, prepared, events) {
+        Ok(waiting) => Ok(waiting),
+        Err(err) => {
+            // Restore the real face if announcement or payment fails, so a
+            // rejected face-down cast doesn't strand the card blanked in hand.
+            restore_face_down_cast_object(state, object_id);
+            Err(err)
+        }
+    }
 }
 
 /// Undo `apply_face_down_entry_profile`: reveal the stashed real card and clear

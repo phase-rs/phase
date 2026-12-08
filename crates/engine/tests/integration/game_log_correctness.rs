@@ -1022,29 +1022,23 @@ fn face_down_play_keeps_the_card_out_of_opponents_events() {
             vec![],
         ));
     }
-    let card_id = runner.state().objects[&ambusher].card_id;
-    let played = runner
-        .act(GameAction::PlayFaceDown {
-            object_id: ambusher,
-            card_id,
-        })
-        .unwrap();
+    let mut events = Vec::new();
+    engine::game::morph::play_face_down(runner.state_mut(), P0, ambusher, &mut events).unwrap();
     let state = runner.state();
     assert_eq!(state.objects[&ambusher].zone, Zone::Battlefield);
     assert!(state.objects[&ambusher].face_down);
     let hand_to_battlefield = vec![(Zone::Hand, Zone::Battlefield)];
     assert_eq!(
-        named_moves(&played.events, ambusher, "Culvert Ambusher"),
+        named_moves(&events, ambusher, "Culvert Ambusher"),
         hand_to_battlefield
     );
     for viewer in [P1, SPECTATOR] {
         assert!(
-            viewer_named_moves(&played.events, state, viewer, ambusher, "Culvert Ambusher")
-                .is_empty()
+            viewer_named_moves(&events, state, viewer, ambusher, "Culvert Ambusher").is_empty()
         );
     }
     assert_eq!(
-        viewer_named_moves(&played.events, state, P0, ambusher, "Culvert Ambusher"),
+        viewer_named_moves(&events, state, P0, ambusher, "Culvert Ambusher"),
         hand_to_battlefield
     );
 }

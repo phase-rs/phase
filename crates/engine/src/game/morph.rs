@@ -203,8 +203,9 @@ impl PriorityPlayFaceDownAnnouncement {
 }
 
 /// Enumerates the current active Priority holder's hand primers for the normal
-/// face-down-play reducer. The shared casting predicates exclude cards without
-/// morph/disguise and cards that cannot be cast face down in this window.
+/// face-down-play reducer. The shared casting feasibility predicate excludes
+/// cards without morph/megamorph/disguise, cards that cannot be cast face down
+/// in this window, and cards whose `{3}` face-down cast cost is unaffordable.
 pub(in crate::game) fn priority_play_face_down_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
@@ -220,9 +221,7 @@ pub(in crate::game) fn priority_play_face_down_announcements(
         .into_iter()
         .flat_map(|candidate| candidate.hand.iter().copied())
         .filter_map(|object_id| {
-            (super::casting::object_has_effective_face_down_keyword(state, object_id)
-                && super::casting::face_down_cast_is_permitted(state, player, object_id))
-            .then_some(())?;
+            super::casting::face_down_cast_is_feasible(state, player, object_id).then_some(())?;
             state
                 .objects
                 .get(&object_id)
@@ -1440,7 +1439,8 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::types::ability::QuantityExpr;
     use crate::types::identifiers::CardId;
-    use crate::types::mana::ManaColor;
+    use crate::types::mana::{ManaColor, ManaType, ManaUnit};
+    use crate::types::phase::Phase;
 
     fn setup_morph_creature(state: &mut GameState, player: PlayerId) -> ObjectId {
         let id = create_object(
@@ -1605,6 +1605,51 @@ mod tests {
         assert!(
             priority_play_face_down_announcements(&state, &principal).is_empty(),
             "Priority must not announce ordinary hand cards as face-down casts"
+        );
+    }
+
+    #[test]
+    fn priority_omits_unaffordable_face_down_cards() {
+        let mut state = GameState::new_two_player(42);
+        let player = PlayerId(0);
+        state.active_player = player;
+        state.priority_player = player;
+        state.phase = Phase::PreCombatMain;
+        state.waiting_for = WaitingFor::Priority { player };
+        let id = setup_morph_creature(&mut state, player);
+        {
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.base_card_types = obj.card_types.clone();
+            obj.base_keywords = obj.keywords.clone();
+        }
+        let principal = crate::game::engine::priority_principal_for_preflight(&state)
+            .expect("the synchronized priority window has a principal");
+
+        // Reach-guards: the morph card has an effective face-down keyword and is
+        // permitted in this window; only {3} affordability blocks it.
+        assert!(
+            super::super::casting::object_has_effective_face_down_keyword(&state, id),
+            "morph card must have an effective face-down keyword"
+        );
+        assert!(
+            super::super::casting::face_down_cast_is_permitted(&state, player, id),
+            "morph card must be permitted to cast face down in main phase"
+        );
+        assert!(
+            priority_play_face_down_announcements(&state, &principal).is_empty(),
+            "Priority must omit unaffordable face-down cards when the player has 0 mana and no sources"
+        );
+
+        // Positive control: once {3} is available, the same window announces it.
+        for _ in 0..3 {
+            state.players[0]
+                .mana_pool
+                .add(ManaUnit::new(ManaType::Colorless, id, false, vec![]));
+        }
+        assert_eq!(
+            priority_play_face_down_announcements(&state, &principal).len(),
+            1,
+            "Priority must announce the morph card once {{3}} is affordable"
         );
     }
 
