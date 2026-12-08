@@ -727,8 +727,11 @@ fn pass_turn_hands_a_controlled_seats_loop_window_to_its_controller() {
     panic!("the loop was never handed to the controller");
 }
 
-/// Once every trigger of the loop has spent its rounds the record stops
-/// changing, so the loop's states can still compare equal (CR 104.4b).
+/// Once every trigger of the loop has spent its rounds, what the record means
+/// stops changing: each pass still acknowledges the round it passed, so the raw
+/// cutoff moves, but the rounds stay spent and the cutoff leaves the same
+/// stacked entries eligible lap after lap. That is the form loop comparison
+/// reads, so the loop's states can still compare equal (CR 104.4b).
 #[test]
 fn pass_turn_a_spent_record_stops_changing() {
     let Some(db) = shared_card_db() else { return };
@@ -738,15 +741,37 @@ fn pass_turn_a_spent_record_stops_changing() {
         for _ in 0..8 {
             runner.act(GameAction::PassPriority).expect("pass the lap");
         }
-        runner.state().pass_turn_shortcuts[&P1]
+        let state = runner.state();
+        state.pass_turn_shortcuts[&P1]
             .passed_triggers
-            .clone()
+            .iter()
+            .map(|passed| {
+                let eligible = state
+                    .stack
+                    .iter()
+                    .filter(|entry| passed.reads_as(entry) && entry.id.0 >= passed.later_from)
+                    .count();
+                (
+                    passed.controller,
+                    passed.source_name.clone(),
+                    passed.description.clone(),
+                    passed.rounds,
+                    eligible,
+                )
+            })
+            .collect::<Vec<_>>()
     };
     let settled = lap(&mut runner);
     assert!(!settled.is_empty(), "reach guard: the loop's triggers");
+    assert!(
+        settled
+            .iter()
+            .all(|(.., rounds, _)| *rounds == PassedTrigger::HOLD_FROM_ROUND - 1),
+        "reach guard: every round is spent, got {settled:?}"
+    );
     assert_eq!(
         lap(&mut runner),
         settled,
-        "a spent record no longer changes"
+        "a spent record's comparison form no longer changes"
     );
 }

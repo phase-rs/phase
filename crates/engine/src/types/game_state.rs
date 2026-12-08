@@ -30911,8 +30911,9 @@ pub enum AutoPassRequest {
 /// pass; this only selects whether the request passes that first window
 /// without regard to a possible response (`Unconditional`, the historical
 /// behaviour) or holds it when the requesting seat can respond
-/// (`UnlessResponse`). The request is a hint: a seat whose own priority-passing
-/// mode is not "Fewer stops" treats `UnlessResponse` as `Unconditional`.
+/// (`UnlessResponse`). `UnlessResponse` is the request's own intent, fixed when
+/// it is armed: neither the seat's priority-passing mode at install nor a later
+/// mode write reinterprets it as `Unconditional`.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
@@ -31275,7 +31276,8 @@ pub struct StackResolutionSession {
 /// object, CR 400.7) or a fresh token copy counts as the same. It is held from
 /// the [`PassedTrigger::HOLD_FROM_ROUND`]th round: a round is a pass over one put
 /// on the stack since the last counted pass, so triggers put there together are
-/// one round.
+/// one round. Once the rounds are spent, each round is handed back once: the
+/// seat's pass over it acknowledges every matching entry already on the stack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassedTrigger {
     pub controller: PlayerId,
@@ -31289,6 +31291,14 @@ pub struct PassedTrigger {
     /// Rounds passed so far, no further than one short of the hold.
     #[serde(default)]
     pub rounds: u8,
+    /// Comparison-only: `None` on every live record. A CR 104.4b loop snapshot
+    /// replaces the allocator-valued `later_from` with the number of matching
+    /// stack entries at or above it (`later_from` is then zero). Matching
+    /// triggered entries are allocated immediately before they are appended to
+    /// the stack, so on a given stack the entries at or above the cutoff are
+    /// always the topmost matching ones, and their number names exactly which.
+    #[serde(skip)]
+    pub loop_eligible_entries: Option<usize>,
 }
 
 impl PassedTrigger {
@@ -31297,6 +31307,10 @@ impl PassedTrigger {
 
     /// Whether `entry`, whose trigger reads as `seen`, is this one come round.
     pub fn came_round(&self, seen: &PassedTrigger, entry: ObjectId) -> bool {
+        debug_assert!(
+            self.loop_eligible_entries.is_none(),
+            "a loop-comparison record never decides a live window"
+        );
         self.same_trigger(seen) && entry.0 >= self.later_from
     }
 
@@ -31305,13 +31319,23 @@ impl PassedTrigger {
         self.rounds >= Self::HOLD_FROM_ROUND - 1
     }
 
-    /// Counts a pass over `entry`. Once the rounds are spent nothing changes
-    /// again, so a loop's states can still compare equal (CR 104.4b).
+    /// Counts a pass over `entry` and acknowledges every entry already on the
+    /// stack (CR 117.3d: the seat passed this window). The rounds stop at one
+    /// short of the hold; past that, the cutoff still moves, so a round already
+    /// handed back is not handed back again for a sibling put on the stack with
+    /// it (CR 603.3b), while a later round still is.
     pub fn count_pass(&mut self, entry: ObjectId, next_object_id: u64) {
-        if entry.0 >= self.later_from && !self.rounds_spent() {
-            self.rounds += 1;
-            self.later_from = next_object_id;
+        debug_assert!(
+            self.loop_eligible_entries.is_none(),
+            "a loop-comparison record never counts a live pass"
+        );
+        if entry.0 < self.later_from {
+            return;
         }
+        if !self.rounds_spent() {
+            self.rounds += 1;
+        }
+        self.later_from = next_object_id;
     }
 
     pub fn same_trigger(&self, other: &PassedTrigger) -> bool {
@@ -31319,16 +31343,56 @@ impl PassedTrigger {
             && self.source_name == other.source_name
             && self.description == other.description
     }
+
+    /// Whether the stack entry `entry` is this trigger: an ability with the
+    /// same text, from a source of the same name, under the same controller.
+    pub fn reads_as(&self, entry: &StackEntry) -> bool {
+        match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                source_name,
+                description,
+                ..
+            } => {
+                entry.controller == self.controller
+                    && *source_name == self.source_name
+                    && *description == self.description
+            }
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => false,
+        }
+    }
+
+    /// CR 104.4b + CR 732.2a: this record's comparison-only form against
+    /// `stack`. The allocator value `later_from` is monotone history, but which
+    /// stacked matching entries it leaves eligible is position; keep that as a
+    /// count (see [`Self::loop_eligible_entries`]) and zero the raw cutoff. An
+    /// already-normalized record is left unchanged.
+    fn normalize_for_loop(&mut self, stack: &im::Vector<StackEntry>) {
+        if self.loop_eligible_entries.is_some() {
+            return;
+        }
+        let eligible = stack
+            .iter()
+            .filter(|entry| self.reads_as(entry) && entry.id.0 >= self.later_from)
+            .count();
+        self.loop_eligible_entries = Some(eligible);
+        self.later_from = 0;
+    }
 }
 
 /// The record behind a "Pass turn" request armed with
-/// [`FirstPass::UnlessResponse`] by a seat on the "Fewer stops" priority mode.
+/// [`FirstPass::UnlessResponse`].
 ///
 /// It lives beside `GameState::auto_pass` rather than inside [`AutoPassMode`]
 /// so the stored mode, and every consumer that matches on it, is unchanged.
 /// The record is honoured only while the seat's live `auto_pass` entry still
-/// equals `mode` and the seat's own priority-passing mode is still "Fewer
-/// stops"; anything else reads as no record at all.
+/// equals `mode`; anything else reads as no record at all. Its reaction-aware
+/// meaning is latched for the request's lifetime: a later priority-passing
+/// mode write does not downgrade it. A standing Auto-pass still passes over it
+/// (response holds and recurring-trigger hand-backs alike), and Full Control
+/// still takes every window.
 /// The exception is a record with `released_window`: it has no `auto_pass`
 /// entry and is honoured in any mode, for that one window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47748,6 +47812,14 @@ impl GameState {
         // Private shortcut capabilities are live interaction state, never part
         // of a CR 104.4b position sample.
         clone.precast_shortcut_runtime = PrecastShortcutRuntime::default();
+        // CR 104.4b + CR 732.2a: a Pass turn record's recurring-trigger cutoff is
+        // an allocator value; compare which stacked entries it leaves eligible.
+        // Read against the raw stack ids, before any identity pass renames them.
+        for record in clone.pass_turn_shortcuts.values_mut() {
+            for passed in record.passed_triggers.iter_mut() {
+                passed.normalize_for_loop(&clone.stack);
+            }
+        }
         // CR 700.2 + CR 104.4b: the mode-boundary edge latch is resolution-scoped
         // and is cleared only at depth-0 chain ENTRY, so between resolutions it
         // holds the LAST resolved mode's ordinal as pure residue. Two otherwise
@@ -83520,6 +83592,235 @@ mod legacy_damage_each_player_source_restore_tests {
         assert!(
             raw_err.to_string().contains("target_incarnation authority"),
             "unexpected error: {raw_err}"
+        );
+    }
+}
+
+/// CR 104.4b + CR 117.3d + CR 603.3b: a Pass turn's recurring-trigger record
+/// acknowledges a spent round once, and loop comparison reads which stacked
+/// entries its cutoff leaves eligible, never the raw allocator value.
+#[cfg(test)]
+pub(crate) mod pass_turn_recurrence_loop_tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::actions::GameAction;
+    use crate::types::mana::ManaColor;
+    use crate::types::phase::Phase;
+
+    const WARDEN_TEXT: &str = "Whenever another creature enters, you gain 1 life.";
+
+    /// A settled Priority sample: Soul Warden ("Whenever another creature
+    /// enters, you gain 1 life.") and Raise the Alarm ("Create two 1/1 white
+    /// Soldier creature tokens.") leave two Warden triggers on the stack,
+    /// put there together. Returns the sample and the bottom and top entries.
+    pub(crate) fn two_warden_triggers() -> (GameState, ObjectId, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P1, ManaColor::White);
+        scenario.add_basic_land(P1, ManaColor::White);
+        scenario.add_creature_from_oracle(P1, "Soul Warden", 1, 1, WARDEN_TEXT);
+        let alarm = scenario
+            .add_spell_to_hand_from_oracle(
+                P1,
+                "Raise the Alarm",
+                true,
+                "Create two 1/1 white Soldier creature tokens.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        {
+            let state = runner.state_mut();
+            state.active_player = P1;
+            state.priority_player = P1;
+            state.waiting_for = WaitingFor::Priority { player: P1 };
+            state.priority_passes.clear();
+            state.priority_pass_count = 0;
+        }
+        drop(runner.cast(alarm).commit());
+        for _ in 0..8 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::OrderTriggers { triggers, .. } => {
+                    runner
+                        .act(GameAction::OrderTriggers {
+                            order: (0..triggers.len()).collect(),
+                        })
+                        .expect("P1 orders its triggers");
+                }
+                WaitingFor::Priority { .. } if runner.state().stack.len() == 2 => break,
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("Raise the Alarm resolves through passes");
+                }
+                other => panic!("unexpected prompt {other:?}"),
+            }
+        }
+        let state = runner.state().clone();
+        assert_eq!(state.stack.len(), 2, "REACH: both Warden triggers stacked");
+        assert!(
+            state.is_loop_comparable(),
+            "REACH: a settled Priority sample"
+        );
+        let (bottom, top) = (state.stack[0].id, state.stack[1].id);
+        assert!(bottom.0 < top.0, "REACH: the top entry was allocated last");
+        (state, bottom, top)
+    }
+
+    /// `base` with P0 holding a live reaction-aware Pass turn whose record has
+    /// spent its rounds on the Warden trigger, with the cutoff at `later_from`.
+    pub(crate) fn with_spent_record(base: &GameState, later_from: u64) -> GameState {
+        let mut state = base.clone();
+        let Some(StackEntryKind::TriggeredAbility {
+            source_name,
+            description,
+            ..
+        }) = state.stack.back().map(|top| top.kind.clone())
+        else {
+            panic!("the top entry is the Warden trigger");
+        };
+        let mode = AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        };
+        state.auto_pass.insert(P0, mode);
+        state.pass_turn_shortcuts.insert(
+            P0,
+            PassTurnShortcut {
+                installer: P0,
+                mode,
+                consumed_step: None,
+                held_for: None,
+                passed_triggers: vec![PassedTrigger {
+                    controller: P1,
+                    source_name,
+                    description,
+                    later_from,
+                    rounds: PassedTrigger::HOLD_FROM_ROUND - 1,
+                    loop_eligible_entries: None,
+                }],
+                released_window: None,
+            },
+        );
+        state
+    }
+
+    /// The single remembered trigger of P0's record.
+    pub(crate) fn passed(state: &GameState) -> &PassedTrigger {
+        &state.pass_turn_shortcuts[&P0].passed_triggers[0]
+    }
+
+    fn spent_warden(later_from: u64) -> PassedTrigger {
+        PassedTrigger {
+            controller: P1,
+            source_name: "Soul Warden".to_string(),
+            description: Some(WARDEN_TEXT.to_string()),
+            later_from,
+            rounds: PassedTrigger::HOLD_FROM_ROUND - 1,
+            loop_eligible_entries: None,
+        }
+    }
+
+    /// CR 117.3d + CR 603.3b: before the rounds are spent, a pass over a round
+    /// counts it; once they are spent, the pass still acknowledges every entry
+    /// already allocated, so a sibling put on the stack with it is not that
+    /// trigger come round, while an entry allocated afterwards still is.
+    #[test]
+    fn count_pass_acknowledges_the_spent_round_and_not_the_next() {
+        let seen = spent_warden(0);
+        let mut counting = PassedTrigger {
+            rounds: 1,
+            ..spent_warden(10)
+        };
+        counting.count_pass(ObjectId(12), 15);
+        assert_eq!((counting.rounds, counting.later_from), (2, 15));
+        counting.count_pass(ObjectId(14), 20);
+        assert_eq!(
+            (counting.rounds, counting.later_from),
+            (2, 15),
+            "a sibling below the cutoff is not another round"
+        );
+
+        let mut spent = spent_warden(10);
+        // Round five: two siblings, 12 and 13; the seat passes the top one.
+        assert!(spent.came_round(&seen, ObjectId(13)) && spent.rounds_spent());
+        spent.count_pass(ObjectId(13), 14);
+        assert_eq!(
+            spent.rounds,
+            PassedTrigger::HOLD_FROM_ROUND - 1,
+            "the rounds stay one short of the hold"
+        );
+        assert_eq!(spent.later_from, 14, "the pass acknowledged the round");
+        assert!(
+            !spent.came_round(&seen, ObjectId(12)),
+            "the sibling stacked with it is not handed back again"
+        );
+        assert!(
+            spent.came_round(&seen, ObjectId(14)),
+            "an entry allocated after the pass is the next round"
+        );
+        spent.count_pass(ObjectId(12), 30);
+        assert_eq!(spent.later_from, 14, "a pass below the cutoff is no round");
+    }
+
+    /// CR 104.4b: two raw cutoffs that leave the same stacked entries eligible
+    /// are the same position, through the strict comparison.
+    #[test]
+    fn spent_record_cutoffs_with_equal_partitions_compare_equal() {
+        let (base, bottom, top) = two_warden_triggers();
+        let past_all = base.next_object_id.max(top.0 + 1);
+        for (left, right, eligible) in [(bottom.0, bottom.0 - 1, 2), (top.0 + 1, past_all + 3, 0)] {
+            let a = with_spent_record(&base, left);
+            let b = with_spent_record(&base, right);
+            assert_ne!(a, b, "REACH: the raw cutoffs differ ({left} vs {right})");
+            assert_eq!(a.stack, b.stack, "REACH: the same stack");
+            let (a, b) = (a.normalize_for_loop(), b.normalize_for_loop());
+            assert_eq!(passed(&a).loop_eligible_entries, Some(eligible));
+            assert_eq!(passed(&b).loop_eligible_entries, Some(eligible));
+            assert!(
+                loop_states_equal(&a, &b),
+                "cutoffs {left} and {right} leave the same {eligible} entries eligible"
+            );
+        }
+    }
+
+    /// CR 104.4b + CR 603.3b: on the identical stack, moving the cutoff across
+    /// one matching entry changes which window is handed back next, so the
+    /// positions differ.
+    #[test]
+    fn spent_record_cutoff_across_a_matching_entry_compares_unequal() {
+        let (base, bottom, top) = two_warden_triggers();
+        let both = with_spent_record(&base, bottom.0);
+        let top_only = with_spent_record(&base, top.0);
+        assert_eq!(both.stack, top_only.stack, "REACH: the same stack");
+
+        let (both, top_only) = (both.normalize_for_loop(), top_only.normalize_for_loop());
+        assert_eq!(passed(&both).loop_eligible_entries, Some(2));
+        assert_eq!(passed(&top_only).loop_eligible_entries, Some(1));
+        assert!(!loop_states_equal(&both, &top_only));
+    }
+
+    /// The comparison form keeps every other field of the record, zeroes only
+    /// the cutoff, and normalizing again changes nothing.
+    #[test]
+    fn pass_turn_record_normalization_is_idempotent_and_field_preserving() {
+        let (base, _bottom, top) = two_warden_triggers();
+        let live = with_spent_record(&base, top.0);
+        let once = live.normalize_for_loop();
+        let twice = once.normalize_for_loop();
+
+        let (raw, normalized) = (passed(&live), passed(&once));
+        assert_eq!(
+            raw.loop_eligible_entries, None,
+            "a live record holds no mask"
+        );
+        assert_eq!(normalized.loop_eligible_entries, Some(1));
+        assert_eq!(normalized.later_from, 0);
+        assert!(normalized.same_trigger(raw));
+        assert_eq!(normalized.rounds, raw.rounds);
+        assert_eq!(once.pass_turn_shortcuts, twice.pass_turn_shortcuts);
+        assert!(loop_states_equal(&once, &twice));
+        assert!(
+            loop_states_equal(&once, &live.normalize_for_loop_sample()),
+            "the sample form carries the same eligibility"
         );
     }
 }

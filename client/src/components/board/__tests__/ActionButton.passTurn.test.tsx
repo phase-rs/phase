@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameState, PriorityPassingMode } from "../../../adapter/types";
-import { dispatchAction } from "../../../game/dispatch.ts";
+import type { GameState, InteractionSubmission, PriorityPassingMode } from "../../../adapter/types";
+import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -25,12 +25,17 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
   });
-  const dispatchActionWhile = vi.fn(async (action: unknown) => { await dispatchAction(action); });
-  return { ...actual, dispatchAction, dispatchActionWhile, dispatchActionWithOutcome, dispatchResolveAll: vi.fn() };
+  const dispatchInteraction = vi.fn(async () => ({ status: "applied" }) as const);
+  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchInteraction, dispatchResolveAll: vi.fn() };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
 const initialMode = usePreferencesStore.getState().priorityPassingMode;
+/** The engine's Pass turn submission for the viewer's decision. */
+const PASS_TURN = {
+  interactionId: "pass-turn.0.1" as InteractionSubmission["interactionId"],
+  response: { type: "choose", data: { choiceId: "pass-turn.0.1.pass-turn" } },
+} as InteractionSubmission;
 
 /** Three seats; the local seat is `seat`, with priority in its own main phase. */
 function priorityState(seat: number, extra: Partial<GameState> = {}): GameState {
@@ -43,7 +48,7 @@ function priorityState(seat: number, extra: Partial<GameState> = {}): GameState 
     turn_decision_controller: seat,
     waiting_for: buildPriorityWaitingFor({ data: { player: seat } }),
     auto_pass: {},
-    derived: { pass_destination: { type: "Step", data: "BeginCombat" } },
+    derived: { pass_destination: { type: "Step", data: "BeginCombat" }, pass_turn_submission: PASS_TURN },
     ...extra,
   } as Partial<GameState>);
 }
@@ -61,6 +66,7 @@ function seatLocalPlayer(seat: number, state: GameState) {
 
 beforeEach(() => {
   vi.mocked(dispatchAction).mockClear();
+  vi.mocked(dispatchInteraction).mockClear();
 });
 
 afterEach(() => {
@@ -71,43 +77,41 @@ afterEach(() => {
 
 /** The actions sent, in order. */
 const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action);
-
-const MODE_FIRST = { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } };
+/** The interaction submissions sent, in order. */
+const submitted = () => vi.mocked(dispatchInteraction).mock.calls.map((call) => call[0]);
 
 describe("ActionButton secondary Pass sends the shared Pass-turn request", () => {
-  const cases: Array<[PriorityPassingMode, object]> = [
-    ["Standard", BASE_MODE],
-    ["FullControl", BASE_MODE],
-    ["AutoPass", BASE_MODE],
-    ["SkipLowUseWindows", { ...BASE_MODE, first_pass: "UnlessResponse" }],
-  ];
-
-  it.each(cases)("%s", async (mode, expected) => {
+  it.each(["Standard", "FullControl", "AutoPass"] as PriorityPassingMode[])("%s sends the unchanged raw request", async (mode) => {
     usePreferencesStore.setState({ priorityPassingMode: mode });
     seatLocalPlayer(0, priorityState(0));
     render(<ActionButton />);
 
     fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
 
-    // Fewer stops sends the seat's mode first: the engine reads its own copy,
-    // which a press can outrun.
-    await vi.waitFor(() => expect(sent()).toEqual([
-      ...(mode === "SkipLowUseWindows" ? [MODE_FIRST] : []),
-      { type: "SetAutoPass", data: { mode: expected } },
-    ]));
+    await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+    expect(submitted()).toEqual([]);
   });
 
-  it("a third seat on Fewer stops sends first_pass for itself, whatever the other seats use", async () => {
+  it("Fewer stops sends the engine's own Pass turn submission, and no mode write or raw request", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    seatLocalPlayer(0, priorityState(0));
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+
+    await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
+    expect(sent()).toEqual([]);
+  });
+
+  it("a third seat on Fewer stops sends its own engine submission, whatever the other seats use", async () => {
     usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
     seatLocalPlayer(2, priorityState(2));
     render(<ActionButton />);
 
     fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
 
-    await vi.waitFor(() => expect(sent()).toEqual([
-      MODE_FIRST,
-      { type: "SetAutoPass", data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } } },
-    ]));
+    await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
+    expect(sent()).toEqual([]);
   });
 });
 

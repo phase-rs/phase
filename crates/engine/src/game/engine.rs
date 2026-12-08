@@ -22,7 +22,7 @@ use crate::types::events::{BendingType, ContestRound, GameEvent};
 use crate::types::game_state::{
     ActionResult, AssistState, AutoMayChoice, AutoPassMode, AutoPassRequest, BatchCompletion,
     CastOfferKind, CastingVariant, ConvokeMode, CostResume, CounterCostRootSubtree,
-    DistributionScope, DistributionUnit, GameState, LandPlayRecord, ManaAbilityResume,
+    DistributionScope, DistributionUnit, FirstPass, GameState, LandPlayRecord, ManaAbilityResume,
     MayTriggerAutoChoiceKey, PassTurnShortcut, PayCostKind, PendingCostMoveCompletion,
     PendingCostMoveResume, PendingCounterPostAction, PendingEffectResolved, PendingManaAbility,
     PersistedRestoreError, ResolveAllConsentParticipant, ResolveAllConsentRun,
@@ -10717,9 +10717,11 @@ fn auto_pass_decision_detail(
             None,
         ),
         AutoPassMode::UntilTurnBoundary { .. } => {
-            // A reaction-aware Pass turn (a "Fewer stops" seat's armed request)
-            // decides by whether the seat can actually respond, not by whose
-            // object is on top. Every other request falls through unchanged.
+            // A reaction-aware Pass turn (an explicit `UnlessResponse` request
+            // with a live record) decides by whether the seat can actually
+            // respond, not by whose object is on top. Its standing mode is read
+            // only for precedence (`AutoPass` above). Every other request falls
+            // through unchanged.
             if let Some(shortcut) = priority::pass_turn_shortcut(state, player) {
                 return reaction_aware_turn_boundary_decision(state, player, shortcut);
             }
@@ -10756,9 +10758,9 @@ fn auto_pass_decision_detail(
 }
 
 /// The decision for a turn-boundary request that carries a reaction-aware
-/// record (`priority::pass_turn_shortcut` returned it, so the seat's own
-/// priority-passing mode is "Fewer stops" and the live request is the one the
-/// record was written for).
+/// record (`priority::pass_turn_shortcut` returned it, so the live request is
+/// the explicit `UnlessResponse` install the record was written for; the seat's
+/// standing priority mode is read only later, for precedence).
 ///
 /// CR 117.3d + CR 117.4: a window is passed unless the seat holds priority
 /// over something it can respond to. An empty stack never holds for a
@@ -11495,6 +11497,14 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
 /// that fires many triggers at once included, passes like any other object the
 /// seat can't answer.
 fn pass_turn_hands_back(state: &GameState, seat: PlayerId) -> bool {
+    // CR 117.3d: a standing `AutoPass` preference is a full pass and outranks
+    // the armed request's response holds and recurrence hand-backs alike. The
+    // record is kept, not downgraded, so a later preference change can still
+    // make it decide; a phase stop ends it through `AutoPassDecision::Finish`,
+    // which scrubs the request and the record together.
+    if priority::holds_auto_pass(state, seat) {
+        return false;
+    }
     let Some(record) = priority::pass_turn_shortcut(state, seat) else {
         return false;
     };
@@ -12961,6 +12971,57 @@ fn direct_auto_pass_legality(
         ));
     }
     Ok(())
+}
+
+/// The exact standing request a reaction-aware "Pass turn" install carries.
+///
+/// One authority for the published interaction submission and the action it
+/// materializes into, so the engine-authored capability cannot drift from the
+/// request it becomes.
+pub(crate) fn pass_turn_request() -> AutoPassRequest {
+    AutoPassRequest::UntilTurnBoundary {
+        until: TurnBoundary::EndOfCurrentTurn,
+        first_pass: FirstPass::UnlessResponse,
+    }
+}
+
+pub(crate) fn pass_turn_action() -> GameAction {
+    GameAction::SetAutoPass {
+        mode: pass_turn_request(),
+    }
+}
+
+/// The semantic seat an explicit end-of-turn Pass turn install by `actor` binds
+/// to, or `None` when the live prompt does not admit it.
+///
+/// This is the same owner and authorization composition the `SetAutoPass`
+/// reducer applies: CR 805.5a/CR 805.8 on a shared Priority window, CR 723.5
+/// under turn-decision control, and the `WaitingFor` placeholder of the
+/// declaration boundaries where `SetAutoPass` is legal. Both publishing the
+/// bound submission and materializing its opaque choice ask this one predicate,
+/// so a capability the client could capture is exactly one admission would
+/// accept.
+pub(crate) fn pass_turn_install_seat(state: &GameState, actor: PlayerId) -> Option<PlayerId> {
+    // Cheap state dispatch first: most prompts admit no install at all.
+    let holder = match &state.waiting_for {
+        WaitingFor::Priority { player } => *player,
+        WaitingFor::DeclareAttackers { player, .. }
+        | WaitingFor::DeclareBlockers { player, .. } => *player,
+        _ => return None,
+    };
+    let action = pass_turn_action();
+    check_actor_authorization(state, actor, &action).ok()?;
+    match &state.waiting_for {
+        WaitingFor::Priority { player } => {
+            let owner = resolve_team_priority_owner(state, *player, actor, &action);
+            // CR 732.2c: a shortened shortcut that obliges the holder to act
+            // differently refuses the install, exactly as `SetAutoPass` does.
+            direct_auto_pass_legality(state, *player, owner).ok()?;
+            Some(owner)
+        }
+        WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. } => Some(holder),
+        _ => None,
+    }
 }
 
 /// Why the live Priority window refuses an end-of-turn `SetAutoPass` that

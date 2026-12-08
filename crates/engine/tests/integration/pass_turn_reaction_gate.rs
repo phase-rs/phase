@@ -1,17 +1,23 @@
 //! CR 117.3d + CR 117.4 + CR 723.5 + CR 805.5a/b: a "Pass turn" request armed
-//! with `FirstPass::UnlessResponse` by a seat on the "Fewer stops" priority mode
-//! holds the window only when that seat can respond to what is on the stack.
+//! with `FirstPass::UnlessResponse` holds the window only when the seat can
+//! respond to what is on the stack.
 //!
 //! Cards (printed text, from the integration fixture): Lightning Bolt
 //! ("Lightning Bolt deals 3 damage to any target."), Counterspell ("Counter
-//! target spell."). UnlessResponse only changes "Fewer stops": other modes
-//! still pass the first window unconditionally. Standard stops at opposing
-//! objects; standing Auto-pass passes them even with a bounded request.
+//! target spell."). The client arms UnlessResponse only from "Fewer stops"; the
+//! request's meaning is its own, latched at install, so a later priority-passing
+//! mode write does not downgrade it. A plain request still stops at opposing
+//! objects; standing Auto-pass passes them (and recurring-trigger hand-backs)
+//! even with an armed request, and Full Control takes every window.
 
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
+use engine::game::derived_views::derive_filtered_views;
 use engine::game::engine::apply;
-use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -25,7 +31,7 @@ use engine::types::game_state::{
     PassTurnShortcut, PayCostKind, PriorityPassingMode, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::interaction::{InteractionSessionId, ViewerInteraction};
+use engine::types::interaction::{InteractionSessionId, InteractionSubmission, ViewerInteraction};
 use engine::types::mana::{ManaColor, ManaType};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
@@ -167,15 +173,15 @@ fn pass_turn_reaction_passes_through_when_there_is_no_response() {
     assert!(runner.state().auto_pass.contains_key(&P0));
 }
 
-/// Parity: a seat that is not on "Fewer stops" sends the same armed request
-/// and gets the base behaviour, whatever it holds: the run stops at the
-/// opposing object even with nothing to respond with.
+/// Parity: a Standard seat's plain request (what a Standard press sends) gets
+/// the base behaviour: the run stops at the opposing object even with nothing
+/// to respond with.
 #[test]
 fn pass_turn_standard_seat_still_stops_at_an_opposing_object() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, bolt) = board(db, false);
 
-    install_then_opposing_bolt(&mut runner, bolt, armed());
+    install_then_opposing_bolt(&mut runner, bolt, plain());
 
     assert!(record(&runner, P0).is_none());
     assert_eq!(
@@ -185,6 +191,26 @@ fn pass_turn_standard_seat_still_stops_at_an_opposing_object() {
     );
     assert_eq!(runner.state().stack.len(), 1);
     assert_eq!(runner.life(P0), 20);
+}
+
+/// The armed request is its own intent: installed by a seat on Standard, it is
+/// still reaction-aware, so with nothing to respond with Bolt is passed.
+#[test]
+fn pass_turn_armed_request_from_a_standard_seat_is_reaction_aware() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, false);
+    assert_eq!(
+        runner.state().priority_passing_mode(P0),
+        PriorityPassingMode::Standard,
+        "reach guard: the seat is on Standard"
+    );
+
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+
+    assert!(record(&runner, P0).is_some(), "the armed request has a record");
+    assert_eq!(runner.life(P0), 17, "Bolt resolved: the window was passed");
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().auto_pass.contains_key(&P0));
 }
 
 /// New behaviour at install: with an opposing Bolt already on the stack, an
@@ -235,16 +261,17 @@ fn pass_turn_install_passes_the_first_window_when_there_is_no_response() {
     );
 }
 
-/// Parity for every other mode: the armed request is the plain request, so its
-/// first window is passed whatever the seat holds. (UnlessResponse from a seat
-/// not on "Fewer stops" is Unconditional.)
+/// The armed request keeps its meaning in every mode, and each mode keeps its
+/// own precedence over automation at the first window (Counterspell castable
+/// over Bolt): Standard keeps the window for the response, Full Control keeps
+/// every window, and a standing Auto-pass passes it.
 #[test]
-fn pass_turn_other_modes_pass_the_first_window_unconditionally() {
+fn pass_turn_armed_first_window_in_every_other_mode() {
     let Some(db) = shared_card_db() else { return };
-    for mode in [
-        PriorityPassingMode::Standard,
-        PriorityPassingMode::FullControl,
-        PriorityPassingMode::AutoPass,
+    for (mode, kept) in [
+        (PriorityPassingMode::Standard, true),
+        (PriorityPassingMode::FullControl, true),
+        (PriorityPassingMode::AutoPass, false),
     ] {
         let (mut runner, bolt) = board(db, true);
         runner.act(GameAction::PassPriority).expect("P0 passes");
@@ -257,13 +284,38 @@ fn pass_turn_other_modes_pass_the_first_window_unconditionally() {
 
         runner.act(armed()).expect("P0 installs the request");
 
-        assert!(record(&runner, P0).is_none(), "{mode:?}: no record");
-        assert_eq!(
-            runner.life(P0),
-            17,
-            "{mode:?}: the first window was passed although Counterspell was castable"
-        );
+        if kept {
+            assert_eq!(waiting_player(&runner), P0, "{mode:?}: the window is kept");
+            assert_eq!(runner.state().stack.len(), 1, "{mode:?}: Bolt waits");
+            assert_eq!(runner.life(P0), 20, "{mode:?}: Bolt has not resolved");
+        } else {
+            assert_eq!(
+                runner.life(P0),
+                17,
+                "{mode:?}: the standing pass passed the window although Counterspell was castable"
+            );
+        }
     }
+}
+
+/// The same press from Standard records the request (Counterspell castable),
+/// publishes the held Bolt, and the seat's own pass then resolves it.
+#[test]
+fn pass_turn_armed_install_from_standard_holds_and_publishes() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(waiting_player(&runner), P0, "reach guard: Bolt on top");
+
+    runner.act(armed()).expect("P0 installs the request");
+
+    assert!(record(&runner, P0).is_some_and(|rec| rec.installer == P0));
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(view_of(&mut runner, P0).pass_turn_response_to, Some(bolt.0));
+    runner.act(GameAction::PassPriority).expect("P0 passes Bolt");
+    assert_eq!(runner.life(P0), 17);
 }
 
 /// Parity: a plain request from a "Fewer stops" seat is the base request.
@@ -428,21 +480,117 @@ fn pass_turn_stale_record_reads_as_base_behaviour() {
     assert_eq!(runner.life(P0), 20);
 }
 
-/// The record follows the seat's live mode: switching away from "Fewer stops"
-/// after installing returns the seat to the base behaviour at the next window.
+/// The request's meaning is latched: a Standard write after installing (the
+/// preference sync) does not downgrade it. With nothing to respond with, the
+/// next opposing Bolt is still passed.
 #[test]
-fn pass_turn_follows_the_live_mode_after_install() {
+fn pass_turn_standard_write_after_install_keeps_the_request_reaction_aware() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, bolt) = board(db, false);
     fewer_stops_p0(&mut runner);
     runner.act(armed()).expect("P0 installs the request");
     assert!(record(&runner, P0).is_some());
-    set_mode(&mut runner, P0, PriorityPassingMode::Standard);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::Standard,
+        },
+    )
+    .expect("P0 selects Standard while P1 holds priority");
+    assert_eq!(
+        runner.state().priority_passing_mode(P0),
+        PriorityPassingMode::Standard,
+        "reach guard: the write reached the engine"
+    );
     cast_bolt(&mut runner, bolt, P0);
     runner.act(GameAction::PassPriority).expect("P1 passes");
 
-    assert_eq!(waiting_player(&runner), P0, "base: the mode was read live");
+    assert!(record(&runner, P0).is_some(), "the record survived the write");
+    assert_eq!(runner.life(P0), 17, "Bolt was passed: no response was held");
+    assert!(runner.state().auto_pass.contains_key(&P0));
+}
+
+/// The same Standard write with a castable Counterspell: the latched request
+/// still keeps the window for the response, so Bolt waits at 20 life.
+#[test]
+fn pass_turn_standard_write_after_install_still_holds_for_a_response() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+    runner.act(armed()).expect("P0 installs the request");
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::Standard,
+        },
+    )
+    .expect("P0 selects Standard while P1 holds priority");
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(waiting_player(&runner), P0, "the window is kept");
     assert_eq!(runner.life(P0), 20);
+    assert!(runner.state().stack.len() == 1 && record(&runner, P0).is_some());
+}
+
+/// Full Control after installing takes the next window and scrubs the request;
+/// selecting "Fewer stops" again does not bring it back.
+#[test]
+fn pass_turn_full_control_write_scrubs_the_request_for_good() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let first = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    let second = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    runner.act(armed()).expect("P0 installs the request");
+    assert!(record(&runner, P0).is_some(), "reach guard: armed");
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 selects Full Control while P1 holds priority");
+
+    cast_bolt(&mut runner, first, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(waiting_player(&runner), P0, "Full Control takes the window");
+    assert_eq!(runner.life(P0), 20, "nothing passed it for P0");
+    assert!(!runner.state().auto_pass.contains_key(&P0), "the request ended");
+    assert!(record(&runner, P0).is_none(), "and its record with it");
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::SkipLowUseWindows,
+        },
+    )
+    .expect("P0 returns to Fewer stops");
+    assert!(record(&runner, P0).is_none(), "no record is revived");
+    runner.act(GameAction::PassPriority).expect("P0 passes Bolt");
+    assert_eq!(runner.life(P0), 17);
+    assert_eq!(waiting_player(&runner), P0, "reach guard: the active seat");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes the empty stack");
+    assert_eq!(waiting_player(&runner), P1, "reach guard: P1 may act");
+    cast_bolt(&mut runner, second, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "no request runs: the opposing Bolt is P0's to answer"
+    );
+    assert_eq!(runner.life(P0), 17);
 }
 
 /// Switching to Auto-pass restores its ordinary phase-stop semantics: a stop
@@ -495,31 +643,38 @@ fn pass_turn_switch_to_auto_pass_retires_the_consumed_record_at_a_stop() {
     assert_eq!(runner.life(P0), 17);
 }
 
-/// Sync lag: an armed request that arrives before the seat's mode does is the
-/// plain request, and stays so even once the mode arrives.
+/// Sync lag: an armed request that arrives before the seat's mode does is
+/// already reaction-aware, and the mode arriving later changes nothing.
 #[test]
-fn pass_turn_request_before_the_mode_is_plain_and_stays_plain() {
+fn pass_turn_request_before_the_mode_is_reaction_aware_from_install() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, bolt) = board(db, false);
     runner
         .act(armed())
         .expect("P0 installs the request under Standard");
-    assert!(record(&runner, P0).is_none());
+    assert!(record(&runner, P0).is_some(), "the request is recorded");
     fewer_stops_p0(&mut runner);
     cast_bolt(&mut runner, bolt, P0);
     runner.act(GameAction::PassPriority).expect("P1 passes");
 
-    assert_eq!(
-        waiting_player(&runner),
-        P0,
-        "base behaviour: no record, the run stops"
-    );
-    assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.life(P0), 17, "no response: Bolt was passed");
+    assert!(runner.state().auto_pass.contains_key(&P0));
+}
+
+/// What each seat's Pass turn press sends: "Fewer stops" arms the request, any
+/// other mode sends the plain request.
+fn press_for(mode: PriorityPassingMode) -> GameAction {
+    match mode {
+        PriorityPassingMode::SkipLowUseWindows => armed(),
+        PriorityPassingMode::Standard
+        | PriorityPassingMode::FullControl
+        | PriorityPassingMode::AutoPass => plain(),
+    }
 }
 
 /// Three seats, one on "Fewer stops": only that seat gets the new behaviour.
 /// P2 casts Bolt at P0; P0 (Fewer stops, nothing to respond with) passes it
-/// through, and P1 (Standard, same armed request) stops the run.
+/// through, and P1 (Standard, its plain press) stops the run.
 fn three_seat_run(modes: [PriorityPassingMode; 3]) -> GameRunner {
     let Some(db) = shared_card_db() else {
         panic!("integration card fixture is required")
@@ -532,9 +687,9 @@ fn three_seat_run(modes: [PriorityPassingMode; 3]) -> GameRunner {
     for (index, mode) in modes.into_iter().enumerate() {
         set_mode(&mut runner, PlayerId(index as u8), mode);
     }
-    runner.act(armed()).expect("P0 installs");
+    runner.act(press_for(modes[0])).expect("P0 installs");
     assert_eq!(waiting_player(&runner), P1);
-    runner.act(armed()).expect("P1 installs");
+    runner.act(press_for(modes[1])).expect("P1 installs");
     assert_eq!(
         waiting_player(&runner),
         P2,
@@ -1187,7 +1342,265 @@ fn pass_p1_until_the_stack_empties(runner: &mut GameRunner) {
     }
 }
 
-fn view_of(runner: &mut GameRunner, viewer: PlayerId) -> ViewerInteraction {
+/// Upkeep token makers on P1's side, from the integration fixture: Tendershoot
+/// Dryad ("Ascend (If you control ten or more permanents, you get the city's
+/// blessing for the rest of the game.)\nAt the beginning of each upkeep, create
+/// a 1/1 green Saproling creature token.\nSaprolings you control get +2/+2 as
+/// long as you have the city's blessing.") and Verdant Force ("At the beginning
+/// of each upkeep, create a 1/1 green Saproling creature token.").
+const DRYADS: usize = 4;
+
+/// P1 controls four Tendershoot Dryads, `forces` Verdant Forces and two Soul
+/// Wardens ("Whenever another creature enters, you gain 1 life."). P0, on
+/// "Fewer stops" with nothing to respond with, is at its own end step. Returns
+/// the runner and the Wardens.
+fn recurring_upkeep_board(db: &CardDatabase, forces: usize) -> (GameRunner, [ObjectId; 2]) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::End);
+    for _ in 0..DRYADS {
+        scenario.add_real_card(P1, "Tendershoot Dryad", Zone::Battlefield, db);
+    }
+    for _ in 0..forces {
+        scenario.add_real_card(P1, "Verdant Force", Zone::Battlefield, db);
+    }
+    let wardens = [
+        scenario.add_real_card(P1, "Soul Warden", Zone::Battlefield, db),
+        scenario.add_real_card(P1, "Soul Warden", Zone::Battlefield, db),
+    ];
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    (runner, wardens)
+}
+
+/// Plays P0's end step out to P1's upkeep through public passes, answers P1's
+/// ordering of its upkeep triggers, and returns how many triggers it ordered.
+fn reach_p1_upkeep(runner: &mut GameRunner, producers: usize) -> usize {
+    let mut ordered = None;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { player, triggers, .. } => {
+                assert_eq!(player, P1, "P1 orders its own triggers");
+                if ordered.is_none() {
+                    ordered = Some(triggers.len());
+                }
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("P1 orders its upkeep triggers");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.len() == producers => break,
+            _ => {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+        }
+    }
+    assert_eq!(
+        (runner.state().phase, runner.state().active_player),
+        (Phase::Upkeep, P1),
+        "reach guard: P1's upkeep"
+    );
+    assert_eq!(waiting_player(runner), P1, "reach guard: P1 holds priority");
+    ordered.expect("reach guard: P1 was asked to order its upkeep triggers")
+}
+
+/// One window handed back to P0: how many tokens had entered, how many Warden
+/// triggers were stacked together on top, and the rounds the record counted.
+#[derive(Debug, PartialEq, Eq)]
+struct HandBack {
+    tokens: usize,
+    wardens_on_top: usize,
+    rounds: u8,
+}
+
+/// P1 passes by hand and orders its triggers until the stack is empty. Every
+/// window handed to P0 with the stack non-empty is recorded, then answered by
+/// `answer` (P0's explicit pass, by default).
+fn run_upkeep(
+    runner: &mut GameRunner,
+    wardens: [ObjectId; 2],
+    mut answer: impl FnMut(&mut GameRunner),
+) -> Vec<HandBack> {
+    let start = runner.state().battlefield.len();
+    let mut hand_backs = Vec::new();
+    for _ in 0..200 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("P1 orders its triggers");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { player } if player == P1 => {
+                runner.act(GameAction::PassPriority).expect("P1 passes");
+            }
+            WaitingFor::Priority { player } if player == P0 => {
+                let state = runner.state();
+                hand_backs.push(HandBack {
+                    tokens: state.battlefield.len() - start,
+                    wardens_on_top: state
+                        .stack
+                        .iter()
+                        .rev()
+                        .take_while(|entry| wardens.contains(&entry.source_id))
+                        .count(),
+                    rounds: rounds_of(runner, "Soul Warden"),
+                });
+                answer(runner);
+            }
+            ref other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: the upkeep stack emptied"
+    );
+    hand_backs
+}
+
+fn p0_passes(runner: &mut GameRunner) {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes the window it was handed");
+}
+
+/// The window handed back for batch `tokens`: its two Warden triggers stacked
+/// together, after four counted rounds.
+fn spent_batch(tokens: usize) -> HandBack {
+    HandBack {
+        tokens,
+        wardens_on_top: 2,
+        rounds: 4,
+    }
+}
+
+/// CR 117.3d + CR 603.3b: four Dryads and a Verdant Force make five token
+/// batches; each puts two Soul Warden triggers on the stack together. The first
+/// four Warden rounds are passed, the fifth is handed back once, and P0's
+/// explicit pass of it also passes its sibling: the round is acknowledged.
+#[test]
+fn pass_turn_hands_back_the_fifth_batch_once() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, wardens) = recurring_upkeep_board(db, 1);
+    assert_eq!(reach_p1_upkeep(&mut runner, DRYADS + 1), DRYADS + 1);
+    let life_before = runner.state().players[1].life;
+    let tokens_before = runner.state().battlefield.len();
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 arms its Pass turn at P1's upkeep");
+
+    let hand_backs = run_upkeep(&mut runner, wardens, p0_passes);
+
+    assert_eq!(
+        hand_backs,
+        [spent_batch(5)],
+        "only batch five comes back, and only once"
+    );
+    assert_eq!(runner.state().battlefield.len() - tokens_before, 5);
+    assert_eq!(
+        runner.state().players[1].life,
+        life_before + 10,
+        "both of batch five's triggers resolved"
+    );
+    assert!(runner.state().auto_pass.contains_key(&P0), "the request runs on");
+    assert_eq!(rounds_of(&runner, "Soul Warden"), 4);
+}
+
+/// A second Verdant Force makes a sixth batch, allocated after P0 acknowledged
+/// the fifth: it is handed back once of its own, and its sibling is passed.
+#[test]
+fn pass_turn_hands_back_a_later_batch_once_of_its_own() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, wardens) = recurring_upkeep_board(db, 2);
+    assert_eq!(reach_p1_upkeep(&mut runner, DRYADS + 2), DRYADS + 2);
+    let life_before = runner.state().players[1].life;
+    let tokens_before = runner.state().battlefield.len();
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 arms its Pass turn at P1's upkeep");
+
+    let hand_backs = run_upkeep(&mut runner, wardens, p0_passes);
+
+    let of_batch = |tokens: usize| hand_backs.iter().filter(|hb| hb.tokens == tokens).count();
+    assert_eq!(
+        hand_backs.first(),
+        Some(&spent_batch(5)),
+        "batch five comes back first"
+    );
+    assert_eq!(of_batch(5), 1, "batch five comes back once");
+    assert_eq!(
+        of_batch(6),
+        1,
+        "batch six, allocated after the acknowledgement, comes back once"
+    );
+    assert_eq!(hand_backs, [spent_batch(5), spent_batch(6)]);
+    assert_eq!(runner.state().battlefield.len() - tokens_before, 6);
+    assert_eq!(runner.state().players[1].life, life_before + 12);
+}
+
+/// CR 117.3d + CR 723.5: a standing Auto-pass outranks the recurring-trigger
+/// hand-back, both where the runner drives the seat and where the window's
+/// recommendation is published.
+#[test]
+fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
+    let Some(db) = shared_card_db() else { return };
+
+    // The runner: Auto-pass selected right after arming; the record still
+    // spends its rounds, and batch five is passed like the others.
+    let (mut runner, wardens) = recurring_upkeep_board(db, 1);
+    reach_p1_upkeep(&mut runner, DRYADS + 1);
+    let life_before = runner.state().players[1].life;
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 arms its Pass turn at P1's upkeep");
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("P0 selects Auto-pass");
+    let hand_backs = run_upkeep(&mut runner, wardens, p0_passes);
+    assert!(
+        hand_backs.is_empty(),
+        "the standing pass took every window, got {hand_backs:?}"
+    );
+    assert_eq!(runner.state().players[1].life, life_before + 10);
+    assert_eq!(
+        rounds_of(&runner, "Soul Warden"),
+        4,
+        "reach guard: the rounds were spent before batch five"
+    );
+
+    // The published recommendation: at batch five's hand-back under "Fewer
+    // stops", selecting Auto-pass makes the held window one to pass.
+    let (mut runner, wardens) = recurring_upkeep_board(db, 1);
+    reach_p1_upkeep(&mut runner, DRYADS + 1);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 arms its Pass turn at P1's upkeep");
+    let mut recommended = Vec::new();
+    let hand_backs = run_upkeep(&mut runner, wardens, |runner| {
+        let recommended_in = |state: &engine::types::game_state::GameState| {
+            let actions = engine::ai_support::legal_actions(state);
+            engine::ai_support::auto_pass_recommended_for_viewer(state, P0, &actions)
+        };
+        // The same held window with P0's standing mode on Auto-pass.
+        let mut on_auto_pass = runner.state().clone();
+        on_auto_pass
+            .priority_passing_modes
+            .insert(P0, PriorityPassingMode::AutoPass);
+        recommended.push((
+            recommended_in(runner.state()),
+            recommended_in(&on_auto_pass),
+        ));
+        p0_passes(runner);
+    });
+    assert_eq!(hand_backs, [spent_batch(5)], "reach guard: batch five held");
+    assert_eq!(
+        recommended,
+        [(false, true)],
+        "held under Fewer stops, recommended under Auto-pass"
+    );
+}
     // A second view of the same runner finds the authority already bound.
     let _ = bind_interaction_authority(
         runner.state_mut(),
@@ -1229,12 +1642,13 @@ fn view_of_unbound_opponent(runner: &GameRunner) -> ViewerInteraction {
     derive_viewer_interaction(state, &filtered, P1)
 }
 
-/// Parity: the same window for a Standard seat publishes no reason.
+/// Parity: the same window after a Standard seat's plain press publishes no
+/// reason.
 #[test]
 fn pass_turn_publishes_nothing_for_a_standard_seat() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, bolt) = board(db, true);
-    install_then_opposing_bolt(&mut runner, bolt, armed());
+    install_then_opposing_bolt(&mut runner, bolt, plain());
     assert_eq!(
         waiting_player(&runner),
         P0,
@@ -1265,7 +1679,7 @@ fn pass_turn_response_probe_runs_once_per_evaluation_and_only_when_armed() {
     assert_eq!(perf_counters::pass_turn_response_probes(), 1);
 
     let (mut standard, bolt) = board(db, true);
-    install_then_opposing_bolt(&mut standard, bolt, armed());
+    install_then_opposing_bolt(&mut standard, bolt, plain());
     perf_counters::reset_pass_turn_response_probes();
     let _ = view_of(&mut standard, P0);
     assert_eq!(
@@ -2063,8 +2477,8 @@ fn pass_turn_kept_window_ends_with_the_pass_and_not_on_a_recast() {
     assert!(runner.state().stack.is_empty());
 }
 
-/// CR 117.3d: the client sends the seat's mode ahead of the request, so a press
-/// that outran the preference sync still holds an opposing Bolt it can answer.
+/// CR 117.3d: a mode write that reaches the engine ahead of the request leaves
+/// it unchanged: the armed request holds an opposing Bolt it can answer.
 #[test]
 fn pass_turn_mode_sent_ahead_of_the_request_holds_a_bolt_on_the_stack() {
     let Some(db) = shared_card_db() else { return };
@@ -2154,4 +2568,161 @@ fn pass_turn_survives_a_triggered_mana_ability_choice() {
     assert!(record(&runner, P0).is_some_and(|rec| rec.held_for.is_some()));
     assert_eq!(runner.life(P0), 20);
     assert_eq!(waiting_player(&runner), P0);
+}
+
+/// The engine-issued Pass turn submission `viewer` may send right now, if any.
+fn pass_turn_offer(runner: &mut GameRunner, viewer: Option<PlayerId>) -> Option<InteractionSubmission> {
+    let _ = bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("pass-turn".to_string()),
+    );
+    let state = runner.state();
+    let filtered = filter_state_for_viewer(state, viewer.unwrap_or(P1));
+    derive_filtered_views(state, &filtered, viewer).pass_turn_submission
+}
+
+/// CR 117.3d + CR 117.4: the bound submission at a priority window installs the
+/// reaction-aware request whatever the seat's standing mode (here Standard),
+/// and holds the Bolt it can answer. Only the window's own seat is offered it.
+#[test]
+fn pass_turn_bound_submission_installs_the_reaction_aware_request_at_priority() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(waiting_player(&runner), P0, "reach guard: Bolt on top");
+
+    let offer = pass_turn_offer(&mut runner, Some(P0)).expect("P0 is offered Pass turn");
+    assert_eq!(pass_turn_offer(&mut runner, Some(P1)), None, "not the opponent");
+    assert_eq!(pass_turn_offer(&mut runner, None), None, "not a spectator");
+    assert!(
+        submit_interaction(runner.state_mut(), P1, offer.clone()).is_err(),
+        "another seat cannot answer P0's offer"
+    );
+
+    submit_interaction(runner.state_mut(), P0, offer).expect("P0 sends its Pass turn");
+
+    assert!(record(&runner, P0).is_some_and(|rec| rec.installer == P0));
+    assert_eq!(
+        runner.state().auto_pass.get(&P0),
+        Some(&AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn
+        })
+    );
+    assert_eq!(waiting_player(&runner), P0, "the window is kept");
+    assert_eq!(runner.life(P0), 20, "Bolt has not resolved");
+}
+
+/// CR 508.1 + CR 509.1: a declaration is a priority-less decision; the bound
+/// Pass turn submission there installs the request for the declaring seat and
+/// is never read as the declaration itself. A stop on the step keeps the
+/// declaration open, so the only change is the installed request.
+#[test]
+fn pass_turn_bound_submission_installs_without_declaring_attackers() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    runner
+        .act(GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::DeclareAttackers,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        })
+        .expect("P0 sets a stop");
+    runner.advance_to_combat();
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::DeclareAttackers { player, valid_attacker_ids, .. }
+            if *player == P0 && valid_attacker_ids.contains(&elves)),
+        "reach guard: P0 declares with the Elves, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let offer = pass_turn_offer(&mut runner, Some(P0)).expect("offered while declaring");
+    assert_eq!(pass_turn_offer(&mut runner, Some(P1)), None);
+    submit_interaction(runner.state_mut(), P0, offer).expect("P0 sends its Pass turn");
+
+    assert!(record(&runner, P0).is_some_and(|rec| rec.installer == P0));
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::DeclareAttackers { player, .. } if player == P0),
+        "the declaration is still open, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(!runner.state().objects[&elves].tapped, "nothing attacked");
+}
+
+/// The same at a blocker declaration: P1 attacks with Llanowar Elves, and P0,
+/// with a creature that could block and a stop on the step, sends its bound
+/// Pass turn; no block is declared by it.
+#[test]
+fn pass_turn_bound_submission_installs_without_declaring_blockers() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let blocker = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    let attacker = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    fewer_stops_p0(&mut runner);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::DeclareBlockers,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        },
+    )
+    .expect("P0 sets a stop");
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P0))])
+        .expect("P1 attacks P0");
+    for _ in 0..6 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::DeclareBlockers { player, .. } if player == P0),
+        "reach guard: P0 declares blockers, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let offer = pass_turn_offer(&mut runner, Some(P0)).expect("offered while blocking");
+    assert_eq!(pass_turn_offer(&mut runner, Some(P1)), None);
+    submit_interaction(runner.state_mut(), P0, offer).expect("P0 sends its Pass turn");
+
+    assert!(record(&runner, P0).is_some_and(|rec| rec.installer == P0));
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::DeclareBlockers { player, .. } if player == P0),
+        "the declaration is still open, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .is_none_or(|combat| !combat.blocker_to_attacker.contains_key(&blocker)),
+        "the Pass turn declared no block"
+    );
 }

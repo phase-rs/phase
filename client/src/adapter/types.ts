@@ -4846,6 +4846,9 @@ export interface DerivedViews {
   pass_destination?: PassDestination | null;
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
+  /** The engine's reaction-aware Pass turn for the viewer's decision, as the
+   *  exact interaction submission. `null` or absent: nothing to send. */
+  pass_turn_submission?: InteractionSubmission | null;
   /** A shortened-shortcut refusal for the eligible viewer, or a server frame without a decision. */
   auto_pass_refusal?: "ShortenedShortcut" | "NoDecision";
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
@@ -5809,7 +5812,8 @@ export function persistedGameStateView(state: PersistedGameState): GameState {
 export type TurnBoundary = "EndOfCurrentTurn" | "MyNextTurnStart";
 
 /** Mirrors the engine's `FirstPass` (wire key `first_pass`, omitted when
- *  `Unconditional`). A hint: only a seat on "Fewer stops" honours `UnlessResponse`. */
+ *  `Unconditional`). `UnlessResponse` is the request's own intent: the engine
+ *  keeps it for the request's lifetime, whatever the seat's mode becomes. */
 export type FirstPass = "Unconditional" | "UnlessResponse";
 
 /** Mirrors the engine's per-window stack-resolution policy. A missing policy

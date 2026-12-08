@@ -1,11 +1,12 @@
 //! CR 805.5a + CR 805.5b + CR 723.5: a reaction-aware "Pass turn" request
-//! (`FirstPass::UnlessResponse` from a seat on "Fewer stops") is judged per
-//! seat: on a shared team turn each member answers on its own mode, and a
-//! controlled seat answers on its controller's mode. Everything here goes
-//! through `apply` and the runner, with printed cards from the integration
-//! fixture (Lightning Bolt: "Lightning Bolt deals 3 damage to any target.";
-//! Mindslaver: "{4}, {T}, Sacrifice Mindslaver: You control target player
-//! during that player's next turn.").
+//! (an explicit `FirstPass::UnlessResponse`) is judged per seat: on a shared
+//! team turn each member answers on its own request, and a controlled seat
+//! answers on its controller's explicit intent. The standing priority mode is
+//! precedence (Auto-pass passes, Full Control keeps), never an admission gate.
+//! Everything here goes through `apply` and the runner, with printed cards from
+//! the integration fixture (Lightning Bolt: "Lightning Bolt deals 3 damage to
+//! any target."; Mindslaver: "{4}, {T}, Sacrifice Mindslaver: You control
+//! target player during that player's next turn.").
 
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
@@ -35,6 +36,16 @@ fn armed() -> GameAction {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
             first_pass: FirstPass::UnlessResponse,
+        },
+    }
+}
+
+/// The plain request a client on Standard sends: no reaction-aware intent.
+fn plain() -> GameAction {
+    GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: FirstPass::Unconditional,
         },
     }
 }
@@ -247,25 +258,19 @@ fn p2_bolts_and_passes_back(runner: &mut GameRunner, bolt: ObjectId, target: Pla
         .expect("the opposing team passes back");
 }
 
-/// Both active-team members install an armed request (P0's install passes the
-/// team's empty-stack window for P0, P1's for P1), handing the window to P2.
-fn both_install(runner: &mut GameRunner) {
-    apply(runner.state_mut(), P0, armed()).expect("P0 installs");
-    apply(runner.state_mut(), P1, armed()).expect("P1 installs");
-}
-
-/// CR 805.5a + CR 805.5b: the representative on "Fewer stops" passes an
-/// opposing Bolt it cannot answer; its teammate on Standard, with the same
-/// armed request, stops the run at that Bolt.
+/// CR 805.5a + CR 805.5b: the representative on "Fewer stops" sends the
+/// reaction-aware request and passes an opposing Bolt it cannot answer; its
+/// Standard teammate sends the plain request, which stops the run at that Bolt.
 #[test]
 fn pass_turn_two_headed_giant_representative_on_fewer_stops_passes_teammate_stops() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, bolt) = two_headed_board(db, false);
     set_mode(&mut runner, P0, PriorityPassingMode::SkipLowUseWindows);
-    both_install(&mut runner);
+    apply(runner.state_mut(), P0, armed()).expect("P0 installs");
+    apply(runner.state_mut(), P1, plain()).expect("P1 installs");
     assert!(
         record(&runner, P0).is_some() && record(&runner, P1).is_none(),
-        "reach guard: only the Fewer stops member is armed"
+        "reach guard: only the explicit request is reaction-aware"
     );
 
     let life_before = runner.life(P0);
@@ -288,19 +293,20 @@ fn pass_turn_two_headed_giant_representative_on_fewer_stops_passes_teammate_stop
 }
 
 /// The same board with the members' modes exchanged: the Standard
-/// representative, holding the window first, stops the run before the
-/// teammate on "Fewer stops" is reached. The teammate's armed request and
-/// record survive that stop, and once the representative passes the teammate
-/// passes the Bolt on its own mode.
+/// representative sends the plain request and, holding the window first, stops
+/// the run before the teammate on "Fewer stops" is reached. The teammate's
+/// explicit request and record survive that stop, and once the representative
+/// passes the teammate passes the Bolt on its own reaction-aware mode.
 #[test]
 fn pass_turn_two_headed_giant_standard_representative_stops_first() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, bolt) = two_headed_board(db, false);
     set_mode(&mut runner, P1, PriorityPassingMode::SkipLowUseWindows);
-    both_install(&mut runner);
+    apply(runner.state_mut(), P0, plain()).expect("P0 installs");
+    apply(runner.state_mut(), P1, armed()).expect("P1 installs");
     assert!(
         record(&runner, P1).is_some() && record(&runner, P0).is_none(),
-        "reach guard: only the teammate is armed"
+        "reach guard: only the explicit request is reaction-aware"
     );
 
     let life_before = runner.life(P0);
@@ -447,9 +453,9 @@ pub(super) fn mindslaver_run(
     (runner, bolt)
 }
 
-/// CR 723.5: the controller is on "Fewer stops" and the controlled seat's
-/// owner is on Standard: the controller's mode decides, so the controlled seat
-/// passes a Bolt it cannot answer.
+/// CR 723.5: the controller installs the explicit request for the controlled
+/// seat, whose owner is on Standard: the controlled seat passes a Bolt it
+/// cannot answer. The controlled seat's own mode is never read.
 #[test]
 fn pass_turn_mindslaver_controller_on_fewer_stops_decides() {
     let Some(db) = shared_card_db() else { return };
@@ -468,10 +474,12 @@ fn pass_turn_mindslaver_controller_on_fewer_stops_decides() {
     assert_eq!(runner.life(P1), 17);
 }
 
-/// The reverse: the controller is on Standard and the owner on "Fewer stops";
-/// the owner's mode is not read, so the run stops at the Bolt as at the base.
+/// The reverse: the controller is on Standard and the owner on "Fewer stops".
+/// The owner's mode is never read; the controller's explicit
+/// `UnlessResponse` intent still decides the controlled seat, so the Bolt is
+/// passed and resolves.
 #[test]
-fn pass_turn_mindslaver_owner_on_fewer_stops_does_not_decide() {
+fn pass_turn_mindslaver_explicit_request_decides_under_a_standard_controller() {
     let Some(db) = shared_card_db() else { return };
     let (runner, _bolt) = mindslaver_run(
         db,
@@ -479,17 +487,13 @@ fn pass_turn_mindslaver_owner_on_fewer_stops_does_not_decide() {
         PriorityPassingMode::SkipLowUseWindows,
         false,
     );
+    let record = record(&runner, P1).expect("the explicit request armed the controlled seat");
+    assert_eq!(record.installer, P0);
     assert!(
-        record(&runner, P1).is_none(),
-        "no record: the controller is on Standard"
+        runner.state().stack.is_empty(),
+        "the Bolt was passed and resolved"
     );
-    assert_eq!(
-        runner.stack_names(),
-        ["Lightning Bolt"],
-        "base: an opposing top ends the run"
-    );
-    assert_eq!(waiting_player(&runner), P1);
-    assert_eq!(runner.life(P1), 20);
+    assert_eq!(runner.life(P1), 17);
 }
 
 /// CR 723.5: the controlled seat HOLDS a castable Lightning Bolt and the
@@ -525,21 +529,27 @@ fn pass_turn_mindslaver_controlled_seat_that_can_respond_holds_and_publishes() {
 }
 
 /// The reverse direction with the same hold: the controller is on Standard and
-/// the owner on "Fewer stops". The run stops at the Bolt as at the base, no
-/// record exists and nothing is published to anyone.
+/// the owner on "Fewer stops". The explicit request still arms the controlled
+/// seat, holds the Bolt the seat can answer, and publishes that reason to the
+/// controller only.
 #[test]
-fn pass_turn_mindslaver_owner_on_fewer_stops_with_a_response_publishes_nothing() {
+fn pass_turn_mindslaver_standard_controller_still_holds_and_publishes() {
     let Some(db) = shared_card_db() else { return };
-    let (mut runner, _bolt) = mindslaver_run(
+    let (mut runner, bolt) = mindslaver_run(
         db,
         PriorityPassingMode::Standard,
         PriorityPassingMode::SkipLowUseWindows,
         true,
     );
-    assert!(record(&runner, P1).is_none(), "reach guard: not armed");
+    assert_eq!(
+        record(&runner, P1).map(|rec| rec.installer),
+        Some(P0),
+        "reach guard: the controller's explicit request armed the controlled seat"
+    );
     assert_eq!(waiting_player(&runner), P1);
     assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
-    assert_eq!(published_response(&mut runner, P0), None);
+    assert_eq!(runner.life(P1), 20);
+    assert_eq!(published_response(&mut runner, P0), Some(bolt.0));
     assert_eq!(published_response(&mut runner, P1), None);
 }
 
@@ -1035,9 +1045,10 @@ fn pass_turn_two_headed_giant_teammate_mana_ability_keeps_the_request() {
     );
 }
 
-/// Four seats (free-for-all), one on "Fewer stops": P0 (Fewer stops) passes a
-/// Bolt it cannot answer, and the run stops at P1 (Standard, same armed
-/// request) without reaching P2.
+/// Four seats (free-for-all), one on "Fewer stops": P0 (Fewer stops) sends the
+/// reaction-aware request and passes a Bolt it cannot answer; P1 and P2 send
+/// the plain request their Standard clients send, so the run stops at P1
+/// without reaching P2.
 #[test]
 fn pass_turn_four_seat_free_for_all_only_the_fewer_stops_seat_passes_through() {
     let Some(db) = shared_card_db() else { return };
@@ -1047,14 +1058,15 @@ fn pass_turn_four_seat_free_for_all_only_the_fewer_stops_seat_passes_through() {
     let bolt = scenario.add_real_card(PlayerId(3), "Lightning Bolt", Zone::Hand, db);
     let mut runner = scenario.build();
     set_mode(&mut runner, P0, PriorityPassingMode::SkipLowUseWindows);
-    for seat in [P0, P1, P2] {
-        apply(runner.state_mut(), seat, armed()).expect("the seat installs");
+    apply(runner.state_mut(), P0, armed()).expect("P0 installs");
+    for seat in [P1, P2] {
+        apply(runner.state_mut(), seat, plain()).expect("the seat installs");
     }
     assert!(
         record(&runner, P0).is_some()
             && record(&runner, P1).is_none()
             && record(&runner, P2).is_none(),
-        "reach guard: only P0 is armed"
+        "reach guard: only P0 sent the reaction-aware request"
     );
     assert_eq!(
         waiting_player(&runner),
@@ -1210,10 +1222,10 @@ fn pass_turn_cancel_seats_are_published_to_the_installer_through_its_filtered_vi
 }
 
 /// CR 723.5: delegated cancellation follows the installer whatever the
-/// installer's mode now is. P0 armed P1 on "Fewer stops"; P0 switches to
-/// Standard (the record is kept, the request is no longer reaction-aware),
-/// P1's own cancel still leaves it and P0's cancel withdraws it; switching back
-/// to "Fewer stops" does not revive it.
+/// installer's mode now is. P0 armed P1 explicitly; P0 switches to Standard
+/// (the record and its authoritative meaning are kept; a preference write
+/// cannot downgrade them), P1's own cancel still leaves it and P0's cancel
+/// withdraws it; switching back to "Fewer stops" does not revive it.
 #[test]
 fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
     let Some(db) = shared_card_db() else { return };

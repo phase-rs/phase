@@ -24,6 +24,15 @@ export function currentPass({ adapter, gameState, viewerInteraction }: PassInput
   }
 }
 
+/**
+ * The engine-issued reaction-aware Pass turn for this viewer's decision, echoed
+ * unchanged. No reconstruction: absent means there is nothing to send.
+ */
+export function currentPassTurn({ adapter, gameState }: Pick<PassInputs, "adapter" | "gameState">): InteractionSubmission | undefined {
+  if (adapter && !adapter.submitInteraction) return;
+  return gameState?.derived?.pass_turn_submission ?? undefined;
+}
+
 /** Manual admission only. An older engine supplied the action list but not a label. */
 export function manualPassOffered(store: PassInputs): boolean {
   const { gameState, waitingFor, legalActions } = store;
