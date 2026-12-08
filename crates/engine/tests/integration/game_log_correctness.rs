@@ -13,7 +13,7 @@ use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
     ActionResult, AutoPassRequest, ExileLinkKind, GameState, LookGrant, TurnBoundary, WaitingFor,
 };
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::log::{GameLogEntry, LogSegment, LogVisibility};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -1004,8 +1004,23 @@ fn beseech_chain_keeps_the_card_unnamed() {
 
 const CULVERT_AMBUSHER: &str = "When this creature enters or is turned face up, target creature blocks this turn if able.\nDisguise {4}{G} (You may cast this card face down for {3} as a 2/2 creature with ward {2}. Turn it face up any time for its disguise cost.)";
 
-/// CR 708.5: only the controller may look at a card played face down, so only they receive the
-/// record naming it.
+/// Whether `event` exposes the hidden printed `name` or `card_id` of a face-down spell/permanent.
+fn event_leaks_face_down_identity(event: &GameEvent, name: &str, card_id: CardId) -> bool {
+    let leaks_card_id = match event {
+        GameEvent::SpellCast { card_id: cid, .. } | GameEvent::SpellCopied { card_id: cid, .. } => {
+            *cid == card_id
+        }
+        GameEvent::AbilityTriggered { causes, .. } => causes
+            .iter()
+            .any(|cause| event_leaks_face_down_identity(cause, name, card_id)),
+        _ => false,
+    };
+    leaks_card_id || serde_json::to_string(event).unwrap().contains(name)
+}
+
+/// CR 702.168b + CR 708.5: casting a disguised card face down puts it on the stack and resolves
+/// it face down, hiding its printed name and card ID from opponents and spectators in both
+/// event batches.
 #[test]
 fn face_down_play_keeps_the_card_out_of_opponents_events() {
     let mut scenario = GameScenario::new();
@@ -1014,6 +1029,8 @@ fn face_down_play_keeps_the_card_out_of_opponents_events() {
         .add_creature_to_hand_from_oracle(P0, "Culvert Ambusher", 4, 5, CULVERT_AMBUSHER)
         .id();
     let mut runner = scenario.build();
+    let ambusher_card_id = runner.state().objects[&ambusher].card_id;
+    assert_ne!(ambusher_card_id, CardId(0));
     for _ in 0..3 {
         runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
             ManaType::Green,
@@ -1022,25 +1039,141 @@ fn face_down_play_keeps_the_card_out_of_opponents_events() {
             vec![],
         ));
     }
-    let mut events = Vec::new();
-    engine::game::morph::play_face_down(runner.state_mut(), P0, ambusher, &mut events).unwrap();
-    let state = runner.state();
-    assert_eq!(state.objects[&ambusher].zone, Zone::Battlefield);
-    assert!(state.objects[&ambusher].face_down);
-    let hand_to_battlefield = vec![(Zone::Hand, Zone::Battlefield)];
-    assert_eq!(
-        named_moves(&events, ambusher, "Culvert Ambusher"),
-        hand_to_battlefield
+
+    // Batch 1: public `GameAction::PlayFaceDown` casts Culvert Ambusher face down onto the stack.
+    let cast = runner
+        .act(GameAction::PlayFaceDown {
+            object_id: ambusher,
+            card_id: ambusher_card_id,
+        })
+        .unwrap();
+    let cast_state = runner.state().clone();
+    assert_eq!(cast_state.objects[&ambusher].zone, Zone::Stack);
+    assert!(cast_state.objects[&ambusher].face_down);
+    assert_eq!(cast_state.stack.len(), 1);
+    assert!(
+        cast.events.iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCast {
+                object_id,
+                card_id,
+                ..
+            } if *object_id == ambusher && *card_id == ambusher_card_id
+        )),
+        "unfiltered cast batch must record SpellCast with Culvert Ambusher's card_id"
+    );
+    assert!(
+        cast.events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Hand),
+                to: Zone::Stack,
+                ..
+            } if *object_id == ambusher
+        )),
+        "unfiltered cast batch must record Hand -> Stack move for Culvert Ambusher"
+    );
+    let p0_cast_events = filter_events_for_viewer(&cast.events, &cast_state, P0);
+    assert!(
+        p0_cast_events.iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCast {
+                object_id,
+                card_id,
+                ..
+            } if *object_id == ambusher && *card_id == ambusher_card_id
+        )),
+        "controller must retain SpellCast card_id for their own face-down spell"
     );
     for viewer in [P1, SPECTATOR] {
+        let filtered = filter_events_for_viewer(&cast.events, &cast_state, viewer);
         assert!(
-            viewer_named_moves(&events, state, viewer, ambusher, "Culvert Ambusher").is_empty()
+            filtered.iter().any(|event| matches!(
+                event,
+                GameEvent::SpellCast {
+                    object_id,
+                    card_id,
+                    ..
+                } if *object_id == ambusher && *card_id == CardId(0)
+            )),
+            "viewer {viewer:?} must receive SpellCast with card_id masked to CardId(0)"
         );
+        assert!(
+            !filtered.iter().any(|event| event_leaks_face_down_identity(
+                event,
+                "Culvert Ambusher",
+                ambusher_card_id
+            )),
+            "cast batch leaked Culvert Ambusher identity to {viewer:?}: {filtered:?}"
+        );
+        assert!(viewer_named_moves(
+            &cast.events,
+            &cast_state,
+            viewer,
+            ambusher,
+            "Culvert Ambusher"
+        )
+        .is_empty());
     }
-    assert_eq!(
-        viewer_named_moves(&events, state, P0, ambusher, "Culvert Ambusher"),
-        hand_to_battlefield
+
+    // Batch 2: passing priority resolves the face-down spell onto the battlefield face down.
+    let pass_p0 = runner.act(GameAction::PassPriority).unwrap();
+    let pass_p0_state = runner.state().clone();
+    let resolved = runner.act(GameAction::PassPriority).unwrap();
+    let resolved_state = runner.state();
+    assert_eq!(resolved_state.objects[&ambusher].zone, Zone::Battlefield);
+    assert!(resolved_state.objects[&ambusher].face_down);
+    assert!(resolved_state.stack.is_empty());
+    assert!(
+        resolved.events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Stack),
+                to: Zone::Battlefield,
+                ..
+            } if *object_id == ambusher
+        )),
+        "unfiltered resolution batch must record Stack -> Battlefield move for Culvert Ambusher"
     );
+    for viewer in [P1, SPECTATOR] {
+        let filtered_pass = filter_events_for_viewer(&pass_p0.events, &pass_p0_state, viewer);
+        assert!(
+            !filtered_pass
+                .iter()
+                .any(|event| event_leaks_face_down_identity(
+                    event,
+                    "Culvert Ambusher",
+                    ambusher_card_id
+                )),
+            "priority-pass batch leaked Culvert Ambusher identity to {viewer:?}: {filtered_pass:?}"
+        );
+        let filtered_resolved = filter_events_for_viewer(&resolved.events, resolved_state, viewer);
+        assert!(
+            !filtered_resolved
+                .iter()
+                .any(|event| event_leaks_face_down_identity(
+                    event,
+                    "Culvert Ambusher",
+                    ambusher_card_id
+                )),
+            "resolution batch leaked Culvert Ambusher identity to {viewer:?}: {filtered_resolved:?}"
+        );
+        assert!(viewer_named_moves(
+            &resolved.events,
+            resolved_state,
+            viewer,
+            ambusher,
+            "Culvert Ambusher"
+        )
+        .is_empty());
+        let viewer_state = filter_state_for_viewer(resolved_state, viewer);
+        let observed = &viewer_state.objects[&ambusher];
+        assert!(observed.face_down);
+        assert_ne!(observed.name, "Culvert Ambusher");
+        assert_eq!(observed.card_id, CardId(0));
+    }
 }
 
 const KARN_SCION_OF_URZA: &str = "+1: Reveal the top two cards of your library. An opponent chooses one of them. Put that card into your hand and exile the other with a silver counter on it.\n−1: Put a card you own with a silver counter on it from exile into your hand.\n−2: Create a 0/0 colorless Construct artifact creature token with \"This token gets +1/+1 for each artifact you control.\"";

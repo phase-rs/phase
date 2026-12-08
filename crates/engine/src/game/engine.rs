@@ -807,6 +807,7 @@ pub struct KeywordPriorityPreflightCounts {
     pub station: usize,
     pub saddle: usize,
     pub ninjutsu: usize,
+    pub play_face_down: usize,
     pub preflight: PriorityPreflightSummary,
 }
 
@@ -816,16 +817,25 @@ pub struct KeywordPriorityPreflightCounts {
 /// strictly `pub(in crate::game)` in production builds.
 #[cfg(any(test, feature = "test-support"))]
 pub fn keyword_priority_preflight_for_tests(state: &GameState) -> KeywordPriorityPreflightCounts {
-    let (crew, station, saddle, ninjutsu) = match priority_principal_for_preflight(state) {
-        Ok(principal) => {
-            let (crew, station, saddle) =
-                super::crew_payment::priority_tap_payment_announcements(state, &principal)
-                    .into_partitioned();
-            let ninjutsu = super::keywords::priority_ninjutsu_announcements(state, &principal);
-            (crew.len(), station.len(), saddle.len(), ninjutsu.len())
-        }
-        Err(_) => (0, 0, 0, 0),
-    };
+    let (crew, station, saddle, ninjutsu, play_face_down) =
+        match priority_principal_for_preflight(state) {
+            Ok(principal) => {
+                let (crew, station, saddle) =
+                    super::crew_payment::priority_tap_payment_announcements(state, &principal)
+                        .into_partitioned();
+                let ninjutsu = super::keywords::priority_ninjutsu_announcements(state, &principal);
+                let play_face_down =
+                    super::morph::priority_play_face_down_announcements(state, &principal);
+                (
+                    crew.len(),
+                    station.len(),
+                    saddle.len(),
+                    ninjutsu.len(),
+                    play_face_down.len(),
+                )
+            }
+            Err(_) => (0, 0, 0, 0, 0),
+        };
     let preflight = match preflight_priority_window(state) {
         PriorityPreflight::Actionless => PriorityPreflightSummary::Actionless,
         PriorityPreflight::Actionable { .. } => PriorityPreflightSummary::Actionable,
@@ -844,6 +854,7 @@ pub fn keyword_priority_preflight_for_tests(state: &GameState) -> KeywordPriorit
         station,
         saddle,
         ninjutsu,
+        play_face_down,
         preflight,
     }
 }

@@ -1255,6 +1255,7 @@ fn v8_keyword_activation_gates_crew_and_ninjutsu_runtime_and_candidates() {
                     station: 0,
                     saddle: 0,
                     ninjutsu: 0,
+                    play_face_down: 0,
                     preflight: PriorityPreflightSummary::Actionless,
                 },
                 "Yuriko must suppress Crew/Ninjutsu preflight to Actionless (never ReducerRejected)"
@@ -1434,6 +1435,7 @@ fn v8_keyword_activation_gates_crew_and_ninjutsu_runtime_and_candidates() {
                     station: 0,
                     saddle: 0,
                     ninjutsu: 0,
+                    play_face_down: 0,
                     preflight: PriorityPreflightSummary::Actionless,
                 },
                 "Grand Abolisher must suppress P1's Crew preflight to Actionless on P0's turn"
@@ -2066,9 +2068,14 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
         .mana_pool
         .add(mana_unit(ManaType::Blue));
 
-    // Unlocked controls: preflight is Actionable and legal_actions offers CastSpell for Willbender.
+    // Unlocked controls: preflight is Actionable with PlayFaceDown announced and legal_actions offers CastSpell.
+    let unlocked_preflight = keyword_priority_preflight_for_tests(&unlocked_3u_state);
     assert_eq!(
-        keyword_priority_preflight_for_tests(&unlocked_3u_state).preflight,
+        unlocked_preflight.play_face_down, 1,
+        "unlocked combat window with Leyline + Willbender must announce PlayFaceDown"
+    );
+    assert_eq!(
+        unlocked_preflight.preflight,
         PriorityPreflightSummary::Actionable,
         "unlocked combat window with Leyline + Willbender must be Actionable"
     );
@@ -2208,8 +2215,13 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
     let locked_card_id = locked.state().objects[&locked_willbender].card_id;
     let locked_state = locked.state().clone();
 
+    let locked_preflight = keyword_priority_preflight_for_tests(&locked_state);
     assert_eq!(
-        keyword_priority_preflight_for_tests(&locked_state).preflight,
+        locked_preflight.play_face_down, 0,
+        "Yuriko's combat lock must omit PlayFaceDown announcements"
+    );
+    assert_eq!(
+        locked_preflight.preflight,
         PriorityPreflightSummary::Actionless,
         "Yuriko's combat lock must suppress face-down casting preflight to Actionless"
     );
@@ -2274,4 +2286,85 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
             4
         );
     }
+}
+
+/// CR 702.37c: Face-down priority preflight distinguishes `{3}` affordability from
+/// insufficient mana in the same legal main-phase window using printed Willbender
+/// (`{1}{U}`, Morph `{1}{U}`). With only colorless mana (`0`, `{2}`, `{3}`), normal
+/// `{1}{U}` casting is unaffordable throughout, isolating the `{3}` face-down offer.
+#[test]
+fn willbender_face_down_preflight_distinguishes_three_mana_affordability() {
+    let db = shared_card_db().expect("integration card fixture must load");
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let willbender = s.add_real_card(P0, "Willbender", Zone::Hand, db);
+    let mut runner = s.build();
+    runner.state_mut().turn_number = 2;
+    set_priority_window(&mut runner, P0, Phase::PreCombatMain, P0);
+    let card_id = runner.state().objects[&willbender].card_id;
+
+    // 0 mana and {2} colorless mana: insufficient for {3} face-down (and lacking {U} for {1}{U}).
+    // Preflight must omit PlayFaceDown and report Actionless (never IndeterminateReducerRejected).
+    for colorless_mana in [0usize, 2] {
+        let mut underfunded = runner.state().clone();
+        for _ in 0..colorless_mana {
+            underfunded.players[P0.0 as usize]
+                .mana_pool
+                .add(mana_unit(ManaType::Colorless));
+        }
+        let counts = keyword_priority_preflight_for_tests(&underfunded);
+        assert_eq!(
+            counts.play_face_down, 0,
+            "with {colorless_mana} colorless mana, Willbender must not produce a PlayFaceDown preflight offer"
+        );
+        assert_eq!(
+            counts.preflight,
+            PriorityPreflightSummary::Actionless,
+            "with {colorless_mana} colorless mana, priority preflight must be Actionless (not ReducerRejected)"
+        );
+        let actions = legal_actions(&underfunded);
+        assert!(
+            actions.iter().all(|a| !matches!(
+                a,
+                GameAction::CastSpell { object_id, .. } | GameAction::PlayFaceDown { object_id, .. }
+                    if *object_id == willbender
+            )),
+            "with {colorless_mana} colorless mana, legal_actions must omit Willbender; got {actions:?}"
+        );
+    }
+
+    // {3} colorless mana in the exact same legal window: normal {1}{U} is still unaffordable
+    // without {U}, while CR 702.37c {3} face-down casting becomes feasible and actionable.
+    let mut funded = runner.state().clone();
+    for _ in 0..3 {
+        funded.players[P0.0 as usize]
+            .mana_pool
+            .add(mana_unit(ManaType::Colorless));
+    }
+    let funded_counts = keyword_priority_preflight_for_tests(&funded);
+    assert_eq!(
+        funded_counts.play_face_down, 1,
+        "with {{3}} colorless mana, Willbender must produce exactly 1 PlayFaceDown preflight offer"
+    );
+    assert_eq!(
+        funded_counts.preflight,
+        PriorityPreflightSummary::Actionable,
+        "with {{3}} colorless mana, priority preflight must be Actionable"
+    );
+
+    // Submitting PlayFaceDown in that funded window casts Willbender face down onto the stack for {3}.
+    let mut cast_runner = GameRunner::from_state(funded);
+    cast_runner
+        .act(GameAction::PlayFaceDown {
+            object_id: willbender,
+            card_id,
+        })
+        .expect("funded PlayFaceDown for Willbender must succeed");
+    assert_eq!(cast_runner.state().objects[&willbender].zone, Zone::Stack);
+    assert!(cast_runner.state().objects[&willbender].face_down);
+    assert_eq!(
+        cast_runner.state().players[P0.0 as usize].mana_pool.total(),
+        0
+    );
 }
