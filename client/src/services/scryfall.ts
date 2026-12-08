@@ -336,13 +336,14 @@ export function loadPrintingsData(): Promise<PrintingsDataMap | null> {
  *    else, so any rendered card image has it.
  *  - `scryfall-printings.json` is loaded only by callers of `loadPrintingsData`:
  *    the visual-pack membership planners (`planCuratedPack`, `planMembership`)
- *    and the deck builder's whole-catalog gate `usePrintingsLoaded`. No
- *    per-card printing decision loads it; those read one oracle's shard through
- *    `getCardPrintings`.
+ *    and the deck-entry whole-catalog gate `usePrintingsLoaded` (deck builder
+ *    surfaces and My Decks tiles). No other per-card printing decision makes it
+ *    resident; those read one oracle's shard through `getCardPrintings`
+ *    (owner-art admission fetches a private copy that never becomes resident).
  *
- * So a user who has not opened the deck builder or selected a visual pack can
- * play a whole game, with any art preferences, and still have the printings
- * map unloaded — and this stays false for the life of the tab.
+ * So a user who has not opened My Decks or the deck builder, or selected a
+ * visual pack, can play a whole game, with any art preferences, and still have
+ * the printings map unloaded — and this stays false for the life of the tab.
  * That user is not exotic; `PackSelector` ships a `curatedDefaultNote` written
  * for exactly them. For them the drift badge does not appear on mount, and
  * becomes available only when something else loads printings or when they
