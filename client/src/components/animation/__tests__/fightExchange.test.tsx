@@ -18,6 +18,9 @@ import { applyScreenShake } from "../ScreenShake.tsx";
 
 // Only the WebGL boundary is replaced: the real card effect layer, scene and
 // strike code run on a renderer that draws nothing.
+/** For each submitted frame, whether it drew a flurry's impact ring. */
+const drawnImpacts = vi.hoisted(() => [] as boolean[]);
+
 vi.mock("three", async (importOriginal) => {
   const three = await importOriginal<typeof import("three")>();
   class FakeWebGLRenderer {
@@ -28,7 +31,9 @@ vi.mock("three", async (importOriginal) => {
     compileAsync(scene: Scene) {
       return Promise.resolve(scene);
     }
-    render() {}
+    render(scene: Scene) {
+      drawnImpacts.push(Boolean(scene.getObjectByName("damage-blow")?.children.at(-1)?.visible));
+    }
     dispose() {}
     forceContextLoss() {}
   }
@@ -243,7 +248,7 @@ describe("a damage flurry through the real card effect layer", () => {
     },
   ];
 
-  it("keeps 20 and the step until the layer's own impact frame, however late", async () => {
+  it("keeps 20 and the step until a frame that draws the impact, however late", async () => {
     usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
     useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
     permanent(11, 100);
@@ -268,7 +273,10 @@ describe("a damage flurry through the real card effect layer", () => {
     expect(screen.getByText("20")).toBeInTheDocument();
     expect(useAnimationStore.getState().activeStep).not.toBeNull();
 
+    // The first frame comes after the whole burst would have played.
+    drawnImpacts.length = 0;
     await runFrames(frames);
+    expect(drawnImpacts).toEqual([true]);
     const shown = painted("-12");
     expect(shown.floats + shown.pops).toBe(1);
     expect(screen.getByText("8")).toBeInTheDocument();
