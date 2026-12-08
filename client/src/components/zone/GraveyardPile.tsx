@@ -120,7 +120,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   return (
     <button
       onClick={(event) => onClick(event.currentTarget)}
-      className={`touch-wide group relative cursor-pointer ${hasTargetableCards || hasDelveableCards ? "ring-2 ring-amber-400/60 rounded-lg shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]" : ""}`}
+      className={`touch-hit touch-wide group relative cursor-pointer ${hasTargetableCards || hasDelveableCards ? "ring-2 ring-amber-400/60 rounded-lg shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]" : ""}`}
       title={t("zone.graveyardTitle", { count })}
       data-graveyard-pile={pileSeat}
       data-grouped-ids={graveyard.join(" ")}
@@ -147,7 +147,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
       </div>
 
       {/* Count badge */}
-      <div className="game-scaled-chrome absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
+      <div className="absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
         {count}
       </div>
     </button>

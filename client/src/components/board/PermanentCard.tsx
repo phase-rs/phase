@@ -1016,7 +1016,7 @@ export const PermanentCard = memo(function PermanentCard({
       }).filter((token) => token !== null).join(" ") || undefined}
       data-card-hover
       layoutId={`permanent-${objectId}`}
-      className="touch-card relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none"
+      className="relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none"
       style={{
         zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : undefined,
         visibility: isVeiledByAnimation || flightHidden ? "hidden" : undefined,
@@ -1105,7 +1105,7 @@ export const PermanentCard = memo(function PermanentCard({
       {hiddenExileCount > 0 && (
         <div
           className="pointer-events-none absolute left-8 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-purple-300 px-1.5 text-[11px] font-black leading-none text-purple-950 ring-2 ring-purple-950/80 shadow"
-          style={{ bottom: `-${(visibleExileLinks.length + 1) * EXILE_GHOST_OFFSET_PX}px`, zoom: "var(--screen-scale)" }}
+          style={{ bottom: `-${(visibleExileLinks.length + 1) * EXILE_GHOST_OFFSET_PX}px` }}
           title={t("permanent.hiddenExileCards", { count: hiddenExileCount })}
           aria-label={t("permanent.hiddenExileCards", { count: hiddenExileCount })}
         >

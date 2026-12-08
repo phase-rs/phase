@@ -31,7 +31,7 @@ const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Arti
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker";
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker" | "zone-counts" | "linked-exile";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -93,6 +93,11 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     ...(scene === "commanders" ? opponents.map((seat) => boardObject("isamaru, hound of konda", 160 + seat, seat, "Command", {
       is_commander: true,
     })) : []),
+    ...(scene === "zone-counts" || scene === "linked-exile" ? opponents.flatMap((seat) => [
+      boardObject("forest", 180 + seat, seat, "Exile"),
+      boardObject("forest", 190 + seat, seat, scene === "linked-exile" ? "Exile" : "Graveyard"),
+    ]) : []),
+    ...(scene === "zone-counts" ? [boardObject("lantern of insight", 194, 0)] : []),
     ...libraries.slice(0, seats).flat(),
   ];
   return {
@@ -100,11 +105,17 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     rng_seed: 1,
     players: libraries.slice(0, seats).map((library, id) => ({
       ...nativePlayerDefaults, id, library: library.map((object) => object.id), hand: id === 0 ? [1] : [],
+      graveyard: scene === "zone-counts" && id > 0 ? [190 + id] : [],
     })),
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: objects.filter((object) => object.zone === "Battlefield").map((object) => object.id),
     command_zone: objects.filter((object) => object.zone === "Command").map((object) => object.id),
+    exile: objects.filter((object) => object.zone === "Exile").map((object) => object.id),
+    // Layout-only restored links: WASM still publishes the live ghost projection.
+    exile_links: scene === "linked-exile" ? opponents.flatMap((seat) => [180 + seat, 190 + seat].map((id) => ({
+      exiled_id: id, source_id: 120 + seat, kind: "TrackedBySource",
+    }))) : [],
     next_object_id: onStack ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
     stack: onStack ? [{
       id: 400, source_id: 140, controller: 0,
@@ -168,6 +179,26 @@ const database = {
     oracle_text: "As this artifact enters, choose a card name.\nActivated abilities of sources with the chosen name can't be activated unless they're mana abilities.",
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   },
+  "lantern of insight": {
+    name: "Lantern of Insight", mana_cost: { type: "Cost", generic: 1, shards: [] },
+    card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    // Scryfall e4d9c9c9-90e4-4397-9a88-9457fc6854fa; the continuous
+    // reveal survives action boundaries, unlike a restored revealed_cards set.
+    oracle_text: "Players play with the top card of their libraries revealed.\n{T}, Sacrifice this artifact: Target player shuffles.",
+    abilities: [{
+      kind: "Activated", effect: { type: "Shuffle", target: { type: "Player" } },
+      cost: { type: "Composite", costs: [{ type: "Tap" }, { type: "Sacrifice", target: { type: "SelfRef" }, count: 1 }] },
+      sub_ability: null, duration: null, description: "{T}, Sacrifice ~: Target player shuffles.",
+      target_prompt: null, condition: null, optional_targeting: false, optional: false, forward_result: false,
+    }],
+    triggers: [], replacements: [], keywords: [],
+    static_abilities: [{
+      mode: { RevealTopOfLibrary: { all_players: true } },
+      affected: { type: "SelfRef" }, modifications: [],
+      description: "Players play with the top card of their libraries revealed.",
+    }],
+  },
   "isamaru, hound of konda": {
     name: "Isamaru, Hound of Konda", mana_cost: { type: "Cost", generic: 0, shards: ["White"] },
     card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Dog"] },
@@ -216,11 +247,12 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "relic bind": { cardId: 7, color: ["Blue"] },
   "isamaru, hound of konda": { cardId: 8, color: ["White"] },
   "jace beleren": { cardId: 9, color: ["Blue"] },
+  "lantern of insight": { cardId: 10, color: [] },
 };
 
 function boardObject(
   key: keyof typeof database, id: number, owner: number,
-  zone: "Battlefield" | "Hand" | "Library" | "Command" = "Battlefield",
+  zone: "Battlefield" | "Hand" | "Library" | "Command" | "Exile" | "Graveyard" = "Battlefield",
   overrides: Record<string, unknown> = {},
 ) {
   const card = database[key];
@@ -446,6 +478,172 @@ test("2 seats: action buttons and life plate grow with a 4K window", async ({ pa
   // The corner column grows 1.6x at twice the reference size, other chrome 2x.
   await expect.poll(async () => (await height(parts[0])) / before.rail).toBeCloseTo(1.6, 1);
   await expect.poll(async () => (await height(parts[1])) / before.hud).toBeCloseTo(2, 1);
+});
+
+test.describe("tablet chrome hit areas", () => {
+  test.use({ hasTouch: true });
+
+  for (const display of ["full_card", "art_crop"] as const) {
+    test(`${display}: tablet count and collapse keep their anchors and yield to nearby cards`, async ({ page }) => {
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await loadBoard(page, { layout: "split", scene: "pair", display });
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      const area = page.getByTestId("player-area-3");
+      const group = area.locator("[data-board-surface]")
+        .filter({ has: page.locator('[data-permanent-card="104"]') })
+        .filter({ has: page.locator('[data-permanent-card="173"]') }).last();
+      const count = group.getByRole("button", { name: "Expand Grizzly Bears group", exact: true });
+      // Capture the baseline after the initial shared-layout scale reaches its
+      // CSS face size, not a frame partway through mounting the loaded board.
+      await expect.poll(() => area.locator('[data-permanent-card="104"]').evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const css = getComputedStyle(element);
+        return Math.max(Math.abs(box.width - parseFloat(css.width)), Math.abs(box.height - parseFloat(css.height)));
+      })).toBeLessThan(0.05);
+      const before = await area.locator('[data-permanent-card="104"]').boundingBox();
+      expect(before).not.toBeNull();
+
+      async function tapCountExtension(button: Locator) {
+        await expect(button).toBeVisible();
+        expect(await button.evaluate((element) => getComputedStyle(element).position)).toBe("absolute");
+        const control = (await button.boundingBox())!;
+        const parent = (await group.boundingBox())!;
+        expect(control.x).toBeCloseTo(parent.x + 4, 0);
+        expect(control.y).toBeCloseTo(parent.y + 4, 0);
+        const point = { x: control.x + control.width + 3, y: control.y + control.height / 2 };
+        expect(await button.evaluate((element, point) =>
+          element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+        await page.touchscreen.tap(point.x, point.y);
+      }
+
+      await tapCountExtension(count);
+      const collapse = group.getByRole("button", { name: "Collapse Grizzly Bears group", exact: true });
+      await expect(collapse).toBeVisible();
+      const cards = group.locator("[data-permanent-card]");
+      await expect(cards).toHaveCount(2);
+      // Expansion reparents layoutId cards through a Framer layout transition.
+      // Wait for separated faces; the flex group may wrap in a narrow pane.
+      await expect.poll(() => cards.evaluateAll((elements) => {
+        const boxes = elements.map((element) => element.getBoundingClientRect());
+        const overlapX = Math.min(boxes[0].right, boxes[1].right) - Math.max(boxes[0].left, boxes[1].left);
+        const overlapY = Math.min(boxes[0].bottom, boxes[1].bottom) - Math.max(boxes[0].top, boxes[1].top);
+        return Math.min(overlapX, overlapY);
+      })).toBeLessThanOrEqual(0);
+      for (const { card, anchor } of [
+        { card: cards.nth(1), anchor: "corner" },
+        { card: area.locator('[data-permanent-card="113"]'), anchor: "centre" },
+      ] as const) {
+        await expect(card).toBeVisible();
+        const point = await card.evaluate((element, anchor) => {
+          const box = element.getBoundingClientRect();
+          // The land is tapped: its rotated bounding-box corner is not paint.
+          return anchor === "corner"
+            ? { x: box.left + 2, y: box.top + 6 }
+            : { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+        }, anchor);
+        expect(await card.evaluate((element, point) =>
+          element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+        await page.touchscreen.tap(point.x, point.y);
+        // The card opens its touch preview, not the group's collapse action.
+        await expect(page.locator("[data-card-preview]")).toBeVisible();
+        await expect(collapse).toBeVisible();
+        // Touch previews dismiss on their backdrop, not the action-cancel key.
+        await page.touchscreen.tap(2, 2);
+        await expect(page.locator("[data-card-preview]")).not.toBeVisible();
+      }
+      await tapCountExtension(collapse);
+      await expect(count).toBeVisible();
+      await expect.poll(() => area.locator('[data-permanent-card="104"]').boundingBox()).toEqual({
+        x: expect.closeTo(before!.x, 0),
+        y: expect.closeTo(before!.y, 0),
+        width: expect.closeTo(before!.width, 0),
+        height: expect.closeTo(before!.height, 0),
+      });
+    });
+  }
+
+  test("tablet pile extensions open their own zones without stretching the pile face", async ({ page }) => {
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await loadBoard(page, { layout: "split", scene: "zone-counts" });
+    const pane = page.getByTestId("opponent-seat-pane-3");
+    for (const zone of ["exile", "graveyard"] as const) {
+      const pile = pane.locator(`[data-${zone}-pile]`);
+      const box = (await pile.boundingBox())!;
+      expect(box.height).toBeLessThan(44);
+      const point = { x: box.x + box.width / 2, y: box.y + box.height + 1 };
+      expect(await pile.evaluate((element, point) =>
+        element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+      await page.touchscreen.tap(point.x, point.y);
+      await expect(page.getByRole("dialog", { name: new RegExp(zone, "i") })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: new RegExp(zone, "i") })).not.toBeVisible();
+    }
+  });
+
+  test("tablet card hit areas do not cover the nested attachment control", async ({ page }) => {
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await loadBoard(page, { layout: "split", scene: "tapped", auraCount: 4, display: "art_crop" });
+    const host = page.getByTestId("player-area-3").locator('[data-permanent-card="113"]');
+    const control = host.getByRole("button", { name: /Show \d+ hidden attached cards?/ });
+    await expect(control).toBeVisible();
+    const box = (await control.boundingBox())!;
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    expect(await control.evaluate((element, point) =>
+      element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(page.locator("[data-attachment-fan]")).toBeVisible();
+  });
+});
+
+test("4K split pile counts clear the exile label and adjacent library edge", async ({ page }) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await loadBoard(page, { layout: "split", scene: "zone-counts" });
+  const pane = page.getByTestId("opponent-seat-pane-3");
+  const exile = pane.locator("[data-exile-pile]");
+  const label = (await exile.getByText("Exile", { exact: true }).boundingBox())!;
+  const count = (await exile.locator(":scope > div").last().boundingBox())!;
+  expect(count.height).toBe(20);
+  expect(label.y + label.height).toBeLessThan(count.y);
+  const library = pane.locator("[data-library-pile] button");
+  await expect(library).toBeEnabled();
+  const box = (await library.boundingBox())!;
+  // The reviewed 40px count covered this bottom-left strip of the library.
+  const point = { x: box.x + 2, y: box.y + box.height - 4 };
+  expect(await library.evaluate((element, point) =>
+    element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+  await page.mouse.click(point.x, point.y);
+  await expect(page.getByRole("dialog", { name: /Library/i })).toBeVisible();
+  await test.info().attach("4k-pile-counts.png", { body: await page.screenshot(), contentType: "image/png" });
+});
+
+test("4K collapsed exile count touches its ghost and stays inside the row scroll boundary", async ({ page }) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await loadBoard(page, {
+    layout: "focused", seats: 2, scene: "linked-exile",
+    bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } },
+  });
+  const area = page.getByTestId("player-area-1");
+  const host = area.locator('[data-permanent-card="121"]');
+  const count = host.getByLabel("+1 more exiled", { exact: true });
+  await expect(count).toBeVisible();
+  await expect(host.locator("[data-exile-ghost]")).toHaveCount(1);
+  const ghost = (await host.locator("[data-exile-ghost]").boundingBox())!;
+  const badge = (await count.boundingBox())!;
+  expect(badge.y).toBeLessThanOrEqual(ghost.y + ghost.height);
+  expect(badge.y + badge.height).toBeGreaterThan(ghost.y + ghost.height);
+  const rows = area.locator("[data-opponent-rows-scroller]");
+  await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect.poll(() => count.evaluate((element) => {
+    const clip = element.closest("[data-opponent-rows-scroller]");
+    if (!clip) throw new Error("No opponent row scroll boundary");
+    const box = element.getBoundingClientRect();
+    const edge = clip.getBoundingClientRect();
+    // Include the badge's 2px painted ring, not only its layout rectangle.
+    return box.top - 2 >= edge.top && box.bottom + 2 <= edge.bottom
+      && box.left - 2 >= edge.left && box.right + 2 <= edge.right;
+  })).toBe(true);
+  await test.info().attach("4k-linked-exile-count.png", { body: await page.screenshot(), contentType: "image/png" });
 });
 
 for (const layout of ["focused", "split"] as const) {

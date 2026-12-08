@@ -525,18 +525,15 @@ select.select-dark option {
   zoom: var(--corner-scale);
 }
 
-/* Touch tablets: a small control takes taps over at least 44x44. `touch-hit`
-   grows only the hit area; `touch-size` grows the control, for the ones packed
-   too closely to share space. A mouse sees no change.
-   The query is that of the `touch-tablet` variant proposed in #11885; use the
-   variant once it lands. */
+/* Touch tablets: extend isolated controls without changing their positioning.
+   Crowded card/corner controls keep their existing targets instead of taking
+   taps from neighbouring cards or nested controls. A mouse sees no change. */
 @media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) {
-  :where(.touch-hit) {
-    position: relative;
+  .touch-hit {
+    isolation: isolate;
   }
 
-  .touch-hit::after,
-  .touch-card::after {
+  .touch-hit::after {
     content: "";
     position: absolute;
     top: 50%;
@@ -546,13 +543,27 @@ select.select-dark option {
     height: 100%;
     min-height: 2.75rem;
     translate: -50% -50%;
-  }
-
-  /* A card keeps its own content on top: only what sticks out past a small
-     card takes the extra taps. */
-  .touch-card::after {
+    /* Behind the control's own descendants, never over nested controls. */
     z-index: -1;
   }
+
+  /* Group counts sit 4px inside the first face. Extend inward only, capped
+     by that face, so the extension cannot reach a neighbouring group/card. */
+  .touch-group-count::after {
+    top: 0;
+    left: 0;
+    translate: none;
+    min-width: 0;
+    min-height: 0;
+    width: max(100%, min(2.75rem, calc(var(--card-w) - 0.25rem)));
+    height: max(100%, min(2.75rem, calc(var(--card-h) - 0.25rem)));
+  }
+
+  .touch-group-count-art::after {
+    width: max(100%, min(2.75rem, calc(var(--art-crop-w) - 0.25rem)));
+    height: max(100%, min(2.75rem, calc(var(--art-crop-h) - 0.25rem)));
+  }
+
 
   .touch-wide {
     min-width: 2.75rem;
