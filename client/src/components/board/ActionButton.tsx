@@ -59,9 +59,9 @@ const CORNER_TONE = {
 // hint line start at tablet size.
 const CORNER_SIZE = {
   primary:
-    "flex-col [@media(min-height:501px)_and_(min-width:640px)]:!min-h-14 [@media(min-height:501px)_and_(min-width:640px)]:!text-sm [@media(max-height:500px)]:!min-w-[5.5rem] tight-rail:[@media(max-height:500px)]:flex-1",
+    "flex-col [@media(min-height:501px)_and_(min-width:640px)]:!min-h-14 [@media(min-height:501px)_and_(min-width:640px)]:!text-sm [@media(max-height:500px)]:!min-w-[var(--corner-primary-min,5.5rem)] tight-rail:[@media(max-height:500px)]:flex-1 tight-rail:[@media(max-height:500px)]:!py-0",
   secondary:
-    "flex-1 max-lg:portrait:flex-none max-sm:portrait:flex-1 touch-tablet:!min-h-11 [@media(max-height:500px)]:!min-w-[4.5rem]",
+    "flex-1 max-lg:portrait:flex-none max-sm:portrait:flex-1 touch-tablet:!min-h-11 [@media(max-height:500px)]:!min-w-[var(--corner-secondary-min,4.5rem)] tight-rail:[@media(max-height:500px)]:flex-none tight-rail:[@media(max-height:500px)]:whitespace-nowrap",
 } as const;
 
 function cornerButtonClass(
@@ -70,14 +70,15 @@ function cornerButtonClass(
   disabled: boolean,
   className = "",
 ): string {
-  return `group relative inline-flex min-h-9 min-w-0 cursor-pointer items-center justify-center rounded-[9px] border border-solid px-2 py-1 text-center text-[11px] font-semibold leading-tight transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 lg:text-xs [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] tight-rail:[@media(max-height:500px)]:!min-w-0 tight-rail:[@media(max-height:500px)]:!px-0.5 tight-rail:[@media(max-height:500px)]:whitespace-nowrap ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none opacity-40" : ""}${className ? ` ${className}` : ""}`;
+  return `group relative inline-flex min-h-9 min-w-0 cursor-pointer items-center justify-center rounded-[9px] border border-solid px-2 py-1 text-center text-[11px] font-semibold leading-tight transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 lg:text-xs [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] tight-rail:[@media(max-height:500px)]:!px-0.5 ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none opacity-40" : ""}${className ? ` ${className}` : ""}`;
 }
 
 // A short screen has no height for two rows, so the pass sits beside the others.
 // On a tight short rail, size the lesser controls to their labels and let the
-// primary use the remaining width, without growing the panel or its height.
+// primary use the remaining width. Override the width variables, not competing
+// important min-width rules; no other viewport or panel dimension changes.
 const CORNER_STACK =
-  "flex w-full flex-col gap-1.5 max-lg:portrait:gap-1 [@media(max-height:500px)]:w-auto [@media(max-height:500px)]:flex-row-reverse [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:w-full";
+  "flex w-full flex-col gap-1.5 max-lg:portrait:gap-1 [@media(max-height:500px)]:w-auto [@media(max-height:500px)]:flex-row-reverse [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:w-full tight-rail:[@media(max-height:500px)]:[--corner-primary-min:0px] tight-rail:[@media(max-height:500px)]:[--corner-secondary-min:0px]";
 const CORNER_ROW =
   "flex gap-1.5 max-lg:portrait:flex-col max-lg:portrait:gap-1 max-sm:portrait:flex-row [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:!flex-none";
 
