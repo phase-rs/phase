@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -13,7 +14,14 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { printingsShardKey } from "../printingsShard.ts";
 import type { PrintingEntry } from "../scryfall.ts";
+import {
+  printingsFixtureBody,
+  printingsFixtureFetch,
+  printingsFixtureResponse,
+  printingsFixtureWidth,
+} from "./printingsFixture.ts";
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -1588,52 +1596,54 @@ describe("Scryfall generation scripts — reversible cards (issue #2031)", () =>
   });
 });
 
+// Real oracle ids: Pollen-Shield Hare // Hare Raising and Delver of Secrets //
+// Insectile Aberration (MTGJSON scryfallOracleId).
+const hareOracle = "3ef02f2b-b611-40c3-a1d5-8b34989643cf";
+const delverOracle = "edd531b9-f615-4399-8c8c-1c5e18c4acbf";
+
+const urls = (key: string) => ({
+  normal: `https://img.example/${key}.jpg`,
+  art_crop: `https://img.example/${key}-art.jpg`,
+});
+
+/** An adventure printing: Scryfall puts its single image on the card, and
+ *  its `card_faces` carry no `image_uris`. */
+const harePrinting = (id: string, released: string) => ({
+  id,
+  oracle_id: hareOracle,
+  layout: "adventure",
+  name: "Pollen-Shield Hare // Hare Raising",
+  set: "woe",
+  set_name: "Wilds of Eldraine",
+  collector_number: id,
+  released_at: released,
+  border_color: "black",
+  full_art: false,
+  image_uris: urls(id),
+  card_faces: [{ name: "Pollen-Shield Hare" }, { name: "Hare Raising" }],
+});
+
+/** A transform printing: each face carries its own image. The card-level
+ *  `image_uris` is present only to pin that a face's own URL wins. */
+const delverPrinting = (id: string, released: string) => ({
+  id,
+  oracle_id: delverOracle,
+  layout: "transform",
+  name: "Delver of Secrets // Insectile Aberration",
+  set: "isd",
+  set_name: "Innistrad",
+  collector_number: id,
+  released_at: released,
+  border_color: "black",
+  full_art: false,
+  image_uris: urls(`${id}-card`),
+  card_faces: [
+    { name: "Delver of Secrets", image_uris: urls(`${id}-front`) },
+    { name: "Insectile Aberration", image_uris: urls(`${id}-back`) },
+  ],
+});
+
 describe("Scryfall generation scripts — printings face images (#10899)", () => {
-  const hareOracle = "3ef02f2b-b611-40c3-a1d5-8b34989643cf";
-  const delverOracle = "delver-oracle";
-
-  const urls = (key: string) => ({
-    normal: `https://img.example/${key}.jpg`,
-    art_crop: `https://img.example/${key}-art.jpg`,
-  });
-
-  /** An adventure printing: Scryfall puts its single image on the card, and
-   *  its `card_faces` carry no `image_uris`. */
-  const harePrinting = (id: string, released: string) => ({
-    id,
-    oracle_id: hareOracle,
-    layout: "adventure",
-    name: "Pollen-Shield Hare // Hare Raising",
-    set: "woe",
-    set_name: "Wilds of Eldraine",
-    collector_number: id,
-    released_at: released,
-    border_color: "black",
-    full_art: false,
-    image_uris: urls(id),
-    card_faces: [{ name: "Pollen-Shield Hare" }, { name: "Hare Raising" }],
-  });
-
-  /** A transform printing: each face carries its own image. The card-level
-   *  `image_uris` is present only to pin that a face's own URL wins. */
-  const delverPrinting = (id: string, released: string) => ({
-    id,
-    oracle_id: delverOracle,
-    layout: "transform",
-    name: "Delver of Secrets // Insectile Aberration",
-    set: "isd",
-    set_name: "Innistrad",
-    collector_number: id,
-    released_at: released,
-    border_color: "black",
-    full_art: false,
-    image_uris: urls(`${id}-card`),
-    card_faces: [
-      { name: "Delver of Secrets", image_uris: urls(`${id}-front`) },
-      { name: "Insectile Aberration", image_uris: urls(`${id}-back`) },
-    ],
-  });
-
   it("gives every face of a one-image printing that printing's card image, and keeps per-face images", () => {
     withTempDir((dir) => {
       const input = path.join(dir, "default-cards.json");
@@ -1679,6 +1689,473 @@ describe("Scryfall generation scripts — printings face images (#10899)", () =>
         "delver-old": [urls("delver-old-front"), urls("delver-old-back")],
       });
     });
+  });
+});
+
+describe("Scryfall generation scripts — per-oracle printings shards", () => {
+  // Seedship Agrarian (EOE 204) has one printing, so it is in no shard and not
+  // in the multiple-printing catalog.
+  const seedshipOracle = "003d9c17-5d5c-469f-ad87-d78faf55e025";
+  // No printed card has an uppercase oracle id; this hostile key pins that the
+  // generator's jq `ascii_downcase` routes as the client's lowercase does.
+  const delverUpper = delverOracle.toUpperCase();
+  const family = (JSON.parse(readFileSync(path.join(REPO_ROOT, "data-files.json"), "utf8")) as string[])
+    .map((fileName) => /^scryfall-printings-shard-([0-9a-f]+)\.json$/.exec(fileName)?.[1])
+    .filter((prefix): prefix is string => prefix !== undefined);
+  const width = family[0].length;
+  const shardName = (prefix: string) => `scryfall-printings-shard-${prefix}.json`;
+  const outputNames = ["scryfall-printings.json", "scryfall-printings-singletons.json", ...family.map(shardName)];
+
+  const seedshipPrinting = {
+    id: "2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2",
+    oracle_id: seedshipOracle,
+    layout: "normal",
+    name: "Seedship Agrarian",
+    set: "eoe",
+    set_name: "Edge of Eternities",
+    collector_number: "204",
+    released_at: "2025-08-01",
+    border_color: "black",
+    full_art: false,
+    games: ["paper"],
+    finishes: ["nonfoil", "foil"],
+    image_uris: urls("seedship"),
+  };
+
+  function shardBulk(delverOracleId = delverUpper): unknown[] {
+    return [
+      ...basicLandPrintingFixtures(),
+      harePrinting("hare-old", "2023-09-08"),
+      harePrinting("hare-new", "2024-01-01"),
+      { ...delverPrinting("delver-old", "2011-09-30"), oracle_id: delverOracleId },
+      { ...delverPrinting("delver-new", "2016-04-08"), oracle_id: delverOracleId },
+      seedshipPrinting,
+    ];
+  }
+
+  function generate(dir: string, bulk: string, env: Record<string, string> = {}, cwd = REPO_ROOT) {
+    const result = spawnSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      cwd,
+      env: {
+        ...process.env,
+        SCRYFALL_DEFAULT_CARDS_FILE: bulk,
+        SCRYFALL_PRINTINGS_OUTPUT: path.join(dir, "scryfall-printings.json"),
+        ...env,
+      },
+      encoding: "utf8",
+      timeout: 25_000,
+    });
+    return { status: result.status, log: `${result.stdout}${result.stderr}`, stderr: result.stderr };
+  }
+
+  function generateFrom(dir: string, bulk: unknown[]) {
+    const input = path.join(dir, "default-cards.json");
+    writeFileSync(input, JSON.stringify(bulk));
+    return generate(dir, input);
+  }
+
+  function readJson(file: string): Record<string, unknown[]> {
+    return JSON.parse(readFileSync(file, "utf8"));
+  }
+
+  function snapshot(dir: string): Map<string, Buffer> {
+    return new Map(outputNames.map((name) => [name, readFileSync(path.join(dir, name))]));
+  }
+
+  /** Each key in the shard its prefix names, each list equal to the catalog's, keys exactly the catalog's. */
+  function expectPartition(dir: string) {
+    const full = readJson(path.join(dir, "scryfall-printings.json"));
+    const shardKeys: string[] = [];
+    for (const prefix of family) {
+      const shard = readJson(path.join(dir, shardName(prefix)));
+      expect(shard).toBeTypeOf("object");
+      for (const [key, list] of Object.entries(shard)) {
+        expect(key.slice(0, width).toLowerCase()).toBe(prefix);
+        expect(JSON.stringify(list)).toBe(JSON.stringify(full[key]));
+        shardKeys.push(key);
+      }
+    }
+    expect(shardKeys.length).toBeGreaterThan(0);
+    expect(shardKeys.sort()).toEqual(Object.keys(full).sort());
+    return full;
+  }
+
+  function stubCurl(dir: string) {
+    const binDir = path.join(dir, "bin");
+    mkdirSync(binDir);
+    const marker = path.join(dir, "curl-invoked");
+    const stubPath = path.join(binDir, "curl");
+    writeFileSync(stubPath, `#!/usr/bin/env bash\ntouch "$CURL_MARKER"\nexit 1\n`);
+    chmodSync(stubPath, 0o755);
+    return {
+      marker,
+      env: {
+        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        CURL_MARKER: marker,
+      },
+    };
+  }
+
+  it("emits the complete manifest family as a byte-equal partition of the full catalog", () => {
+    withTempDir((dir) => {
+      const result = generateFrom(dir, shardBulk());
+      expect(result.status, result.log).toBe(0);
+
+      const shardFiles = readdirSync(dir).filter((name) => name.startsWith("scryfall-printings-shard-"));
+      expect(shardFiles.sort()).toEqual(family.map(shardName).sort());
+      const full = expectPartition(dir);
+      expect(Object.keys(full)).toContain(hareOracle);
+      expect(full[seedshipOracle]).toBeUndefined();
+
+      const populated = new Set(Object.keys(full).map((key) => key.slice(0, width).toLowerCase()));
+      const empty = family.filter((prefix) => !populated.has(prefix));
+      expect(empty).toEqual(["1", "2", "6", "7", "8", "9", "f"]);
+      for (const prefix of empty) {
+        expect(readJson(path.join(dir, shardName(prefix)))).toEqual({});
+      }
+    });
+  }, 30_000);
+
+  it("routes an uppercase oracle id to the shard of its lowercase prefix", () => {
+    withTempDir((dir) => {
+      const result = generateFrom(dir, shardBulk());
+      expect(result.status, result.log).toBe(0);
+
+      const shard = readJson(path.join(dir, shardName(delverOracle.slice(0, width))));
+      expect(Object.keys(shard)).toEqual([delverUpper]);
+      expect(shard[delverUpper]).toHaveLength(2);
+    });
+  }, 30_000);
+
+  it("re-projects a mis-routed shard from the current catalog without the bulk source", () => {
+    withTempDir((dir) => {
+      expect(generateFrom(dir, shardBulk()).status).toBe(0);
+      const before = snapshot(dir);
+      const delverShard = shardName("e");
+      const otherShard = shardName("4");
+      const moved = readJson(path.join(dir, delverShard));
+      const target = readJson(path.join(dir, otherShard));
+      target[delverUpper] = moved[delverUpper];
+      delete moved[delverUpper];
+      writeFileSync(path.join(dir, delverShard), JSON.stringify(moved));
+      writeFileSync(path.join(dir, otherShard), JSON.stringify(target));
+      expect(readdirSync(dir).filter((name) => name.startsWith("scryfall-printings-shard-"))).toHaveLength(16);
+
+      const curl = stubCurl(dir);
+      const absentBulk = path.join(dir, "absent-bulk.json");
+      const result = generate(dir, absentBulk, curl.env, dir);
+
+      expect(result.status, result.log).toBe(0);
+      expect(result.log).toContain("Projecting");
+      expect(result.log).not.toContain("Skipping");
+      expect(result.log).not.toContain("Generating");
+      expect(existsSync(curl.marker)).toBe(false);
+      expect(existsSync(absentBulk)).toBe(false);
+      for (const [name, bytes] of before) {
+        expect(readFileSync(path.join(dir, name)).equals(bytes), name).toBe(true);
+      }
+    });
+  }, 30_000);
+
+  it("re-projects a deleted shard from the current catalog without the bulk source", () => {
+    withTempDir((dir) => {
+      expect(generateFrom(dir, shardBulk()).status).toBe(0);
+      const before = snapshot(dir);
+      const deleted = shardName("3");
+      expect(Object.keys(readJson(path.join(dir, deleted))).length).toBeGreaterThan(0);
+      rmSync(path.join(dir, deleted));
+
+      const curl = stubCurl(dir);
+      const absentBulk = path.join(dir, "absent-bulk.json");
+      const result = generate(dir, absentBulk, curl.env, dir);
+
+      expect(result.status, result.log).toBe(0);
+      expect(result.log).toContain("Projecting");
+      expect(result.log).not.toContain("Skipping");
+      expect(result.log).not.toContain("Generating");
+      expect(existsSync(curl.marker)).toBe(false);
+      expect(existsSync(absentBulk)).toBe(false);
+      for (const [name, bytes] of before) {
+        expect(readFileSync(path.join(dir, name)).equals(bytes), name).toBe(true);
+      }
+    });
+  }, 30_000);
+
+  it("fails and publishes nothing when a catalog key has no shard in data-files.json", () => {
+    withTempDir((dir) => {
+      // A corrupted real id (hostile input, not a card).
+      const result = generateFrom(dir, shardBulk("zdd531b9-f615-4399-8c8c-1c5e18c4acbf"));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("has no shard in data-files.json");
+      expect(readdirSync(dir)).toEqual(["default-cards.json"]);
+    });
+  }, 30_000);
+
+  it("re-projects a full regeneration from the new candidate, not the replaced catalog", () => {
+    withTempDir((dir) => {
+      expect(generateFrom(dir, shardBulk()).status).toBe(0);
+      const output = path.join(dir, "scryfall-printings.json");
+      const legacy = Object.fromEntries(Object.entries(readJson(output)).map(([key, list]) => [
+        key,
+        list.map((printing) => {
+          const { frame: _frame, ...rest } = printing as Record<string, unknown>;
+          return rest;
+        }),
+      ]));
+      writeFileSync(output, JSON.stringify(legacy));
+
+      const result = generate(dir, path.join(dir, "default-cards.json"));
+      expect(result.status, result.log).toBe(0);
+      expect(result.log).toContain("Generating");
+      expect(result.log).toContain("Projecting");
+      expectPartition(dir);
+      const delverRows = readJson(path.join(dir, shardName("e")))[delverUpper];
+      expect(delverRows.length).toBeGreaterThan(0);
+      for (const row of delverRows) {
+        expect(Object.hasOwn(row as object, "frame")).toBe(true);
+      }
+    });
+  }, 30_000);
+
+  it("publishes no shards when the renderer validation fails", () => {
+    withTempDir((dir) => {
+      const bulk = shardBulk() as Array<{ image_uris?: Record<string, string> }>;
+      delete bulk[0].image_uris!.normal;
+      const result = generateFrom(dir, bulk);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("unusable faces[0].normal URL");
+      expect(readdirSync(dir)).toEqual(["default-cards.json"]);
+    });
+  }, 30_000);
+
+  it("skips when the catalog, singletons and every shard are current", () => {
+    withTempDir((dir) => {
+      expect(generateFrom(dir, shardBulk()).status).toBe(0);
+      const before = snapshot(dir);
+      const unreadable = path.join(dir, "unreadable-bulk.json");
+      writeFileSync(unreadable, "invalid JSON");
+
+      const result = generate(dir, unreadable);
+      expect(result.status, result.log).toBe(0);
+      expect(result.log).toContain("Skipping generation");
+      expect(before.size).toBe(18);
+      for (const [name, bytes] of before) {
+        expect(readFileSync(path.join(dir, name)).equals(bytes), name).toBe(true);
+      }
+    });
+  }, 30_000);
+});
+
+describe("per-oracle printings shard loader", () => {
+  // Real oracle ids (MTGJSON scryfallOracleId). Witness and Hare share shard
+  // `3`; Bolt is in `4`; Wastes is in `0`, where single-printing Seedship
+  // Agrarian is absent; Reaper King is in `7`, which this map leaves empty.
+  const WITNESS = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const BOLT = "4457ed35-7c10-48c8-9776-456485fdf070";
+  const HARE = hareOracle;
+  const WASTES = "05d24b0c-904a-46b6-b42a-96a4d91a0dd4";
+  const SEEDSHIP = "003d9c17-5d5c-469f-ad87-d78faf55e025";
+  const REAPER_KING = "70034860-5198-421f-871d-7c1676337b6e";
+  // Hostile: no printed card has an uppercase oracle id; stored uppercase here.
+  const DELVER_UPPER = delverOracle.toUpperCase();
+
+  const printing = (id: string, set: string): PrintingEntry => ({ ...validPrintingEntry(), id, set });
+  const w = [printing("witness-mh2", "mh2"), printing("witness-5dn", "5dn")];
+  const b = [printing("bolt-2xm", "2xm"), printing("bolt-lea", "lea")];
+  const h = [printing("hare-woe", "woe"), printing("hare-wot", "wot")];
+  const wastes = [printing("wastes-ogw-183", "ogw"), printing("wastes-ogw-184", "ogw")];
+  const d = [printing("delver-isd", "isd"), printing("delver-mid", "mid")];
+  const catalog = { [WITNESS]: w, [BOLT]: b, [HARE]: h, [WASTES]: wastes, [DELVER_UPPER]: d };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubCatalogFetch(map: Record<string, readonly unknown[]> = catalog) {
+    const fetchMock = vi.fn(printingsFixtureFetch(map));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  const calledUrls = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls.map(([url]) => String(url));
+
+  it("returns an oracle's list from its shard and never fetches the full catalog", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(WITNESS)).resolves.toEqual(w);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3")]);
+    expect(calledUrls(fetchMock)).not.toContain(__SCRYFALL_PRINTINGS_URL__);
+  });
+
+  it("neither reads nor refetches a resident full catalog", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, loadPrintingsData, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadPrintingsData()).resolves.not.toBeNull();
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual(b);
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__, printingsShardUrl("4")]);
+  });
+
+  it("loads a shard once for concurrent requests", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardKey: shardKey } = await loadScryfallModule();
+    expect(shardKey(HARE)).toBe(shardKey(WITNESS));
+
+    const results = await Promise.all([
+      loadOraclePrintings(HARE),
+      loadOraclePrintings(WITNESS),
+      loadOraclePrintings(WITNESS),
+    ]);
+    expect(results).toEqual([h, w, w]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains requested lists, including [] for an oracle its loaded shard lacks", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(SEEDSHIP)).resolves.toEqual([]);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("0")]);
+    await expect(loadOraclePrintings(WITNESS)).resolves.toEqual(w);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(loadOraclePrintings(SEEDSHIP)).resolves.toEqual([]);
+    await expect(loadOraclePrintings(WITNESS)).resolves.toEqual(w);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("releases a parsed shard once its waiting callers have read it", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(HARE)).resolves.toEqual(h);
+    await expect(loadOraclePrintings(WITNESS)).resolves.toEqual(w);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3"), printingsShardUrl("3")]);
+  });
+
+  it("runs at most two shard loads at once", async () => {
+    const responders = new Map<string, () => void>();
+    const fetchMock = vi.fn((url: string) => new Promise<Response>((resolve) => {
+      responders.set(url, () => resolve(printingsFixtureResponse(catalog, url)!));
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    const loads = [loadOraclePrintings(HARE), loadOraclePrintings(BOLT), loadOraclePrintings(DELVER_UPPER)];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3"), printingsShardUrl("4")]);
+
+    responders.get(printingsShardUrl("3"))!();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(calledUrls(fetchMock)[2]).toBe(printingsShardUrl("e"));
+    responders.get(printingsShardUrl("4"))!();
+    responders.get(printingsShardUrl("e"))!();
+    await expect(Promise.all(loads)).resolves.toEqual([h, b, d]);
+  });
+
+  it("yields [] without retaining anything for a failed or invalid shard, and retries", async () => {
+    const entry = validPrintingEntry();
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(rejectedJsonResponse())
+      .mockResolvedValueOnce(jsonResponse({}, 503))
+      .mockResolvedValueOnce(jsonResponse(null))
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: [] }))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: [{ ...entry, full_art: "false" }] }))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: [entry], [HARE]: [entry] }))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: b }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      await expect(loadOraclePrintings(BOLT)).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(attempt);
+    }
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual(b);
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual(b);
+    expect(fetchMock).toHaveBeenCalledTimes(9);
+    expect(new Set(calledUrls(fetchMock))).toEqual(new Set([printingsShardUrl("4")]));
+  });
+
+  it("treats an empty shard as valid, not as a failure", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(REAPER_KING)).resolves.toEqual([]);
+    await expect(loadOraclePrintings(REAPER_KING)).resolves.toEqual([]);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("7")]);
+  });
+
+  it("fetches nothing for an id no shard can hold, and looks up the exact requested key", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    for (const id of ["", "zdd531b9-f615-4399-8c8c-1c5e18c4acbf", "-"]) {
+      await expect(loadOraclePrintings(id)).resolves.toEqual([]);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await expect(loadOraclePrintings("constructor")).resolves.toEqual([]);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("c")]);
+
+    await expect(loadOraclePrintings(DELVER_UPPER)).resolves.toEqual(d);
+    expect(calledUrls(fetchMock)[1]).toBe(printingsShardUrl("e"));
+    // Exact-key lookup, as `printingsForOracle` does.
+    await expect(loadOraclePrintings(delverOracle)).resolves.toEqual([]);
+  });
+
+  it("serves one printings map as the full catalog and as every family shard", async () => {
+    const prefixes = Array.from({ length: 16 }, (_, i) => i.toString(16));
+    expect(printingsFixtureBody(catalog, "scryfall-printings.json", 1)).toBe(catalog);
+
+    const union: Record<string, unknown> = {};
+    for (const prefix of prefixes) {
+      const shard = printingsFixtureBody(catalog, `scryfall-printings-shard-${prefix}.json`, 1) as Record<string, unknown>;
+      for (const key of Object.keys(shard)) expect(printingsShardKey(key, 1)).toBe(prefix);
+      Object.assign(union, shard);
+    }
+    expect(union).toEqual(catalog);
+    expect(Object.keys(printingsFixtureBody(catalog, "scryfall-printings-shard-3.json", 1) as object).sort())
+      .toEqual([HARE, WITNESS].sort());
+
+    for (const fileName of ["scryfall-data.json", "scryfall-printings-shard-g.json", "scryfall-printings-shard-00.json"]) {
+      expect(printingsFixtureBody(catalog, fileName, 1)).toBeUndefined();
+    }
+    const fakeKey = { "lightning-bolt": b };
+    expect(() => printingsFixtureBody(fakeKey, "scryfall-printings.json", 1)).toThrow(/has no shard/);
+    expect(() => printingsFixtureBody(fakeKey, "scryfall-printings-shard-3.json", 1)).toThrow(/has no shard/);
+
+    // Width-generic: at width 2 the family is the 256 two-digit prefixes.
+    for (let i = 0; i < 256; i++) {
+      const fileName = `scryfall-printings-shard-${i.toString(16).padStart(2, "0")}.json`;
+      expect(printingsFixtureBody(catalog, fileName, 2)).toBeDefined();
+    }
+    expect(printingsFixtureBody(catalog, "scryfall-printings-shard-30.json", 2)).toEqual({ [WITNESS]: w });
+    expect(printingsFixtureBody(catalog, "scryfall-printings-shard-3.json", 2)).toBeUndefined();
+
+    const { printingsShardUrl } = await loadScryfallModule();
+    const response = printingsFixtureResponse(catalog, printingsShardUrl("3"));
+    await expect(response!.json()).resolves.toEqual(printingsFixtureBody(catalog, "scryfall-printings-shard-3.json", 1));
+    const manifest = JSON.parse(readFileSync(path.join(REPO_ROOT, "data-files.json"), "utf8")) as string[];
+    expect(printingsFixtureWidth(manifest)).toBe(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__);
+  });
+
+  it("keeps the shard key module and the printings fixture importable outside a Vite build", () => {
+    const servicesDir = path.join(REPO_ROOT, "client/src/services");
+    const helper = readFileSync(path.join(servicesDir, "__tests__/printingsFixture.ts"), "utf8");
+    const keyModule = readFileSync(path.join(servicesDir, "printingsShard.ts"), "utf8");
+    const specifiers = (source: string) =>
+      [...source.matchAll(/\bfrom\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']|^\s*import\s+["']([^"']+)["']/gm)]
+        .map((match) => match[1] ?? match[2] ?? match[3]);
+
+    expect(specifiers(helper)).toEqual(["../printingsShard.ts"]);
+    expect(specifiers(keyModule)).toEqual([]);
+    expect(helper).not.toContain("__SCRYFALL_");
+    const defineReads = keyModule.split("\n").filter((line) => line.includes("__SCRYFALL_")).map((line) => line.trim());
+    expect(defineReads).toEqual([
+      "declare const __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: number;",
+      "return __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__;",
+    ]);
   });
 });
 

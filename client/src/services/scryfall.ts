@@ -1,6 +1,9 @@
 import type { GameFormat, TokenImageRef } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
 import type { CardImageSource, ImageRungs } from "./visualPacks/types.ts";
+import { printingsShardKey } from "./printingsShard.ts";
+
+export { printingsShardKey };
 
 /** How a face is printed, as emitted per face by `scripts/gen-scryfall-images.sh`. */
 type FaceOrientation = "landscape" | "portrait";
@@ -259,10 +262,13 @@ function isPrintingEntry(value: unknown): value is PrintingEntry {
     && entry.faces.every(isScryfallImageFace);
 }
 
+/** One oracle's printings list, as the full catalog and every shard store it. */
+function isPrintingsList(value: unknown): value is PrintingEntry[] {
+  return Array.isArray(value) && value.length > 0 && value.every(isPrintingEntry);
+}
+
 function isPrintingsDataMap(value: unknown): value is PrintingsDataMap {
-  return isNonEmptyRecord(value)
-    && Object.values(value).every((printings) =>
-      Array.isArray(printings) && printings.length > 0 && printings.every(isPrintingEntry));
+  return isNonEmptyRecord(value) && Object.values(value).every(isPrintingsList);
 }
 
 export function loadScryfallData(): Promise<ScryfallDataMap | null> {
@@ -474,6 +480,93 @@ function printingsForOracle(data: PrintingsDataMap | null, oracleId: string): Pr
 
 export async function getCardPrintings(oracleId: string): Promise<PrintingEntry[]> {
   return printingsForOracle(await loadPrintingsData(), oracleId);
+}
+
+/** URL of the printings shard named by `shardKey` (see `printingsShardKey`). */
+export function printingsShardUrl(shardKey: string): string {
+  return __SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__.replace("{prefix}", shardKey);
+}
+
+type PrintingsShard = Record<string, PrintingEntry[]>;
+
+/**
+ * The fixed bound on parsed shards held at once (shard loads in flight). At
+ * prefix width 1 the largest shard peaks at about 12 MB while it parses.
+ */
+const PRINTINGS_SHARD_LOAD_LIMIT = 2;
+
+const oraclePrintingsResolved = new Map<string, PrintingEntry[]>();
+const printingsShardLoads = new Map<string, Promise<PrintingsShard | null>>();
+let printingsShardLoadsRunning = 0;
+const printingsShardLoadQueue: Array<() => void> = [];
+
+/** A shard: an object (empty allowed) whose every key belongs to `shardKey`. */
+function isPrintingsShard(value: unknown, shardKey: string): value is PrintingsShard {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.entries(value).every(([oracleId, printings]) =>
+      printingsShardKey(oracleId) === shardKey && isPrintingsList(printings));
+}
+
+function acquirePrintingsShardSlot(): Promise<void> {
+  if (printingsShardLoadsRunning < PRINTINGS_SHARD_LOAD_LIMIT) {
+    printingsShardLoadsRunning += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => printingsShardLoadQueue.push(resolve));
+}
+
+function releasePrintingsShardSlot(): void {
+  const next = printingsShardLoadQueue.shift();
+  if (next) next();
+  else printingsShardLoadsRunning -= 1;
+}
+
+function loadPrintingsShard(shardKey: string): Promise<PrintingsShard | null> {
+  const loading = printingsShardLoads.get(shardKey);
+  if (loading) return loading;
+  const pending = (async () => {
+    await acquirePrintingsShardSlot();
+    try {
+      const response = await fetch(printingsShardUrl(shardKey));
+      if (!response.ok) return null;
+      const data: unknown = await response.json();
+      return isPrintingsShard(data, shardKey) ? data : null;
+    } finally {
+      releasePrintingsShardSlot();
+    }
+  })()
+    .catch(() => null);
+  printingsShardLoads.set(shardKey, pending);
+  // Dropping the entry on settle releases the parsed shard once its waiting
+  // callers have read it, and lets a failed shard retry on the next request.
+  void pending.then(() => {
+    if (printingsShardLoads.get(shardKey) === pending) printingsShardLoads.delete(shardKey);
+  });
+  return pending;
+}
+
+/**
+ * One oracle's printings list, read from its per-oracle printings shard.
+ *
+ * - Returns the list as the shard stores it: the full catalog's list,
+ *   unfiltered (the `plst` rule of `printingsForOracle` is the caller's).
+ * - Never fetches or reads the full catalog.
+ * - Retains every requested oracle's list, `[]` for an oracle its loaded shard
+ *   lacks, so residency is bounded by the oracles requested plus
+ *   `PRINTINGS_SHARD_LOAD_LIMIT` shards.
+ * - Yields `[]` and retains nothing on a failed or invalid shard, so a later
+ *   request retries, as `loadPrintingsData` does.
+ */
+export async function loadOraclePrintings(oracleId: string): Promise<PrintingEntry[]> {
+  const retained = oraclePrintingsResolved.get(oracleId);
+  if (retained) return retained;
+  const shardKey = printingsShardKey(oracleId);
+  if (shardKey === null) return [];
+  const shard = await loadPrintingsShard(shardKey);
+  if (!shard) return [];
+  const printings = Object.hasOwn(shard, oracleId) ? shard[oracleId] : [];
+  oraclePrintingsResolved.set(oracleId, printings);
+  return printings;
 }
 
 let singletonPrintingsPromise: Promise<Record<string, unknown> | null> | undefined;
