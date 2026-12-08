@@ -4553,6 +4553,24 @@ fn spend_any_for_required_colors(
     }) {
         return Some(unit);
     }
+    // CR 609.4b + CR 118.3a: every caller pays under a spend-as-though
+    // permission, so a pinned unit of another color pays this requirement too;
+    // spend the player's pin before an unpinned unit of a required color. A
+    // pinned colorless unit is left to the scans below: under "any color" it
+    // may be the only unit that can pay a {C} still owed. (With Snow owed, the
+    // branch below scans the pins itself.)
+    if quality_demand.snow == 0 {
+        if let Some(unit) = spend_selected(pool, |pool| {
+            pool.first_pinned_where(pins, |unit| {
+                unit.color != ManaType::Colorless
+                    && !unit.is_convoke_payment()
+                    && spell_permits_unit(spell, unit)
+                    && quality_demand.preserves_after(pool, unit, spell)
+            })
+        }) {
+            return Some(unit);
+        }
+    }
     if quality_demand.snow > 0 {
         // CR 609.4b + CR 107.4h: a permitted off-color unit can pay this
         // requirement without changing its actual type or Snow provenance.

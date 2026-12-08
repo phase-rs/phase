@@ -1470,6 +1470,31 @@ mod tests {
             _ => panic!("wrong variant"),
         }
 
+        // CR 605.3a + CR 602.2b: a Manual land tap carries its mode on the wire;
+        // Auto is omitted, so only this case shows the mode survives.
+        let GameAction::TapLandForMana { selection, .. } = action.clone() else {
+            unreachable!("fixture action is a land-mana selection");
+        };
+        let manual = GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Manual,
+        };
+        let json = serde_json::to_string(&ClientMessage::Action {
+            action: manual.clone(),
+        })
+        .unwrap();
+        assert!(
+            json.contains(r#""payment_mode":{"type":"Manual"}"#),
+            "Manual is written: {json}"
+        );
+        let parsed: ClientMessage = serde_json::from_str(&json).unwrap();
+        match parsed {
+            ClientMessage::Action {
+                action: restored_action,
+            } => assert_eq!(restored_action, manual),
+            _ => panic!("wrong variant"),
+        }
+
         let GameAction::TapLandForMana { selection, .. } = action else {
             unreachable!("fixture action is a land-mana selection");
         };
