@@ -179,13 +179,13 @@ export function BattlefieldRow({
   // A row of lands, support or planeswalkers, and a fixed-size creature grid, has room for tapping when every slot's tilt fits
   // beside its siblings at the size it is drawn. (The measured creature row answers this in its size solve below.)
   const [lineHasRoom, setLineHasRoom] = useState(false);
-  const lineRef = useRef({ slots: 0, extraPx: 0, angle: 0, artCrop: false, uniform: false });
+  const lineRef = useRef({ slots: 0, extraPx: 0, pileGaps: 0, angle: 0, artCrop: false, uniform: false });
   useLayoutEffect(() => {
     const row = containerRef.current;
     const parent = row?.parentElement;
     const face = row?.querySelector<HTMLElement>("[data-permanent-card]");
     if ((rowType === "creatures" && !fixedSize) || !row || !parent || !face || face.offsetWidth === 0) return;
-    const { slots, extraPx, angle, artCrop, uniform } = lineRef.current;
+    const { slots, extraPx, pileGaps, angle, artCrop, uniform } = lineRef.current;
     const aspect = face.offsetWidth / face.offsetHeight;
     const perSide = tapRestOverhang(aspect, angle).inline * face.offsetHeight + tapRestOverhangFixedPx(artCrop, aspect, angle);
     const css = getComputedStyle(parent);
@@ -196,11 +196,15 @@ export function BattlefieldRow({
       (width, child) => width - child.offsetWidth,
       parent.clientWidth - parseFloat(css.paddingLeft || "0") - parseFloat(css.paddingRight || "0"),
     );
-    const slot = face.offsetWidth + 2 * perSide;
+    // The computed width keeps its fraction; offsetWidth rounds, and a long line adds the roundings up.
+    const faceWidth = parseFloat(getComputedStyle(face).width) || face.offsetWidth;
+    const slot = faceWidth + 2 * perSide;
+    // An open pile spaces its own cards more closely than the row spaces the rest.
+    const gaps = Math.max(0, slots - 1 - pileGaps) * ROW_GAP_PX + pileGaps * PILE_GAP_PX;
     const perLine = (width: number) => Math.floor((available - 0.5 + ROW_GAP_PX) / (width + ROW_GAP_PX));
     // A grid of equal faces that wraps anyway has room if keeping every tilt's room leaves each line as many cards.
-    const wrappedRoom = fixedSize === true && uniform && fanPx === 0 && slots > perLine(face.offsetWidth) && perLine(slot) === perLine(face.offsetWidth);
-    setLineHasRoom(wrappedRoom || slots * slot + Math.max(0, slots - 1) * ROW_GAP_PX + extraPx + fanPx <= available);
+    const wrappedRoom = fixedSize === true && uniform && fanPx === 0 && slots > perLine(faceWidth) && perLine(slot) === perLine(faceWidth);
+    setLineHasRoom(wrappedRoom || slots * slot + gaps + extraPx + fanPx <= available);
   });
 
   const tapAngleNow = permanentTapAngle(isCompactHeight, tapRotation);
@@ -287,9 +291,10 @@ export function BattlefieldRow({
 
   // The divider between two kinds in one row is 1px, with 4px margins and one more gap.
   const dividerPx = dividerBeforeIndex != null && dividerBeforeIndex > 0 && dividerBeforeIndex < groups.length ? 9 + ROW_GAP_PX : 0;
+  const openPileGaps = renderedGroups.reduce((sum, { group, renderMode }) => sum + (renderMode === "expanded" ? group.ids.length - 1 : 0), 0);
   lineRef.current = {
-    slots: totalVisibleCardSlots, extraPx: totalVisibleStagger + dividerPx, angle: tapAngleNow, artCrop: isArtCrop,
-    uniform: totalVisibleStagger + dividerPx === 0 && totalVisibleSlotWidth === totalVisibleCardSlots,
+    slots: totalVisibleCardSlots, extraPx: totalVisibleStagger + dividerPx, pileGaps: openPileGaps, angle: tapAngleNow, artCrop: isArtCrop,
+    uniform: totalVisibleStagger + dividerPx + openPileGaps === 0 && totalVisibleSlotWidth === totalVisibleCardSlots,
   };
   let tapRoom = (rowType !== "creatures" || fixedSize === true) && lineHasRoom;
 
@@ -310,7 +315,7 @@ export function BattlefieldRow({
       const tapGap = closesGaps ? TIGHT_GAP_PX : gap;
       const n = totalVisibleCardSlots;
       // An expanded pile spaces its own cards (GroupedPermanent, gap-1): those gaps are fixed, the rest are the row's to close.
-      const pileGaps = renderedGroups.reduce((sum, { group, renderMode }) => sum + (renderMode === "expanded" ? group.ids.length - 1 : 0), 0);
+      const pileGaps = openPileGaps;
       const rowGaps = Math.max(0, n - 1 - pileGaps);
       // Half a pixel spare when a pile is open, so rounding never wraps its last card.
       const pilePx = pileGaps > 0 ? pileGaps * PILE_GAP_PX + 0.5 : 0;

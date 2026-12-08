@@ -178,6 +178,32 @@ describe("BattlefieldRow fixed grid that wraps", () => {
   });
 });
 
+describe("BattlefieldRow fixed grid with an open pile", () => {
+  it("keeps the cards where they are when a card beside an open pile taps and every tilt fits", () => {
+    size(1920, 1080);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(75);
+    // Nine faces of 111.46px with their tilt room, six 8px gaps and the pile's two of 4px: 1059px. Eight gaps of 8px would be 1067px.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1063);
+    const names = ["Savannah Lions", "Grizzly Bears", "Isamaru, Hound of Konda", "Serra Angel", "Hill Giant"];
+    const built = [...names.map((name, i) => creature(name, 101 + i).build()), creature("Gray Ogre", 120).build(), ...elves(3).map((elf) => elf.build())];
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", tapRotation: "mtga" });
+    const row_ = (from: typeof state) => <div><BattlefieldRow groups={buildPlayerBattlefieldView(from, 0, false).creatures} rowType="creatures" fixedSize /></div>;
+    const { container, getByRole, rerender } = render(row_(state));
+    fireEvent.click(getByRole("button", { name: /^Expand Llanowar Elves/ }));
+    const row = container.querySelector<HTMLElement>("[data-battlefield-row]")!;
+    expect(row.querySelectorAll("[data-permanent-card]")).toHaveLength(9);
+    expect(row.style.columnGap).toBe("");
+    const tapped = { ...state, objects: { ...state.objects, 120: { ...state.objects[120], tapped: true } } };
+    act(() => useGameStore.setState({ gameState: tapped }));
+    rerender(row_(tapped));
+    expect(row.querySelector('[data-permanent-card="120"]')).not.toBeNull();
+    expect(row.style.columnGap, "no gap closed, so no card moved").toBe("");
+  });
+});
+
 describe("BattlefieldRow quarter-turn room beside an untapped meld", () => {
   it("draws the room of the tapped card, which is what the size solve budgets", () => {
     vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);

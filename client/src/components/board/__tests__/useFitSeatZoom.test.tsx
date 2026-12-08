@@ -2,7 +2,16 @@ import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PlayerArea } from "../PlayerArea.tsx";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: () => ({ src: null, isLoading: false, isRotated: false, isFlip: false }),
+}));
 
 /**
  * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
@@ -23,6 +32,12 @@ function Seat({ strayLand }: { strayLand: boolean }) {
       </div>
     </div>
   );
+}
+
+/** The opponent's pane as the board mounts it: rows built from the store's state. */
+function Pane() {
+  const gameState = useGameStore((s) => s.gameState);
+  return <PlayerArea playerId={1} mode="focused" splitOverview battlefieldView={buildPlayerBattlefieldView(gameState, 1, false)} />;
 }
 
 const pass = async (ms: number) => {
@@ -59,7 +74,7 @@ describe("useFitSeatZoom", () => {
     expect(content.style.zoom).not.toBe("");
   });
 
-  it("takes no activation keys while the seat is behind its still copy", async () => {
+  it("ends the measurement on an activation key, which then reaches the control on screen", async () => {
     const { container, getByTestId } = render(<Seat strayLand />);
     await pass(5000);
     const content = getByTestId("content");
@@ -76,9 +91,43 @@ describe("useFitSeatZoom", () => {
     expect(content.hasAttribute("data-seat-held")).toBe(true);
     // The copy marks each card as a surface, for the hint that keeps clear of what is on screen.
     expect(container.querySelectorAll("[data-seat-hold] [data-board-surface]")).toHaveLength(2);
-    expect(["Enter", " ", "Tab"].map(press)).toEqual([true, true, true]);
-    await pass(5000);
-    expect(content.hasAttribute("data-seat-held")).toBe(false);
+    const zoomed = content.style.zoom;
     expect(press("Enter")).toBe(false);
+    expect(content.hasAttribute("data-seat-held")).toBe(false);
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+    // Back at the size that was on screen; measured again later.
+    expect(content.style.zoom).toBe(zoomed || content.style.zoom);
+    expect(content.style.zoom).not.toBe("");
+  });
+
+  it("fits a mounted split pane again when Mutavault animates, and gives the size back when it stops", async () => {
+    // Mutavault: "{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's still a land."
+    const mutavault = gameObjectFactory.land().named("Mutavault").onBattlefield().ownedBy(1).withId(7).build();
+    const state = (animated: boolean) => gameStateFactory.withPlayers(0, 1).withObjects(animated
+      ? { ...mutavault, power: 2, toughness: 2, card_types: { ...mutavault.card_types, core_types: ["Land", "Creature"] } }
+      : mutavault).priority(0).build();
+    // In the creature row it does not fit; in the lands row it does.
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      if (this.matches("[data-permanent-card]")) return new DOMRect(this.closest('[data-battlefield-row="creatures"]') ? 180 : 0, 0, 50, 50);
+      return new DOMRect(0, 0, 200, 200);
+    });
+    useGameStore.setState({ gameState: state(false) });
+    const { container } = render(<Pane />);
+    const zoom = () => container.querySelector<HTMLElement>('[data-testid="player-area-1"] > [data-tap-through], [data-testid="player-area-1"] > .flex-col')!.style.zoom;
+    await pass(5000);
+    expect(zoom()).toBe("");
+    act(() => useGameStore.setState({ gameState: state(true) }));
+    expect(container.querySelector('[data-battlefield-row="creatures"] [data-permanent-card="7"]')).not.toBeNull();
+    await pass(5000);
+    expect(zoom()).not.toBe("");
+    const small = zoom();
+    await pass(5000);
+    expect(zoom()).toBe(small);
+    act(() => useGameStore.setState({ gameState: state(false) }));
+    await pass(5000);
+    expect(zoom()).toBe("");
+    await pass(5000);
+    expect(zoom()).toBe("");
+    useGameStore.setState({ gameState: null });
   });
 });

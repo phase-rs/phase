@@ -1274,4 +1274,23 @@ test.describe("narrow split board", () => {
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await expect(launcher).toHaveAttribute("aria-expanded", "true");
   });
+
+  test("a tap during a refit opens the launcher on screen", async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
+    await page.waitForTimeout(3000);
+    const area = page.getByTestId("player-area-1");
+    const launcher = area.locator(":scope > [data-tap-through] [data-command-dock] > button, :scope > .flex-col [data-command-dock] > button");
+    // Hold the refit open: it waits on animation frames to look again.
+    await page.evaluate(() => {
+      window.requestAnimationFrame = () => 0;
+    });
+    await page.setViewportSize({ width: 772, height: 1024 });
+    await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(1);
+    // The launcher the player sees is the one in the still copy.
+    const box = (await area.locator(":scope > [data-seat-hold] [data-command-dock] > button").boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(launcher).toHaveAttribute("aria-expanded", "true");
+    await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(0);
+  });
 });

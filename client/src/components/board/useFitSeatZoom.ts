@@ -122,16 +122,31 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
 
     // Keeps what is on screen while the seat is laid out at other sizes: a still copy lies over it. The seat itself still lays out
-    // and measures, unpainted and not taking pointers or keys: what is under the finger is not what is shown.
+    // and measures, unpainted and not taking pointers: what is under the finger is not what is shown. Any input ends the trial at
+    // once and reaches the real control.
     let cover: HTMLElement | null = null;
-    const holdKeys = (event: KeyboardEvent) => {
-      if (!(event.target instanceof Node) || !content.contains(event.target) || !["Enter", " ", "Tab"].includes(event.key)) return;
-      event.preventDefault();
-      event.stopPropagation();
+    let endTimer = 0;
+    // Puts the seat back as shown, under the copy.
+    const restore = (zoom: string) => {
+      cancelAnimationFrame(frame);
+      setZoom(zoom);
+      content.removeAttribute("data-seat-held");
+    };
+    // The trial is dropped: the seat is as it was, and is measured again later.
+    const abandon = () => {
+      release();
+      busy = false;
+      schedule("relax");
+    };
+    // An activation key goes to the focused control, which must be the one on screen when it acts.
+    const onKey = (event: KeyboardEvent) => {
+      if (!cover || !(event.target instanceof Node) || !content.contains(event.target) || !["Enter", " ", "Tab"].includes(event.key)) return;
+      restore(cover.dataset.zoom ?? "");
+      abandon();
     };
     const release = () => {
-      window.removeEventListener("keydown", holdKeys, true);
-      window.removeEventListener("keyup", holdKeys, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.clearTimeout(endTimer);
       cover?.remove();
       cover = null;
       content.removeAttribute("data-seat-held");
@@ -153,8 +168,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       cover = document.createElement("div");
       cover.dataset.seatHold = "";
       cover.setAttribute("aria-hidden", "true");
-      cover.setAttribute("inert", "");
-      cover.style.cssText = `position:absolute;display:flex;pointer-events:none;left:${box.left - outer.left - seat.clientLeft}px;`
+      cover.dataset.zoom = content.style.zoom;
+      cover.style.cssText = `position:absolute;display:flex;left:${box.left - outer.left - seat.clientLeft}px;`
         + `top:${box.top - outer.top - seat.clientTop}px;width:${box.width}px;height:${box.height}px`;
       cover.append(copy);
       seat.append(cover);
@@ -164,8 +179,29 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (node.scrollLeft || node.scrollTop) copies[i].scrollTo(node.scrollLeft, node.scrollTop);
       });
       content.setAttribute("data-seat-held", "");
-      window.addEventListener("keydown", holdKeys, true);
-      window.addEventListener("keyup", holdKeys, true);
+      window.addEventListener("keydown", onKey, true);
+      const held = cover;
+      // A press on the copy restores the seat beneath it, and the click (or context menu) is passed to what is there.
+      held.addEventListener("pointerdown", () => {
+        restore(held.dataset.zoom ?? "");
+        window.clearTimeout(endTimer);
+        // A press that never clicks (a drag, a long press).
+        endTimer = window.setTimeout(abandon, SETTLE_MS);
+      });
+      const pass = (event: MouseEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        restore(held.dataset.zoom ?? "");
+        window.clearTimeout(endTimer);
+        // The rows may have begun to solve for the trial size: give them a moment to settle back.
+        endTimer = window.setTimeout(() => {
+          abandon();
+          const under = document.elementFromPoint(event.clientX, event.clientY);
+          under?.dispatchEvent(new MouseEvent(event.type, event));
+        }, 50);
+      };
+      held.addEventListener("click", pass);
+      held.addEventListener("contextmenu", pass);
     };
 
     let frame = 0;
