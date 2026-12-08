@@ -369,7 +369,7 @@ export function PlayerBar({
         // The tone colours the border and text; the fill stays near-solid dark
         // on every turn, because hand cards run behind the bar and bright card
         // art shows through the mock-up's 90% glass, let alone a tinted 72%.
-        className={`relative flex h-[54px] min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] pr-[8px] transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
+        className={`relative flex h-[54px] min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] ${tight ? "pr-[2px] touch-tablet:pr-[8px]" : "pr-[8px]"} transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
       >
         <span className="pointer-events-none absolute -top-2 right-2 z-20 flex">{nextUp}</span>
         {underAttack && (
