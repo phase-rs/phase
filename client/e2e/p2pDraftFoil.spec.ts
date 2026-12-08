@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
+import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
 
 type OpenOutcome = { status: string; error?: string | null };
 
@@ -21,6 +23,16 @@ const proofUrl = "http://127.0.0.1:4174/p2p-settlement-proof.html";
 const ratPrintingId = "4490ce65-c73a-4809-abd1-ccc3175bd2a4";
 const ratOracleId = "d6ee6cc1-902d-4f56-afa5-6fa4813bfbbc";
 const ratImage = `https://cards.scryfall.io/normal/front/4/4/${ratPrintingId}.jpg`;
+const printings = {
+  [ratOracleId]: [{
+    id: ratPrintingId, set: "isd", set_name: "Innistrad", collector_number: "120",
+    games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"], released_at: "2011-09-30",
+    border_color: "black", frame_effects: [], full_art: false,
+    faces: [{ normal: ratImage }],
+  }],
+};
+const manifest = readFileSync(new URL("../../data-files.json", import.meta.url), "utf8");
+const shardWidth = printingsFixtureWidth(JSON.parse(manifest));
 
 async function cardFixture(file: string, key: string) {
   const text = await readFile(new URL(`../../crates/engine/tests/fixtures/integration_cards/${file}.jsonl`, import.meta.url), "utf8");
@@ -57,7 +69,6 @@ for (const kind of ["Premier", "Sealed"] as const) {
         refusals: [...diagnostics[index]],
       })));
 
-      let renderArt = false;
       await Promise.all(pages.map(async (endpoint, index) => {
         endpoint.on("console", (message) => {
           const warning = message.text();
@@ -67,19 +78,17 @@ for (const kind of ["Premier", "Sealed"] as const) {
         });
         await endpoint.route("**/card-data.json", (route) => route.fulfill({ json: cards }));
         await endpoint.route(/\/scryfall-[^/]+\.json(?:\?|$)/, async (route) => {
-          const name = new URL(route.request().url()).pathname.split("/").pop();
+          const name = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+          // The proof server needs the exact printing even when dist only
+          // contains the generated full catalog and singleton sidecar.
+          const fixture = printingsFixtureBody(printings, name, shardWidth);
+          if (fixture !== undefined) {
+            await route.fulfill({ json: fixture });
+            return;
+          }
           const built = new URL(`../dist/${name}`, import.meta.url);
           if (await access(built).then(() => true, () => false)) {
             await route.fulfill({ path: decodeURIComponent(built.pathname), contentType: "application/json" });
-          } else if (renderArt && name === "scryfall-printings-singletons.json") {
-            // Supply one exact image identity once the game has already loaded
-            // and passed pregame without generated catalogs.
-            await route.fulfill({ json: { [ratOracleId]: {
-              id: ratPrintingId, set: "isd", set_name: "Innistrad", collector_number: "120",
-              games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"], released_at: "2011-09-30",
-              border_color: "black", frame_effects: [], full_art: false,
-              faces: [{ normal: ratImage }],
-            } } });
           } else {
             await route.fulfill({ status: 404 });
           }
@@ -160,7 +169,6 @@ for (const kind of ["Premier", "Sealed"] as const) {
         return Promise.all(players.map((player) => call(player, "waiting")));
       }).toEqual(["Priority", "Priority"]);
       expect([...prompts]).toEqual(expect.arrayContaining(["ChooseStartingPlayer", "MulliganDecision"]));
-      renderArt = true;
       for (const [seat, player] of players.entries()) {
         const card = await call<{ seat: number; objectId: number; printing: unknown }>(player, "render");
         expect(card.seat).toBe(seat);
@@ -168,7 +176,9 @@ for (const kind of ["Premier", "Sealed"] as const) {
           set_code: "isd", collector_number: "120", resolved_finish: { foil: "standard" },
         });
         const rendered = player.locator(`[data-object-id="${card.objectId}"]`);
-        await expect(rendered.getByRole("img", { name: "Typhoid Rats" })).toBeVisible();
+        const image = rendered.getByRole("img", { name: "Typhoid Rats" });
+        await expect(image).toBeVisible();
+        await expect(image).toHaveAttribute("src", new RegExp(ratPrintingId));
         await expect(rendered.locator('[data-card-foil="standard"]')).toBeVisible();
       }
     } finally {
