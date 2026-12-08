@@ -940,6 +940,11 @@ test.describe("eight-seat tablet pile ownership", () => {
   test("adjacent rails preserve face widths and open only their own seat and zone", async ({ page }) => {
     await page.setViewportSize({ width: 820, height: 1180 });
     await loadBoard(page, { seats: 8, layout: "split", scene: "zone-counts" });
+    // Setup uses mouse clicks; a parked desktop cursor can hover a card when
+    // the zone viewer appears and open a tablet preview over the next pile.
+    // Keep this ownership witness touch-only after setup, without hiding UI.
+    await page.mouse.move(0, 0);
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
     for (const seat of [3, 4]) {
       const pane = page.getByTestId(`opponent-seat-pane-${seat}`);
       const bounds = (await pane.boundingBox())!;
@@ -952,13 +957,17 @@ test.describe("eight-seat tablet pile ownership", () => {
         expect(box.x).toBeGreaterThanOrEqual(bounds.x);
         expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
         const point = { x: zone === "exile" ? box.x + 1 : box.x + box.width - 1, y: box.y + box.height / 2 };
-        expect(await pile.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+        const hit = await pile.evaluate((element, point) => {
+          const target = document.elementFromPoint(point.x, point.y);
+          return { owns: element.contains(target), hit: target?.outerHTML.slice(0, 500), hitSeat: target?.closest("[data-testid^='opponent-seat-pane-']")?.getAttribute("data-testid"), point };
+        }, point);
+        expect(hit.owns, JSON.stringify({ seat, zone, ...hit })).toBe(true);
         await page.touchscreen.tap(point.x, point.y);
         const dialog = page.getByRole("dialog", { name: new RegExp(zone, "i") });
         await expect(dialog).toBeVisible();
         await expect(dialog.locator(`[data-object-id="${(zone === "exile" ? 180 : 190) + seat}"]`)).toBeVisible();
         await page.keyboard.press("Escape");
-        await expect(dialog).not.toBeVisible();
+        await expect(dialog).toHaveCount(0);
       }
     }
     await test.info().attach("eight-seat-tablet-piles.png", { body: await page.screenshot(), contentType: "image/png" });
@@ -1239,7 +1248,9 @@ for (const display of ["art_crop", "full_card"] as const) {
       // Install before Motion captures RAF/performance. Keep the real spring,
       // but advance its frames explicitly while the WASM command is in flight.
       await page.clock.install();
-      await page.setViewportSize({ width: 3840, height: 2160 });
+      const viewport = { width: 3840, height: 2160 };
+      const screenScale = Math.max(1, Math.min(viewport.width / 1920, viewport.height / 1080));
+      await page.setViewportSize(viewport);
       await loadBoard(page, {
         seats: 2, scene: "tap-animation", display, tapRotation, motion: "normal", auraCount,
         // All attachment cases retain the unchanged default saved bands.
@@ -1274,13 +1285,19 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect(aura).not.toHaveAttribute("data-tap-angle");
           await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
           await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
-          expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
-            .toBeCloseTo(display === "art_crop" ? 22 : 26, 0);
           const hostBox = (await land.boundingBox())!;
           const auraBox = (await aura.boundingBox())!;
+          // permanentKeywordStrip clamps the width-based size, not just its cap.
+          // Undo only the row fit; the screen scale already enlarges the cap.
+          const expectedBadgeSize = Math.max(display === "art_crop" ? 11 : 13, Math.min(
+            auraBox.width / paintedScale * (display === "art_crop" ? 0.22 : 0.2),
+            (display === "art_crop" ? 22 : 26) * screenScale,
+          ));
+          expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
+            .toBeCloseTo(expectedBadgeSize, 0);
           expect(auraBox.width).toBeCloseTo(hostBox.width, 0);
           expect(auraBox.height).toBeCloseTo(hostBox.height, 0);
-          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * paintedScale, 0);
+          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * screenScale * paintedScale, 0);
           expect(Math.abs(auraBox.y - hostBox.y)).toBeLessThan(0.6);
         }
       }
