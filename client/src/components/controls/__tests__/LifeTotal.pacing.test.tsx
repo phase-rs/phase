@@ -288,15 +288,56 @@ describe("LifeTotal effects pacing", () => {
       const { playback } = playCombatBatch([...attackers, vorinclex], events, 8, "rendered", { spectator: true });
       const impact = GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS;
       act(() => vi.advanceTimersByTime(impact - 1));
-      expect(lifeTotal()).not.toHaveClass("bg-red-500/30");
-      expect(lifeTotal("23")).not.toHaveClass("bg-red-500/30");
+      expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+      expect(lifeTotal("23").classList.contains("bg-red-500/30")).toBe(false);
       expect(screen.queryByText("8")).toBeNull();
       expect(screen.queryByText("-12")).toBeNull();
       act(() => vi.advanceTimersByTime(1));
-      expect(lifeTotal("8")).toHaveClass("bg-red-500/30");
-      expect(lifeTotal("23")).not.toHaveClass("bg-red-500/30");
+      expect(lifeTotal("8").classList.contains("bg-red-500/30")).toBe(true);
+      expect(lifeTotal("23").classList.contains("bg-red-500/30")).toBe(false);
       expect(screen.getByText("-12")).toBeInTheDocument();
       await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      await playback;
+    });
+  });
+
+  describe("slam whose contact outlasts its step", () => {
+    it("lands the first hit's number, total and flash together after the Director moves on", async () => {
+      usePreferencesStore.setState({
+        vfxQuality: "full",
+        pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1, combat: 0.1 },
+      });
+      // Phantom Monster (3/3): "Flying". Two of them attack unblocked.
+      const monsters = [11, 13].map((id) => gameObjectFactory.withId(id).named("Phantom Monster")
+        .creature(3, 3).ownedBy(1).params({
+          keywords: ["Flying"], base_keywords: ["Flying"], card_types: { subtypes: ["Illusion"] },
+        }).build());
+      const events: GameEvent[] = [
+        { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: 17 } },
+        { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 3, is_combat: true } },
+        { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: 14 } },
+        { type: "DamageDealt", data: { source_id: 13, target: { Player: 0 }, amount: 3, is_combat: true } },
+        { type: "CombatDamageDealtToPlayer", data: {
+          player_id: 0, source_amounts: [[11, 3], [13, 3]], total_damage: 6,
+        } },
+      ];
+      // A slow frame: the first slam's contact frame (600 ms) comes after its
+      // 510 ms step, once the Director has started the second hit.
+      const frameMs = 600;
+      const { steps, playback } = playCombatBatch(monsters, events, 14, "rendered", { frameMs });
+      expect(steps).toHaveLength(2);
+      const firstStep = useAnimationStore.getState().activeStep!;
+      expect(firstStep.duration).toBeLessThan(frameMs);
+      expect(COMBAT_STRIKE_BANDS.medium.flightMs).toBeLessThan(firstStep.duration);
+      act(() => vi.advanceTimersByTime(frameMs - 1));
+      expect(useAnimationStore.getState().activeStep).not.toBe(firstStep);
+      expect(screen.queryByText("-3")).toBeNull();
+      expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.queryByText("-3")).not.toBeNull();
+      expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(true);
+      expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+      act(() => vi.advanceTimersByTime(5000));
       await playback;
     });
   });
@@ -317,7 +358,7 @@ describe("LifeTotal effects pacing", () => {
       act(() => vi.advanceTimersByTime(swingEnd - impactDelay / 2 - 1));
       expect(screen.queryByText("17")).toBeNull();
       act(() => vi.advanceTimersByTime(1));
-      expect(screen.getByText("17").classList.contains("bg-red-500/30")).toBe(true);
+      expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(true);
       expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
       act(() => vi.advanceTimersByTime(duration));
       await playback;
@@ -424,7 +465,7 @@ describe("LifeTotal effects pacing", () => {
         // Nominal deadline 360 ms falls between frames 352 and 368.
         expect(screen.queryByText("-3")).toBeNull();
         expect(screen.queryByText("17")).toBeNull();
-        expect(lifeTotal()).not.toHaveClass("bg-red-500/30");
+        expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
         act(() => vi.advanceTimersByTime(contact - impactDelay));
       }
       expect(screen.queryByText("-3")).not.toBeNull();

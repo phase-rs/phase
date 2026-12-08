@@ -536,14 +536,18 @@ describe("DamageDealt under reduced motion", () => {
       type: "LifeChanged",
       data: { player_id: 1, amount: -3, new_total: 17 },
     });
-    const effects = [slamAtPlayer, lifeEffect];
+    // Engine order: the life loss is reported before the hit.
+    const effects = [lifeEffect, slamAtPlayer];
     seed(gameState(damageSource), gameState(damageSource));
     const lifeAtHit = vi.fn();
+    // Hold every step timeout, so only the hit's own contact callback can run.
+    const held: { callback: () => void; delay: number }[] = [];
     const classic: ClassicPresenter = {
       ...recordingClassic([]),
       landDamageHit: (_position, amount, isPlayerTarget) => {
         lifeAtHit(amount, isPlayerTarget, useAnimationStore.getState().displayedLife?.totals.get(1));
       },
+      scheduleStepTimeout: (callback, delay) => { held.push({ callback, delay }); },
     };
     const context: ChoreographyContext = {
       stepEffects: effects,
@@ -558,11 +562,12 @@ describe("DamageDealt under reduced motion", () => {
 
     for (const effect of effects) presentEffect(effect, context);
 
-    vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS - 1);
     expect(lifeAtHit).not.toHaveBeenCalled();
     expect(useAnimationStore.getState().displayedLife?.totals.get(1)).toBeUndefined();
-
-    vi.advanceTimersByTime(1);
+    // The hit, presented last, waits for its contact.
+    const hit = held.at(-1)!;
+    expect(hit.delay).toBe(CARD_SLAM_FLIGHT_MS);
+    hit.callback();
     expect(lifeAtHit).toHaveBeenCalledExactlyOnceWith(3, true, 17);
   });
 });
