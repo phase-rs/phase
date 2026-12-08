@@ -230,10 +230,10 @@ describe("deck-entry alternate-printings indicator", () => {
     expect(list.mounted).toEqual(expect.arrayContaining([printingsShardUrl("3"), printingsShardUrl("0")]));
     expect(chooseArtButtons(WITNESS)).toHaveLength(0);
     cleanup();
+    const beforeStack = calls(fetchMock).length;
     const stack = await renderDeckStack(fetchMock);
     // The failed shard 3 is not retained, so the stack's own hooks request it again.
-    const shard3Requests = (urls: string[]) => urls.filter((url) => url === printingsShardUrl("3")).length;
-    expect(shard3Requests(stack.mounted)).toBeGreaterThan(shard3Requests(list.mounted));
+    expect(stack.mounted.slice(beforeStack)).toContain(printingsShardUrl("3"));
     expect(within(stackTile(WITNESS)).queryAllByText("✦")).toHaveLength(0);
     expect(calls(fetchMock)).not.toContain(FULL);
   });
