@@ -319,23 +319,28 @@ test.describe("action rail tooltips", () => {
   });
 });
 
-test("1024x768 touch with the log open: a 2x rail keeps 44px action buttons after fitting", async ({ page }) => {
+test("1024x768 touch with the log open: a low bottom band never fits the rail under its own size", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
   await loadBoard(page, 2, "art_crop");
   await openLog(page);
   await expect.poll(() => geometry(page)).toMatchObject(expectedClearance);
   await page.keyboard.press("Control+Shift+L");
-  const rail = page.locator("[data-flex-zone='actionRail']");
-  const grip = rail.getByRole("slider", { name: "Resize", exact: true });
-  await expect(grip).toBeVisible();
-  const resize = (await grip.boundingBox())!;
-  await page.mouse.move(resize.x + resize.width / 2, resize.y + resize.height / 2);
+  const splitter = page.locator("[data-flex-splitter='bottom']");
+  await expect(splitter).toBeVisible();
+  const band = (await splitter.boundingBox())!;
+  await page.mouse.move(band.x + band.width / 2, band.y + band.height / 2);
   await page.mouse.down();
-  await page.mouse.move(resize.x + resize.width / 2 - 185, resize.y + resize.height / 2, { steps: 12 });
+  await page.mouse.move(band.x + band.width / 2, 760, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.press("Escape");
+  const rail = page.locator("[data-flex-zone='actionRail']");
   for (const name of expectedClearance.primaryActions) {
-    await expect.poll(async () => (await rail.getByRole("button", { name }).filter({ visible: true }).boundingBox())?.height ?? 0)
-      .toBeGreaterThanOrEqual(44);
+    const button = rail.getByRole("button", { name }).filter({ visible: true });
+    await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   }
+  // The painted rail is at least its own size: fitting only takes back an enlargement.
+  await expect.poll(() => rail.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) return 0;
+    return Math.round(element.getBoundingClientRect().height / element.offsetHeight * 100) / 100;
+  })).toBeGreaterThanOrEqual(1);
 });
