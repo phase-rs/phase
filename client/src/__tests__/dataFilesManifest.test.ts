@@ -25,4 +25,22 @@ describe("runtime data-file manifest", () => {
     expect(manifest).toContain("combo-table.json");
     expect(declaredTokens.sort()).toEqual(manifestTokens.sort());
   });
+
+  it("declares one complete printings shard family, matched by the test defines", () => {
+    const manifest = JSON.parse(
+      readFileSync(resolve(process.cwd(), "..", "data-files.json"), "utf8"),
+    ) as string[];
+    const prefixes = manifest
+      .map((filename) => /^scryfall-printings-shard-([0-9a-f]+)\.json$/.exec(filename)?.[1])
+      .filter((prefix): prefix is string => prefix !== undefined)
+      .sort();
+    const width = prefixes[0]?.length ?? 0;
+
+    expect(width).toBeGreaterThanOrEqual(1);
+    expect(prefixes).toEqual(
+      Array.from({ length: 16 ** width }, (_, i) => i.toString(16).padStart(width, "0")),
+    );
+    expect(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__).toBe(width);
+    expect(__SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__).toBe("/scryfall-printings-shard-{prefix}.json");
+  });
 });

@@ -742,6 +742,17 @@ pub enum PassDestination {
     Unknown,
 }
 
+/// CR 117.1 + CR 117.4: why the viewer's own Resolve All run is waiting on
+/// the viewer's explicit pass at a window the viewer answers. The run's
+/// overlay stays up, so the display offers the pass beside the run's cancel.
+/// Whether that pass can be sent now is `DerivedViews::pass_destination`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StackRunPause {
+    /// CR 117.1: the viewer holds Full Control, which no session passes for
+    /// them, so each window they answer in the run takes their own pass.
+    FullControl,
+}
+
 /// Why the viewer cannot arm an end-of-turn auto-pass from the published frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutoPassRefusal {
@@ -796,6 +807,19 @@ pub struct DerivedViews {
     /// The same opaque pass as the exact choice, even if that list was omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_submission: Option<InteractionSubmission>,
+    /// The viewer's engine-authored reaction-aware "Pass turn" install, bound by
+    /// the engine to the semantic seat the reducer would store it under. It does
+    /// not depend on the manual pass: a teammate who already passed has no pass
+    /// left and may still arm the request. Omitted unless the live prompt admits
+    /// the install for this viewer specifically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_turn_submission: Option<InteractionSubmission>,
+    /// The viewer's own Resolve All run is paused at a window the viewer
+    /// answers (their own seat, or a seat they control under CR 723.5) and
+    /// waits on their explicit pass. Visibility only: whether the pass is
+    /// offered now is `pass_destination`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_run_pause: Option<StackRunPause>,
     /// Why this viewer cannot arm an end-of-turn `SetAutoPass` on this frame. It
     /// is not the manual pass: a teammate who already passed has no pass left
     /// and may still arm the preference, so nothing is published for them.
@@ -1408,6 +1432,9 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     root.remove("resolving_stack_metadata");
     root.remove("resolved_rules_journal");
     root.remove("stack_resolution_session");
+    // The client never reads the reaction-aware Pass turn record; the engine
+    // publishes only the derived `passTurnResponseTo` field.
+    root.remove("pass_turn_shortcuts");
     // CR 605.4a + CR 117.3c: Defense in depth. Both are trusted persistence
     // authorities, never client schema.
     root.remove("pending_triggered_mana_resume");
@@ -2075,6 +2102,10 @@ fn derive_views_with_authority(
         pass_submission: viewer
             .filter(|_| pass_destination.is_some())
             .and_then(|actor| super::interaction::pass_submission(authority, actor)),
+        pass_turn_submission: viewer
+            .and_then(|actor| super::interaction::pass_turn_submission(authority, actor)),
+        stack_run_pause: viewer
+            .and_then(|viewer| super::engine::stack_run_pause(authority, viewer)),
         auto_pass_refusal: viewer
             .and_then(|actor| super::engine::end_turn_auto_pass_refusal(authority, actor)),
         scry_prompt_id: viewer
@@ -10767,6 +10798,55 @@ mod tests {
             state.stack_resolution_session.is_some(),
             "projection must not mutate the authoritative session"
         );
+    }
+
+    /// The reaction-aware Pass turn record is engine-private: the trusted state
+    /// carries it, no client envelope does (the client reads only the derived
+    /// `passTurnResponseTo`).
+    #[test]
+    fn pass_turn_shortcuts_never_reach_any_client_envelope() {
+        use crate::types::game_state::{AutoPassMode, PassTurnShortcut, TurnBoundary};
+
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.pass_turn_shortcuts.insert(
+            PlayerId(0),
+            PassTurnShortcut {
+                installer: PlayerId(0),
+                mode: AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+                consumed_step: None,
+                held_for: None,
+                passed_triggers: Vec::new(),
+                released_window: None,
+            },
+        );
+        let trusted = serde_json::to_value(&state).expect("serialize trusted state");
+        assert!(
+            trusted
+                .as_object()
+                .expect("trusted state is an object")
+                .contains_key("pass_turn_shortcuts"),
+            "test precondition: trusted persistence retains the record"
+        );
+
+        let owner_view = crate::game::visibility::filter_state_for_viewer(&state, PlayerId(0));
+        let projections = [
+            serde_json::to_value(ClientGameStateRef::wrap(&state, Some(PlayerId(0))))
+                .expect("direct wrap serializes"),
+            serde_json::to_value(ClientGameStateRef::wrap_filtered(
+                &state,
+                &owner_view,
+                Some(PlayerId(0)),
+            ))
+            .expect("filtered wrap serializes"),
+        ];
+        for (index, projection) in projections.iter().enumerate() {
+            assert!(
+                projection["state"].get("pass_turn_shortcuts").is_none(),
+                "projection {index} leaked the private Pass turn record"
+            );
+        }
     }
 
     // ---------------------------------------------------------------------

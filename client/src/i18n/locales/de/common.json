@@ -306,6 +306,8 @@
     "versus": "VS",
     "skip": "Zum Überspringen tippen",
     "continue": "Zum Fortfahren tippen",
+    "skipClick": "Zum Überspringen klicken",
+    "continueClick": "Zum Fortfahren klicken",
     "you": "Du",
     "youWonRoll": "Du hast den Wurf gewonnen",
     "playerWonRoll": "{{name}} hat den Wurf gewonnen",

@@ -11398,6 +11398,7 @@ fn instruction_outlives_declined_gate(
         linked_exile_role,
         declares_return_result,
         reads_return_result,
+        instruction_card_type,
         announced_usage_key: _,
         // Printed gates, branches, repetition, choosers and "you may": each reads
         // or asks about what happened earlier in the resolution, so each must be
@@ -11505,6 +11506,7 @@ fn instruction_outlives_declined_gate(
         && linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
+        && instruction_card_type.is_none()
         && else_ability.is_none()
         && coin_branches.is_none()
         && repeat_for.is_none()
@@ -16405,6 +16407,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         reads_chosen_group: _, // bound selected targets
         linked_exile_role: _, // printed operand binding; no per-seat choice
         declares_return_result: _, // publication marker
+        instruction_card_type: _, // local answer carried by its consumer
         reads_return_result: _, // consumes a settled value
         source_id: _,     // object id
         cast_occurrence: _, // cast provenance
@@ -19881,7 +19884,19 @@ fn affected_objects_from_events(
         // attacking creatures. They gain trample, lifelink, and haste"
         // (issue #2898). Both scopes read the same tap/untap events, so the
         // untapped permanents become the chain's tracked set.
-        Effect::SetTapState { .. } => {
+        //
+        // CR 701.26a/b + CR 608.2c: when nothing changed state, a single
+        // tap/untap still names its declared target (it was already tapped or
+        // untapped). A mass tap/untap publishes the permanents its filter
+        // selects (CR 115.10a); a carried or declared target contributes only
+        // if it belongs to that selection, which `publish_tracked_set_with_damage_delivery`
+        // unions in from `tap_untap::selection_before_resolution`. Object
+        // targets the mass node merely carries — a delayed payload's
+        // snapshotted referents (CR 603.7c) or targets inherited from an
+        // earlier clause — are not its population. Publishing them made
+        // Triton Tactics' "it doesn't untap" restrict the spell's own targets
+        // when they blocked nothing (#11869).
+        Effect::SetTapState { scope, .. } => {
             let from_events: Vec<ObjectId> = events
                 .iter()
                 .filter_map(|event| match event {
@@ -19890,16 +19905,16 @@ fn affected_objects_from_events(
                     _ => None,
                 })
                 .collect();
-            if !from_events.is_empty() {
-                from_events
-            } else {
-                fallback_targets
+            match scope {
+                EffectScope::Single if from_events.is_empty() => fallback_targets
                     .iter()
                     .filter_map(|target| match target {
                         TargetRef::Object(id) => Some(*id),
                         TargetRef::Player(_) => None,
                     })
-                    .collect()
+                    .collect(),
+                EffectScope::Single => from_events,
+                EffectScope::All => from_events,
             }
         }
         // CR 701.20b + CR 608.2c: Reveal instructions do not move cards, so they
@@ -23929,6 +23944,14 @@ fn offer_repeated_payment(state: &mut GameState, payment_unit: &ResolvedAbility)
         player,
         decision_subject_id: None,
         source_id: payment_unit.source_id,
+        source_display_name: crate::types::display_only::DisplayOnly::new(
+            crate::game::triggers::prompt_source_display_name(
+                state,
+                payment_unit.source_id,
+                payment_unit,
+                payment_unit.description.as_deref(),
+            ),
+        ),
         description: payment_unit.description.clone(),
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
@@ -26398,6 +26421,7 @@ fn target_choice_positions_read_created_referent(
              constraints,
              mode_costs: _,
              mode_pawprints: _,
+             pawprint_block: _,
              entwine_cost: _,
              chooser,
              selection: _,
@@ -26718,6 +26742,60 @@ fn linked_exile_producer_barrier(ability: &ResolvedAbility) -> bool {
         )
 }
 
+/// CR 607.2a + CR 608.2g: a resolution-scoped free-cast window whose pool is
+/// the linked exile batch an earlier instruction of this resolution produced.
+fn resolution_window_reads_exile_batch(ability: &ResolvedAbility) -> bool {
+    matches!(
+        &ability.effect,
+        Effect::CastFromZone { target, driver: CastFromZoneDriver::ResolutionWindow { .. }, .. }
+            if target.references_exiled_by_source()
+                && !effect_refs_parent_target(&ability.effect)
+    )
+}
+
+/// CR 608.2c + CR 400.7j: "the rest" after a current-resolution free-cast
+/// window is the batch the exile instruction just published. Pin that window's
+/// random-bottom cleanup to the concrete set and the batch's incarnations now,
+/// before the window opens, so a cast inside the window (whose cost may publish
+/// its own "exiled this way" set — CR 400.7j, CR 601.2h) cannot rebind it.
+/// Independent exile producers remain barriers up to the window, as for the
+/// window's own pins.
+fn bind_resolution_window_batch_cleanup(
+    ability: &mut ResolvedAbility,
+    set: TrackedSetId,
+    batch: &[ObjectIncarnationRef],
+) -> bool {
+    if resolution_window_reads_exile_batch(ability) {
+        let mut bound = false;
+        for (_, child) in ability.child_links_mut() {
+            bound |= exile_from_top_until::bind_random_bottom_cleanup(child, set, batch);
+        }
+        return bound;
+    }
+    if linked_exile_producer_barrier(ability) {
+        return false;
+    }
+    let mut bound = false;
+    for (_, child) in ability.child_links_mut() {
+        bound |= bind_resolution_window_batch_cleanup(child, set, batch);
+    }
+    bound
+}
+
+/// The producer with its window cleanup pinned ([`bind_resolution_window_batch_cleanup`]),
+/// or `None` when no such cleanup follows it. Boxed and out of line so the rebound
+/// `ResolvedAbility` never occupies `resolve_chain_body`'s recursive frame.
+#[inline(never)]
+fn rebind_resolution_window_cleanup(
+    ability: &ResolvedAbility,
+    set: TrackedSetId,
+    batch: &[ObjectIncarnationRef],
+) -> Option<Box<ResolvedAbility>> {
+    let mut owned = ability.clone();
+    let sub = owned.sub_ability.as_deref_mut()?;
+    bind_resolution_window_batch_cleanup(sub, set, batch).then(|| Box::new(owned))
+}
+
 /// CR 608.2f: append one completed seat's exact exile batch to the single
 /// resolution window after a synthesized APNAP continuation. Independent exile
 /// producers remain barriers; only player-scope siblings may be crossed.
@@ -26728,13 +26806,7 @@ pub(super) fn bind_resolution_exile_batch_paths(
     if batch.is_empty() {
         return;
     }
-    let eligible = matches!(
-        &ability.effect,
-        Effect::CastFromZone { target, driver: CastFromZoneDriver::ResolutionWindow { .. }, .. }
-            if target.references_exiled_by_source()
-                && !effect_refs_parent_target(&ability.effect)
-    );
-    if eligible {
+    if resolution_window_reads_exile_batch(ability) {
         pin_resolution_exile_batch(ability, batch);
         for (_, child) in ability.child_links_mut() {
             bind_resolution_exile_batch_paths(child, batch);
@@ -29913,6 +29985,14 @@ fn offer_optional_in_apnap_order(
                 player: first,
                 decision_subject_id,
                 source_id: ability.source_id,
+                source_display_name: crate::types::display_only::DisplayOnly::new(
+                    crate::game::triggers::prompt_source_display_name(
+                        state,
+                        ability.source_id,
+                        ability,
+                        description.as_deref(),
+                    ),
+                ),
                 description,
                 remaining,
             },
@@ -32001,6 +32081,14 @@ fn resolve_chain_body(
         }
         let hydrated_ability = ability_with_event_context_targets(state, ability);
         let decision_subject_id = resolved_optional_decision_subject_id(state, &hydrated_ability);
+        let source_display_name = crate::types::display_only::DisplayOnly::new(
+            crate::game::triggers::prompt_source_display_name(
+                state,
+                ability.source_id,
+                ability,
+                description.as_deref(),
+            ),
+        );
         // CR 614.6 + CR 615.5: a "may" reached inside a replacement's own action is offered with
         // that action's amount (`OptionalEffectFrame::replacement_action`).
         let offer = OptionalEffectFrame::live_offer(hydrated_ability, state);
@@ -32011,6 +32099,7 @@ fn resolve_chain_body(
                     player: prompt_player,
                     decision_subject_id,
                     source_id: ability.source_id,
+                    source_display_name,
                     description,
                     may_trigger_key,
                     same_card_may_trigger_choice_available,
@@ -33533,6 +33622,7 @@ fn resolve_chain_body(
         ability.effect,
         Effect::Counter { .. } | Effect::CounterAll { .. }
     ) && state.staged_population_parent.is_some();
+    let mut window_cleanup_owned = None;
     if !counter_result_pending && resolution_next_needs_tracked_set(state, ability) {
         publish_tracked_set_with_damage_delivery(
             state,
@@ -33554,7 +33644,14 @@ fn resolve_chain_body(
         {
             owner.referent_set = published;
         }
+        // CR 608.2c + CR 400.7j: an exile instruction's published batch is what a
+        // following free-cast window's "the rest" names.
+        if this_way_cause_for_effect(&ability.effect) == Some(ThisWayCause::Exiled) {
+            window_cleanup_owned = published
+                .and_then(|set| rebind_resolution_window_cleanup(ability, set, &linked_batch));
+        }
     }
+    let ability = window_cleanup_owned.as_deref().unwrap_or(ability);
 
     // CR 608.2c + CR 608.2d: after a resolved producer has no legal candidate,
     // continue the printed reciprocal instruction and present any required
@@ -45032,6 +45129,76 @@ mod tests {
         }
     }
 
+    /// Owning-module contract for Triton Tactics (#11869): "Up to two target
+    /// creatures each get +0/+3 until end of turn. Untap those creatures. At
+    /// this turn's next end of combat, tap each creature that was blocked by
+    /// one of those creatures this turn and it doesn't untap during its
+    /// controller's next untap step."
+    /// CR 608.2c: "it" names the mass instruction's population: each creature
+    /// blocked by one of the spell's targets, including a creature that was
+    /// itself a target. A carried object target is not a member merely by
+    /// being carried. With no tap/untap event a
+    /// scope-`All` node publishes nothing here (the publication site unions
+    /// in the selection); a scope-`Single` node keeps naming its declared
+    /// target (CR 701.26a: an already tapped target is still that target).
+    #[test]
+    fn mass_tap_publishes_no_carried_target_without_an_event() {
+        let state = GameState::new_two_player(7);
+        let carried = ObjectId(10);
+        let tapped = ObjectId(11);
+        for tap_state in [TapStateChange::Tap, TapStateChange::Untap] {
+            let node = |scope| {
+                ResolvedAbility::new(
+                    Effect::SetTapState {
+                        scope,
+                        target: TargetFilter::Typed(TypedFilter::creature()),
+                        state: tap_state,
+                    },
+                    vec![TargetRef::Object(carried), TargetRef::Player(PlayerId(1))],
+                    ObjectId(900),
+                    PlayerId(0),
+                )
+            };
+            let event = match tap_state {
+                TapStateChange::Tap => GameEvent::PermanentTapped {
+                    object_id: tapped,
+                    caused_by: None,
+                    incarnation: None,
+                },
+                TapStateChange::Untap => GameEvent::PermanentUntapped { object_id: tapped },
+            };
+
+            let mass = node(EffectScope::All);
+            assert_eq!(
+                affected_objects_from_events(&state, &mass, &mass.effect, &[]),
+                Vec::<ObjectId>::new(),
+                "a mass tap/untap with no event must not publish its carried object target"
+            );
+            assert_eq!(
+                affected_objects_from_events(
+                    &state,
+                    &mass,
+                    &mass.effect,
+                    std::slice::from_ref(&event)
+                ),
+                vec![tapped],
+                "reach guard: the same mass node publishes the permanents it changed"
+            );
+
+            let single = node(EffectScope::Single);
+            assert_eq!(
+                affected_objects_from_events(&state, &single, &single.effect, &[]),
+                vec![carried],
+                "a single tap/untap with no event still names its declared object target"
+            );
+            assert_eq!(
+                affected_objects_from_events(&state, &single, &single.effect, &[event]),
+                vec![tapped],
+                "a single tap/untap with an event publishes the changed permanent"
+            );
+        }
+    }
+
     /// A `RevealUntil` keeping its creature hits onto the battlefield.
     fn reveal_until_onto_battlefield() -> ResolvedAbility {
         ResolvedAbility::new(
@@ -51847,6 +52014,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: first_key.source_id,
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: Some(first_key.clone()),
             same_card_may_trigger_choice_available: true,
@@ -51897,6 +52065,7 @@ mod tests {
                 player: PlayerId(0),
                 decision_subject_id: None,
                 source_id: key.source_id,
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: Some(key),
                 same_card_may_trigger_choice_available: true,

@@ -1678,6 +1678,44 @@ for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} co
   expect(await cardTakesTapAtCentre(target)).toBe(true);
 });
 
+// On a touch tablet every pass control is at least a 44px target in both axes.
+test.describe("touch tablet", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  for (const viewport of [{ width: 1180, height: 820 }, { width: 820, height: 1180 }, { width: 768, height: 1024 }]) {
+    // "tapped" is a board with an empty stack.
+    for (const scene of ["stack-creature", "tapped"] as const) {
+      const window = scene === "tapped" ? "empty-stack" : "spell";
+      test(`${viewport.width}x${viewport.height}: the ${window} window's pass controls are 44px targets`, async ({ page }) => {
+        await page.setViewportSize(viewport);
+        await loadBoard(page, { seats: 4, scene, layout: "split" });
+        const controls = page.locator("[data-action-button-panel] button");
+        await expect(controls).toHaveCount(scene === "tapped" ? 2 : 3);
+        for (const box of await controls.evaluateAll((buttons) => buttons.map((button) => {
+          const { width, height } = button.getBoundingClientRect();
+          return { width, height };
+        }))) {
+          expect(box.width).toBeGreaterThanOrEqual(44);
+          expect(box.height).toBeGreaterThanOrEqual(44);
+        }
+      });
+    }
+  }
+});
+
+// A system font wider than the one this runs with (DejaVu Sans) wrapped "Pass
+// turn" and made the spell window's corner taller than the empty-stack one, so
+// the corner moved when the stack emptied. The extra letter spacing stands in
+// for that font.
+test("a wider font keeps the spell window's three pass controls on one line", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "stack-creature", layout: "split" });
+  const controls = page.locator("[data-action-button-panel] button");
+  await expect(controls).toHaveCount(3);
+  await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
+  const heights = await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
+  expect(heights).toEqual([36, 36, 36]);
+});
+
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
   const viewport = { width: 1600, height: 1200 };
   // The hint's footprint at this size, from a board where it shows (the same

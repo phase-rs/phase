@@ -353,7 +353,7 @@ describe("DraftPodPage — a completed pod reaches its launch screen", () => {
     localStorage.clear();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({ ok: true, text: async () => "{}" })),
+      vi.fn(async () => new Response("{}", { status: 200 })),
     );
   });
 

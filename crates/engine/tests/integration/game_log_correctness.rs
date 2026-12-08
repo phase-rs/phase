@@ -139,6 +139,7 @@ fn arm_auto_pass_and_reach_end_step(runner: &mut GameRunner) {
             .act(GameAction::SetAutoPass {
                 mode: AutoPassRequest::UntilTurnBoundary {
                     until: TurnBoundary::MyNextTurnStart,
+                    first_pass: Default::default(),
                 },
             })
             .unwrap();
@@ -471,6 +472,7 @@ fn turn_crossing_elimination_hides_leavers_face_up_exile() {
         .act(GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         })
         .unwrap();

@@ -243,6 +243,7 @@ pub fn build_resolved_from_def_with_targets(
     resolved.linked_exile_role = def.linked_exile_role.clone();
     resolved.declares_return_result = def.declares_return_result;
     resolved.reads_return_result = def.reads_return_result.clone();
+    resolved.instruction_card_type = def.reads_instruction_card_type.map(|_| Default::default());
     resolved.context.face_down_in_exile = def.face_down_in_exile;
     resolved.context.ability_tag = def.ability_tag;
     resolved.context.granting_object = def.granting_object;
@@ -18888,6 +18889,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         }
     }
@@ -22812,6 +22814,7 @@ mod tests {
             max_choices: 1,
             mode_count: 3,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(!verdict(&one_point_budget, &[0]));
@@ -22828,6 +22831,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(verdict(&two_point_budget_repeatable, &[1, 2]));
@@ -22938,6 +22942,7 @@ mod tests {
                 max_choices: budget,
                 mode_count: 2,
                 mode_pawprints: vec![1, 1],
+                pawprint_block: None,
                 constraints: vec![ModalSelectionConstraint::DifferentTargetPlayers],
                 ..Default::default()
             },
@@ -23041,6 +23046,7 @@ mod tests {
         // spends the whole budget.
         let weighted = ModalChoice {
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..one_required.clone()
         };
         assert!(predicate(&two_player, source_two, &weighted, &modes, &[]));
@@ -23084,6 +23090,7 @@ mod tests {
         let repeatable = ModalChoice {
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..choose_two.clone()
         };
         assert!(!predicate(

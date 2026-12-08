@@ -14,6 +14,7 @@ import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import type { CardPrinting, GameObject, ManaCost, ObjectId } from "../../adapter/types.ts";
 import {
@@ -53,6 +54,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const openDebugContextMenu = useUiStore((s) => s.openDebugContextMenu);
 
   const canActForWaitingState = useCanActForWaitingState();
+  const { priorityPauseLit } = useStateDisplay();
   const hasPriority = useGameStore((s) =>
     canActForWaitingState && s.waitingFor?.type === "Priority",
   );
@@ -251,6 +253,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                         backFaceManaCost={obj.back_face?.mana_cost}
                         isPlayable={isPlayable}
                         hasPriority={hasPriority}
+                        showPlayableGlow={priorityPauseLit}
                         stormCopyCount={prospectiveStormCounts[String(obj.id)]}
                         onPlay={playCard}
                         onDebugOpen={handleDebugOpen}
@@ -279,6 +282,7 @@ interface DrawerCardProps {
   backFaceManaCost?: ManaCost;
   isPlayable: boolean;
   hasPriority: boolean;
+  showPlayableGlow: boolean;
   stormCopyCount?: number;
   onPlay: (objectId: number) => void;
   onDebugOpen: (objectId: number, x: number, y: number) => void;
@@ -296,6 +300,7 @@ const DrawerCard = memo(function DrawerCard({
   backFaceManaCost,
   isPlayable,
   hasPriority,
+  showPlayableGlow,
   stormCopyCount,
   onPlay,
   onDebugOpen,
@@ -352,7 +357,7 @@ const DrawerCard = memo(function DrawerCard({
   const choosing = useAbilityChoiceRing(objectId);
   const glowClass = choosing
     ? ABILITY_CHOICE_RING_CLASS
-    : hasPriority && isPlayable
+    : showPlayableGlow && hasPriority && isPlayable
       ? "ring-2 ring-cyan-400 shadow-[0_0_12px_3px_rgba(34,211,238,0.5)]"
       : "ring-1 ring-white/10";
 

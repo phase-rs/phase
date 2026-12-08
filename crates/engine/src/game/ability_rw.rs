@@ -4826,7 +4826,8 @@ fn walk_ability(
         reads_chosen_group: _,    // selected objects are already in `targets`
         linked_exile_role: _,     // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect accounts for publication
-        reads_return_result,      // instruction-local result is member-bound
+        instruction_card_type,
+        reads_return_result, // instruction-local result is member-bound
         source_id: _,
         cast_occurrence: _, // finalized-cast provenance, no read/write effect
         cycling_occurrence: _,
@@ -4906,7 +4907,7 @@ fn walk_ability(
         .map_or(pscope_in, player_span_of_filter);
     let (eff, own_scope) = rw_effect(effect, chain_root, pscope, chain_move_owner);
     acc.merge(eff);
-    if reads_return_result.is_some() {
+    if reads_return_result.is_some() || instruction_card_type.is_some() {
         acc.bind_per_member();
     }
     let child_root = own_scope.or(chain_root);
@@ -5017,7 +5018,9 @@ fn walk_definition(
         reads_chosen_group: _,     // effect and target metadata are walked above
         linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect accounts for publication
-        reads_return_result,       // instruction-local result is member-bound
+        pawprint_row: _,           // coverage provenance
+        reads_instruction_card_type,
+        reads_return_result, // instruction-local result is member-bound
         activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
@@ -5066,7 +5069,7 @@ fn walk_definition(
         .map_or(pscope_in, player_span_of_filter);
     let (eff, own_scope) = rw_effect(effect, chain_root, pscope, chain_move_owner);
     acc.merge(eff);
-    if reads_return_result.is_some() {
+    if reads_return_result.is_some() || reads_instruction_card_type.is_some() {
         acc.bind_per_member();
     }
     let child_root = own_scope.or(chain_root);
@@ -5141,6 +5144,7 @@ fn rw_modal_choice(m: &ModalChoice) -> RwProfile {
         constraints: _,
         mode_costs: _,
         mode_pawprints: _,
+        pawprint_block: _,
         entwine_cost: _,
         selection: _,
     } = m;

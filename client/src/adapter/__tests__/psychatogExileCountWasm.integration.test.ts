@@ -12,7 +12,7 @@
  * The `psychatog` record below is production parser output, not hand-shaped
  * AST: `parse_oracle_text` over that verbatim text, assembled into a CardFace
  * ({1}{U}{B}, Creature Atog 1/2) with the export pipeline's `synthesize_all`,
- * validated through `CardDatabase::from_json_str` — the same load path as
+ * validated through `CardDatabase::from_export_bytes` — the same load path as
  * WASM `load_card_database`. The game then plays a public line (cast,
  * discard x2, exile-2 activation) and asserts the resulting AbilityActivated
  * event — carrying `activation_cost: Cost(Exile { count: 2 })` — crosses the
