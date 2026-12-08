@@ -90,17 +90,23 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
 
 const traySelector = "[data-combat-phase-indicator]";
 const geometry = (page: Page) => page.evaluate((tray) => {
-  const visible = (selector: string) => Array.from(document.querySelectorAll(selector)).flatMap((element) => {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    if (!width || !height || getComputedStyle(element).visibility === "hidden") return [];
+  const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+  const visible = (selector: string, sample = [0.5]) => Array.from(document.querySelectorAll(selector)).flatMap((element) => {
+    const { x, y, width, height, right, bottom } = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    if (!width || !height || style.visibility === "hidden" || Number(style.opacity) === 0) return [];
     return [{
       name: element.getAttribute("data-object-id") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
       x, y, width, height,
+      inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
+      hit: element.matches(":disabled") || sample.some((dx) => sample.some((dy) =>
+        element.contains(document.elementFromPoint(x + width * dx, y + height * dy)))),
     }];
   });
-  const cards = visible("[data-flex-zone='battlefield'] [data-permanent-card], [data-command-dock='player'] [data-object-id]");
-  const hand = visible("[data-flex-zone='playerHandRow'] [data-object-id]");
+  const cards = visible("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]", [0.2, 0.5, 0.8]);
+  const hand = visible("[data-flex-zone='playerHandRow'] [data-hand-card]");
   const trays = visible(tray);
+  const phaseButtons = visible(`${tray} button`);
   const controls = visible("[data-mobile-action-right] button, [data-mobile-action-left] button");
   const overlap = (a: typeof cards[number], b: typeof cards[number]) =>
     Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
@@ -109,8 +115,55 @@ const geometry = (page: Page) => page.evaluate((tray) => {
     const area = overlap(control, card);
     return area > 0.5 ? [{ control: control.name, card: card.name, area: +area.toFixed(2) }] : [];
   }));
-  return { trays, controls, cards, hand, trayOverlaps: overlaps(trays, cards), controlOverlaps: overlaps(controls, cards), handOverlaps: overlaps([...trays, ...controls], hand) };
+  return {
+    boardWidth: board.width,
+    boardHeight: board.height,
+    trays, controls, cards, hand,
+    localCards: cards.filter((card) => card.inside && card.hit).map((card) => card.name).sort(),
+    phaseStops: phaseButtons.filter((button) => button.inside && button.hit).length,
+    phaseStopSizes: phaseButtons.map((button) => Math.min(button.width, button.height)),
+    primaryActions: controls.filter((button) => button.name === "Begin Combat" || button.name === "Pass turn")
+      .filter((button) => button.inside && button.hit).map((button) => button.name).sort(),
+    trayOverlaps: overlaps(trays, cards),
+    controlOverlaps: overlaps(controls, cards),
+    // Unlike the lower battlefield, the resting hand fan may extend behind
+    // the bottom action buttons. The phase tray must clear the hand too.
+    trayHandOverlaps: overlaps(trays, hand),
+    actionHandOverlaps: overlaps(controls, hand),
+  };
 }, traySelector);
+
+interface ErrorCaptureWindow extends Window {
+  resizeObserverErrors: string[];
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    const capture = window as ErrorCaptureWindow;
+    capture.resizeObserverErrors = [];
+    window.addEventListener("error", (event) => {
+      if (event.message?.includes("ResizeObserver")) capture.resizeObserverErrors.push(event.message);
+    });
+  });
+});
+
+test.afterEach(async ({ page }) => {
+  expect(await page.evaluate(() => (window as ErrorCaptureWindow).resizeObserverErrors ?? [])).toEqual([]);
+});
+
+const expectedClearance = {
+  localCards: ["1", "2", "3", "4", "5"],
+  primaryActions: ["Begin Combat", "Pass turn"],
+  trayOverlaps: [],
+  controlOverlaps: [],
+  trayHandOverlaps: [],
+};
+
+async function openLog(page: Page) {
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+}
 
 for (const [width, height, display = "full_card"] of [
   [1920, 1080], [2560, 1440], [3840, 2160], [1024, 768], [768, 1024], [1366, 1024], [1024, 1366],
@@ -135,41 +188,118 @@ for (const [width, height, display = "full_card"] of [
           await expect(phaseChip).toBeVisible();
         }
         const logPanel = page.getByRole("region", { name: "Game log panel", exact: true });
-        let closedCreatureHeight: number | undefined;
+        let closed: Awaited<ReturnType<typeof geometry>> | undefined;
         for (const log of ["closed", "open"] as const) {
-          if (log === "open") {
-            await page.getByRole("button", { name: "Game menu", exact: true }).click();
-            await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-            await expect(logPanel).toBeVisible();
-          } else {
-            await expect(logPanel).toBeHidden();
-          }
-          if (width >= 1024) await expect(tray).toBeInViewport({ ratio: 1 });
+          if (log === "open") await openLog(page);
+          else await expect(logPanel).toBeHidden();
+          await expect.poll(async () => {
+            const layout = await geometry(page);
+            const boardReduced = !closed || (width < 1024 ? layout.boardHeight < closed.boardHeight : layout.boardWidth < closed.boardWidth);
+            const expectedTouchSize = width >= 1024 && width <= 1366 ? 44 : 0;
+            const creatureHeight = layout.cards.find((card) => card.name === "1")?.height ?? 0;
+            const beforeHeight = closed?.cards.find((card) => card.name === "1")?.height ?? 0;
+            return {
+              ...layout,
+              boardReduced,
+              touchSizes: layout.phaseStopSizes.every((size) => size >= expectedTouchSize),
+              creatureHeightPreserved: display !== "art_crop" || creatureHeight >= beforeHeight - 0.5,
+              wideHandClear: width < 1920 || layout.actionHandOverlaps.length === 0,
+            };
+          }).toMatchObject({
+            ...expectedClearance, phaseStops: width >= 1024 ? 5 : 0, boardReduced: true, touchSizes: true,
+            creatureHeightPreserved: true, wideHandClear: true,
+          });
           const layout = await geometry(page);
+          if (log === "closed") closed = layout;
           await testInfo.attach(`${log} geometry`, { body: JSON.stringify(layout), contentType: "application/json" });
           const frames = process.env.CORNER_TRAY_FRAMES;
           if (frames) {
             const frame = `${width}x${height}-${seats}p-${log}${display === "art_crop" ? "-art" : ""}`;
             await page.screenshot({ path: join(frames, `${frame}.png`), animations: "disabled" });
           }
-          expect(layout.cards.map((card) => card.name), `local cards, log ${log}`).toEqual(expect.arrayContaining(["1", "2", "3", "4", "5"]));
-          expect.soft(layout.trayOverlaps, `tray, log ${log}`).toEqual([]);
-          expect.soft(layout.controlOverlaps, `action buttons, log ${log}`).toEqual([]);
-          if (display === "art_crop") {
-            // With the right log open, support uses spare land width without
-            // wrapping and taking height from the creature above it.
-            const creature = (await ownArea.locator("[data-permanent-card='1']").boundingBox())!;
-            if (closedCreatureHeight === undefined) closedCreatureHeight = creature.height;
-            else expect.soft(creature.height, "opening the log preserves the creature's height").toBeGreaterThanOrEqual(closedCreatureHeight - 0.5);
-          }
-          if (width >= 1024 && width <= 1366) {
-            for (const button of await tray.getByRole("button").all()) {
-              const box = (await button.boundingBox())!;
-              expect.soft(Math.min(box.width, box.height), `touch phase stop, log ${log}`).toBeGreaterThanOrEqual(44);
-            }
-          }
         }
       });
     }
   });
 }
+
+test.use({ hasTouch: true });
+
+test("1024x768 with the log open: 2× rail fits, detaches and returns without shrinking cards", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  await openLog(page);
+  await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 5 });
+  const before = await geometry(page);
+  await page.keyboard.press("Control+Shift+L");
+  const board = page.locator("[data-game-board-column]");
+  const lands = board.locator("[data-flex-zone='lands-col']");
+  const support = board.locator("[data-flex-zone='support-col']");
+  const splitter = board.locator("[data-flex-splitter='lands-support']");
+  await expect(splitter).toBeVisible();
+  const left = (await lands.boundingBox())!;
+  const right = (await support.boundingBox())!;
+  expect(right.width - left.width).toBeGreaterThan(50);
+  const seam = (await splitter.boundingBox())!;
+  const seamX = seam.x + seam.width / 2;
+  const seamY = seam.y + seam.height / 2;
+  const targetX = seamX + 10;
+  await page.mouse.move(seamX, seamY);
+  await page.mouse.down();
+  await page.mouse.move(targetX, seamY, { steps: 6 });
+  await expect.poll(async () => {
+    const box = (await splitter.boundingBox())!;
+    return Math.abs(box.x + box.width / 2 - targetX);
+  }).toBeLessThanOrEqual(2);
+  await page.mouse.move(seamX, seamY, { steps: 6 });
+  await page.mouse.up();
+  await page.mouse.move(2, 2);
+
+  const rail = page.locator("[data-flex-zone='actionRail']");
+  const grip = rail.getByRole("slider", { name: "Resize", exact: true });
+  await expect(grip).toBeVisible();
+  const resize = (await grip.boundingBox())!;
+  await page.mouse.move(resize.x + resize.width / 2, resize.y + resize.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(resize.x + resize.width / 2 - 185, resize.y + resize.height / 2, { steps: 12 });
+  await page.mouse.up();
+  // The saved preference is the requested scale; the dock fits its painted
+  // footprint independently when that scale would spend the cards' width.
+  await expect.poll(() => rail.evaluate((element) => {
+    const { transform } = getComputedStyle(element);
+    const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    return [a, e, f];
+  })).toEqual([2, 0, 0]);
+  await page.keyboard.press("Escape");
+  const checkScaledDock = () => expect.poll(async () => {
+    const layout = await geometry(page);
+    return {
+      ...layout,
+      notSmaller: before.cards.every((prior) => layout.cards.some((card) => card.name === prior.name &&
+        card.width >= prior.width - 0.5 && card.height >= prior.height - 0.5)),
+    };
+  }).toMatchObject({ ...expectedClearance, phaseStops: 5, notSmaller: true });
+  await checkScaledDock();
+
+  await page.keyboard.press("Control+Shift+L");
+  // Drag the outlined widget using its rail, not a button.
+  const dragRail = async (dx: number, dy: number) => {
+    const box = (await rail.boundingBox())!;
+    const x = box.x + box.width - 4;
+    const y = box.y + 3;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 8 });
+    await page.mouse.up();
+  };
+  const translation = () => rail.evaluate((element) => {
+    const { e, f } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+    return [Math.round(e), Math.round(f)];
+  });
+  await dragRail(-46, -65);
+  await expect.poll(translation).toEqual([-46, -65]);
+  await dragRail(46, 65);
+  await expect.poll(translation).toEqual([0, 0]);
+  await page.keyboard.press("Escape");
+  await checkScaledDock();
+});

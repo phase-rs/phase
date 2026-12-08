@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -123,35 +123,49 @@ export const TARGET_NOUN_SLUG: Record<TargetObjectCategory, TargetNounSlug> = {
  * window, but they belong over the board column (a docked log narrows it) and
  * above the local player's plate, which grows with the screen.
  */
-function useBoardChoiceAnchor(playerId: number, prompt: unknown) {
-  const [anchor, setAnchor] = useState({ left: 0, right: 0, clearance: 0 });
+function useBoardChoiceAnchor(
+  actionsRef: RefObject<HTMLDivElement | null>,
+  boardRef: RefObject<HTMLDivElement | null> | undefined,
+  plate: HTMLElement | null | undefined,
+  visible: boolean,
+) {
   useLayoutEffect(() => {
-    const column = document.querySelector("[data-game-board-column]");
-    const plate = document.querySelector(`[data-player-hud="${playerId}"]`);
+    const actions = actionsRef.current;
+    const column = boardRef?.current;
+    if (!visible || !actions || !column) return;
+    let frame = 0;
+    let left = -1;
+    let right = -1;
+    let clearance = -1;
     const measure = () => {
-      const board = column?.getBoundingClientRect();
+      const board = column.getBoundingClientRect();
       const hud = plate?.getBoundingClientRect();
-      const next = {
-        left: board?.width ? Math.round(board.left) : 0,
-        right: board?.width ? Math.round(window.innerWidth - board.right) : 0,
-        clearance: hud?.height ? Math.ceil(window.innerHeight - hud.top) + 8 : 0,
-      };
-      setAnchor((previous) => previous.left === next.left && previous.right === next.right
-        && previous.clearance === next.clearance ? previous : next);
+      const nextLeft = board.width ? Math.round(board.left) : 0;
+      const nextRight = board.width ? Math.round(window.innerWidth - board.right) : 0;
+      const nextClearance = hud?.height ? Math.ceil(window.innerHeight - hud.top) + 8 : 0;
+      if (nextLeft !== left) actions.style.left = `${nextLeft}px`;
+      if (nextRight !== right) actions.style.right = `${nextRight}px`;
+      if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
+      left = nextLeft;
+      right = nextRight;
+      clearance = nextClearance;
+      // A band resize, a reflow in an adjacent row, or a HUD drag can move the
+      // plate without resizing it. Follow the rendered position while choices
+      // are mounted, without rerendering the prompt on each frame.
+      frame = requestAnimationFrame(measure);
     };
     measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    for (const element of [column, plate]) if (element) observer?.observe(element);
-    window.addEventListener("resize", measure);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [playerId, prompt]);
-  return anchor;
+    return () => cancelAnimationFrame(frame);
+  }, [actionsRef, boardRef, plate, visible]);
 }
 
-export function TargetingOverlay() {
+export function TargetingOverlay({
+  boardRef,
+  playerHud,
+}: {
+  boardRef?: RefObject<HTMLDivElement | null>;
+  playerHud?: HTMLElement | null;
+}) {
   const { t } = useTranslation(["game", "common"]);
   const canActForWaitingState = useCanActForWaitingState();
   const localPlayerId = usePlayerId();
@@ -314,7 +328,11 @@ export function TargetingOverlay() {
   const enginePrompt = triggerDescription ?? spellTargetDescription;
   const descriptionLineRef = useRef<HTMLDivElement>(null);
   const [descriptionOverflows, setDescriptionOverflows] = useState(false);
-  const choiceAnchor = useBoardChoiceAnchor(usePlayerId(), waitingFor);
+  const showOverlay = canActForWaitingState && (isTargetSelection || isCopyTargetChoice ||
+    isCopyRetarget || isExploreChoice || isEquipTarget || isPopulateChoice || isReturnAsAuraTarget ||
+    isChooseTokenHost || isChooseObjectsSinglePick || isRetargetChoice || isTapCreatureChoice || isBoardChoice);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  useBoardChoiceAnchor(actionsRef, boardRef, playerHud, showOverlay);
   // Offer the disclosure only when the collapsed caption actually clips. This
   // keeps short engine descriptions from presenting a control with no visible
   // effect, while measuring the live line preserves the existing truncation
@@ -470,10 +488,7 @@ export function TargetingOverlay() {
     return () => clearSelectedCards();
   }, [clearSelectedCards, isBoardChoice, waitingFor]);
 
-  if (!isTargetSelection && !isCopyTargetChoice && !isCopyRetarget && !isExploreChoice && !isEquipTarget && !isPopulateChoice && !isReturnAsAuraTarget && !isChooseTokenHost && !isChooseObjectsSinglePick && !isRetargetChoice && !isTapCreatureChoice && !isBoardChoice) return null;
-
-  // Only show targeting UI for the human player
-  if (!canActForWaitingState) return null;
+  if (!showOverlay) return null;
 
   // Everything that qualifies the instruction without being the instruction.
   // These share one caption line instead of each taking a row of their own —
@@ -771,15 +786,10 @@ export function TargetingOverlay() {
             GamePage, so the controls remain visible without guessing from the
             number or rotation of cards in hand. */}
         <div
+          ref={actionsRef}
           data-board-choice-actions
-          className="absolute flex flex-wrap justify-center gap-4 px-2"
-          style={{
-            left: choiceAnchor.left,
-            right: choiceAnchor.right,
-            bottom: choiceAnchor.clearance
-              ? `max(var(--game-board-choice-bottom), ${choiceAnchor.clearance}px)`
-              : "var(--game-board-choice-bottom)",
-          }}
+          className="absolute inset-x-0 flex flex-wrap justify-center gap-4 px-2"
+          style={{ bottom: "max(var(--game-board-choice-bottom), var(--board-choice-plate-clearance, 0px))" }}
         >
           {legalPlayerTargets.map((targetPlayerId) => {
             const seatColor = getSeatColor(targetPlayerId, seatOrder);

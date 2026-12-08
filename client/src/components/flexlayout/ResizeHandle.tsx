@@ -27,9 +27,10 @@ export function ResizeHandle({
   const [liveScale, setLiveScale] = useState<number | null>(null);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Don't let the press also start the widget's drag.
+    // Claim the press before Framer's native pointerdown on the widget can
+    // start a drag as well as the resize.
     e.stopPropagation();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
     const scale = usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1;
     start.current = { x: e.clientX, y: e.clientY, scale };
     setLiveScale(scale);
@@ -52,7 +53,7 @@ export function ResizeHandle({
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     start.current = null;
     setLiveScale(null);
-    (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
   };
 
   // Overhang the corner so the (oversized, finger-friendly) hit area clears the
@@ -69,9 +70,10 @@ export function ResizeHandle({
     <div
       role="slider"
       aria-label="Resize"
-      onPointerDown={handlePointerDown}
+      onPointerDownCapture={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
       className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none items-center justify-center ${placement}`}
     >
       {liveScale != null && (

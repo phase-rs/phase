@@ -5,64 +5,152 @@ import { expect, test, type Page } from "@playwright/test";
 // A four-seat Lightning Bolt choosing its target, exported by the real engine:
 // every player is a legal target, so the board offers four "Choose:" buttons.
 interface SavedObject { name: string; mana_cost: unknown; card_types: unknown }
-const save = JSON.parse(readFileSync(new URL("./fixtures/gameChromeTargetSave.json", import.meta.url), "utf8")) as {
-  state?: { objects: Record<string, SavedObject> };
-  objects?: Record<string, SavedObject>;
-};
-const objects = Object.values((save.state ?? save).objects ?? {});
+interface TargetSave {
+  state: {
+    objects: Record<string, SavedObject & { controller: number; owner: number }>;
+    players: { hand: number[] }[];
+    waiting_for: { data: { player: number; pending_cast: { object_id: number; ability: { controller: number } } } };
+  };
+}
+const save = JSON.parse(readFileSync(new URL("./fixtures/gameChromeTargetSave.json", import.meta.url), "utf8")) as TargetSave;
+const objects = Object.values(save.state.objects);
 const database = Object.fromEntries(objects.map((card) => [card.name.toLowerCase(), {
   name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
   power: null, toughness: null, loyalty: null, defense: null, oracle_text: null,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-async function loadTargetChoice(page: Page, log: "open" | "closed") {
+const actionRow = "[data-board-choice-actions]";
+const bottomHud = "[data-flex-zone='playerHud'] [data-player-hud]";
+const choiceName = /^Choose: \S/;
+
+function controlledTurnSave() {
+  const result = structuredClone(save);
+  const state = result.state;
+  const waiting = state.waiting_for.data;
+  const id = waiting.pending_cast.object_id;
+  waiting.player = 1;
+  waiting.pending_cast.ability.controller = 1;
+  state.objects[id].owner = 1;
+  state.objects[id].controller = 1;
+  state.players[0].hand = state.players[0].hand.filter((card) => card !== id);
+  state.players[1].hand.push(id);
+  return {
+    ...result,
+    state: {
+      ...state,
+      active_player: 1,
+      turn_decision_controller: 0,
+      turn_decision_control_timestamp: 1,
+      active_full_turn_control: { controller: 0, timestamp: 1 },
+      scheduled_turn_controls: [{ target_player: 1, controller: 0, timestamp: 1, window: "NextTurn" }],
+    },
+  };
+}
+
+async function loadTargetChoice(page: Page, fixture: TargetSave = save) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript((choice) => {
+  await page.addInitScript(() => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
-      state: { language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, boardBackground: "none", logPanelLastChoice: choice },
+      state: { language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, boardBackground: "none", logPanelLastChoice: "closed" },
     }));
-  }, log);
+  });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(save));
+  await page.getByRole("textbox").fill(JSON.stringify(fixture));
   await page.getByRole("button", { name: "Load", exact: true }).click();
-  await expect(page.locator("[data-board-choice-actions] button").first()).toBeVisible({ timeout: 30_000 });
+  const choices = page.locator(actionRow).getByRole("button", { name: choiceName });
+  await expect(choices).toHaveCount(4, { timeout: 30_000 });
+  await expect(page.locator(actionRow).getByRole("button", { name: "Choose: You", exact: true })).toBeVisible();
 }
 
-/** Offset of the buttons from the board column's middle, and how far they reach into the local plate. */
-const placement = (page: Page) => page.evaluate(() => {
-  const boxes = Array.from(document.querySelectorAll("[data-board-choice-actions] button")).map((button) => button.getBoundingClientRect());
+const placement = (page: Page) => page.evaluate(({ actionRow, bottomHud, choiceName }) => {
+  const buttons = [...document.querySelectorAll(`${actionRow} button`)];
+  const boxes = buttons.map((button) => button.getBoundingClientRect());
   const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
-  const plate = document.querySelector('[data-player-hud="0"]')!.getBoundingClientRect();
+  const plate = document.querySelector(bottomHud)!.getBoundingClientRect();
   const left = Math.min(...boxes.map((box) => box.left));
   const right = Math.max(...boxes.map((box) => box.right));
+  const bottom = Math.max(...boxes.map((box) => box.bottom));
   return {
-    offCenter: Math.abs((left + right) / 2 - (board.left + board.width / 2)),
-    intoPlate: Math.max(0, Math.max(...boxes.map((box) => box.bottom)) - plate.top),
-    height: boxes[0].height,
+    centered: Math.abs((left + right) / 2 - (board.left + board.width / 2)) <= 3,
+    abovePlate: bottom <= plate.top - 0.5,
+    fullAndClickable: boxes.every((box, i) =>
+      box.width > 0 && box.height > 0 && box.left >= board.left - 0.5 && box.right <= board.right + 0.5 &&
+      box.top >= board.top && box.bottom <= board.bottom &&
+      buttons[i].contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))),
+    choiceCount: new Set(buttons.map((button) => button.textContent?.trim()).filter((name) => name && choiceName.test(name))).size,
+    height: boxes[0]?.height,
+    plateTop: plate.top,
+    plateHeight: plate.height,
+    gap: plate.top - bottom,
+    boardWidth: board.width,
+    boardHeight: board.height,
   };
-});
+}, { actionRow, bottomHud, choiceName });
 
-for (const log of ["closed", "open"] as const) {
-  for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 768], [768, 1024], [1366, 1024], [1024, 1366]]) {
-    test(`player choice buttons stay centered on the board and above the plate at ${width}x${height}, log ${log}`, async ({ page }) => {
-      await page.setViewportSize({ width, height });
-      await loadTargetChoice(page, log);
-      await expect.poll(async () => (await placement(page)).offCenter).toBeLessThanOrEqual(3);
-      await expect.poll(async () => (await placement(page)).intoPlate).toBeLessThanOrEqual(0.5);
+const placed = { centered: true, abovePlate: true, fullAndClickable: true, choiceCount: 4 };
+
+for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 768], [768, 1024], [1366, 1024], [1024, 1366]]) {
+  test(`player choices stay centered and hit-testable above the plate at ${width}x${height} with and without the log`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadTargetChoice(page);
+    await expect.poll(() => placement(page)).toMatchObject(placed);
+    const closed = await placement(page);
+    const log = page.getByRole("region", { name: "Game log panel", exact: true });
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    await expect(log).toBeVisible();
+    await expect.poll(async () => {
+      const next = await placement(page);
+      return { ...next, boardReduced: width < 1024 ? next.boardHeight < closed.boardHeight : next.boardWidth < closed.boardWidth };
+    }).toMatchObject({ ...placed, boardReduced: true });
+    await log.getByRole("button", { name: "Close game log", exact: true }).click();
+    await expect(log).toBeHidden();
+    await expect.poll(() => placement(page)).toMatchObject({
+      ...placed, boardWidth: closed.boardWidth, boardHeight: closed.boardHeight,
     });
-  }
+  });
+}
+
+for (const controlled of [false, true]) {
+  test(`choices track the bottom plate when the band moves${controlled ? " during a controlled turn" : ""}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await loadTargetChoice(page, controlled ? controlledTurnSave() : save);
+    await expect(page.locator(bottomHud)).toHaveAttribute("data-player-hud", controlled ? "1" : "0");
+    await expect.poll(() => placement(page)).toMatchObject(placed);
+    const before = await placement(page);
+    await page.keyboard.press("Control+Shift+L");
+    const splitter = page.locator("[data-flex-splitter='bottom']");
+    await expect(splitter).toBeVisible();
+    const box = (await splitter.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 65, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => {
+      const after = await placement(page);
+      return {
+        ...after,
+        movedWithoutResizing: after.plateTop < before.plateTop - 40 && after.plateHeight === before.plateHeight &&
+          after.boardWidth === before.boardWidth && after.boardHeight === before.boardHeight,
+        closeToPlate: after.gap >= 7 && after.gap <= 10,
+      };
+    }).toMatchObject({ ...placed, movedWithoutResizing: true, closeToPlate: true });
+  });
 }
 
 test("player choice buttons scale with the screen above 1080p", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await loadTargetChoice(page, "closed");
+  await loadTargetChoice(page);
+  await expect.poll(() => placement(page)).toMatchObject(placed);
   const before = (await placement(page)).height;
   await page.setViewportSize({ width: 3840, height: 2160 });
   await expect.poll(async () => (await placement(page)).height / before).toBeCloseTo(2, 1);
+  await expect.poll(() => placement(page)).toMatchObject(placed);
 });

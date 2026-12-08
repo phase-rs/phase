@@ -1,7 +1,11 @@
 import { useLayoutEffect, type RefObject } from "react";
 
 const TABLET_OR_LARGER = "(min-width: 700px) and (min-height: 700px)";
+const SPLIT_PORTRAIT = "(width < 64rem) and (orientation: portrait)";
 const GAP_PX = 8;
+// The right dock can spend at most 42% of the board on clearance. Keep the
+// majority for the unscaled lands, support and command tracks (also at 2×).
+const RIGHT_DOCK_SHARE = 0.42;
 
 /** Reserve horizontal room in the local lower rows for the docked controls
  * that reach up to them. Measure against the area's bottom, not the cards:
@@ -11,12 +15,20 @@ export function useDockedRailClearance(layoutRef: RefObject<HTMLDivElement | nul
     const layout = layoutRef.current;
     if (!enabled || !layout) return;
     const board = layout.closest("[data-game-board-column]");
-    const rail = board?.querySelector("[data-flex-zone='actionRail']");
+    const rail = board?.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
     const right = rail?.querySelector("[data-mobile-action-right]");
-    const left = rail?.querySelector("[data-mobile-action-left]");
     if (!rail || !right) return;
 
     const viewport = matchMedia(TABLET_OR_LARGER);
+    const portrait = matchMedia(SPLIT_PORTRAIT);
+    let left: Element | null = null;
+    let fit = 1;
+    const applyFit = (next: number) => {
+      if (Math.abs(next - fit) < 0.0001) return;
+      fit = next;
+      if (fit === 1) rail.style.removeProperty("scale");
+      else rail.style.scale = String(fit);
+    };
     let lastLeft = 0;
     let lastRight = 0;
     const measure = () => {
@@ -28,17 +40,50 @@ export function useDockedRailClearance(layoutRef: RefObject<HTMLDivElement | nul
       const matrix = transform === "none" ? null : new DOMMatrixReadOnly(transform);
       if (viewport.matches && (!matrix || (matrix.e === 0 && matrix.f === 0))) {
         const bounds = layout.getBoundingClientRect();
-        const bottom = bounds.bottom - parseFloat(getComputedStyle(layout).paddingBottom);
+        const bottom = bounds.bottom - parseFloat(getComputedStyle(layout).paddingBottom) + GAP_PX;
+        const split = portrait.matches;
+        const requestedScale = matrix?.a ?? 1;
+        const railBounds = rail.getBoundingClientRect();
+        const rightLimit = Math.floor(bounds.width * RIGHT_DOCK_SHARE);
+
+        if (split) {
+          // This rail already fills the board. Scaling from its center would
+          // push the docked left and right controls past their viewport edges.
+          applyFit(1 / requestedScale);
+        } else {
+          const scale = requestedScale * fit;
+          const room = rightLimit - (bounds.right - railBounds.right) - GAP_PX;
+          let maxScale = requestedScale;
+          for (const child of right.children) {
+            if (child.hasAttribute("data-rail-nudge")) continue;
+            const box = child.getBoundingClientRect();
+            if (!box.width || !box.height) continue;
+            const reach = (railBounds.right - box.left) / scale;
+            const rise = (railBounds.bottom - box.top) / scale;
+            // A child can use more horizontal room while it is still below
+            // the cards. Otherwise fit the dock to the width budget, not the cards
+            // to the rail. Leave the saved scale intact for wider or moved docks.
+            const fitsWidth = room / reach;
+            const staysBelow = (railBounds.bottom - bottom) / rise;
+            maxScale = Math.min(maxScale, Math.max(fitsWidth, staysBelow));
+          }
+          const fittedScale = maxScale < requestedScale ? Math.floor(maxScale * 100) / 100 : requestedScale;
+          applyFit(fittedScale / requestedScale);
+        }
+
         const leftCluster = left?.getBoundingClientRect();
-        if (leftCluster?.width && leftCluster.top < bottom + GAP_PX) {
+        if (leftCluster?.width && leftCluster.top < bottom) {
           insetLeft = Math.ceil(leftCluster.right - bounds.left + GAP_PX);
         }
         for (const child of right.children) {
           if (child.hasAttribute("data-rail-nudge")) continue;
           const box = child.getBoundingClientRect();
-          if (!box.width || !box.height || box.top >= bottom + GAP_PX) continue;
+          if (!box.width || !box.height || box.top >= bottom) continue;
           insetRight = Math.max(insetRight, Math.ceil(bounds.right - box.left + GAP_PX));
         }
+        if (!split) insetRight = Math.min(insetRight, rightLimit);
+      } else {
+        applyFit(1);
       }
       // Use spare width in the sparser cell before wrapping cards. The saved
       // ratio still divides the space left over from the cells' preferred widths.
@@ -60,21 +105,26 @@ export function useDockedRailClearance(layoutRef: RefObject<HTMLDivElement | nul
     const observeControls = () => {
       resize.disconnect();
       resize.observe(layout);
+      left = rail.querySelector("[data-mobile-action-left]");
       if (left) resize.observe(left);
       for (const child of right.children) resize.observe(child);
       measure();
     };
     const children = new MutationObserver(observeControls);
     children.observe(right, { childList: true });
+    children.observe(rail, { childList: true });
     const position = new MutationObserver(measure);
     position.observe(rail, { attributes: true, attributeFilter: ["style"] });
     viewport.addEventListener("change", measure);
+    portrait.addEventListener("change", measure);
     observeControls();
     return () => {
       resize.disconnect();
       children.disconnect();
       position.disconnect();
       viewport.removeEventListener("change", measure);
+      portrait.removeEventListener("change", measure);
+      applyFit(1);
       layout.style.removeProperty("--local-rail-left");
       layout.style.removeProperty("--local-rail-right");
       layout.style.removeProperty("--local-rail-cell-basis");

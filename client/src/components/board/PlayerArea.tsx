@@ -437,7 +437,7 @@ export function PlayerArea({
   const middleCells: Record<MiddleCell, MiddleCellDescriptor> = {
     lands: {
       className: `z-10 flex min-w-0 flex-1 gap-2 pl-2 ${landAlignClass}`,
-      style: { ...landStyle, flexGrow: landSupportRatio, flexBasis: "var(--local-rail-cell-basis, 0px)" },
+      style: { ...landStyle, flexGrow: landSupportRatio, flexShrink: 1 - landSupportRatio, flexBasis: "var(--local-rail-cell-basis, 0px)" },
       debugLabel: "Lands",
       flexZone: isOwnArea ? "lands-col" : undefined,
       labelKey: "battlefieldOverflow.lands.label",
@@ -464,7 +464,7 @@ export function PlayerArea({
     // the two sub-clusters without stacking them onto a second row.
     support: {
       className: `z-10 flex min-w-0 flex-1 gap-2 ${supportAlignClass}`,
-      style: { ...supportStyle, flexGrow: 1 - landSupportRatio, flexBasis: "var(--local-rail-cell-basis, 0px)" },
+      style: { ...supportStyle, flexGrow: 1 - landSupportRatio, flexShrink: landSupportRatio, flexBasis: "var(--local-rail-cell-basis, 0px)" },
       debugLabel: "Support",
       flexZone: isOwnArea ? "support-col" : undefined,
       labelKey: "battlefieldOverflow.support.label",
