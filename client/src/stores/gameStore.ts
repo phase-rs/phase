@@ -31,6 +31,7 @@ import type {
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
+import { presentBatchOnce } from "../game/batchPresentation";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
@@ -1995,6 +1996,14 @@ export const useGameStore = create<GameStore>()(
       });
       if (batch?.count && binding) {
         for (const receipt of batch.receipts) binding.publicationWaiters.get(receipt)?.(true);
+        // Each delivered receipt's rolls, scry and Un-card gestures show once the
+        // board they produced is committed, whichever route submitted it: a
+        // modal's `dispatch` reaches the engine without `runAction`, which shows
+        // its own receipts as it animates them (`presentBatchOnce` keeps one).
+        for (const receipt of batch.receipts) {
+          const sidecar = localMutationSidecars(receipt);
+          if (sidecar) presentBatchOnce(receipt, sidecar.events);
+        }
         if (!opts?.localRecovery && !pendingRead && ownsCapture) void finishLocalDeliveryCapture(binding, snapshot, batch, turnCheckpoint);
       }
       if (accepted && binding && !installation && pendingLocalReplacementSave(binding)) releaseLocalAttempt(binding);
