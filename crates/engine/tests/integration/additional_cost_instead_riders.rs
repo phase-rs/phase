@@ -1,30 +1,20 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, AdditionalCost, AdditionalCostOrigin, TargetRef};
+use engine::types::ability::{
+    AbilityCost, AdditionalCost, AdditionalCostOrigin, ContinuousModification, StaticDefinition,
+    TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 use engine::types::GameEvent;
-
-const DRAGONS_FIRE: &str = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Dragon you control.\nDragon's Fire deals 3 damage to target creature or planeswalker. If you revealed a Dragon card or chose a Dragon as you cast this spell, Dragon's Fire deals damage equal to the power of that card or creature instead.";
-const NASTY_END: &str = "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards. If the sacrificed creature was legendary, draw three cards instead.";
-const SPLITTING_THE_POWERSTONE: &str = "As an additional cost to cast this spell, sacrifice an artifact.\nCreate two tapped Powerstone tokens. If the sacrificed artifact was legendary, draw a card. (The tokens are artifacts with \"{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.\")";
-const GRIMA_WORMTONGUE: &str = "Your opponents can't gain life.\n{T}, Sacrifice another creature: Target player loses 1 life. If the sacrificed creature was legendary, amass Orcs 2.";
-
-fn dragons_fire(scenario: &mut GameScenario) -> ObjectId {
-    scenario
-        .add_spell_to_hand_from_oracle(P0, "Dragon's Fire", true, DRAGONS_FIRE)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Red],
-            generic: 1,
-        })
-        .id()
-}
 
 fn setup() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -65,37 +55,19 @@ fn assert_priority(runner: &GameRunner) {
 
 #[test]
 fn sacrifice_riders_read_the_paid_objects_historical_supertype() {
-    for (name, oracle, is_instant, core_type, mana, pip, land_count, base_draw) in [
-        (
-            "Nasty End",
-            NASTY_END,
-            true,
-            CoreType::Creature,
-            ManaColor::Black,
-            ManaCostShard::Black,
-            2,
-            2,
-        ),
+    for (name, core_type, mana, land_count, base_draw) in [
+        ("Nasty End", CoreType::Creature, ManaColor::Black, 2, 2),
         (
             "Splitting the Powerstone",
-            SPLITTING_THE_POWERSTONE,
-            false,
             CoreType::Artifact,
             ManaColor::Blue,
-            ManaCostShard::Blue,
             3,
             0,
         ),
     ] {
         for legendary in [false, true] {
             let mut scenario = setup();
-            let spell = scenario
-                .add_spell_to_hand_from_oracle(P0, name, is_instant, oracle)
-                .with_mana_cost(ManaCost::Cost {
-                    shards: vec![pip],
-                    generic: land_count - 1,
-                })
-                .id();
+            let spell = card(&mut scenario, P0, name, Zone::Hand);
             for _ in 0..land_count {
                 scenario.add_basic_land(P0, mana);
             }
@@ -109,8 +81,27 @@ fn sacrifice_riders_read_the_paid_objects_historical_supertype() {
                 }
                 permanent.id()
             };
-            let paid = payment("Paid permanent", legendary);
+            // The battlefield-only effect makes the paid permanent's supertype
+            // differ from its printed supertype in the graveyard.
+            let paid = payment("Paid permanent", !legendary);
             let decoy = payment("Other legendary permanent", true);
+            let modification = if legendary {
+                ContinuousModification::AddSupertype {
+                    supertype: Supertype::Legendary,
+                }
+            } else {
+                ContinuousModification::RemoveSupertype {
+                    supertype: Supertype::Legendary,
+                }
+            };
+            scenario
+                .add_creature(P0, "Supertype modifier", 2, 2)
+                .with_static_definition(
+                    StaticDefinition::continuous()
+                        .affected(TargetFilter::SpecificObject { id: paid })
+                        .affected_zone(Zone::Battlefield)
+                        .modifications(vec![modification]),
+                );
             let mut runner = scenario.build();
             cast(&mut runner, spell, vec![]);
             let WaitingFor::PayCost {
@@ -130,15 +121,13 @@ fn sacrifice_riders_read_the_paid_objects_historical_supertype() {
                 .act(GameAction::SelectCards { cards: vec![paid] })
                 .unwrap();
             assert_eq!(runner.state().objects[&paid].zone, Zone::Graveyard);
-            // Give the graveyard incarnation the opposite supertype, so only
-            // the historical battlefield characteristics yield the right draw.
-            let object = runner.state_mut().objects.get_mut(&paid).unwrap();
-            object.card_types.supertypes = if legendary {
-                vec![]
-            } else {
-                vec![Supertype::Legendary]
-            };
-            object.base_card_types.supertypes = object.card_types.supertypes.clone();
+            assert_eq!(
+                runner.state().objects[&paid]
+                    .card_types
+                    .supertypes
+                    .contains(&Supertype::Legendary),
+                !legendary
+            );
             assert_eq!(runner.state().stack.len(), 1);
             runner.resolve_top();
             assert_priority(&runner);
@@ -157,10 +146,7 @@ fn sacrifice_riders_read_the_paid_objects_historical_supertype() {
 fn grima_only_amasses_for_a_legendary_sacrifice() {
     for legendary in [false, true] {
         let mut scenario = setup();
-        let grima = scenario
-            .add_creature_from_oracle(P0, "Gríma Wormtongue", 1, 4, GRIMA_WORMTONGUE)
-            .with_subtypes(vec!["Human", "Advisor"])
-            .id();
+        let grima = card(&mut scenario, P0, "Gríma Wormtongue", Zone::Battlefield);
         let paid = {
             let mut sacrifice = scenario.add_creature(P0, "Sacrifice", 2, 2);
             if legendary {
@@ -257,11 +243,7 @@ fn behold_damage_reads_the_selected_occurrence() {
         ),
     ] {
         let mut scenario = setup();
-        let spell = if optional {
-            dragons_fire(&mut scenario)
-        } else {
-            card(&mut scenario, P0, name, Zone::Hand)
-        };
+        let spell = card(&mut scenario, P0, name, Zone::Hand);
         let growth = card(&mut scenario, P0, "Giant Growth", Zone::Hand);
         let motion = response
             .filter(|name| *name != "Giant Growth")
@@ -420,17 +402,16 @@ fn behold_damage_reads_the_selected_occurrence() {
 #[test]
 fn paying_bargain_does_not_enable_the_declined_behold_rider() {
     let mut scenario = setup();
-    // Synthetic: Bargain on Dragon's Fire is an unrelated paid additional cost.
-    let fire = scenario
-        .add_spell_to_hand_from_oracle(P0, "Dragon's Fire", true, DRAGONS_FIRE)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Red],
-            generic: 1,
-        })
-        .with_keyword(engine::types::keywords::Keyword::Bargain)
-        .id();
+    let fire = card(&mut scenario, P0, "Dragon's Fire", Zone::Hand);
+    // Grant an unrelated optional cost to the fixture spell during casting.
+    scenario
+        .add_creature(P0, "Bargain source", 2, 2)
+        .with_static(StaticMode::CastWithKeyword {
+            keyword: Keyword::Bargain,
+        });
     let artifact = scenario
-        .add_artifact_from_oracle(P0, "Bargain payment", "")
+        .add_creature(P0, "Bargain payment", 2, 2)
+        .as_artifact()
         .id();
     let dragon = scenario
         .add_creature(P0, "Unchosen Dragon", 5, 5)
