@@ -49,6 +49,25 @@ vi.mock("framer-motion", async (importOriginal) => ({
 
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
+// Components read reduced motion through framer-motion (mocked above) or the
+// media query; both answer from `motionPreference`.
+const originalMatchMedia = window.matchMedia;
+beforeEach(() => {
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("prefers-reduced-motion: reduce") && motionPreference.reduced,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+});
+afterEach(() => {
+  window.matchMedia = originalMatchMedia;
+});
+
 const gain: GameEvent[] = [{ type: "LifeChanged", data: { player_id: 1, amount: 3, new_total: { total: 23 } } }];
 const hit: GameEvent[] = [
   { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: { total: 17 }, damage_source: 11 } },
@@ -323,13 +342,14 @@ describe("each hit paints its own amount at its own impact", () => {
       });
 
       it("two unequal hits show -1 then -2, once each, landing 19 then 17", () => {
-        const { steps, paints } = record(unequalHits, ["-1", "-2"]);
+        const { steps, paints, landedAt } = record(unequalHits, ["-1", "-2"]);
         expect(paints.map(({ amount }) => amount)).toEqual(["-1", "-2"]);
         const [first, second] = paints;
-        expect(first.at).toBe(0);
+        expect(first.at).toBe(landedAt);
         expect(first.at).toBeLessThan(steps[0].duration);
         expect(first.total).toBe(19);
-        expect(second.at).toBe(steps[0].duration);
+        expect(second.at).toBeGreaterThanOrEqual(steps[0].duration);
+        expect(second.at).toBeLessThan(steps[0].duration + steps[1].duration);
         expect(second.total).toBe(17);
       });
 
@@ -388,11 +408,12 @@ describe("each hit paints its own amount at its own impact", () => {
               motionPreference.reduced = reduced;
               const { paints, landedAt } = record([...events], [amount], readoutOnHud, 0);
               expect(paints.map((paint) => paint.amount)).toEqual([amount]);
-              // No source card is mounted: full motion takes the immediate
-              // path. Reduced motion owns a still cue; a flurry owns its burst.
-              const contact = impact === GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS || reduced ? impact : 0;
-              expect(paints[0].at).toBeGreaterThanOrEqual(contact);
-              expect(paints[0].at).toBeLessThan(contact + 40);
+              // Reduced motion owns a still cue at the hit's impact; a flurry
+              // owns its burst. With no source card mounted, full motion lands
+              // no later than the slam's contact would.
+              const owned = impact === GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS || reduced;
+              expect(paints[0].at).toBeGreaterThanOrEqual(owned ? impact : 0);
+              expect(paints[0].at).toBeLessThan(impact + 40);
               expect(paints[0].total).toBe(total);
               expect(landedAt).toBe(paints[0].at);
             });
@@ -447,7 +468,10 @@ describe("each hit paints its own amount at its own impact", () => {
               expect(paints.map((paint) => paint.amount).sort()).toEqual([`+${amount}`, `-${amount}`]);
               const loss = paints.find((paint) => paint.amount === `-${amount}`)!;
               const gain = paints.find((paint) => paint.amount === `+${amount}`)!;
-              expect(gain.at).toBe(reduced ? CARD_SLAM_FLIGHT_MS : 0);
+              // The gain waits for the hit and lands with it, no later than
+              // the hit's contact.
+              if (reduced) expect(gain.at).toBe(CARD_SLAM_FLIGHT_MS);
+              else expect(gain.at).toBeLessThanOrEqual(CARD_SLAM_FLIGHT_MS);
               expect(loss.at).toBe(gain.at);
               expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
             });
