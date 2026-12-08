@@ -1301,6 +1301,7 @@ pub(crate) fn activate_mana_source_option_with_output(
     events: &mut Vec<GameEvent>,
     resume: ManaAbilityResume,
 ) -> Result<WaitingFor, EngineError> {
+    let start = events.len();
     let waiting_for = if let Some(ability_index) = option.ability_index {
         let ability = state
             .objects
@@ -1400,6 +1401,14 @@ pub(crate) fn activate_mana_source_option_with_output(
 
     if option.penalty.is_undoable() {
         record_undoable_mana_tap(state, player, option.object_id, events);
+    }
+    // CR 605.4a + CR 608.2d: the fallback tap has no mana-ability frame whose
+    // completion settles its range, so it is the last owner of the selections
+    // it wrote for its own tap. Its coupled triggered mana abilities resolve
+    // here, using those selections, and what none of them took is released.
+    if option.ability_index.is_none() {
+        super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
+        super::triggers::release_tap_selections(state, &events[start..]);
     }
     Ok(waiting_for)
 }

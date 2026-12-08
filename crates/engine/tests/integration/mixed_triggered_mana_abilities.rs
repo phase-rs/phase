@@ -1527,6 +1527,59 @@ fn autopay_cast_pauses_for_overabundance_damage_order_then_casts() {
     assert_eq!(runner.life(P1), 16);
 }
 
+/// Dismember {1}{B/P}{B/P}: "({B/P} can be paid with either {B} or 2 life.)
+/// / Target creature gets -5/-5 until end of turn."
+///
+/// CR 601.2g + CR 601.2h + CR 605.4a + CR 616.1 + CR 107.4f + CR 120.3a: P1
+/// casts Dismember on P0's Grizzly Bears with automatic payment beside P0's
+/// Overabundance, Furnace of Rath and Torbran. The Swamp's Overabundance
+/// trigger resolves with its mana ability, before the cost is paid, so P1
+/// orders its damage before choosing how to pay the Phyrexian shards. Furnace
+/// first: 1 → 2 → 4, P1 16. B B then pay {1} and one {B/P}, and 2 life pays
+/// the other: P1 14, Dismember on the stack.
+#[test]
+fn phyrexian_cast_orders_overabundance_damage_before_the_shard_choice() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let furnace = real_card(&mut scenario, P0, "Furnace of Rath");
+    real_card(&mut scenario, P0, "Torbran, Thane of Red Fell");
+    let bears = real_card(&mut scenario, P0, "Grizzly Bears");
+    let swamp = real_card(&mut scenario, P1, "Swamp");
+    let dismember = hand_card(&mut scenario, P1, "Dismember");
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 receives priority to cast Dismember");
+
+    cast_targeting(
+        &mut runner,
+        dismember,
+        CastPaymentMode::Auto,
+        TargetRef::Object(bears),
+    );
+    replacement_choice_sources(&runner, P1);
+    assert_eq!(answer_replacement_choices(&mut runner, furnace), 1);
+
+    assert_eq!(
+        phyrexian_options(&runner),
+        vec![ShardOptions::ManaOrLife, ShardOptions::ManaOrLife]
+    );
+    assert_eq!(runner.life(P1), 16, "the ordered damage was dealt first");
+    assert!(runner.state().objects[&swamp].tapped);
+    assert!(runner.state().pending_replacement.is_none());
+
+    submit_phyrexian(&mut runner, &[ShardChoice::PayMana, ShardChoice::PayLife])
+        .expect("pay one shard with {B} and one with 2 life");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Dismember".to_string()]);
+    assert_eq!(runner.life(P1), 14);
+    assert_eq!(runner.life(P0), 20);
+}
+
 /// CR 608.2d + CR 106.12a: P1 taps Gruul Turf ("{T}: Add {R}{G}.") with the
 /// offered row whose Overabundance echo is R. The echo keeps that selection
 /// across the order question: no colour prompt, pool R 2 G 1, P1 16.
