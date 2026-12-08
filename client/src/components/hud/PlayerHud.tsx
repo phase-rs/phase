@@ -40,50 +40,52 @@ interface PlayerHudProps {
   sideControlsHost?: HTMLDivElement | null;
 }
 
-/** Collapsed touch content needs at most 258px plus 16px of bar chrome.
- *  Round up so the phase face and both 44px chips never compete for room. */
-const MIN_SLIM_BAR_WIDTH_PX = 280;
+/** The narrowest slot, in HUD px, whose widest bar leaves the side buttons their
+ *  room beside it. Anything narrower puts them at the top of the action rail.
+ *  The rule reads the slot alone, so neither the bar's content nor Undo coming
+ *  and going can move anything. */
+const SIDE_CONTROLS_BESIDE_BAR_PX = 1100;
 
-/** Decide against the unreserved slot, using the column's HUD-sized width even
- *  while it lives in the independently scaled rail. Neither docking nor Undo
- *  mounting can feed a different available width back into this decision. */
 function useSideControlsDock(
   anchor: HTMLDivElement | null,
-  column: HTMLDivElement | null,
   host: HTMLDivElement | null | undefined,
 ) {
   const [docked, setDocked] = useState(false);
   useLayoutEffect(() => {
     const slot = anchor?.closest<HTMLElement>("[data-player-bar-slot]");
     const hud = anchor?.closest<HTMLElement>("[data-player-hud]");
-    if (!column || !slot || !hud || !host || typeof ResizeObserver === "undefined") return;
+    if (!slot || !hud || !host || typeof ResizeObserver === "undefined") return;
     const publish = () => {
       const style = getComputedStyle(slot);
       const available = slot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const scale = hud.offsetHeight ? hud.getBoundingClientRect().height / hud.offsetHeight : 1;
-      // The 4px margin, and 1px for the fraction `offsetWidth` rounds away.
-      const reserve = column.childElementCount ? (column.offsetWidth + 5) * scale : 0;
-      const narrow = reserve > 0 && available < MIN_SLIM_BAR_WIDTH_PX * scale + reserve;
-      setDocked(narrow);
-      slot.style.setProperty("--hud-side-reserve", `${narrow ? 0 : Math.ceil(reserve)}px`);
+      setDocked(available < SIDE_CONTROLS_BESIDE_BAR_PX * scale);
     };
     const observer = new ResizeObserver(publish);
-    observer.observe(column);
     observer.observe(slot);
     observer.observe(hud);
-    // Flex Layout moves the HUD without resizing it. The rail's scale must
-    // never enter the fit calculation; its changed width resizes the slot.
-    const widget = hud.closest<HTMLElement>("[data-flex-zone]");
-    const styleObserver = new MutationObserver(publish);
-    if (widget) styleObserver.observe(widget, { attributes: true, attributeFilter: ["style"] });
     publish();
-    return () => {
-      observer.disconnect();
-      styleObserver.disconnect();
-      slot.style.removeProperty("--hud-side-reserve");
-    };
-  }, [anchor, column, host]);
+    return () => observer.disconnect();
+  }, [anchor, host]);
   return !!host && docked;
+}
+
+/** One DOM node for the side buttons, moved between the HUD and the rail. React
+ *  renders into it throughout, so an open life editor and its draft survive the
+ *  move, and so does focus. */
+function useMovableNode(target: HTMLElement | null | undefined) {
+  const [node] = useState(() => {
+    const element = document.createElement("div");
+    element.style.display = "contents";
+    return element;
+  });
+  useLayoutEffect(() => {
+    if (!target || node.parentElement === target) return;
+    const focused = node.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    target.append(node);
+    focused?.focus();
+  }, [node, target]);
+  return node;
 }
 
 export function PlayerHud({ ref, sideControlsHost }: PlayerHudProps) {
@@ -148,8 +150,10 @@ export function PlayerHud({ ref, sideControlsHost }: PlayerHudProps) {
   // Only the normal-height desktop gets the docked slim bar.
   const slimBar = !compact;
   const [sideControlsAnchor, setSideControlsAnchor] = useState<HTMLDivElement | null>(null);
-  const [sideControlsColumn, setSideControlsColumn] = useState<HTMLDivElement | null>(null);
-  const sideControlsDocked = useSideControlsDock(sideControlsAnchor, sideControlsColumn, sideControlsHost);
+  const sideControlsDocked = useSideControlsDock(sideControlsAnchor, sideControlsHost);
+  const sideControlsNode = useMovableNode(
+    sideControlsDocked ? sideControlsHost : sideControlsAnchor,
+  );
   const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
   const label = getPlayerDisplayName(playerId, playerId);
   const targetClick = isValidTarget ? handleTargetClick : undefined;
@@ -221,7 +225,6 @@ export function PlayerHud({ ref, sideControlsHost }: PlayerHudProps) {
   // extensions. Padding contains both extensions, including above a hint.
   const sideControls = (
     <div
-      ref={setSideControlsColumn}
       data-player-hud-side-controls=""
       data-placement={sideControlsDocked ? "rail" : "side"}
       style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / ${railScale})` } : undefined}
@@ -264,7 +267,7 @@ export function PlayerHud({ ref, sideControlsHost }: PlayerHudProps) {
             turnActive={isMyTurn}
           />
           <div ref={setSideControlsAnchor} className="contents" />
-          {sideControlsDocked && sideControlsHost ? createPortal(sideControls, sideControlsHost) : sideControls}
+          {createPortal(sideControls, sideControlsNode)}
         </>
       ) : (
         <>

@@ -99,12 +99,13 @@ export function trailingContentShrank(
   );
 }
 
-/** The bar's fit slot has the side-control padding; its parent owns the
- *  independent width used to decide whether those controls fit beside it.
- *  Observing the fit slot also catches Undo appearing or disappearing without
- *  a resize of that parent. Outside the dock, use the nearest positioned box. */
+/** The bar's slot: the dock layer, whose content box is the room the bar has
+ *  and does not follow the bar's own content. Every box between the two is
+ *  content-sized. The docked log narrows the layer and the action rail's
+ *  reserve pads it, so observing it covers both. Outside the dock, the nearest
+ *  positioned box stands in. */
 function findBarSlot(frame: HTMLElement): HTMLElement | null {
-  const slot = frame.closest<HTMLElement>("[data-player-bar-fit-slot], [data-player-bar-slot]");
+  const slot = frame.closest<HTMLElement>("[data-player-bar-slot]");
   if (slot !== null) return slot;
   let node = frame.parentElement;
   while (node) {
@@ -393,7 +394,7 @@ export function PlayerBar({
         <div
           ref={contentRef}
           data-hud-bar-content=""
-          className={`flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap ${tight ? "gap-[6px] -mr-[2px] pr-[2px] touch-tablet:-mr-[11px] touch-tablet:pr-[11px]" : "gap-[10px] -mr-[2px] pr-[2px]"}`}
+          className={`flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap ${tight ? "gap-1 -mr-[4px] pr-[4px] touch-tablet:gap-[6px] touch-tablet:-mr-[11px] touch-tablet:pr-[11px]" : "gap-[10px] -mr-[2px] pr-[2px]"}`}
         >
         {/* Avatar + turn owner over the life total. While the seat is a legal
             target this whole cluster is the target button the plate used to

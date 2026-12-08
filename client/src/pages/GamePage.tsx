@@ -1959,33 +1959,24 @@ function GamePageContent({
               style={{
                 bottom: "var(--player-bar-bottom, 0px)",
                 // This container's content width excludes only the piles and
-                // action rail. Moving Undo must never change the fit decision.
+                // action rail; the side buttons reserve nothing in it.
                 paddingLeft: "var(--hand-piles-reserve, 0px)",
-                paddingRight: "var(--corner-hand-reserve, 0px)",
+                // 8px of clear board between a full-width bar and the action
+                // panel, whose left edge the reserve ends on.
+                paddingRight: "calc(var(--corner-hand-reserve, 0px) + 8px)",
                 zIndex: GAME_Z.slimBar,
               }}
             >
-              <div
-                data-player-bar-fit-slot=""
-                className="flex w-full min-w-0 justify-center"
-                style={{
-                  // Mirror the side column only when there is room to centre
-                  // the bar. Narrow slots lend that column to the action rail.
-                  paddingLeft: "max(0px, min(var(--hud-side-reserve, 0px), 100% - var(--hud-side-reserve, 0px) * 2 - 17rem))",
-                  paddingRight: "var(--hud-side-reserve, 0px)",
-                }}
+              <DraggableWidget
+                target={{ kind: "widget", key: "playerHud" }}
+                flexZone="playerHud"
+                // Only the bar and its buttons take the pointer: the boxes
+                // around them would take it from a card showing past the
+                // bar's rounded corners.
+                className="pointer-events-none w-fit min-w-0 max-w-full [&_[data-hud-plate]]:pointer-events-auto"
               >
-                <DraggableWidget
-                  target={{ kind: "widget", key: "playerHud" }}
-                  flexZone="playerHud"
-                  // Only the bar and its buttons take the pointer: the boxes
-                  // around them would take it from a card showing past the
-                  // bar's rounded corners.
-                  className="pointer-events-none w-fit min-w-0 max-w-full [&_[data-hud-plate]]:pointer-events-auto"
-                >
-                  {playerHud}
-                </DraggableWidget>
-              </div>
+                {playerHud}
+              </DraggableWidget>
             </div>
           )}
         </div>
