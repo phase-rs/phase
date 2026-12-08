@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -27,6 +29,20 @@ const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../..",
 );
+
+// Interpreter for the printings generator suites. Prefer `/bin/bash` when it is
+// executable: on macOS that is the stock bash 3.2 the repo supports, whereas a
+// Homebrew `bash` on PATH is bash 5 and would let a bash-4+ construct pass
+// every behavioural row unnoticed. Same precedent as
+// scripts/lib/prelowered_ratchet_tests.sh ("under the OLDEST bash on the box").
+function printingsGeneratorBash(): string {
+  try {
+    accessSync("/bin/bash", fsConstants.X_OK);
+    return "/bin/bash";
+  } catch {
+    return "bash";
+  }
+}
 
 function withTempDir(run: (dir: string) => void, prefix = "scryfall-") {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
@@ -1578,7 +1594,7 @@ describe("Scryfall generation scripts — reversible cards (issue #2031)", () =>
         ]),
       );
 
-      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      execFileSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
@@ -1659,7 +1675,7 @@ describe("Scryfall generation scripts — printings face images (#10899)", () =>
         ]),
       );
 
-      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      execFileSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
@@ -1733,31 +1749,97 @@ describe("Scryfall generation scripts — per-oracle printings shards", () => {
     ];
   }
 
-  // The repo supports stock macOS bash 3.2 (see scripts/check-prelowered-ratchet.sh),
-  // so the printings generator must not use bash-4-only constructs.
-  it("keeps the printings generator free of bash-4-only constructs", () => {
+  // Static denylist of NAMED bash-4+ constructs in the printings generator. This
+  // is a lint, not proof of bash 3.2 compatibility: it only flags the constructs
+  // listed here. The behavioural 3.2 check is that every generator row in this
+  // suite runs under `/bin/bash` (stock 3.2 on macOS) via printingsGeneratorBash().
+  // Each entry carries a planted sample line so the guard proves it discriminates.
+  const testV = /(?:\[\[?|\btest)\s+!?\s*-v\s/;
+  const declFlag = /\b(?:declare|typeset|local)\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*[glu]/;
+  const oneCharCase = /\$\{[A-Za-z_]\w*(?:\[[^\]]*\])?[\^,]/;
+  const caseTerminator = /;;?&/;
+  const autoFd = /(?<!\$)\{[A-Za-z_]\w*\}\s*[<>]/;
+  const bash4Only: Array<{ name: string; pattern: RegExp; samples: string[] }> = [
+    { name: "mapfile", pattern: /\bmapfile\b/, samples: ["mapfile -t lines < file"] },
+    { name: "readarray", pattern: /\breadarray\b/, samples: ["readarray -t lines < file"] },
+    { name: "associative array", pattern: /\b(?:declare|typeset|local)\s+-[a-zA-Z]*A/, samples: ["declare -A seen"] },
+    { name: "nameref", pattern: /\b(?:declare|typeset|local)\s+-[a-zA-Z]*n/, samples: ["local -n ref=target"] },
+    { name: "case modification", pattern: /\$\{[^}]*(?:,,|\^\^)[^}]*\}/, samples: ['echo "${name^^}"'] },
+    { name: "negative array subscript", pattern: /\$\{[A-Za-z_]\w*\[-\d+\]\}/, samples: ['echo "${arr[-1]}"'] },
+    { name: "|&", pattern: /\|&/, samples: ["cmd |& tee log"] },
+    { name: "&>>", pattern: /&>>/, samples: ["cmd &>> log"] },
+    { name: "coproc", pattern: /\bcoproc\b/, samples: ["coproc worker { cat; }"] },
+    {
+      name: "-v variable test",
+      pattern: testV,
+      samples: ["[[ -v MAYBE ]] && echo set", "test -v MAYBE", "if [ -v MAYBE ]; then", "[[ ! -v MAYBE ]]"],
+    },
+    {
+      name: "declare/local/typeset -g -l -u",
+      pattern: declFlag,
+      samples: ["declare -g GLOBAL=1", "local -l lowered=$1", "typeset -u UPPER", "declare -r -g CONST=1"],
+    },
+    {
+      name: "single-char case modification",
+      pattern: oneCharCase,
+      samples: ['echo "${name^}"', 'echo "${name,}"', 'echo "${arr[0]^}"'],
+    },
+    {
+      name: "@ transformation operator",
+      pattern: /\$\{[A-Za-z_]\w*(?:\[[^\]]*\])?@[QEPAaUuLKk]\}/,
+      samples: ['echo "${name@Q}"', 'echo "${name@E}"', 'echo "${name@a}"'],
+    },
+    { name: "wait -n", pattern: /\bwait\s+-[a-zA-Z]*n/, samples: ["wait -n", "wait -fn"] },
+    {
+      name: "EPOCHREALTIME/EPOCHSECONDS/BASHPID",
+      pattern: /\$\{?(?:EPOCHREALTIME|EPOCHSECONDS|BASHPID)\b/,
+      samples: ['now="$EPOCHREALTIME"', 'now="${EPOCHSECONDS}"', 'echo "$BASHPID"'],
+    },
+    { name: ";;& / ;& case terminator", pattern: caseTerminator, samples: ["  a) echo a ;;&", "  a) echo a ;&"] },
+    { name: "{name}> / {name}< automatic fd", pattern: autoFd, samples: ["exec {fd}> out.txt", "exec {fd}< in.txt"] },
+    { name: "shopt globstar", pattern: /\bshopt\b[^\n]*\bglobstar\b/, samples: ["shopt -s globstar"] },
+  ];
+  const flagBash4Only = (code: string) =>
+    bash4Only.filter(({ pattern }) => pattern.test(code)).map(({ name }) => name);
+
+  it("flags every planted bash-4+ sample line (the denylist discriminates)", () => {
+    for (const { name, samples } of bash4Only) {
+      for (const sample of samples) {
+        expect(flagBash4Only(sample), `sample for "${name}": ${sample}`).toContain(name);
+      }
+    }
+  });
+
+  it("does not flag benign bash 3.2 lines that resemble denylisted constructs", () => {
+    const benign = [
+      'echo "${name:-a,b}"',
+      'echo "${HOME}>x"',
+      'echo "${#arr[@]}"',
+      "cmd && other",
+      "local -r CONST=1",
+      "declare -a list",
+      "wait",
+      "wait $pid",
+      '[ -n "$x" ]',
+      "[[ -z $x ]]",
+      "case $x in a) echo a ;; esac",
+    ];
+    for (const line of benign) {
+      expect(flagBash4Only(line), line).toEqual([]);
+    }
+  });
+
+  it("has no named bash-4+ construct in the printings generator source", () => {
     const source = readFileSync(path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh"), "utf8");
     const code = source
       .split(/\r?\n/)
       .filter((line) => !/^\s*#/.test(line))
       .join("\n");
-    const bash4Only: Array<[string, RegExp]> = [
-      ["mapfile", /\bmapfile\b/],
-      ["readarray", /\breadarray\b/],
-      ["associative array", /\b(?:declare|typeset|local)\s+-[a-zA-Z]*A/],
-      ["nameref", /\b(?:declare|typeset|local)\s+-[a-zA-Z]*n/],
-      ["case modification", /\$\{[^}]*(?:,,|\^\^)[^}]*\}/],
-      ["negative array subscript", /\$\{[A-Za-z_]\w*\[-\d+\]\}/],
-      ["|&", /\|&/],
-      ["&>>", /&>>/],
-      ["coproc", /\bcoproc\b/],
-    ];
-    const hits = bash4Only.filter(([, pattern]) => pattern.test(code)).map(([name]) => name);
-    expect(hits).toEqual([]);
+    expect(flagBash4Only(code)).toEqual([]);
   });
 
   function generate(dir: string, bulk: string, env: Record<string, string> = {}, cwd = REPO_ROOT) {
-    const result = spawnSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+    const result = spawnSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
       cwd,
       env: {
         ...process.env,
@@ -2348,7 +2430,7 @@ describe("Scryfall generation scripts — scheme layouts (Archenemy)", () => {
         ]),
       );
 
-      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      execFileSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
@@ -2536,7 +2618,7 @@ describe("Scryfall generation scripts — planar layouts (Planechase)", () => {
         ]),
       );
 
-      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      execFileSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
