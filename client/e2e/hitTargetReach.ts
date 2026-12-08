@@ -61,8 +61,14 @@ export function installReach(): void {
       for (let node = button.parentElement; node; node = node.parentElement) {
         const style = getComputedStyle(node);
         if ((axis === "x" ? style.overflowX : style.overflowY) === "visible") continue;
+        // Overflow clips inside the border and scrollbar, at the node's scale.
+        // The root's client box is the viewport, which has neither.
+        if (node === document.documentElement || !(node instanceof HTMLElement)) continue;
         const box = node.getBoundingClientRect();
-        const [start, end] = axis === "x" ? [box.left, box.right] : [box.top, box.bottom];
+        const scale = axis === "x" ? box.width / node.offsetWidth || 1 : box.height / node.offsetHeight || 1;
+        const start = axis === "x" ? box.left + node.clientLeft * scale : box.top + node.clientTop * scale;
+        const end = start + (axis === "x" ? node.clientWidth : node.clientHeight) * scale;
+        // Half a pixel: the client sizes are whole numbers.
         if (from < start - 0.5 || to > end + 0.5) return true;
       }
       return false;

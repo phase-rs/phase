@@ -36,6 +36,9 @@ test("44px reach rejects fractional shortfalls, gaps and covered ends, with ance
   <button class="tile" id="fractional-padding" style="left: 100px; top: 450px; box-sizing: content-box; width: 58px; height: 31px; padding: 0.5px; border: 1px solid"></button>
   <div style="position: absolute; left: 201px; top: 450px; width: 43px; height: 60px; overflow: hidden">
     <button id="clipped-wide" style="left: -1px; top: 0; width: 44px; height: 60px"></button>
+  </div>
+  <div style="position: absolute; left: 250px; top: 450px; width: 43px; height: 60px; overflow: hidden; border: 1px solid">
+    <button id="clipped-in-border" style="left: -1px; top: 0; width: 44px; height: 60px"></button>
   </div>`);
   await page.evaluate(installReach);
   const reachOf = (id: string) => page.locator(`#${id}`).evaluate((button) => (window as unknown as ReachWindow).reachOf(button));
@@ -63,4 +66,5 @@ test("44px reach rejects fractional shortfalls, gaps and covered ends, with ance
   expect(await reachOf("covered-wide")).toEqual(shortWide);
   // One pixel lost to an ancestor's clip is not reach.
   expect(await reachOf("clipped-wide")).toEqual(shortWide);
+  expect(await reachOf("clipped-in-border")).toEqual(shortWide);
 });
