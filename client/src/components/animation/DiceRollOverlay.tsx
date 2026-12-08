@@ -106,9 +106,9 @@ function hasWebGL(): boolean {
  * coin flip's outcome): each sits in a row as wide as the overlay inside them,
  * and fits itself to that row (`bannerTitle`).
  *
- * The backdrop dims the whole screen, but the roll centres on the board
- * (`boardRef`, GamePage's board column), so a docked game log beside or
- * below the board does not push it off the board's centre.
+ * The backdrop dims the whole screen, but the roll centres horizontally on the
+ * board (`boardRef`, GamePage's board column), so a game log docked beside the
+ * board does not push it off the board's centre.
  */
 export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement | null> } = {}) {
   const diceRoll = useUiStore((s) => s.diceRoll);
@@ -134,7 +134,7 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
   const yieldsToPrompt =
     diceRoll?.context !== "startingPlayer" &&
     (waitingForType === "PhysicalContest" || (canAct && waitingForType !== "Priority"));
-  const boardBox = useViewportInsets(boardRef, diceRoll !== null);
+  const boardBox = useBoardColumnInsets(boardRef, diceRoll !== null);
 
   // Tap-to-skip via keyboard: Escape dismisses the current roll (advancing to
   // the next queued one, or clearing the overlay). Bound only while a roll is
@@ -237,38 +237,60 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
 
 const FULL_SCREEN: CSSProperties = { inset: 0 };
 
+/** The horizontal offset a transform adds to the element (a screen shake), so
+ *  the box follows the board's layout, not a frame of its shake. */
+function translateX(element: HTMLElement): number {
+  const transform = getComputedStyle(element).transform;
+  if (!transform || transform === "none" || typeof DOMMatrixReadOnly === "undefined") return 0;
+  return new DOMMatrixReadOnly(transform).m41;
+}
+
 /**
- * The element's box as insets from the viewport edges, kept current while
- * `active` (the element resizes when the game log docks or undocks, and with
- * the window). Null without an element, so the caller falls back to the whole
- * screen.
+ * The element's left and right edges as insets from the viewport's, full
+ * height, kept current while `active`: the board column narrows when the game
+ * log docks beside it and widens when it closes. Only the horizontal edges
+ * follow the board, as the board's choice buttons do; vertical placement stays
+ * the viewport's, so a log docked below a short board never pushes the roll
+ * off the top of the screen. Null without an element, so the caller falls back
+ * to the whole screen; an element attached after the roll starts is picked up
+ * on the next frame.
  */
-function useViewportInsets(ref: RefObject<HTMLElement | null> | undefined, active: boolean): CSSProperties | null {
+function useBoardColumnInsets(ref: RefObject<HTMLElement | null> | undefined, active: boolean): CSSProperties | null {
   const [insets, setInsets] = useState<CSSProperties | null>(null);
   useLayoutEffect(() => {
-    const element = ref?.current;
-    if (!active || !element) {
+    if (!active || !ref) {
       setInsets(null);
       return;
     }
-    const measure = () => {
-      const box = element.getBoundingClientRect();
-      const next = {
-        top: box.top,
-        right: window.innerWidth - box.right,
-        bottom: window.innerHeight - box.bottom,
-        left: box.left,
+    let frame = 0;
+    let detach = () => {};
+    const attach = () => {
+      const element = ref.current;
+      if (!element) {
+        frame = requestAnimationFrame(attach);
+        return;
+      }
+      const measure = () => {
+        const box = element.getBoundingClientRect();
+        const shift = translateX(element);
+        const left = box.left - shift;
+        const right = window.innerWidth - (box.right - shift);
+        setInsets((prev) => (prev && prev.left === left && prev.right === right
+          ? prev : { top: 0, bottom: 0, left, right }));
       };
-      setInsets((prev) => (prev && prev.top === next.top && prev.right === next.right
-        && prev.bottom === next.bottom && prev.left === next.left ? prev : next));
+      measure();
+      const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+      observer?.observe(element);
+      window.addEventListener("resize", measure);
+      detach = () => {
+        observer?.disconnect();
+        window.removeEventListener("resize", measure);
+      };
     };
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(element);
-    window.addEventListener("resize", measure);
+    attach();
     return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", measure);
+      cancelAnimationFrame(frame);
+      detach();
     };
   }, [ref, active]);
   return insets;

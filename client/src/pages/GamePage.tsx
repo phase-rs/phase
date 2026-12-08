@@ -1629,6 +1629,7 @@ function GamePageContent({
         // opened it is gone (a drawer or viewer that closed as it opened it).
         data-focus-fallback=""
         tabIndex={-1}
+        data-game-board-column=""
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         style={gamePageStyle}
       onContextMenu={(e) => {
