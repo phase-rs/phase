@@ -153,14 +153,6 @@ impl Board {
                         offered, expected,
                         "CR 701.66a: earthbend targets lands its controller controls"
                     );
-                    // CR 701.66a: only lands this player controls are legal, so
-                    // P1's Island is offered only when this player controls it.
-                    assert!(
-                        !offered.contains(&self.their_island)
-                            || expected.contains(&self.their_island),
-                        "CR 701.66a: an Island this player does not control must \
-                         not be offered"
-                    );
                     self.act(GameAction::ChooseTarget {
                         target: Some(TargetRef::Object(land)),
                     });
@@ -317,7 +309,7 @@ fn solid_ground_earthbend_places_four_counters_through_its_replacement() {
 ///
 /// It also carries (d)/(e): the delayed return's "you" is the earthbending
 /// player (CR 603.7e), not the source's current controller, so the land comes
-/// back under P0 even though P1 owns Solid Ground.
+/// back under P0 even though P1 controls Solid Ground.
 #[test]
 fn solid_ground_earthbend_places_three_counters_when_an_opponent_holds_the_replacement() {
     let db = crate::support::shared_card_db().expect("integration card fixture must load");
