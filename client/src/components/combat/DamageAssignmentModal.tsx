@@ -35,8 +35,8 @@ function useObjectNamer() {
  * Submits a damage division once and hides the modal while it is in flight.
  * The engine validator is authoritative and may refuse a draft the modal's
  * advisory gate allowed; a refusal reports the engine's error and shows the
- * modal again with the draft intact. Any other outcome leaves it hidden: the
- * division was applied, or the prompt it answered has moved on.
+ * modal again with the draft intact. An `applied` or `superseded` outcome
+ * keeps it hidden.
  */
 function useDivisionSubmit() {
   const [submitted, setSubmitted] = useState(false);
