@@ -393,68 +393,47 @@ test("a hand card ignores a pointer passing across it", async ({ page }) => {
   // With a preview delay, which the store skips once a preview is open.
   await load(page, 1440, 900, "closed", 7, 2, "no-preference", 0, 300);
   await page.waitForTimeout(1000);
-  const card = page.locator("[data-hand-card]").nth(3);
+  const card = page.locator("[data-hand-card]").nth(3); // Island
+  const other = page.locator("[data-hand-card]").last(); // Forest
   const box = (await card.boundingBox())!;
-  const x = box.x + box.width / 2;
-  // Down across the card and onto the bar at once, as a reach for the bar does.
-  // Dispatched in the page, so a slow host cannot stretch the gaps into a rest.
-  await card.evaluate((node, x) => {
-    const top = node.getBoundingClientRect().top;
-    const fire = (type: string, y: number) => node.dispatchEvent(new PointerEvent(type, {
-      bubbles: true, pointerType: "mouse", clientX: x, clientY: y,
-    }));
-    fire("pointerover", top + 4);
-    return new Promise<void>((done) => {
-      let step = 0;
-      const tick = () => {
-        fire("pointermove", top + 4 + 30 * ++step);
-        if (step < 3) return void setTimeout(tick, 12);
-        node.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
-        done();
-      };
-      setTimeout(tick, 12);
-    });
-  }, x);
-  await page.waitForTimeout(500);
-  expect((await card.boundingBox())!.y).toBeCloseTo(box.y, 0);
-  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
-
-  // The same card, with the pointer brought to rest on it.
-  await page.mouse.move(x, box.y + 20);
-  await expect.poll(async () => box.y - (await card.boundingBox())!.y).toBeGreaterThan(4);
-  await expect(page.locator("[data-card-preview]")).toBeVisible();
-
-  // With that preview open, cross the last card (a Forest) without stopping.
   const preview = () => page.evaluate(() => {
     const node = document.querySelector("[data-card-preview]");
     return [node?.textContent ?? "", ...Array.from(node?.querySelectorAll("img") ?? [], (image) => image.alt)].join(" ");
   });
+  // Dispatched in one task, so no host is slow enough to turn the crossing into
+  // a rest. The mouse events are what an ungated card would answer.
+  const point = (target: typeof card, leave: boolean) => target.evaluate((node, leave) => {
+    const rect = node.getBoundingClientRect();
+    const init = { bubbles: true, pointerType: "mouse", clientX: rect.x + rect.width / 2 };
+    node.dispatchEvent(new PointerEvent("pointerover", { ...init, clientY: rect.top + 4 }));
+    node.dispatchEvent(new MouseEvent("mouseover", { ...init, clientY: rect.top + 4 }));
+    if (!leave) return;
+    for (const step of [1, 2, 3]) {
+      node.dispatchEvent(new PointerEvent("pointermove", { ...init, clientY: rect.top + 4 + 30 * step }));
+    }
+    node.dispatchEvent(new PointerEvent("pointerout", init));
+    node.dispatchEvent(new MouseEvent("mouseout", init));
+  }, leave);
+
+  // Across the card and off it, as a reach for the bar goes.
+  await point(card, true);
+  await page.waitForTimeout(600);
+  expect((await card.boundingBox())!.y).toBeCloseTo(box.y, 0);
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+
+  // The same card, with the real pointer brought to rest on it.
+  await page.mouse.move(box.x + box.width / 2, box.y + 20);
+  await expect.poll(async () => box.y - (await card.boundingBox())!.y).toBeGreaterThan(4);
   await expect.poll(preview).toContain("Island");
-  const other = page.locator("[data-hand-card]").last();
-  const whilePassing = await other.evaluate((node) => {
-    const box = node.getBoundingClientRect();
-    const fire = (type: string, y: number) => node.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, {
-      bubbles: true, pointerType: "mouse", clientX: box.x + box.width / 2, clientY: y,
-    } as PointerEventInit));
-    fire("pointerover", box.top + 4);
-    fire("mouseover", box.top + 4);
-    return new Promise<string>((done) => {
-      let step = 0;
-      const tick = () => {
-        fire("pointermove", box.top + 4 + 30 * ++step);
-        if (step < 3) return void setTimeout(tick, 12);
-        // Read before the pointer has been still long enough to count as resting.
-        setTimeout(() => {
-          const shown = document.querySelector("[data-card-preview]");
-          done([shown?.textContent ?? "", ...Array.from(shown?.querySelectorAll("img") ?? [], (image) => image.alt)].join(" "));
-        }, 10);
-      };
-      setTimeout(tick, 12);
-    });
-  });
-  expect(whilePassing).toContain("Island");
-  expect(whilePassing).not.toContain("Forest");
-  // Left still on it, the same pointer switches the preview.
+
+  // With that preview open, crossing a second card changes nothing, then or later.
+  await point(other, true);
+  await page.waitForTimeout(600);
+  expect(await preview()).toContain("Island");
+  expect(await preview()).not.toContain("Forest");
+
+  // A pointer that stays on the second card does switch it.
+  await point(other, false);
   await expect.poll(preview).toContain("Forest");
 });
 
