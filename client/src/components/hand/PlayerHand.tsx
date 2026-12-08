@@ -5,6 +5,7 @@ import type { MotionValue, PanInfo } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { CardImage } from "../card/CardImage.tsx";
+import { UnimplementedMechanicsBadge } from "../card/UnimplementedMechanicsBadge.tsx";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
@@ -937,7 +938,10 @@ const HandCard = memo(function HandCard({
   // sit under it, which is fine for a plain hover; opening the chooser closes
   // the zoom (playCard) so its ring shows. Drag start releases the id
   // (onDragStart), so a dragged card is never hidden for the zoom's exit.
-  const isZoomSource = useUiStore((s) => s.handZoomSourceId === objectId);
+  const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const isZoomSource = useUiStore(
+    (s) => s.handZoomSourceId === objectId && s.handZoomGeneration === sessionGeneration,
+  );
   const isMobileDragged = useUiStore(
     (s) =>
       s.mobileHandGesture?.phase === "drag"
@@ -1105,7 +1109,6 @@ const HandCard = memo(function HandCard({
           foilObjectId={objectId}
           foilHidden={flightHidden || isMobileDragged}
           foilTilt={isDragging && !shouldReduceMotion ? { x: foilDragX, y: foilDragY } : undefined}
-          unimplementedMechanics={unimplementedMechanics}
           className="!w-[var(--hand-card-w)] !h-[var(--hand-card-h)]"
         />
         {/* The cost pips are part of the face: the zoom redraws the cost, so a
@@ -1117,6 +1120,8 @@ const HandCard = memo(function HandCard({
           <ManaCostPips cost={displayCost} isReduced={isReduced} backFace={backFace} size="fluid" />
         </div>
         </div>
+        {/* Outside the face: the warning stays when the face is handed to the zoom. */}
+        <UnimplementedMechanicsBadge mechanics={unimplementedMechanics} variant="overlay" />
         {/* The storm count stays visible: the zoom does not draw it. */}
         {stormCopyCount !== undefined && (
           <StormCopyBadge count={stormCopyCount} variant="fan" />

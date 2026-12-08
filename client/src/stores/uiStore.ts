@@ -283,6 +283,9 @@ interface UiStoreState {
    *  release (hand card drag start; a game boundary with no zoom mounted). */
   handZoomSourceId: ObjectId | null;
   handZoomOwner: number | null;
+  /** The `gameSessionGeneration` the claim was made in. A replacement game reuses
+   *  object ids, so the fan honours the claim only for that session. */
+  handZoomGeneration: number | null;
   isDragging: boolean;
   showTurnBanner: boolean;
   turnBannerText: string;
@@ -436,7 +439,7 @@ interface UiStoreActions {
   setCombatClickHandler: (handler: ((id: ObjectId) => void) | null) => void;
   setPreviewSticky: (sticky: boolean) => void;
   setHandZoomSourceId: (id: ObjectId | null) => void;
-  claimHandZoomSource: (id: ObjectId, owner: number) => void;
+  claimHandZoomSource: (id: ObjectId, owner: number, generation: number) => void;
   releaseHandZoomSource: (owner: number) => void;
   setDragging: (dragging: boolean) => void;
   flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean) => void;
@@ -527,6 +530,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   previewSticky: false,
   handZoomSourceId: null,
   handZoomOwner: null,
+  handZoomGeneration: null,
   isDragging: false,
   showTurnBanner: false,
   turnBannerText: "",
@@ -842,10 +846,13 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => set({ previewSticky: sticky }),
-  setHandZoomSourceId: (id) => set({ handZoomSourceId: id, handZoomOwner: null }),
-  claimHandZoomSource: (id, owner) => set({ handZoomSourceId: id, handZoomOwner: owner }),
+  setHandZoomSourceId: (id) => set({ handZoomSourceId: id, handZoomOwner: null, handZoomGeneration: null }),
+  claimHandZoomSource: (id, owner, generation) =>
+    set({ handZoomSourceId: id, handZoomOwner: owner, handZoomGeneration: generation }),
   releaseHandZoomSource: (owner) =>
-    set((s) => (s.handZoomOwner === owner ? { handZoomSourceId: null, handZoomOwner: null } : {})),
+    set((s) => (s.handZoomOwner === owner
+      ? { handZoomSourceId: null, handZoomOwner: null, handZoomGeneration: null }
+      : {})),
   setDragging: (dragging) => set({ isDragging: dragging }),
   flashTurnBanner: (text, turnNumber, isYourTurn) => {
     // Banner duration scales with both the global Animation Speed slider

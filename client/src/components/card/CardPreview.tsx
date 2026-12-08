@@ -39,6 +39,7 @@ import type { BackPresentation } from "../../services/sleeves.ts";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
+import { UnimplementedMechanicsBadge } from "./UnimplementedMechanicsBadge.tsx";
 import { ReportCardButton, type CardReportContext } from "./ReportCardButton.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
@@ -134,6 +135,8 @@ interface HandPreviewOrigin {
   centerX: number;
   rotation: number;
   width: number;
+  /** The game session this was measured in. */
+  sessionGeneration: number;
 }
 
 let handZoomTokenCounter = 0;
@@ -202,7 +205,11 @@ export function CardPreview({
     if (heldSourceOrigin) {
       setMeasuredHandOrigin({
         objectId: handSourceObjectId,
-        origin: { objectId: handSourceObjectId, ...heldSourceOrigin },
+        origin: {
+          objectId: handSourceObjectId,
+          sessionGeneration: useGameStore.getState().gameSessionGeneration,
+          ...heldSourceOrigin,
+        },
       });
       return;
     }
@@ -232,6 +239,7 @@ export function CardPreview({
         centerX: rect.left + rect.width / 2,
         rotation: Number.isFinite(rotation) ? rotation : 0,
         width: source.offsetWidth || rect.width,
+        sessionGeneration: useGameStore.getState().gameSessionGeneration,
       },
     });
   }, [cardName, handSourceObjectId, heldSourceOrigin]);
@@ -749,6 +757,8 @@ function CardPreviewInner({
         })()
       : defaultDesktopStyle;
 
+  const showsParsedPanel =
+    altHeld && !suppressArtLookup && Boolean(frontParseDetails || engineFrontFace);
   const animatePreview = animationSpeedMultiplier > 0;
   const movePreview = animatePreview && !shouldReduceMotion;
   const previewControls = useAnimationControls();
@@ -857,7 +867,10 @@ function CardPreviewInner({
   if (handZoomToken.current == null) handZoomToken.current = nextHandZoomToken();
   const claimHandZoomSource = useUiStore((s) => s.claimHandZoomSource);
   const releaseHandZoomSource = useUiStore((s) => s.releaseHandZoomSource);
-  const handZoomSourceId = handPreview ? handOrigin.objectId : null;
+  // The zoom owns the card only while it draws the card: the parsed-abilities
+  // panel shows neither art nor cost.
+  const handZoomSourceId = handPreview && !showsParsedPanel ? handOrigin.objectId : null;
+  const handZoomGeneration = handPreview ? handOrigin.sessionGeneration : null;
   const handZoomOwner = useUiStore((s) => s.handZoomOwner);
   // An exiting zoom (presence ended) keeps its claim but never renews it: a
   // drag start releases the id on purpose while the zoom is still leaving.
@@ -874,7 +887,7 @@ function CardPreviewInner({
   // changes, so a zoom that is brought back (same key) re-claims after a release.
   useLayoutEffect(() => {
     const token = handZoomToken.current!;
-    if (handZoomSourceId == null) {
+    if (handZoomSourceId == null || handZoomGeneration == null) {
       releaseHandZoomSource(token);
       return;
     }
@@ -888,10 +901,14 @@ function CardPreviewInner({
     }
     if (!isPresent) return;
     const state = useUiStore.getState();
-    if (state.handZoomOwner !== token || state.handZoomSourceId !== handZoomSourceId) {
-      claimHandZoomSource(handZoomSourceId, token);
+    if (
+      state.handZoomOwner !== token
+      || state.handZoomSourceId !== handZoomSourceId
+      || state.handZoomGeneration !== handZoomGeneration
+    ) {
+      claimHandZoomSource(handZoomSourceId, token, handZoomGeneration);
     }
-  }, [handZoomSourceId, handZoomOwner, isPresent, fadesInPlace, fadeSettled, claimHandZoomSource, releaseHandZoomSource]);
+  }, [handZoomSourceId, handZoomGeneration, handZoomOwner, isPresent, fadesInPlace, fadeSettled, claimHandZoomSource, releaseHandZoomSource]);
   // A zoom brought back while it is leaving (same key) is put back by framer at
   // its `initial` pose, which is invisible, and the effect that grows it in does
   // not run again when nothing it reads has changed. Grow it in again here. This
@@ -975,7 +992,7 @@ function CardPreviewInner({
       data-card-preview
     >
       <motion.div
-        className={`rounded-[4%] transition-[box-shadow] motion-safe:duration-100 ${mobileHandHighlightClass}`}
+        className={`relative rounded-[4%] transition-[box-shadow] motion-safe:duration-100 ${mobileHandHighlightClass}`}
         style={{ transformOrigin: "50% 85%" }}
         animate={wobbleHeldPreview ? { rotate: [0, -0.55, 0.55, 0] } : { rotate: 0 }}
         transition={
@@ -990,7 +1007,7 @@ function CardPreviewInner({
         data-mobile-hand-preview-state={mobileHandPreviewState}
         data-mobile-hand-preview-wobble={wobbleHeldPreview || undefined}
       >
-        {altHeld && !suppressArtLookup && (frontParseDetails || engineFrontFace) ? (
+        {showsParsedPanel ? (
           <ParsedAbilitiesPanel
             name={showOtherFace ? (engineBackFace?.name ?? backFaceName ?? "") : (obj?.name ?? engineFrontFace?.name ?? frontFaceName)}
             cardTypes={showOtherFace ? engineBackFace?.card_type : (obj?.card_types ?? engineFrontFace?.card_type)}
@@ -1021,6 +1038,10 @@ function CardPreviewInner({
             altAvailable={Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}
           />
+        )}
+        {/* The hand zoom lies over its card, so it carries the card's warning. */}
+        {handPreview && !showsParsedPanel && (
+          <UnimplementedMechanicsBadge mechanics={obj?.unimplemented_mechanics} variant="overlay" />
         )}
       </motion.div>
     </motion.div>

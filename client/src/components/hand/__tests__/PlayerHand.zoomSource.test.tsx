@@ -23,6 +23,8 @@ const dragStarts = vi.hoisted(() => new Map<number, () => void>());
 // does not run framer-motion's animation clock, so the end of the zoom's fade
 // is signalled by calling the callback production code passes to it).
 const motionPrefs = vi.hoisted(() => ({ reduced: false }));
+// What the card database knows about a card's parsed abilities; the Alt panel needs it.
+const parseDetails = vi.hoisted(() => ({ current: null as null | [] }));
 const previewFade = vi.hoisted(() => ({ complete: null as null | (() => void) }));
 vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof import("framer-motion")>();
@@ -46,11 +48,12 @@ vi.mock("framer-motion", async (importOriginal) => {
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
   useEngineCardData: () => null,
-  useCardParseDetails: () => null,
+  useCardParseDetails: () => parseDetails.current,
   useCardRulings: () => [],
 }));
 
 const HAND = [401, 402, 403];
+const session = () => useGameStore.getState().gameSessionGeneration;
 
 /** `seats` real players: seat 0 holds the hand, every other seat holds one card of its own. */
 function setHand(seats: number) {
@@ -91,6 +94,12 @@ function giveHandPriority(actions: GameAction[]) {
   });
 }
 
+/** Swap one hand card's object for `card`. */
+function patchCard(id: number, card: ReturnType<typeof gameObjectFactory.build>) {
+  const state = useGameStore.getState().gameState!;
+  useGameStore.setState({ gameState: { ...state, objects: { ...state.objects, [id]: card } } });
+}
+
 function outer(container: HTMLElement, id: number) {
   return container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
 }
@@ -121,9 +130,12 @@ afterEach(() => {
   vi.restoreAllMocks();
   motionPrefs.reduced = false;
   previewFade.complete = null;
+  parseDetails.current = null;
   useUiStore.setState({
     handZoomSourceId: null,
     handZoomOwner: null,
+    handZoomGeneration: null,
+    altHeld: false,
     inspectedObjectId: null,
     previewSource: null,
     isDragging: false,
@@ -148,7 +160,7 @@ describe.each([2, 3, 4, 6])("PlayerHand zoom source, %i seats", (seats) => {
     const { container } = render(<PlayerHand />);
     for (const id of HAND) expect(face(container, id)).not.toHaveClass("opacity-0");
 
-    act(() => useUiStore.setState({ handZoomSourceId: 402 }));
+    act(() => useUiStore.setState({ handZoomSourceId: 402, handZoomGeneration: session() }));
 
     expect(face(container, 402)).toHaveClass("opacity-0");
     expect(face(container, 401)).not.toHaveClass("opacity-0");
@@ -170,7 +182,7 @@ describe.each([2, 3, 4, 6])("PlayerHand zoom source, %i seats", (seats) => {
     expect(kept.style.pointerEvents).toBe("");
     expect(kept.getAttribute("data-hand-held-source")).toBeNull();
 
-    act(() => useUiStore.setState({ handZoomSourceId: 403 }));
+    act(() => useUiStore.setState({ handZoomSourceId: 403, handZoomGeneration: session() }));
     expect(face(container, 402)).not.toHaveClass("opacity-0");
     expect(face(container, 403)).toHaveClass("opacity-0");
 
@@ -208,7 +220,84 @@ describe("PlayerHand zoom source with the real preview", () => {
     expect(face(container, 402)).not.toHaveClass("opacity-0");
   });
 
-  it("hides the cost pips with the face, and keeps the cues the zoom does not draw", async () => {
+  it("shows, hides and restores the card's real mana pips with its face", async () => {
+    setHand(2);
+    patchCard(402, gameObjectFactory.withId(402).inHand().named("Serra Angel").withCost(["White", "White"], 3).build());
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    // The backdrop plus one badge each for {3}, {W} and {W}.
+    const pips = () => outer(container, 402).querySelector<HTMLElement>("[data-mana-cost-backdrop]")?.parentElement;
+    const expectPips = (hidden: boolean) => {
+      expect(pips()?.children).toHaveLength(4);
+      expect(pips()!.closest(".opacity-0") !== null).toBe(hidden);
+    };
+    expectPips(false);
+
+    hoverCard(container, 402);
+    await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
+    expectPips(true);
+    // The selection ring layer and the edge highlights are not inside the face.
+    const inner = face(container, 402).parentElement!;
+    expect(inner.className).toContain("rounded-lg");
+    expect(inner.className).not.toContain("opacity-0");
+
+    act(() => useUiStore.getState().dismissPreview());
+    await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
+    expectPips(false);
+  });
+
+  it("gives the face and pips back while Alt shows the parsed abilities, and takes them again", async () => {
+    parseDetails.current = [];
+    setHand(2);
+    patchCard(402, gameObjectFactory.withId(402).inHand().named("Serra Angel").withCost(["White", "White"], 3).build());
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    const pips = () => outer(container, 402).querySelector<HTMLElement>("[data-mana-cost-backdrop]")!;
+    hoverCard(container, 402);
+    await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
+
+    act(() => useUiStore.setState({ altHeld: true }));
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
+    expect(pips().closest(".opacity-0")).toBeNull();
+
+    act(() => useUiStore.setState({ altHeld: false }));
+    expect(face(container, 402)).toHaveClass("opacity-0");
+    expect(pips().closest(".opacity-0")).not.toBeNull();
+  });
+
+  it("keeps the unsupported-mechanics warning on the card and shows it on the zoom", async () => {
+    setHand(2);
+    // Devoid / "Exile target nonland permanent. ... you may spend colorless mana as though it
+    // were mana of any color to cast that spell." The card database marks that last clause.
+    patchCard(402, gameObjectFactory.withId(402).inHand().named("Abstruse Appropriation")
+      .withCost(["White", "Black"], 2)
+      .build({ unimplemented_mechanics: ["Effect: unrepresentable_mana_spend_concession"] }));
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    const badge = () => outer(container, 402).querySelector<HTMLElement>('[data-testid="unimplemented-mechanics-badge"]');
+    expect(badge()).not.toBeNull();
+
+    hoverCard(container, 402);
+    await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
+    expect(badge()).not.toBeNull();
+    expect(badge()!.closest(".opacity-0, [aria-hidden]")).toBeNull();
+    const zoom = container.querySelector("[data-card-preview]")!;
+    expect(zoom.querySelector('[data-testid="unimplemented-mechanics-badge"]')).not.toBeNull();
+  });
+
+  it("does not carry the zoom's claim into a replacement game that reuses the id", async () => {
     setHand(2);
     const { container } = render(
       <>
@@ -219,14 +308,13 @@ describe("PlayerHand zoom source with the real preview", () => {
     hoverCard(container, 402);
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
 
-    // The zoom redraws the cost, so a pip left behind would ghost through it.
-    const pips = outer(container, 402).querySelector('[class*="@container"]');
-    expect(pips).not.toBeNull();
-    expect(face(container, 402).contains(pips)).toBe(true);
-    // The selection ring layer and the edge highlights are not inside the face.
-    const inner = face(container, 402).parentElement!;
-    expect(inner.className).toContain("rounded-lg");
-    expect(inner.className).not.toContain("opacity-0");
+    // An in-place import: a new session whose hand reuses the same ids, zoom still open.
+    act(() => useGameStore.setState({
+      gameSessionGeneration: session() + 1,
+      gameState: structuredClone(useGameStore.getState().gameState!),
+    }));
+    expect(container.querySelector("[data-card-preview]")).not.toBeNull();
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
   });
 
   it("double-clicking the hovered card with several actions closes the zoom so the chooser ring shows", async () => {
@@ -422,9 +510,9 @@ describe("PlayerHand zoom source under reduced motion, interrupted exit", () => 
 describe("hand zoom claim tokens", () => {
   it("an old owner's release never clears a newer owner's claim (ABA)", () => {
     const ui = useUiStore.getState();
-    ui.claimHandZoomSource(7, 1);
+    ui.claimHandZoomSource(7, 1, 0);
     ui.setHandZoomSourceId(null); // drag-start release
-    ui.claimHandZoomSource(7, 2); // same card, new zoom
+    ui.claimHandZoomSource(7, 2, 0); // same card, new zoom
     ui.releaseHandZoomSource(1); // the old zoom finally unmounts
     expect(useUiStore.getState().handZoomSourceId).toBe(7);
     expect(useUiStore.getState().handZoomOwner).toBe(2);
