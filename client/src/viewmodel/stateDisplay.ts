@@ -334,6 +334,20 @@ export interface StateDisplayInput {
   perspective: PlayerId;
   canActLocal: boolean;
   autoPass: AutoPassMode | null | undefined;
+  /**
+   * The object the engine published a reaction-aware Pass turn as held for
+   * (`ViewerInteraction.passTurnResponseTo`), or null/absent. A held request is
+   * a live priority window the player decides, so it is not narrated as
+   * automation: the engine has already declined to pass this window.
+   */
+  passTurnResponseTo?: number | null;
+  /**
+   * The seat this client submits for (`usePlayerId()`), which differs from
+   * `perspective` under turn control: the controller renders the controlled
+   * seat at the bottom. Used only to recognise a published binding it is the
+   * authorized actor for (CR 723.5 + CR 805.5b).
+   */
+  actingSeat?: PlayerId;
   spectating: boolean;
 }
 
@@ -353,9 +367,21 @@ export function stateDisplayFor({
   perspective,
   canActLocal,
   autoPass,
+  passTurnResponseTo = null,
+  actingSeat,
   spectating,
 }: StateDisplayInput): StateDisplay {
-  const autoKind = spectating ? "none" : autoPassKind(autoPass);
+  // A Pass turn held for a response is an ordinary priority window for the
+  // viewer: the light, the pause and the action button all read it as such, so
+  // none of them disagrees with the actionable priority row. The engine
+  // publishes the reason to the viewer who decides the held window, so it does
+  // not matter which request the viewer's OWN seat carries: a controller keeps
+  // its own "my next turn" request while it decides a controlled seat's hold.
+  const passTurnHeld = !spectating
+    && passTurnResponseTo !== null
+    && canActLocal
+    && waitingFor?.type === "Priority";
+  const autoKind = spectating || passTurnHeld ? "none" : autoPassKind(autoPass);
   const turnDisplay = turnDisplayFor(gameState, perspective, spectating);
   // The engine's published bindings name every unpassed owner on a shared-team
   // priority window; `waitingFor` names only the parked representative. Prefer
@@ -400,8 +426,18 @@ export function stateDisplayFor({
   // `canActLocal` to compare against.
   const rosterPrompt = waitingFor?.type === "MulliganDecision"
     || waitingFor?.type === "OpeningHandBottomCards";
-  const localIsActor = !spectating && actors.includes(perspective)
-    && (canActLocal || rosterPrompt);
+  // CR 723.5 + CR 805.5b: the controller of a team decides for owners that are
+  // not the seat it renders. Once the engine names the authorized actors and
+  // this client knows which seat acts for it, those bindings alone decide.
+  const bindingDecides = bindingsAuthoritative && actingSeat !== undefined
+    && waitingFor?.type === "Priority";
+  const localIsActor = !spectating && (
+    bindingDecides
+      ? (gameState?.derived?.priority_decision_bindings ?? []).some(
+        (binding) => binding.authorized_actor === actingSeat,
+      )
+      : actors.includes(perspective) && (canActLocal || rosterPrompt)
+  );
   const mine = localIsActor;
   const pending = waitingFor != null && waitingFor.type !== "GameOver"
     && waitingFor.type !== "ResolveAllReady"

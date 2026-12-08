@@ -2831,6 +2831,56 @@ test("sixth review F1: menu-anchored short stack keeps screen position across bo
   await expectBoundedHeader(page);
 });
 
+test("the expanded stack's resize grip resizes without dragging the panel", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadBoard(page, { dock: "right", scale: 0.5, shockOnly: true, logPanelLastChoice: "closed" });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  const panel = page.getByTestId("stack-panel");
+  const widget = page.locator('[data-flex-zone="stackPanel"]');
+  const entry = page.locator('[data-stack-entry="2"]');
+  const grip = widget.getByRole("slider", { name: "Resize", exact: true });
+  await waitForStill(panel);
+  await hitTest(grip);
+  const saved = () => page.evaluate(() => {
+    const layout = JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout;
+    return { offset: layout.widgets.stackPanel as { dx: number; dy: number }, scale: layout.scales.stack as number };
+  });
+  const translation = () => widget.evaluate((element) => {
+    const { transform } = getComputedStyle(element);
+    const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    return { x: matrix.e, y: matrix.f };
+  });
+  const home = { offset: { dx: 0, dy: 0 }, translation: { x: 0, y: 0 } };
+  expect(await translation()).toEqual(home.translation);
+  expect(await saved()).toEqual({ offset: home.offset, scale: 0.5 });
+  const before = await rectangle(entry);
+
+  // The right-docked panel grips bottom left, so dragging left grows it, and a
+  // leftward reposition is within its bounds too.
+  const grab = await rectangle(grip);
+  const pointer = { x: grab.x + grab.width / 2, y: grab.y + grab.height / 2 };
+  await page.mouse.move(pointer.x, pointer.y);
+  await page.mouse.down();
+  await page.mouse.move(pointer.x - 90, pointer.y, { steps: 10 });
+  await waitForStill(panel);
+  // Held: the stack has grown, with no reposition drag and its ghost outline.
+  expect(await translation()).toEqual(home.translation);
+  await expect(widget.locator(":scope > [aria-hidden].border-dashed")).toHaveCount(0);
+  expect((await rectangle(entry)).width).toBeGreaterThan(before.width + 20);
+
+  await page.mouse.up();
+  await waitForStill(panel);
+  const after = await saved();
+  expect(after.scale).toBeGreaterThan(0.7);
+  expect(after.offset).toEqual(home.offset);
+  expect(await translation()).toEqual(home.translation);
+});
+
 // CR 117.1 + CR 117.4: Full Control is never auto-passed, so the player's own
 // Resolve All stops at each of their windows for their explicit pass. The
 // engine publishes that pause (`derived.stack_run_pause`), and the action

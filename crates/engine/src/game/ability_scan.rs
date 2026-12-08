@@ -404,6 +404,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         reads_chosen_group: _,     // bound targets above carry the concrete values
         linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
+        instruction_card_type: _,  // local answer carried into the filter
         reads_return_result,       // instruction-local result is a dynamic read
         source_id: _,              // object id
         cast_occurrence: _,        // finalized-cast provenance, no dynamic read
@@ -603,6 +604,7 @@ fn scan_modal_choice(m: &ModalChoice, mode: ScanMode) -> Axes<'_> {
         constraints,
         mode_costs: _,
         mode_pawprints: _,
+        pawprint_block: _,
         entwine_cost: _,
         selection: _,
     } = m;
@@ -7803,11 +7805,13 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         cost: _,
         description: _,
         target_prompt: _,
-        declares_chosen_group: _,  // definition-local target identity
-        reads_chosen_group: _,     // effect and target metadata are scanned above
-        linked_exile_role: _,      // narrows the exile operand already classified by the effect
+        declares_chosen_group: _,       // definition-local target identity
+        reads_chosen_group: _,          // effect and target metadata are scanned above
+        linked_exile_role: _, // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
-        reads_return_result,       // instruction-local result is a dynamic read
+        pawprint_row: _,      // coverage provenance
+        reads_instruction_card_type: _, // the filter expresses the read
+        reads_return_result,  // instruction-local result is a dynamic read
         activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
