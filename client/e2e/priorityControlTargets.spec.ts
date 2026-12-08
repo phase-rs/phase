@@ -190,10 +190,11 @@ for (const layout of LAYOUTS) {
   });
 }
 
-// Every portrait touch screen, the 1024-wide iPad Pro included, shows each mode
-// as its glyph; a mouse-driven portrait window and every landscape window keep
-// their text. Either way each tile keeps its name and tooltip, and a tap target
-// at least 44px each way. The tablet sizes run on a touch screen
+// A control narrower than 14rem shows glyphs with any pointer. Every portrait
+// touch screen, the 1024-wide iPad Pro included, also shows each mode as its
+// glyph at any control width; the wide mouse-portrait and landscape layouts
+// tested here keep their text. Either way each tile keeps its name and tooltip,
+// and a tap target at least 44px each way. The tablet sizes run on a touch screen
 // (`pointer: coarse`), the desktop sizes and the 1024x1366 mouse case on a mouse.
 const FORMS = [
   { name: "iPad mini portrait", viewport: { width: 744, height: 1133 }, glyphs: true, touch: true },

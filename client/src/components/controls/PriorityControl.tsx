@@ -106,10 +106,10 @@ export function PriorityControl({ className }: { className?: string } = {}) {
             onClick={() => setMode(option)}
             className={`min-h-8 min-w-0 rounded-[7px] px-0.5 py-1 text-[10px] font-semibold leading-tight break-words transition-colors duration-150 lg:text-[11px] ${segmentHitArea(index)} ${segmentClass(option, option === mode)}`}
           >
-            {/* Text in the one-row layout. Wherever the segments wrap to two rows
-                the labels are too tight, so each segment shows its glyph; a touch
-                screen in portrait shows the glyph too (the 1024-wide tablet keeps
-                one row), so every portrait tablet matches. A mouse keeps text. */}
+            {/* Below 14rem the segments wrap to two rows and show glyphs, with
+                any pointer. A touch screen in portrait also shows glyphs in the
+                one-row layout (the 1024-wide tablet keeps one row), so every
+                portrait tablet matches. The remaining one-row layouts show text. */}
             <span className="@max-[14rem]:hidden portrait:pointer-coarse:hidden">{label}</span>
             <Icon className="mx-auto hidden h-4 w-4 @max-[14rem]:block portrait:pointer-coarse:block" />
           </button>

@@ -60,9 +60,10 @@ describe("PriorityControl", () => {
       const glyph = segment.querySelector("svg");
       expect(glyph?.getAttribute("aria-hidden")).toBe("true");
       // The container query on the control's own width swaps label for glyph
-      // below 14rem, where the grid wraps to two rows, and on a touch screen in
-      // portrait at any width (priorityControlTargets.spec.ts checks both in a
-      // real browser, and that a mouse in portrait keeps the text).
+      // below 14rem, where the grid wraps to two rows, with any pointer; a
+      // separate media query swaps it on a touch screen in portrait at any
+      // width (priorityControlTargets.spec.ts checks both in a real browser,
+      // and that a mouse in a wide portrait layout keeps the text).
       const labelClass = segment.querySelector("span")?.className ?? "";
       const glyphClass = glyph?.getAttribute("class") ?? "";
       expect(labelClass).toContain("@max-[14rem]:hidden");
