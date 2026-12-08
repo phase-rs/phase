@@ -306,6 +306,8 @@
     "versus": "VS",
     "skip": "Toca para omitir",
     "continue": "Toca para continuar",
+    "skipClick": "Haz clic para omitir",
+    "continueClick": "Haz clic para continuar",
     "you": "Tú",
     "youWonRoll": "Ganaste la tirada",
     "playerWonRoll": "{{name}} ganó la tirada",
