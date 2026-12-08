@@ -26738,6 +26738,60 @@ fn linked_exile_producer_barrier(ability: &ResolvedAbility) -> bool {
         )
 }
 
+/// CR 607.2a + CR 608.2g: a resolution-scoped free-cast window whose pool is
+/// the linked exile batch an earlier instruction of this resolution produced.
+fn resolution_window_reads_exile_batch(ability: &ResolvedAbility) -> bool {
+    matches!(
+        &ability.effect,
+        Effect::CastFromZone { target, driver: CastFromZoneDriver::ResolutionWindow { .. }, .. }
+            if target.references_exiled_by_source()
+                && !effect_refs_parent_target(&ability.effect)
+    )
+}
+
+/// CR 608.2c + CR 400.7j: "the rest" after a current-resolution free-cast
+/// window is the batch the exile instruction just published. Pin that window's
+/// random-bottom cleanup to the concrete set and the batch's incarnations now,
+/// before the window opens, so a cast inside the window (whose cost may publish
+/// its own "exiled this way" set — CR 400.7j, CR 601.2h) cannot rebind it.
+/// Independent exile producers remain barriers up to the window, as for the
+/// window's own pins.
+fn bind_resolution_window_batch_cleanup(
+    ability: &mut ResolvedAbility,
+    set: TrackedSetId,
+    batch: &[ObjectIncarnationRef],
+) -> bool {
+    if resolution_window_reads_exile_batch(ability) {
+        let mut bound = false;
+        for (_, child) in ability.child_links_mut() {
+            bound |= exile_from_top_until::bind_random_bottom_cleanup(child, set, batch);
+        }
+        return bound;
+    }
+    if linked_exile_producer_barrier(ability) {
+        return false;
+    }
+    let mut bound = false;
+    for (_, child) in ability.child_links_mut() {
+        bound |= bind_resolution_window_batch_cleanup(child, set, batch);
+    }
+    bound
+}
+
+/// The producer with its window cleanup pinned ([`bind_resolution_window_batch_cleanup`]),
+/// or `None` when no such cleanup follows it. Boxed and out of line so the rebound
+/// `ResolvedAbility` never occupies `resolve_chain_body`'s recursive frame.
+#[inline(never)]
+fn rebind_resolution_window_cleanup(
+    ability: &ResolvedAbility,
+    set: TrackedSetId,
+    batch: &[ObjectIncarnationRef],
+) -> Option<Box<ResolvedAbility>> {
+    let mut owned = ability.clone();
+    let sub = owned.sub_ability.as_deref_mut()?;
+    bind_resolution_window_batch_cleanup(sub, set, batch).then(|| Box::new(owned))
+}
+
 /// CR 608.2f: append one completed seat's exact exile batch to the single
 /// resolution window after a synthesized APNAP continuation. Independent exile
 /// producers remain barriers; only player-scope siblings may be crossed.
@@ -26748,13 +26802,7 @@ pub(super) fn bind_resolution_exile_batch_paths(
     if batch.is_empty() {
         return;
     }
-    let eligible = matches!(
-        &ability.effect,
-        Effect::CastFromZone { target, driver: CastFromZoneDriver::ResolutionWindow { .. }, .. }
-            if target.references_exiled_by_source()
-                && !effect_refs_parent_target(&ability.effect)
-    );
-    if eligible {
+    if resolution_window_reads_exile_batch(ability) {
         pin_resolution_exile_batch(ability, batch);
         for (_, child) in ability.child_links_mut() {
             bind_resolution_exile_batch_paths(child, batch);
@@ -33570,6 +33618,7 @@ fn resolve_chain_body(
         ability.effect,
         Effect::Counter { .. } | Effect::CounterAll { .. }
     ) && state.staged_population_parent.is_some();
+    let mut window_cleanup_owned = None;
     if !counter_result_pending && resolution_next_needs_tracked_set(state, ability) {
         publish_tracked_set_with_damage_delivery(
             state,
@@ -33591,7 +33640,14 @@ fn resolve_chain_body(
         {
             owner.referent_set = published;
         }
+        // CR 608.2c + CR 400.7j: an exile instruction's published batch is what a
+        // following free-cast window's "the rest" names.
+        if this_way_cause_for_effect(&ability.effect) == Some(ThisWayCause::Exiled) {
+            window_cleanup_owned = published
+                .and_then(|set| rebind_resolution_window_cleanup(ability, set, &linked_batch));
+        }
     }
+    let ability = window_cleanup_owned.as_deref().unwrap_or(ability);
 
     // CR 608.2c + CR 608.2d: after a resolved producer has no legal candidate,
     // continue the printed reciprocal instruction and present any required
