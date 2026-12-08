@@ -131,6 +131,27 @@ test("a thirty-card choice keeps compact cards and never scrolls sideways", asyn
   expect(sideways).toBeLessThanOrEqual(0);
 });
 
+test("a seven-card discard fits complete tiles in a 640x360 landscape scrollport", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 360 });
+  const tiles = await loadDiscard(page, 7);
+  // Let the entrance finish before testing painted, rather than layout, bounds.
+  await expect.poll(() => tiles.first().evaluate((tile) =>
+    new DOMMatrix(getComputedStyle(tile).transform).isIdentity,
+  )).toBe(true);
+  for (const tile of await tiles.all()) {
+    await tile.scrollIntoViewIfNeeded();
+    await expect.poll(() => tile.evaluate((element) => {
+      const scroller = element.closest(".overflow-y-auto") as HTMLElement;
+      const card = element.getBoundingClientRect();
+      const port = scroller.getBoundingClientRect();
+      return card.width >= 91.99
+        && card.height <= scroller.clientHeight + 0.01
+        && card.top >= port.top - 0.01 && card.bottom <= port.top + scroller.clientHeight + 0.01
+        && card.left >= port.left - 0.01 && card.right <= port.left + scroller.clientWidth + 0.01;
+    })).toBe(true);
+  }
+});
+
 for (const count of [7, 13]) {
   test(`a ${count}-card choice keeps a 92px floor at 320px without horizontal scrolling`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 844 });

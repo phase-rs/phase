@@ -48,11 +48,11 @@ afterEach(cleanup);
 
 describe("SelectableCardGrid tile size", () => {
   it.each([
-    [7, "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"],
-    [12, "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"],
-    [13, "max(92px, min(calc(116px * var(--screen-scale)), 24vw))"],
-    [30, "max(92px, min(calc(116px * var(--screen-scale)), 24vw))"],
-  ])("sizes a set of %i cards to grow with the screen", (count, width) => {
+    [7, "max(92px, min(calc(170px * var(--screen-scale)), 28vw, var(--grid-card-max-w, 100vw)))"],
+    [12, "max(92px, min(calc(170px * var(--screen-scale)), 28vw, var(--grid-card-max-w, 100vw)))"],
+    [13, "max(92px, min(calc(116px * var(--screen-scale)), 24vw, var(--grid-card-max-w, 100vw)))"],
+    [30, "max(92px, min(calc(116px * var(--screen-scale)), 24vw, var(--grid-card-max-w, 100vw)))"],
+  ])("sizes a set of %i cards to grow with the screen and fit its mobile scrollport", (count, width) => {
     const ids = Array.from({ length: count }, (_, index) => index + 1);
     const bears = Object.fromEntries(ids.map((id) => [id, obj(id, "Grizzly Bears")]));
     render(
@@ -71,6 +71,7 @@ describe("SelectableCardGrid tile size", () => {
     const scroller = screen.getByRole("status").parentElement!.lastElementChild as HTMLElement;
     expect(scroller.style.getPropertyValue("--card-w")).toBe(width);
     expect(scroller.style.getPropertyValue("--card-h")).toBe("calc(var(--card-w) * 1.4)");
+    expect(scroller).toHaveClass("max-lg:[container-type:size]", "max-lg:[--grid-card-max-w:calc(100cqh/1.4)]");
   });
 });
 

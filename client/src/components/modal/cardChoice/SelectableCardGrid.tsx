@@ -44,10 +44,14 @@ const LARGE_TILE_LIMIT = 12;
 // --card-h, so both are overridden here (CardImage `size` only changes the
 // fetched resolution). Tiles grow with the screen; a narrow window caps them by
 // its width, and a large set keeps compact tiles so more of it fits at once.
+// Below lg the overlay has a definite height, so its grid scrollport can be a
+// size container. Cap the card by that content height and derive its width;
+// desktop keeps its content-sized dialog and the existing width-based sizing.
+// Flex tiles avoid the image wrapper's inline baseline gap on those screens.
 function gridTileVars(count: number): CSSProperties {
   const width = count <= LARGE_TILE_LIMIT
-    ? "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"
-    : "max(92px, min(calc(116px * var(--screen-scale)), 24vw))";
+    ? "max(92px, min(calc(170px * var(--screen-scale)), 28vw, var(--grid-card-max-w, 100vw)))"
+    : "max(92px, min(calc(116px * var(--screen-scale)), 24vw, var(--grid-card-max-w, 100vw)))";
   return { "--card-w": width, "--card-h": "calc(var(--card-w) * 1.4)" } as CSSProperties;
 }
 
@@ -166,7 +170,7 @@ export default function SelectableCardGrid({
           />
         </div>
       )}
-      <div style={gridTileVars(cards.length)} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
+      <div style={gridTileVars(cards.length)} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1 max-lg:[container-type:size] max-lg:[--grid-card-max-w:calc(100cqh/1.4)]">
         {groups.map((g) => (
           <div key={g.key || "all"} className="flex flex-col gap-1">
             {g.key && (
@@ -184,7 +188,7 @@ export default function SelectableCardGrid({
                   <motion.button
                     key={id}
                     type="button"
-                    className={`relative rounded-lg transition ${isSelected ? `z-10 ring-2 ${tone.ring}` : "hover:shadow-[0_0_16px_rgba(200,200,255,0.3)]"}`}
+                    className={`relative max-lg:flex rounded-lg transition ${isSelected ? `z-10 ring-2 ${tone.ring}` : "hover:shadow-[0_0_16px_rgba(200,200,255,0.3)]"}`}
                     initial={{ opacity: 0, y: 24, scale: 0.9 }}
                     animate={{ opacity: isSelected ? 1 : 0.78, y: 0, scale: 1 }}
                     transition={{ duration: 0.18 }}
