@@ -239,8 +239,6 @@
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
     "pass": "Passar turno",
     "stopPassing": "Parar de passar",
-    "passHint": "Passar prioridade",
-    "spaceKey": "Espaço",
     "passToEndTooltip": "Passe automaticamente até a etapa final, a menos que uma escolha, parada ou o Controle Total interrompa. Atalho: Enter.",
     "autoPassing": "Passando Automaticamente até a Etapa Final...",
     "resolvingStack": "Resolvendo a Pilha..."
@@ -468,8 +466,7 @@
     "creaturesLeft_one": "{{count}} criatura restante",
     "creaturesLeft_few": "{{count}} criaturas restantes",
     "creaturesLeft_many": "{{count}} criaturas restantes",
-    "creaturesLeft_other": "{{count}} criaturas restantes",
-    "surplus": "{{life}} de vida, {{surplus}} acima do total inicial"
+    "creaturesLeft_other": "{{count}} criaturas restantes"
   },
   "phaseStop": {
     "untapLabel": "Etapa de desvirar",
@@ -2924,8 +2921,6 @@
     "close": "Fechar sobreposição da decisão da IA"
   },
   "status": {
-    "chooseAttackers": "Escolha atacantes",
-    "passingUntilNextTurn": "Passando até o próximo turno",
     "yourPriority": "Sua prioridade",
     "yourPriorityReason": "Sua prioridade — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3200,24 +3195,6 @@
       "Standard": "Para quando você pode agir e nas paradas que marcou.",
       "SkipLowUseWindows": "Também passa manutenção, compra e etapa final com a pilha vazia em todo turno, mesmo com uma mágica instantânea ou habilidade para usar. Suas paradas continuam valendo.",
       "AutoPass": "Passa em todas as janelas de prioridade, inclusive em resposta a mágicas e habilidades dos oponentes. Só para em decisões que o jogo exige de você ou até você desativar este modo."
-    }
-  },
-  "playerBar": {
-    "detailsTitle": "Detalhes da barra",
-    "moreAria": "Mostrar mais detalhes da barra"
-  },
-  "stateDisplay": {
-    "turn": {
-      "beforeGame": "Antes do turno 1",
-      "named": "Turno de {{player}}",
-      "noOwner": "O turno continua (sem jogador ativo)",
-      "teamNamed": "Turno de {{team}}",
-      "theirs": "Turno do oponente",
-      "yourTeam": "Turno da sua equipe",
-      "yours": "Seu turno"
-    },
-    "status": {
-      "openingHands": "Mãos iniciais"
     }
   }
 }

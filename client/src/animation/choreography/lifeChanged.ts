@@ -7,7 +7,6 @@ import {
   lifeChangeImpactDelayMs,
 } from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
-import { lifePopShows } from "../lifePop.ts";
 
 export const presentLifeChanged: Choreography = (effect, context) => {
   const { event } = effect;
@@ -45,7 +44,7 @@ export const presentLifeChanged: Choreography = (effect, context) => {
     : undefined;
   const showLifeChange = () => {
     const { x, y } = classic.playerHudPosition(player_id);
-    if (!hasDamageDealt && !lifePopShows(stepEffects, player_id)) {
+    if (!hasDamageDealt) {
       classic.spawnFloat({ x, y }, amount, amount > 0 ? "#22c55e" : "#ef4444");
     }
 

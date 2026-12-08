@@ -10,14 +10,14 @@ use engine::game::derived_views::{
     derive_views, ClientGameStateRef, DerivedViews, SharedLifeView, TurnOwner,
 };
 use engine::game::engine::{apply, start_game};
-use engine::game::players::{displayed_life_total, reported_life, team_life_total};
+use engine::game::players::{displayed_life_total, team_life_total};
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{PlayerScope, QuantityExpr, QuantityRef};
 use engine::types::actions::{GameAction, MulliganChoice};
 use engine::types::custom_format::CustomFormatDef;
-use engine::types::events::{GameEvent, LifeBarView, LifeProjection, LifeTier, ReportedLife};
+use engine::types::events::GameEvent;
 use engine::types::format::{ChallengeDeck, FormatConfig, MAX_STARTING_LIFE};
 use engine::types::game_state::{GameState, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -33,33 +33,6 @@ fn side_for(views: &DerivedViews, seat: PlayerId) -> Option<&SharedLifeView> {
         .find(|side| side.members.contains(&seat))
 }
 
-/// A high-tier projection, as the totals in these tests all are.
-fn high(starting: i32, filled: i32, layer: u8, layer_filled: i32, surplus: i32) -> LifeProjection {
-    LifeProjection {
-        tier: LifeTier::High,
-        bar: Some(LifeBarView {
-            starting,
-            filled,
-            layer,
-            layer_filled,
-            surplus,
-        }),
-    }
-}
-
-/// The reading the seat's last `LifeChanged` carried. `ReportedLife` compares for
-/// real, unlike the event around it.
-fn last_reading(events: &[GameEvent], seat: PlayerId) -> Option<ReportedLife> {
-    events.iter().rev().find_map(|event| match event {
-        GameEvent::LifeChanged {
-            player_id,
-            new_total,
-            ..
-        } if *player_id == seat => new_total.0,
-        _ => None,
-    })
-}
-
 /// CR 810.9a: equality with seeded current life holds only on these untouched
 /// construction states, not after play or reconstruction of historical deals.
 fn assert_published_matches_seed(state: &GameState) {
@@ -70,9 +43,7 @@ fn assert_published_matches_seed(state: &GameState) {
         assert!(side.members.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(side.current, side.starting);
         assert_eq!(side.current, team_life_total(state, side.members[0]));
-        let full = high(side.starting, side.starting, 0, 0, 0);
         for member in &side.members {
-            assert_eq!(views.life_projections.get(member), Some(&full));
             assert!(seen.insert(*member));
             assert!(!views.starting_life.contains_key(member));
         }
@@ -81,13 +52,8 @@ fn assert_published_matches_seed(state: &GameState) {
         if player.has_no_life_total {
             assert!(!seen.contains(&player.id));
             assert!(!views.starting_life.contains_key(&player.id));
-            assert!(!views.life_projections.contains_key(&player.id));
         } else if !seen.contains(&player.id) {
             assert_eq!(views.starting_life.get(&player.id), Some(&player.life));
-            assert_eq!(
-                views.life_projections.get(&player.id),
-                Some(&high(player.life, player.life, 0, 0, 0))
-            );
             assert!(seen.insert(player.id));
         }
     }
@@ -139,7 +105,6 @@ fn custom_team(total: i32) -> FormatConfig {
 fn individual_shared_archenemy_and_custom_deals_publish_their_actual_baselines() {
     for (config, count, values) in [
         (FormatConfig::standard(), 2, vec![20, 20]),
-        (FormatConfig::commander(), 4, vec![40; 4]),
         (FormatConfig::archenemy(), 3, vec![40, 20, 20]),
         (FormatConfig::archenemy_commander(), 3, vec![60, 60, 60]),
         (FormatConfig::two_headed_giant(), 4, vec![30; 4]),
@@ -272,26 +237,12 @@ fn odd_deals_and_reconstructed_legacy_floors_survive_public_play_and_two_checked
             };
             let outcome = runner.cast(bolt).target_player(P0).resolve();
             assert!(outcome.events().iter().any(|event| matches!(event,
-                GameEvent::LifeChanged { player_id, amount: -3, new_total } if *player_id == P0 && new_total.total() == Some(dealt - 3))));
+                GameEvent::LifeChanged { player_id, amount: -3, new_total } if *player_id == P0 && new_total.0 == Some(dealt - 3))));
             assert!(runner.state().stack.is_empty());
             assert!(matches!(
                 runner.state().waiting_for,
                 WaitingFor::Priority { .. }
             ));
-            let expected = high(baseline, dealt - 3, 0, 0, 0);
-            assert_eq!(
-                last_reading(outcome.events(), P0),
-                Some(ReportedLife {
-                    total: dealt - 3,
-                    projection: Some(expected),
-                })
-            );
-            let projections = derive_views(runner.state(), None).life_projections;
-            assert_eq!(projections[&P0], expected);
-            if pooled {
-                assert_eq!(projections[&P1], expected);
-                assert_ne!(projections[&PlayerId(2)], expected, "the other side");
-            }
             let mut state = runner.state().clone();
             for _ in 0..2 {
                 state = checked_round_trip(state);
@@ -523,9 +474,6 @@ fn public_concessions_preserve_ownerless_turn_and_singleton_team_identity() {
         wire["derived"]["turn"].get("owner"),
         Some(&serde_json::Value::Null)
     );
-    assert!(derive_views(runner.state(), None)
-        .life_projections
-        .contains_key(&active));
     runner.advance_to_phase(Phase::PreCombatMain);
     assert!(
         matches!(derive_views(runner.state(), None).turn.unwrap().owner, Some(TurnOwner::Individual(p)) if p != active)
@@ -618,41 +566,16 @@ fn no_life_gain_and_loss_are_isolated_from_survivor_events_and_departed_sides() 
         .iter()
         .any(|e| matches!(e, GameEvent::LifeChanged { .. })));
     engine::game::effects::life::apply_life_gain(runner.state_mut(), P1, 3, &mut events).unwrap();
-    assert!(events.iter().any(|e| matches!(e, GameEvent::LifeChanged { player_id, new_total, .. } if *player_id == P1 && new_total.total() == Some(73))));
+    assert!(events.iter().any(|e| matches!(e, GameEvent::LifeChanged { player_id, new_total, .. } if *player_id == P1 && new_total.0 == Some(73))));
     let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 7);
     engine::game::engine::start_game_with_starting_player(&mut state, P0);
     apply(&mut state, P0, GameAction::Concede { player_id: P0 }).unwrap();
     assert_eq!(displayed_life_total(&state, P0), Some(0));
     assert_eq!(displayed_life_total(&state, PlayerId(99)), None);
     assert_eq!(team_life_total(&state, PlayerId(2)), 30);
-    // The departed side's seats show their stored 15 of 30: tiered, with no bar.
-    assert_eq!((state.players[0].life, state.players[1].life), (15, 15));
-    let departed = LifeProjection {
-        tier: LifeTier::Mid,
-        bar: None,
-    };
-    let living = high(30, 30, 0, 0, 0);
-    assert_eq!(
-        derive_views(&state, None)
-            .life_projections
-            .into_iter()
-            .collect::<Vec<_>>(),
-        [(0, departed), (1, departed), (2, living), (3, living)]
-            .map(|(seat, projection)| (PlayerId(seat), projection))
-    );
-    assert_eq!(
-        reported_life(&state, P0),
-        Some(ReportedLife {
-            total: 0,
-            projection: None,
-        })
-    );
     let legacy: DerivedViews = serde_json::from_str("{}").unwrap();
     assert!(
-        legacy.turn.is_none()
-            && legacy.shared_life.is_empty()
-            && legacy.starting_life.is_empty()
-            && legacy.life_projections.is_empty()
+        legacy.turn.is_none() && legacy.shared_life.is_empty() && legacy.starting_life.is_empty()
     );
 }
 
@@ -666,19 +589,13 @@ fn individual_casts_publish_their_own_total_and_complete_their_riders() {
     scenario.at_phase(Phase::PreCombatMain);
     let revitalize = scenario.add_real_card(P0, "Revitalize", Zone::Hand, db);
     let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
-    let self_bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
     scenario.with_library_top(P0, &["Forest"; 10]);
     scenario.with_mana_pool(
         P0,
-        [
-            ManaType::White,
-            ManaType::White,
-            ManaType::Red,
-            ManaType::Red,
-        ]
-        .into_iter()
-        .map(|color| ManaUnit::new(color, ObjectId(999), false, vec![]))
-        .collect(),
+        [ManaType::White, ManaType::White, ManaType::Red]
+            .into_iter()
+            .map(|color| ManaUnit::new(color, ObjectId(999), false, vec![]))
+            .collect(),
     );
     let mut runner = scenario.build();
     let outcome = runner.cast(revitalize).resolve();
@@ -688,52 +605,20 @@ fn individual_casts_publish_their_own_total_and_complete_their_riders() {
         .iter()
         .any(|e| matches!(e, GameEvent::LifeChanged {
         player_id, amount: 3, new_total,
-    } if *player_id == P0 && new_total.total() == Some(23))));
-    let gained = high(20, 20, 1, 3, 3);
-    assert_eq!(
-        last_reading(outcome.events(), P0).and_then(|reading| reading.projection),
-        Some(gained)
-    );
-    let projections = derive_views(runner.state(), None).life_projections;
-    assert_eq!(projections[&P0], gained);
-    assert_eq!(projections[&P1], high(20, 20, 0, 0, 0));
+    } if *player_id == P0 && new_total.0 == Some(23))));
     let outcome = runner.cast(bolt).target_player(P1).resolve();
     assert!(outcome
         .events()
         .iter()
         .any(|e| matches!(e, GameEvent::LifeChanged {
         player_id, amount: -3, new_total,
-    } if *player_id == P1 && new_total.total() == Some(17))));
-    let lost = high(20, 17, 0, 0, 0);
-    assert_eq!(
-        last_reading(outcome.events(), P1).and_then(|reading| reading.projection),
-        Some(lost)
-    );
-    assert_eq!(
-        derive_views(runner.state(), None).life_projections[&P1],
-        lost
-    );
+    } if *player_id == P1 && new_total.0 == Some(17))));
     assert_eq!(displayed_life_total(runner.state(), P0), Some(23));
     assert_eq!(displayed_life_total(runner.state(), P1), Some(17));
     assert_eq!(displayed_life_total(runner.state(), PlayerId(99)), None);
     assert!(derive_views(runner.state(), None).shared_life.is_empty());
     assert_eq!(runner.state().objects[&revitalize].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
-    // Back to exactly the starting total: the surplus layer is gone.
-    let outcome = runner.cast(self_bolt).target_player(P0).resolve();
-    let back = high(20, 20, 0, 0, 0);
-    assert_eq!(
-        last_reading(outcome.events(), P0),
-        Some(ReportedLife {
-            total: 20,
-            projection: Some(back),
-        })
-    );
-    assert_eq!(
-        derive_views(runner.state(), None).life_projections[&P0],
-        back
-    );
-    assert_eq!(runner.state().objects[&self_bolt].zone, Zone::Graveyard);
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
         runner.state().waiting_for,

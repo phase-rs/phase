@@ -147,18 +147,18 @@ describe("animationStore", () => {
   describe("displayed life event order", () => {
     it("keeps three sides independent and rejects a stale shared write atomically", () => {
       const record = useAnimationStore.getState().recordDisplayedLife;
-      record([0, 1], { total: 26 }, 4, 47, 1);
-      record([2, 3], { total: 35 }, 4, 1, 1);
-      record([4, 5], { total: 42 }, 4, 0, 1);
+      record([0, 1], 26, 4, 47, 1);
+      record([2, 3], 35, 4, 1, 1);
+      record([4, 5], 42, 4, 0, 1);
       const before = useAnimationStore.getState().displayedLife;
       const notify = vi.fn();
       const unsubscribe = useAnimationStore.subscribe(notify);
-      record([0, 1], { total: 27 }, 4, 45, 1);
+      record([0, 1], 27, 4, 45, 1);
       unsubscribe();
       expect(notify).not.toHaveBeenCalled();
       expect(useAnimationStore.getState().displayedLife).toBe(before);
       expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([
-        [0, { total: 26 }], [1, { total: 26 }], [2, { total: 35 }], [3, { total: 35 }], [4, { total: 42 }], [5, { total: 42 }],
+        [0, 26], [1, 26], [2, 35], [3, 35], [4, 42], [5, 42],
       ]);
     });
 
@@ -167,31 +167,31 @@ describe("animationStore", () => {
       // Action A (queued with snapshot seq 1): its first beat is shown under
       // epoch 4, then a newer snapshot commits (Show AI Hand, say), so the
       // remaining beat of A is shown under epoch 5 carrying a high position.
-      record([2, 3], { total: 29 }, 4, 0, 1);
-      record([2, 3], { total: 17 }, 5, 24, 1);
+      record([2, 3], 29, 4, 0, 1);
+      record([2, 3], 17, 5, 24, 1);
       // Action B (seq 2) starts counting positions from 0 in its own list. Its
       // first change must show; a position compared across lists would drop it.
-      record([2, 3], { total: 16 }, 5, 0, 2);
-      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[2, { total: 16 }], [3, { total: 16 }]]);
-      record([2, 3], { total: 14 }, 5, 1, 2);
+      record([2, 3], 16, 5, 0, 2);
+      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[2, 16], [3, 16]]);
+      record([2, 3], 14, 5, 1, 2);
       // Within one batch the order guard still holds.
-      record([2, 3], { total: 15 }, 5, 0, 2);
-      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[2, { total: 14 }], [3, { total: 14 }]]);
+      record([2, 3], 15, 5, 0, 2);
+      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[2, 14], [3, 14]]);
       // And an earlier batch's late beat never overwrites a later batch.
-      record([2, 3], { total: 17 }, 5, 30, 1);
-      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[2, { total: 14 }], [3, { total: 14 }]]);
+      record([2, 3], 17, 5, 30, 1);
+      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[2, 14], [3, 14]]);
     });
 
     it("resets event order with the epoch and with clearQueue", () => {
       const record = useAnimationStore.getState().recordDisplayedLife;
-      record([0, 1], { total: 6 }, 4, 47, 1);
-      record([0, 1], { total: 9 }, 5, 0, 1);
-      record([0, 1], { total: 7 }, 4, 49, 1);
-      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, { total: 9 }], [1, { total: 9 }]]);
+      record([0, 1], 6, 4, 47, 1);
+      record([0, 1], 9, 5, 0, 1);
+      record([0, 1], 7, 4, 49, 1);
+      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 9], [1, 9]]);
       useAnimationStore.getState().clearQueue();
       expect(useAnimationStore.getState().displayedLife).toBeNull();
-      record([0, 1], { total: 30 }, 1, 0, 1);
-      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, { total: 30 }], [1, { total: 30 }]]);
+      record([0, 1], 30, 1, 0, 1);
+      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 30], [1, 30]]);
     });
   });
 

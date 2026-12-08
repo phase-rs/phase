@@ -787,7 +787,7 @@ fn settle_life_gain(
         amount: arithmetic::u32_to_i32_saturating(gain_amount),
         // CR 119.3 + CR 810.9a: each settled event carries its intermediate
         // displayed total, including the shared pool rather than a stored share.
-        new_total: LifeTotalReading(crate::game::players::reported_life(state, pid)),
+        new_total: LifeTotalReading(crate::game::players::displayed_life_total(state, pid)),
     });
     Ok(gain_amount)
 }
@@ -1150,7 +1150,7 @@ fn settle_life_loss(
         amount: -arithmetic::u32_to_i32_saturating(loss_amount),
         // CR 119.3 + CR 810.9a: read the displayed pool after this individual
         // loss, not the final snapshot or the changed seat's stored share.
-        new_total: LifeTotalReading(crate::game::players::reported_life(state, pid)),
+        new_total: LifeTotalReading(crate::game::players::displayed_life_total(state, pid)),
     });
     Ok(loss_amount)
 }
@@ -2147,7 +2147,7 @@ mod tests {
                     player_id,
                     amount,
                     new_total,
-                } if *player_id == PlayerId(0) => Some((*amount, new_total.total())),
+                } if *player_id == PlayerId(0) => Some((*amount, new_total.0)),
                 _ => None,
             })
             .collect();

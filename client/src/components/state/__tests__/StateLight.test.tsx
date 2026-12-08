@@ -91,14 +91,11 @@ describe("StateLight", () => {
     ).toContain("state-light-breathe");
   });
 
-  it("draws no edge line, only a fade that carries on below the box", () => {
+  it("draws no edge line: the wash's box reaches under the hand, so a line at its bottom would cross the cards", () => {
     const css = STYLESHEET.replace(/\/\*[\s\S]*?\*\//g, "");
     const generated = [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)]
       .map((rule) => rule[1].trim())
       .filter((selector) => selector.includes(".state-light") && /::?(before|after)\b/.test(selector));
-    const fade = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]::before';
-    expect(generated).toEqual([fade]);
-    expect(declarations(fade).get("top")).toBe("100%");
-    expect(declarations(fade).get("background")).toContain("transparent 92%");
+    expect(generated).toEqual([]);
   });
 });

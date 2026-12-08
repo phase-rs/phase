@@ -187,7 +187,7 @@ fn bogwater_life_gain_batch_claims_every_gain_at_its_consumer_occurrence() {
     let totals: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::LifeChanged { new_total, .. } => Some(new_total.total()),
+            GameEvent::LifeChanged { new_total, .. } => Some(new_total.0),
             _ => None,
         })
         .collect();

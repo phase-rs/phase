@@ -17,8 +17,7 @@ function combatPlayerDamage(sourceId: number, playerId = 0, amount = 1): GameEve
 }
 
 function lifeChanged(playerId = 0, amount = -1, newTotal?: number): GameEvent {
-  const new_total = newTotal === undefined ? undefined : { total: newTotal };
-  return { type: "LifeChanged", data: { player_id: playerId, amount, new_total } };
+  return { type: "LifeChanged", data: { player_id: playerId, amount, new_total: newTotal } };
 }
 
 function poisonCounterChanged(playerId = 0, amount = 1): GameEvent {
@@ -584,7 +583,7 @@ describe("normalizeEvents", () => {
     expect(steps[0].effects[1]).toMatchObject({
       event: {
         type: "LifeChanged",
-        data: { player_id: 0, amount: -sources.length, new_total: { total: 20 - sources.length } },
+        data: { player_id: 0, amount: -sources.length, new_total: 20 - sources.length },
       },
       displayOnly: true,
     });
@@ -601,34 +600,9 @@ describe("normalizeEvents", () => {
     const steps = normalizeEvents(events);
     expect(steps).toHaveLength(1);
     expect(steps[0].effects[1]).toMatchObject({
-      event: { type: "LifeChanged", data: { new_total: { total: 20 - sources.length } } },
+      event: { type: "LifeChanged", data: { new_total: 20 - sources.length } },
       sourceEventOrder: sources.length * 2 - 1,
     });
-  });
-
-  it.each([false, true])("keeps the last hit's whole reading when grouping, fallback: %s", (fallback) => {
-    const sources = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, index) => index + 1);
-    const reading = (hit: number) => ({
-      total: 19 - hit,
-      projection: {
-        tier: "High" as const,
-        bar: { starting: 20, filled: 19 - hit, layer: 0, layer_filled: 0, surplus: 0 },
-      },
-    });
-    const events: GameEvent[] = sources.flatMap((sourceId, hit): GameEvent[] => [
-      { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: reading(hit) } },
-      combatPlayerDamage(sourceId),
-    ]);
-    // The aggregate lists the sources in the reverse of the order they hit in.
-    events.push(fallback
-      ? { type: "CombatDamageDealtToPlayer", data: { player_id: 0, total_damage: sources.length } }
-      : combatAggregate([...sources].reverse()));
-
-    const steps = normalizeEvents(events);
-
-    expect(steps).toHaveLength(1);
-    expect(expectLifeChanged(steps[0].effects[1].event).data.new_total).toEqual(reading(sources.length - 1));
-    expect(steps[0].effects[1].sourceEventOrder).toBe(sources.length * 2 - 2);
   });
 
   it("leaves a collapsed run's synthesized total absent when no consumed event carried one", () => {

@@ -4,9 +4,7 @@ import { Trans, useTranslation } from "react-i18next";
 import type { WaitingReasonId } from "../../game/waitingForRegistry.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
-import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useTurnStatus } from "../../hooks/useTurnStatus.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
@@ -24,7 +22,7 @@ import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
  * `compact` (short landscape screens) shows only a colored dot and the name of
  * whoever holds the decision, so the action rail fits beside the player HUD.
  */
-export function TurnStatusLine({ compact = false, className = "" }: { compact?: boolean; className?: string } = {}) {
+export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) {
   const { t } = useTranslation("game");
   const { waitingSeatId, canIActNow, reason } = useTurnStatus();
   // Hook must run unconditionally (before the early return). Resolves NEUTRAL
@@ -32,13 +30,6 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
   const waitingSeatColor = useSeatColor(waitingSeatId);
   const attentionClass = usePriorityAttentionClass(canIActNow);
   const pulseBorder = usePreferencesStore((s) => s.priorityAlertVisual);
-  // Passing only describes priority windows, never a decision the viewer must
-  // answer while the turn-boundary request remains armed.
-  const { autoPass } = useStateDisplay();
-  const waitingFor = useGameStore((s) => s.waitingFor);
-  const heldForResponse = useGameStore((s) => s.viewerInteraction?.passTurnResponseTo != null);
-  const passingTurn = (autoPass === "turnBoundary" || heldForResponse)
-    && (!canIActNow || waitingFor?.type === "Priority");
 
   // Nothing pending to narrate (between turns, mid-animation, game over).
   if (waitingSeatId == null) return null;
@@ -74,11 +65,8 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
     ? "border-emerald-300/50 bg-emerald-400 text-emerald-950"
     : "border-white/20 bg-slate-900/95";
 
-  const statusSentence = passingTurn ? (
-    t("status.passingUntilNextTurn")
-  ) : canIActNow ? (
-    // Declaring attackers is a decision of its own, not a priority window.
-    t(reason?.id === "declareAttackers" ? "status.chooseAttackers" : "status.yourPriority")
+  const statusSentence = canIActNow ? (
+    t("status.yourPriority")
   ) : (
     <Trans
       t={t}
@@ -93,7 +81,7 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
       role="status"
       data-testid="turn-status-line"
       aria-live="polite"
-      className={`group relative flex max-w-[min(22rem,calc(100vw-1.25rem))] items-center rounded-[8px] border px-2.5 py-1 text-[11px] font-medium tracking-wide shadow-[0_8px_20px_rgba(15,23,42,0.38)] ${compact ? "gap-1" : ""} ${tone} ${turnBorderClass} ${attentionClass} [@media(max-height:500px)]:px-2 [@media(max-height:500px)]:py-0.5 [@media(max-height:500px)]:text-[10px] ${className}`}
+      className={`group relative flex max-w-[min(22rem,calc(100vw-1.25rem))] items-center rounded-[8px] border px-2.5 py-1 text-[11px] font-medium tracking-wide shadow-[0_8px_20px_rgba(15,23,42,0.38)] ${compact ? "gap-1" : ""} ${tone} ${turnBorderClass} ${attentionClass} [@media(max-height:500px)]:px-2 [@media(max-height:500px)]:py-0.5 [@media(max-height:500px)]:text-[10px]`}
     >
       {compact ? (
         // The dot and the name replace the corner badge and the sentence on

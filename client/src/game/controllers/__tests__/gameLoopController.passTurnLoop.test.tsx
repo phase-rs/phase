@@ -18,10 +18,10 @@ import { dispatchPassTurn } from "../../passTurnRequest";
 import { createGameLoopController } from "../gameLoopController";
 
 const dispatchAction = vi.fn();
-const dispatchInteraction = vi.fn();
+const dispatchPassTurnInteraction = vi.fn();
 vi.mock("../../dispatch", () => ({
   dispatchAction: (...args: unknown[]) => dispatchAction(...args),
-  dispatchInteraction: (...args: unknown[]) => dispatchInteraction(...args),
+  dispatchPassTurnInteraction: (...args: unknown[]) => dispatchPassTurnInteraction(...args),
   dispatchResolveAll: vi.fn(),
 }));
 // The real hold, observed: each read the automatic-pass timer makes is recorded.
@@ -88,7 +88,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   dispatchAction.mockReset();
   dispatchAction.mockResolvedValue(undefined);
-  dispatchInteraction.mockReset();
+  dispatchPassTurnInteraction.mockReset();
   vi.mocked(isAutomaticPassHeld).mockClear();
   useMultiplayerStore.setState({ activePlayerId: LOCAL, isSpectator: false, actionPending: false });
 });
@@ -165,15 +165,15 @@ describe("the client beat while a Pass turn press is on its way", () => {
     } as InteractionSubmission;
     publishWindow(true, 1, {}, press);
     let settle!: () => void;
-    dispatchInteraction.mockImplementation(() => new Promise((resolve) => {
-      settle = () => resolve({ status: "applied" });
+    dispatchPassTurnInteraction.mockImplementation(() => new Promise<void>((resolve) => {
+      settle = () => resolve();
     }));
     const controller = createGameLoopController({ mode: "online" });
     controller.start();
 
     const pressed = dispatchPassTurn();
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(dispatchInteraction.mock.calls).toEqual([[press, LOCAL]]);
+    expect(dispatchPassTurnInteraction.mock.calls).toEqual([[press, LOCAL]]);
     expect(
       vi.mocked(isAutomaticPassHeld).mock.results.some((result) => result.value === true),
       "the timer fired and found the press holding the window",

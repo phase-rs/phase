@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, InteractionSubmission, PriorityPassingMode } from "../../../adapter/types";
-import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
+import { dispatchAction, dispatchPassTurnInteraction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -25,8 +25,8 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
   });
-  const dispatchInteraction = vi.fn(async () => ({ status: "applied" }) as const);
-  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchInteraction, dispatchResolveAll: vi.fn() };
+  const dispatchPassTurnInteraction = vi.fn(async () => undefined);
+  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchPassTurnInteraction, dispatchResolveAll: vi.fn() };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
@@ -66,7 +66,7 @@ function seatLocalPlayer(seat: number, state: GameState) {
 
 beforeEach(() => {
   vi.mocked(dispatchAction).mockClear();
-  vi.mocked(dispatchInteraction).mockClear();
+  vi.mocked(dispatchPassTurnInteraction).mockClear();
 });
 
 afterEach(() => {
@@ -78,7 +78,7 @@ afterEach(() => {
 /** The actions sent, in order. */
 const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action);
 /** The interaction submissions sent, in order. */
-const submitted = () => vi.mocked(dispatchInteraction).mock.calls.map((call) => call[0]);
+const submitted = () => vi.mocked(dispatchPassTurnInteraction).mock.calls.map((call) => call[0]);
 
 describe("ActionButton secondary Pass sends the shared Pass-turn request", () => {
   it.each(["Standard", "FullControl", "AutoPass"] as PriorityPassingMode[])("%s sends the unchanged raw request", async (mode) => {
@@ -116,9 +116,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
 });
 
 describe("ActionButton while Pass turn is held for a response (the engine's real envelopes)", () => {
-  // Held and armed windows draw one control with the same words: it cancels.
-  const CANCEL = "Stop passing";
-  const NOTE = "Auto-Passing to End Step...";
+  const CANCEL = "Auto-Passing to End Step...";
   const { heldOwnSeat, plainOwnRequest, delegatedController } = passTurnEnvelopes;
 
   /** The state a viewer's envelope describes: its seat, its filtered `auto_pass`,
@@ -161,6 +159,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     expect(screen.getByRole("button", { name: "Resolve All" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Pass turn" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
     expect(screen.queryByText(/Responding/)).not.toBeInTheDocument();
   });
 
@@ -223,10 +222,10 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
   });
 
-  it("keeps one stop control when the engine stops publishing the hold", () => {
+  it("swaps back to the cancel button when the engine stops publishing the hold", () => {
     mountEnvelope(heldOwnSeat);
     render(<ActionButton />);
-    expect(screen.getAllByRole("button", { name: CANCEL })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
 
     act(() => publish(plainOwnRequest));
 
@@ -258,7 +257,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
-    expect(screen.getAllByRole("button", { name: CANCEL })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
   });
 
   it("the controlled seat gets no cancel button: the engine would withdraw nothing, so the status is a plain note", () => {
@@ -271,7 +270,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent(NOTE);
+    expect(screen.getByRole("status")).toHaveTextContent(CANCEL);
   });
 
   it("the submitter of its own request keeps the cancel button (armed, window passed to the opponent)", () => {
@@ -357,13 +356,13 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
   });
 
   it.each(["Standard", "FullControl", "AutoPass", "SkipLowUseWindows"] as PriorityPassingMode[])(
-    "%s: held and not held each draw exactly one stop control",
+    "%s: held shows the priority row, not held shows the cancel",
     (mode) => {
       usePreferencesStore.setState({ priorityPassingMode: mode });
       mountEnvelope(heldOwnSeat);
       const { unmount } = render(<ActionButton />);
       expect(screen.getByRole("button", { name: "Resolve" })).toBeInTheDocument();
-      expect(screen.getAllByRole("button", { name: CANCEL })).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
       unmount();
 
       mountEnvelope(plainOwnRequest);
@@ -380,7 +379,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     }, [0, 1, 2]);
     const first = render(<ActionButton />);
     expect(screen.getByRole("button", { name: "Resolve" })).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: CANCEL })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
     first.unmount();
 
     mountEnvelope(plainOwnRequest, {

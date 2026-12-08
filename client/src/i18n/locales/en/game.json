@@ -239,8 +239,6 @@
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
     "pass": "Pass turn",
     "stopPassing": "Stop passing",
-    "passHint": "Pass priority",
-    "spaceKey": "Space",
     "passToEndTooltip": "Auto-pass until the end step unless a choice, stop, or Full Control interrupts. Shortcut: Enter.",
     "autoPassing": "Auto-Passing to End Step...",
     "resolvingStack": "Resolving Stack..."
@@ -504,12 +502,11 @@
     "creaturesLeft_one": "{{count}} creature left",
     "creaturesLeft_few": "{{count}} creatures left",
     "creaturesLeft_many": "{{count}} creatures left",
-    "creaturesLeft_other": "{{count}} creatures left",
-    "surplus": "{{life}} life, {{surplus}} above the starting total"
+    "creaturesLeft_other": "{{count}} creatures left"
   },
   "phaseStop": {
     "untapLabel": "Untap step",
-    "untapDescription": "Your permanents untap. No player receives priority.",
+    "untapDescription": "Your tapped permanents untap here.",
     "upkeepLabel": "Upkeep step",
     "upkeepDescription": "Upkeep triggers and recurring costs happen here.",
     "drawLabel": "Draw step",
@@ -531,7 +528,7 @@
     "endLabel": "End step",
     "endDescription": "End-step triggers and end-of-turn actions happen here.",
     "cleanupLabel": "Cleanup step",
-    "cleanupDescription": "Stop only if a trigger or state-based action gives players priority during cleanup.",
+    "cleanupDescription": "Damage wears off and maximum hand size is checked.",
     "tooltipStopSet": "Stop set: click to remove this auto-pass stop.",
     "tooltipNoStop": "No stop set: click to pause auto-pass here.",
     "scopeAllTurns": "Stops on every turn.",
@@ -2924,8 +2921,6 @@
     "close": "Close AI decision overlay"
   },
   "status": {
-    "chooseAttackers": "Choose attackers",
-    "passingUntilNextTurn": "Passing until next turn",
     "yourPriority": "Your priority",
     "yourPriorityReason": "Your priority — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3200,24 +3195,6 @@
       "Standard": "Stops when you can act and at your phase stops.",
       "SkipLowUseWindows": "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
       "AutoPass": "Passes every priority window, including responses to your opponents’ spells and abilities. It stops only for decisions the game requires of you, or until you switch it off."
-    }
-  },
-  "playerBar": {
-    "detailsTitle": "Bar details",
-    "moreAria": "Show more bar details"
-  },
-  "stateDisplay": {
-    "turn": {
-      "beforeGame": "Before turn 1",
-      "named": "{{player}}'s turn",
-      "noOwner": "Turn continues (no active player)",
-      "teamNamed": "{{team}}'s turn",
-      "theirs": "Opponent's turn",
-      "yourTeam": "Your team's turn",
-      "yours": "Your turn"
-    },
-    "status": {
-      "openingHands": "Opening hands"
     }
   }
 }

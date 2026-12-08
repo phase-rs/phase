@@ -6480,9 +6480,7 @@ impl ResolutionStack {
 /// Version 23 retains the CR 303.4f host restriction on parked entries; earlier
 /// writers have none and an older reader would drop it.
 /// Version 24 records coordinated reveal bindings for paused readers.
-/// Version 25 reports `LifeChanged.new_total` as `{total, projection}`; earlier
-/// writers report a bare integer and an older reader cannot decode the object.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 25;
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 24;
 
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
@@ -7991,7 +7989,6 @@ impl ResolutionStateWire {
             | LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
             | 22
             | LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION
-            | 24
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -14997,7 +14994,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 25);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 24);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15011,7 +15008,6 @@ mod tests {
             LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION,
             22,
             LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION,
-            24,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -15513,7 +15509,6 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(21, 20).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(22, 21).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(23, 22).is_err());
-        assert!(ResolutionStateWire::decode_mode_for_version(24, 23).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

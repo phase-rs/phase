@@ -193,7 +193,7 @@ function moveAll(ids: ObjectId[], from: Zone, to: Zone, event?: (id: ObjectId) =
 function lifeChanged(player_id: number, amount: number, state: GameState): GameEvent {
   const player = state.players[player_id];
   player.life += amount;
-  return { type: "LifeChanged", data: { player_id, amount, new_total: { total: player.life } } };
+  return { type: "LifeChanged", data: { player_id, amount, new_total: player.life } };
 }
 
 const CREATURES = [BEARS, ANGEL, HILL_GIANT, AIR_ELEMENTAL];

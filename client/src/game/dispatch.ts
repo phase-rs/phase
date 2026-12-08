@@ -59,7 +59,7 @@ import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
-import { currentPass, needsBoundPass } from "../viewmodel/passAdmission";
+import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
  *  through i18n so a translated player name never lands inside an English
@@ -136,9 +136,12 @@ type PassBinding =
   | InteractionSubmission
   | { seq: number; prompt: WaitingFor };
 
+/** An opaque Pass turn response shares action sequencing, never action reconstruction. */
+type DispatchCommand = GameAction | { type: "PassTurnInteraction"; submission: InteractionSubmission };
+
 interface PendingLocalAction {
   kind: "local";
-  action: GameAction;
+  action: DispatchCommand;
   actor: number;
   session: BoundGameSession | null;
   /** WaitingFor object that prompted this local action. */
@@ -297,7 +300,7 @@ let refusedQueuedPosition: LocalGamePosition | undefined;
  * responses to different engine prompts.
  */
 let inFlightLocalAction: {
-  action: GameAction;
+  action: DispatchCommand;
   actor: number;
   session: BoundGameSession | null;
   waitingFor: WaitingFor | null;
@@ -453,12 +456,12 @@ function releaseDispatchMutex(generation: DispatchGeneration): void {
 
 /** Actions that report a physical event (an Un-card touch) rather than answer
  *  a prompt: every submission is a separate instance. */
-function isRepeatableEvent(action: GameAction): boolean {
+function isRepeatableEvent(action: DispatchCommand): boolean {
   return action.type === "UnAction" && action.data.action.type === "TouchObject";
 }
 
 /** Structural equality for GameAction — action objects are small plain JSON. */
-export function actionsEqual(a: GameAction, b: GameAction): boolean {
+export function actionsEqual(a: DispatchCommand, b: DispatchCommand): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -527,7 +530,14 @@ function passStillApplies(pass: PassBinding, actor: number, automated: boolean):
   );
 }
 
-function isStandingLocalAction(action: GameAction): boolean {
+function passTurnStillApplies(submission: InteractionSubmission): boolean {
+  const live = currentPassTurn(useGameStore.getState());
+  return live?.interactionId === submission.interactionId
+    && live.response.type === "choose" && submission.response.type === "choose"
+    && live.response.data.choiceId === submission.response.data.choiceId;
+}
+
+function isStandingLocalAction(action: DispatchCommand): boolean {
   return action.type === "SetPhaseStops" || action.type === "SetPriorityPassingMode"
     || action.type === "CancelAutoPass" || action.type === "SetMayTriggerAutoChoice"
     || action.type === "SetReplacementAutoChoice";
@@ -542,6 +552,8 @@ function selectedPositionRefused(next: PendingLocalAction): boolean {
 
 function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (!isBoundGameSessionCurrent(next.session)) return false;
+  if (next.action.type === "PassTurnInteraction") return !selectedPositionRefused(next)
+    && passTurnStillApplies(next.action.submission);
   if (next.pass) return !selectedPositionRefused(next) && passStillApplies(next.pass, next.actor, next.automated);
   if (isStandingLocalAction(next.action)) return true;
   if (next.action.type === "UnAction") {
@@ -637,7 +649,7 @@ export function reportActionError(err: unknown, action?: GameAction): void {
  * a later reaction cannot leave a decided refusal outstanding.
  */
 async function processAction(
-  action: GameAction,
+  action: DispatchCommand,
   actor: number,
   generation: DispatchGeneration,
   session: BoundGameSession | null,
@@ -664,7 +676,7 @@ async function processAction(
 }
 
 async function runAction(
-  action: GameAction,
+  action: DispatchCommand,
   actor: number,
   generation: DispatchGeneration,
   session: BoundGameSession | null,
@@ -778,13 +790,15 @@ async function runAction(
   // CR 117.4: a pass is revalidated against the live offer immediately before
   // it is sent; one whose offer has moved on is dropped.
   if (pass && !passStillApplies(pass, actor, automated)) return dropped();
-  const interactionPass = pass && "interactionId" in pass ? pass : undefined;
+  if (action.type === "PassTurnInteraction" && !passTurnStillApplies(action.submission)) return dropped();
+  const interactionPass = action.type === "PassTurnInteraction"
+    ? action.submission : pass && "interactionId" in pass ? pass : undefined;
   if (binding) {
     const before = binding.position ?? undefined;
     let trusted: LocalGameBinding["trusted"];
     const witness: LocalMutationWitness = { onPost: () => {
       const current = useGameStore.getState();
-      if (proposal || retry || selection?.binding !== binding || selection.claim !== currentEngineClaim()
+      if (action.type === "PassTurnInteraction" || proposal || retry || selection?.binding !== binding || selection.claim !== currentEngineClaim()
         || selection.actor !== actor || selection.position.position !== binding.position?.position
         || selection.position.position !== current.localPosition?.position
         || selection.prompt !== JSON.stringify(current.waitingFor)
@@ -794,11 +808,13 @@ async function runAction(
     } };
     let localResult: LocalMutationResult;
     try {
-      localResult = await submitLocalMutation(binding, proposal
-        ? { kind: "proposal", proposal }
-        : interactionPass
-          ? { kind: "interaction", actor, submission: interactionPass }
-          : { kind: "action", actor, action }, shouldSaveHistory, retry?.position ?? queuedPosition, witness);
+      localResult = await submitLocalMutation(binding, action.type === "PassTurnInteraction"
+        ? { kind: "interaction", actor, submission: action.submission }
+        : proposal
+          ? { kind: "proposal", proposal }
+          : interactionPass
+            ? { kind: "interaction", actor, submission: interactionPass }
+            : { kind: "action", actor, action }, shouldSaveHistory, retry?.position ?? queuedPosition, witness);
     } catch (error) {
       if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLost(error))) {
         await handleOwnedLocalEngineFailure(error, binding, "submitAction", false, witness.sentClaim, abandonForRecovery);
@@ -813,7 +829,7 @@ async function runAction(
     if (localResult.kind === "notApplied" && localResult.disposition === "lost" && witness.sentClaim !== undefined) {
       const recovery = await attemptOwnedStateRehydrate(binding, abandonForRecovery, witness.sentClaim, "submitAction");
       const proof = recovery.kind === "installed" ? recovery.retryProof : undefined;
-      if (recovery.kind === "installed" && trusted && selection && proof?.source === trusted
+      if (action.type !== "PassTurnInteraction" && recovery.kind === "installed" && trusted && selection && proof?.source === trusted
         && proof.oldPosition.installation === selection.position.installation
         && proof.oldPosition.position === selection.position.position
         && proof.oldPosition.gameNumber === proof.newPosition.gameNumber
@@ -897,6 +913,7 @@ async function runAction(
         if (!adapter.submitInteraction) return dropped();
         result = await adapter.submitInteraction(interactionPass, actor);
       } else if (!proposal) {
+        if (action.type === "PassTurnInteraction") return dropped();
         result = await adapter.submitAction(action, actor);
       } else {
         if (!adapter.submitAiActionProposal) {
@@ -1099,7 +1116,8 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
         // already be ahead of it, so it would land on the restored game. This is
         // the refusal `dispatchAction` makes on entry (see `undoLastAction`),
         // made again here, since the queue drains while the engine answers.
-        if (useGameStore.getState().pendingUndoId !== null && next.session === null) {
+        if (useGameStore.getState().pendingUndoId !== null
+          && (next.session === null || next.action.type === "PassTurnInteraction")) {
           debugLog(`queued action refused during an undo: ${next.action.type}`, "info");
           next.settle({ status: "superseded", cause: "undo" });
           continue;
@@ -1154,7 +1172,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
       }
       debugLog(`processQueue error (${next.kind}): ${err instanceof Error ? err.message : String(err)}`);
       if (next.kind === "local" && !next.quiet) {
-        reportActionError(err, next.action);
+        reportActionError(err, next.action.type === "PassTurnInteraction" ? undefined : next.action);
       }
       next.reject(err);
       // If processAction escalated to Layer 3 (notifyEngineLost already
@@ -1208,7 +1226,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
  * re-apply the restored state one beat later) but are otherwise identical.
  */
 async function dispatchActionInternal(
-  action: GameAction,
+  action: DispatchCommand,
   actor: number,
   session: BoundGameSession | null,
   proposal?: AiActionProposal,
@@ -1228,7 +1246,7 @@ async function dispatchActionInternal(
 }
 
 async function admitAction(
-  action: GameAction,
+  action: DispatchCommand,
   actor: number,
   session: BoundGameSession | null,
   proposal: AiActionProposal | undefined,
@@ -1249,18 +1267,19 @@ async function admitAction(
   // engine, which may already hold the restored game (see `undoLastAction`).
   // Session-bound preferences on legacy adapters still go through. The local
   // adapter admits them after release of the owned Undo fence.
-  if (pendingUndoId !== null && session === null) {
+  if (pendingUndoId !== null && (session === null || action.type === "PassTurnInteraction")) {
     debugLog(`dispatch refused during an undo: ${action.type}`, "info");
     return decide({ status: "superseded", cause: "undo" });
   }
   // The same holds while recovery restores a save: the engine already holds
   // the restored game and a click on the old board would be dropped with it.
-  if (engineRecovering && session === null) {
+  if (engineRecovering && (session === null || action.type === "PassTurnInteraction")) {
     debugLog(`dispatch refused during engine recovery: ${action.type}`, "info");
     return decide({ status: "superseded", cause: "recovery" });
   }
 
-  const submittedAction = actor === getPlayerId() ? applySpellPaymentPreference(action) : action;
+  const submittedAction = action.type !== "PassTurnInteraction" && actor === getPlayerId()
+    ? applySpellPaymentPreference(action) : action;
   // Snapshot the prompt object that caused this action. The same action from
   // the same actor is a duplicate only while it answers the same prompt.
   const currentDecision = useGameStore.getState();
@@ -1282,6 +1301,9 @@ async function admitAction(
       debugLog("dropping PassPriority: no live engine pass offer for this actor", "info");
       return decide({ status: "superseded", cause: "queue-dropped" });
     }
+  }
+  if (action.type === "PassTurnInteraction" && !passTurnStillApplies(action.submission)) {
+    return decide({ status: "superseded", cause: "queue-dropped" });
   }
 
   if (isAnimating) {
@@ -1355,7 +1377,7 @@ async function admitAction(
   } catch (e) {
     if (!isDispatchContextCurrent(generation, session)) return decide({ status: "superseded", cause: lostContextCause() });
     debugLog(`dispatch error for ${submittedAction.type}: ${e instanceof Error ? e.message : String(e)}`);
-    if (!quiet) reportActionError(e, submittedAction);
+    if (!quiet) reportActionError(e, submittedAction.type === "PassTurnInteraction" ? undefined : submittedAction);
     throw e;
   } finally {
     if (isCurrentDispatchGeneration(generation)) inFlightLocalAction = null;
@@ -1412,6 +1434,21 @@ export async function dispatchAiActionProposal(
     outcome = submitted;
   });
   return { status: outcome };
+}
+
+/**
+ * Queue the captured Pass turn behind actions and remote presentation. Unlike
+ * ordinary actions, an interaction is never replayed after recovery or rebound
+ * to a replacement offer. Other interaction surfaces retain their existing path.
+ */
+export async function dispatchPassTurnInteraction(
+  submission: InteractionSubmission,
+  actor: number = getPlayerId(),
+): Promise<void> {
+  const { adapter, gameState, gameSessionGeneration } = useGameStore.getState();
+  if (!adapter || !gameState) return;
+  await dispatchActionInternal({ type: "PassTurnInteraction", submission }, actor,
+    { adapter, generation: gameSessionGeneration });
 }
 
 /**

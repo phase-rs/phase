@@ -4,7 +4,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -21,13 +20,6 @@ function tabbableAfter(anchor: HTMLElement): HTMLElement | undefined {
 const MENU_GAP_PX = 4;
 const MENU_VIEWPORT_PADDING_PX = 8;
 const OPEN_UP_THRESHOLD_PX = 200;
-
-/** Stops Enter/Space from reaching the global game shortcuts. */
-function keepActivationKeys(event: ReactKeyboardEvent<HTMLElement>): void {
-  if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
-    event.stopPropagation();
-  }
-}
 
 interface PopoverMenuStyle {
   top: number | "auto";
@@ -49,19 +41,13 @@ interface PopoverMenuProps {
   ariaLabel: string;
   /** The default menu preserves existing action-menu semantics. */
   variant?: "menu" | "dialog";
-  /** Keep activation of the default trigger and of focused board-menu options
-   *  out of global game shortcuts, and keep an open menu's Escape to closing
-   *  it. A `renderTrigger` element handles its own activation keys. */
+  /** Keep focused board-menu options' activation out of global game shortcuts. */
   ownsActivationKeys?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
   /** Extra classes on the default kebab trigger button (ignored when
    *  `renderTrigger` is supplied). */
   triggerClassName?: string;
-  /** Given, the open panel closes once the trigger is no longer displayed, for a
-   *  trigger that a layout change hides while leaving it mounted. If focus was
-   *  in the panel or on the trigger, it moves to the element returned here. */
-  focusWhenTriggerHidden?: (focused: Element) => HTMLElement | null;
   /** Custom trigger in place of the default kebab (⋯). The returned element
    *  MUST attach `ref` and call `toggle`. Used by the stack yield control to
    *  keep its labeled pill while reusing this portaled-popover authority. */
@@ -90,7 +76,6 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
-  focusWhenTriggerHidden,
   menuWidthPx = 224,
   triggerClassName,
   renderTrigger,
@@ -235,9 +220,6 @@ export function PopoverMenu({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        // Captured for a game menu, so Escape closes it before the table can
-        // read it as cancelling an auto-pass or a cast.
-        if (ownsActivationKeys) event.stopPropagation();
         close();
         if (variant === "menu") focusTrigger();
         return;
@@ -272,34 +254,16 @@ export function PopoverMenu({
       if (!onward.defaultPrevented) tabbableAfter(trigger)?.focus();
     };
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, ownsActivationKeys);
+    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, ownsActivationKeys);
+      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
-
-  // Observed sizes are delivered after layout settles, so an arrangement that
-  // hides the trigger only in passing does not close the panel.
-  useEffect(() => {
-    const trigger = triggerRef.current;
-    if (!open || !focusWhenTriggerHidden || !trigger || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (trigger.getClientRects().length > 0) return;
-      const focused = document.activeElement;
-      const next = focused && (focused === trigger || menuRef.current?.contains(focused))
-        ? focusWhenTriggerHidden(focused)
-        : null;
-      close();
-      next?.focus();
-    });
-    observer.observe(trigger);
-    return () => observer.disconnect();
-  }, [close, focusWhenTriggerHidden, open]);
+  }, [open, close, focusTrigger, position, variant]);
 
   return (
     <>
@@ -313,7 +277,6 @@ export function PopoverMenu({
           aria-expanded={open}
           aria-label={ariaLabel}
           onClick={toggle}
-          onKeyDown={ownsActivationKeys ? keepActivationKeys : undefined}
           className={
             triggerClassName ??
             "flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/35 text-gray-400 transition-colors hover:bg-white/15 hover:text-white"
@@ -346,7 +309,11 @@ export function PopoverMenu({
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
               if (event.key === "Escape") close();
-            } : ownsActivationKeys ? keepActivationKeys : undefined}
+            } : ownsActivationKeys ? (event) => {
+              if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+                event.stopPropagation();
+              }
+            } : undefined}
             style={{
               top: style.top,
               bottom: style.bottom,

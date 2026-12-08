@@ -298,14 +298,6 @@ vi.mock("../../components/board/GameBoard", () => ({
   },
 }));
 
-// The slim bar mounts the local HUD under GamePage itself (it used to ride
-// inside the board, which is mocked above). The HUD has its own tests; this
-// file is about the page's modals and wiring, so it gets a marker, not the
-// store-heavy plate.
-vi.mock("../../components/hud/PlayerHud", () => ({
-  PlayerHud: () => <div data-testid="player-hud-stub" />,
-}));
-
 vi.mock("../../components/hand/PlayerHand", () => ({
   PlayerHand: ({ interactionDisabled = false }: { interactionDisabled?: boolean }) => (
     <div

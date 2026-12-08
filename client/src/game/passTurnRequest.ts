@@ -4,7 +4,7 @@ import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassing
 import { useGameStore } from "../stores/gameStore";
 import { currentPassTurn } from "../viewmodel/passAdmission";
 import { holdAutomaticPass } from "./automaticPassHold";
-import { dispatchAction, dispatchInteraction } from "./dispatch";
+import { dispatchAction, dispatchPassTurnInteraction } from "./dispatch";
 
 /**
  * The raw Pass turn request: pass to the end of the current turn, with no
@@ -39,10 +39,9 @@ export async function dispatchPassTurn(): Promise<void> {
   if (!submission) return;
   const release = holdAutomaticPass();
   try {
-    // `dispatchInteraction` already reports a refusal before rethrowing; the
-    // press is fire-and-forget, so the catch only suppresses an unhandled
-    // rejection. A refused press stays refused: nothing is resent.
-    await dispatchInteraction(submission, actor).catch(() => undefined);
+    // The queued dispatch reports non-stale refusals before rethrowing; the
+    // press is fire-and-forget. A refused press stays refused: nothing is resent.
+    await dispatchPassTurnInteraction(submission, actor).catch(() => undefined);
   } finally {
     release();
   }

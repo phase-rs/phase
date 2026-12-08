@@ -37,7 +37,7 @@ describe("useDisplayedLife", () => {
     render(<Readout playerId={0} />);
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([0], 18, 4, 0, 1);
     });
 
     expect(screen.getByTestId("life-0")).toHaveTextContent("18");
@@ -47,13 +47,13 @@ describe("useDisplayedLife", () => {
     render(<Readout playerId={1} />);
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([0], 18, 4, 0, 1);
     });
 
     expect(screen.getByTestId("life-1")).toHaveTextContent("20");
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife([1], { total: 23 }, 4, 1, 1);
+      useAnimationStore.getState().recordDisplayedLife([1], 23, 4, 1, 1);
     });
 
     expect(screen.getByTestId("life-1")).toHaveTextContent("23");
@@ -63,7 +63,7 @@ describe("useDisplayedLife", () => {
     render(<Readout playerId={0} />);
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([0], 18, 4, 0, 1);
     });
     expect(screen.getByTestId("life-0")).toHaveTextContent("18");
 
@@ -78,9 +78,9 @@ describe("useDisplayedLife", () => {
     render(<Readout playerId={0} />);
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([0], 18, 4, 0, 1);
       useGameStore.setState({ engineCommitEpoch: 5 });
-      useAnimationStore.getState().recordDisplayedLife([1], { total: 19 }, 5, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([1], 19, 5, 0, 1);
     });
 
     expect(screen.getByTestId("life-0")).toHaveTextContent("20");
@@ -97,8 +97,8 @@ describe("useDisplayedLife", () => {
     );
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
-      useAnimationStore.getState().recordDisplayedLife([1], { total: 17 }, 4, 1, 1);
+      useAnimationStore.getState().recordDisplayedLife([0], 18, 4, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([1], 17, 4, 1, 1);
     });
 
     expect(screen.getByTestId("life-0")).toHaveTextContent("∞");
@@ -118,15 +118,15 @@ describe("useDisplayedLife", () => {
     render(<><Readout playerId={0} /><Readout playerId={1} /></>);
     expect(screen.getByTestId("life-0").textContent).toBe("30");
     expect(screen.getByTestId("life-1").textContent).toBe("30");
-    act(() => useAnimationStore.getState().recordDisplayedLife([0, 1], { total: 27 }, 4, 0, 1));
+    act(() => useAnimationStore.getState().recordDisplayedLife([0, 1], 27, 4, 0, 1));
     expect(screen.getByTestId("life-0").textContent).toBe("27");
     expect(screen.getByTestId("life-1").textContent).toBe("27");
     act(() => commit({ shared_life: [{ ...shared_life[0], current: 33 }, shared_life[1]] }, 5));
     expect(screen.getByTestId("life-0").textContent).toBe("33");
     expect(screen.getByTestId("life-1").textContent).toBe("33");
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife([0, 1], { total: 34 }, 5, 0, 1);
-      useAnimationStore.getState().recordDisplayedLife([0, 1], { total: 27 }, 4, 1, 1);
+      useAnimationStore.getState().recordDisplayedLife([0, 1], 34, 5, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([0, 1], 27, 4, 1, 1);
     });
     expect(screen.getByTestId("life-0").textContent).toBe("34");
     expect(screen.getByTestId("life-1").textContent).toBe("34");

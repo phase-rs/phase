@@ -298,7 +298,7 @@ describe("settled P/T mounted one-shot ownership", () => {
     expect(handles.every(h => vi.mocked(h.animation.cancel).mock.calls.length === 0)).toBe(true);
     act(() => {
       useAnimationStore.getState().veilFlight(99);
-      useAnimationStore.getState().recordDisplayedLife([1], { total: 17 }, 0, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([1], 17, 0, 0, 1);
     });
     const idle = useAnimationStore.getState();
     const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(true);

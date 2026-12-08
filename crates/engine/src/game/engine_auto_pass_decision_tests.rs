@@ -8518,54 +8518,6 @@ fn pass_turn_auto_pass_opposing_seat_is_not_a_mutual_yield_in_a_worldgorger_loop
     );
 }
 
-/// CR 117.3d + CR 117.4: Fewer stops skips only EMPTY-stack Upkeep, Draw and End
-/// windows. On an opponent's End step a non-empty stack leaves the window to the
-/// ordinary ladder, which holds for the viewer's meaningful activated ability;
-/// the same window with an empty stack passes.
-#[test]
-fn fewer_stops_never_skips_a_non_empty_stack_on_an_opponents_turn() {
-    // Every window kind the rung skips, on the opponent's turn, plus the End
-    // window on the seat's own turn: an empty window passes, and the same
-    // window with a stack object does not.
-    for (active, holder, phase) in [
-        (PlayerId(0), PlayerId(1), Phase::Upkeep),
-        (PlayerId(0), PlayerId(1), Phase::Draw),
-        (PlayerId(0), PlayerId(1), Phase::End),
-        (PlayerId(1), PlayerId(1), Phase::End),
-    ] {
-        let mut state = priority_state();
-        state.phase = phase;
-        state.active_player = active;
-        state.priority_player = holder;
-        state.waiting_for = WaitingFor::Priority { player: holder };
-        add_non_mana_activated_artifact(&mut state, holder);
-        let recommended = |state: &GameState| {
-            let (actions, _, _) = crate::ai_support::legal_actions_for_viewer(state, holder);
-            crate::ai_support::auto_pass_recommended_for_viewer(state, holder, &actions)
-        };
-
-        // Reach: Normal holds the meaningful activated ability on the empty window.
-        assert!(
-            !recommended(&state),
-            "{phase:?} active {active:?}: Normal holds the empty window"
-        );
-
-        state
-            .priority_passing_modes
-            .insert(holder, PriorityPassingMode::SkipLowUseWindows);
-        assert!(
-            recommended(&state),
-            "{phase:?} active {active:?}: Fewer stops skips the empty window"
-        );
-
-        push_simple_stack_entry(&mut state, 40_101, PlayerId(0));
-        assert!(
-            !recommended(&state),
-            "{phase:?} active {active:?}: a stack object is not skipped by Fewer stops"
-        );
-    }
-}
-
 fn arm_end_of_turn() -> GameAction {
     GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {

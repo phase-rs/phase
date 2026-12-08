@@ -31,7 +31,7 @@ const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Arti
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker";
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -55,10 +55,8 @@ const invasionTrigger = {
 
 function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: "lands" | "support" = "lands") {
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
-  const onStack = scene === "stack" || scene === "stack-creature" || scene === "held-response";
-  const trigger = scene === "held-response"
-    ? { ...invasionTrigger, controller: 1, targets: [{ Object: 101 }], sub_ability: { ...invasionTrigger.sub_ability, controller: 1 } }
-    : scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
+  const onStack = scene === "stack" || scene === "stack-creature";
+  const trigger = scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
   const objects = [
     boardObject("forest", 1, 0, "Hand"),
     ...(scene === "planeswalker" ? opponents.map((seat) => boardObject("jace beleren", 101 + seat, seat, "Battlefield", {
@@ -67,7 +65,7 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     ...Array.from({ length: scene === "empty" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker" ? 1 : seats }, (_, seat) =>
       boardObject("grizzly bears", 101 + seat, seat, "Battlefield", {
         ...(scene ? { entered_battlefield_turn: 0 } : {}),
-        ...(scene && scene !== "attackers" && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
+        ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
         ...(scene === "combat" && seat === 1 ? { tapped: true } : {}),
       })),
     ...(scene === "pair" ? opponents.map((seat) => boardObject("grizzly bears", 170 + seat, seat, "Battlefield", {
@@ -89,8 +87,8 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     ...(withBattle ? opponents.map((seat) => boardObject("invasion of kamigawa", 130 + seat, seat, "Battlefield", {
       ...(scene ? { chosen_attributes: [{ type: "Player", value: 0 }] } : {}),
     })) : []),
-    ...(onStack ? [boardObject("invasion of kamigawa", 140, scene === "held-response" ? 1 : 0, "Battlefield", {
-      chosen_attributes: [{ type: "Player", value: scene === "held-response" ? 0 : 1 }],
+    ...(onStack ? [boardObject("invasion of kamigawa", 140, 0, "Battlefield", {
+      chosen_attributes: [{ type: "Player", value: 1 }],
     })] : []),
     ...(scene === "commanders" ? opponents.map((seat) => boardObject("isamaru, hound of konda", 160 + seat, seat, "Command", {
       is_commander: true,
@@ -109,27 +107,12 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     command_zone: objects.filter((object) => object.zone === "Command").map((object) => object.id),
     next_object_id: onStack ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
     stack: onStack ? [{
-      id: 400, source_id: 140, controller: scene === "held-response" ? 1 : 0,
+      id: 400, source_id: 140, controller: 0,
       kind: { type: "TriggeredAbility", data: { source_id: 140, ability: trigger, source_name: "Invasion of Kamigawa" } },
     }] : [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     // Hold the restored review snapshot even when only PassPriority is legal.
     ...(scene ? { turn_number: 2, priority_passing_modes: { 0: "FullControl" } } : {}),
-    ...(scene === "attackers" ? {
-      active_player: 0, phase: "DeclareAttackers",
-      waiting_for: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [101] } },
-    } : {}),
-    // A response window retained after preparing mana: the engine keeps this
-    // stack entry held even when the mana preparation leaves no further answer.
-    ...(scene === "held-response" ? {
-      priority_passing_modes: { 0: "SkipLowUseWindows" },
-      auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
-      pass_turn_shortcuts: { 0: {
-        installer: 0,
-        mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" },
-        held_for: { object_id: 400, incarnation: 0 },
-      } },
-    } : {}),
     ...(scene === "combat" ? {
       active_player: 1, phase: "DeclareBlockers",
       combat: {
@@ -295,7 +278,7 @@ async function loadBoard(page: Page, {
         multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: motion === "normal" ? 1 : 0,
         battlefieldCardDisplay: display, tapRotation,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
-        ...(scene ? { priorityPassingMode: scene === "held-response" ? "SkipLowUseWindows" : "FullControl" } : {}),
+        ...(scene ? { priorityPassingMode: "FullControl" } : {}),
         ...(dismissedHints.includes("flow") ? { dismissedFlowHelpNudge: true } : {}),
         ...(dismissedHints.includes("sandbox") ? { dismissedSandboxToolsNudge: true } : {}),
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
@@ -909,10 +892,7 @@ for (const display of ["art_crop", "full_card"] as const) {
       const area = page.getByTestId("player-area-1");
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
-      // Expand without a pointer click: while the fit is still settling, a
-      // pointer click retries with forced scroll alignments, which scroll the
-      // table's own overflow-hidden box before this test reads its origin.
-      if (settledAuraCount > 1) await land.dispatchEvent("click");
+      if (settledAuraCount > 1) await land.click();
       await expect(land.locator("[data-permanent-card]")).toHaveCount(settledAuraCount);
       await expect(land.locator("[data-keyword-badge]")).toHaveCount(settledAuraCount);
       const support = area.locator('[data-permanent-card="121"]');
@@ -1733,72 +1713,8 @@ test("a wider font keeps the spell window's three pass controls on one line", as
   await expect(controls).toHaveCount(3);
   await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
   const heights = await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
-  expect(heights).toEqual([36, 36, 56]);
+  expect(heights).toEqual([36, 36, 36]);
 });
-
-for (const { viewport, logOpen } of [
-  { viewport: { width: 1024, height: 480 }, logOpen: false },
-  { viewport: { width: 1280, height: 480 }, logOpen: true },
-]) {
-  for (const scene of ["stack-creature", "held-response", "attackers"] as const) {
-    test(`${viewport.width}x${viewport.height}${logOpen ? ", docked log" : ""}: ${scene} controls stay inside the tight short panel`, async ({ page }) => {
-      await page.setViewportSize(viewport);
-      await loadBoard(page, { seats: 4, scene, layout: "split" });
-      if (logOpen) {
-        await page.getByRole("button", { name: "Game menu", exact: true }).click();
-        await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-        await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
-      }
-      const panel = page.locator("[data-action-button-panel]");
-      const controls = panel.getByRole("button");
-      await expect(controls).toHaveCount(scene === "attackers" ? 2 : 3);
-      if (scene === "held-response") {
-        await expect(panel.getByRole("button", { name: "Stop passing", exact: true })).toBeVisible();
-      } else if (scene === "attackers") {
-        await expect(panel.getByRole("button", { name: "Attack with All", exact: true })).toBeVisible();
-        await expect(panel.getByRole("button", { name: "Attack with None", exact: true })).toBeVisible();
-      }
-      const bounds = (await panel.boundingBox())!;
-      // This must remain the 200px rail, not a wider panel or another row.
-      expect(bounds.width).toBeCloseTo(200, 0);
-      const expectSeparated = (boxes: { x: number; width: number }[]) => {
-        const ordered = [...boxes].sort((a, b) => a.x - b.x);
-        for (const [index, box] of ordered.entries()) {
-          const next = ordered[index + 1];
-          if (next) expect(box.x + box.width).toBeLessThanOrEqual(next.x + 0.6);
-        }
-      };
-      const boxes = await controls.evaluateAll((buttons) => buttons.map((button) => {
-        const { x, y, width, height } = button.getBoundingClientRect();
-        return { x, y, width, height };
-      }));
-      expectSeparated(boxes);
-      for (const box of boxes) {
-        expect(box.x).toBeGreaterThanOrEqual(bounds.x - 0.6);
-        expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.6);
-        expect(box.y).toBeGreaterThanOrEqual(bounds.y - 0.6);
-        expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height + 0.6);
-        expect(box.height).toBe(48);
-        expect(box.y).toBeCloseTo(boxes[0].y, 1);
-      }
-      if (scene === "attackers") {
-        await panel.getByRole("button", { name: "Attack with All", exact: true }).click();
-        await expect(panel.getByRole("button", { name: "Clear Attackers", exact: true })).toBeVisible();
-        // The selected-attacker set must fit as well, not just the empty one.
-        for (const box of await controls.all()) {
-          const selected = (await box.boundingBox())!;
-          expect(selected.x).toBeGreaterThanOrEqual(bounds.x - 0.6);
-          expect(selected.x + selected.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.6);
-          expect(selected.height).toBe(48);
-        }
-        expectSeparated(await controls.evaluateAll((buttons) => buttons.map((button) => {
-          const { x, width } = button.getBoundingClientRect();
-          return { x, width };
-        })));
-      }
-    });
-  }
-}
 
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
   const viewport = { width: 1600, height: 1200 };

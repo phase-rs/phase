@@ -810,7 +810,7 @@ describe("engine recovery session fencing", () => {
       pair: { kind: "read", snapshot: advanced },
       checkpoint: { state: { state: a.state }, scope: before.scope! },
       outcome: { status: "applied", result: {
-        events: [{ type: "LifeChanged", data: { player_id: 0, amount: 1, new_total: { total: 21 } } }],
+        events: [{ type: "LifeChanged", data: { player_id: 0, amount: 1, new_total: 21 } }],
         log_entries: [oldLog],
       } },
     };
@@ -892,7 +892,7 @@ describe("engine recovery session fencing", () => {
         pair: { kind: "read", snapshot: newest },
         checkpoint: { state: { state: next.state }, scope: next.localPosition!.scope! },
         outcome: { status: "applied", result: {
-          events: [{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 19 } } }],
+          events: [{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: 19 } }],
           log_entries: [{
             ...oldLog, turn: newest.state.turn_number, segments: [{ type: "Text", value: "Verified successor" }],
           }],
@@ -912,7 +912,7 @@ describe("engine recovery session fencing", () => {
       const live = useGameStore.getState();
       expect(live.localPosition).toBe(newest.localPosition);
       expect(live.stateHistory).toHaveLength(1);
-      expect(live.eventHistory).toEqual([{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 19 } } }]);
+      expect(live.eventHistory).toEqual([{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: 19 } }]);
       expect(live.logHistory[0].segments).toEqual([{ type: "Text", value: "Verified successor" }]);
       expect(idb.records.get(gameKey)).toEqual({ state: newest.state });
       if (receipt.outcome.status !== "applied") throw new Error("Expected old sidecars");

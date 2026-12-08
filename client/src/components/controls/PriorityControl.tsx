@@ -106,13 +106,12 @@ export function PriorityControl({ className }: { className?: string } = {}) {
             onClick={() => setMode(option)}
             className={`min-h-8 min-w-0 rounded-[7px] px-0.5 py-1 text-[10px] font-semibold leading-tight break-words transition-colors duration-150 lg:text-[11px] ${segmentHitArea(index)} ${segmentClass(option, option === mode)}`}
           >
-            {/* Where the segments wrap to two rows (tablet portrait and
-                narrower) the labels are too tight, so each segment shows its
-                glyph. The narrowed desktop panel (`tight-rail`) wraps in
-                landscape too, where its two columns are wide enough for the
-                text; portrait keeps the glyphs. */}
-            <span className="@max-[14rem]:hidden landscape:tight-rail:@max-[14rem]:inline">{label}</span>
-            <Icon className="mx-auto hidden h-4 w-4 @max-[14rem]:block landscape:tight-rail:@max-[14rem]:hidden" />
+            {/* Below 14rem the segments wrap to two rows and show glyphs, with
+                any pointer. A touch screen in portrait also shows glyphs in the
+                one-row layout (the 1024-wide tablet keeps one row), so every
+                portrait tablet matches. The remaining one-row layouts show text. */}
+            <span className="@max-[14rem]:hidden portrait:pointer-coarse:hidden">{label}</span>
+            <Icon className="mx-auto hidden h-4 w-4 @max-[14rem]:block portrait:pointer-coarse:block" />
           </button>
           );
         })}

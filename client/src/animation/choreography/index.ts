@@ -8,7 +8,6 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
-import { showsDamageNumber } from "../lifePop.ts";
 import { presentCardsRevealed } from "./cardsRevealed.ts";
 import { presentDamageDealt } from "./damageDealt.ts";
 import { presentDestruction } from "./destruction.ts";
@@ -72,7 +71,6 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
           context.classic.damageTargetPosition(event.data.target),
           event.data.amount,
           "Player" in event.data.target,
-          showsDamageNumber(context.stepEffects, event.data.target),
         )
       : undefined;
   if (spec) context.cardVfx.present(spec, classic, onImpact);

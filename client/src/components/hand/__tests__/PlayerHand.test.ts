@@ -15,10 +15,8 @@ import {
   HAND_FAN_RESTING_Y,
   handFanGeometry,
   handFanVerticalMetrics,
-  opponentHandFanSizingStyle,
   playerHandFanSizingStyle,
 } from "../handFanPresentation.ts";
-import { spreadFactor } from "../../card/fanGeometry.ts";
 
 describe("player hand fan presentation", () => {
   it("uses the wide and shallow horizontal fan profile", () => {
@@ -29,49 +27,10 @@ describe("player hand fan presentation", () => {
     expect(fan.arc(0)).toBeCloseTo(32);
   });
 
-  it("caps a large hand's cards by the same free width as the fan spacing", () => {
+  it("caps a large hand to the viewport width budget", () => {
     expect(playerHandFanSizingStyle(20)).toMatchObject({
-      "--hand-card-w":
-        "min(calc(var(--card-w) * var(--hand-card-scale)), calc(var(--hand-fan-width-budget, 92vw) / 5.50))",
+      "--hand-card-w": "min(calc(var(--card-w) * var(--hand-card-scale)), 16.73vw)",
       "--hand-card-h": "calc(var(--hand-card-w) * 1.4)",
-    });
-  });
-
-  it("budgets a whole card at the start of every run in the row", () => {
-    // Seven hand cards and a companion: 5.5 card widths of fan, plus the 0.36
-    // the profile would have overlapped across the one seam.
-    expect(playerHandFanSizingStyle(8, 2)).toMatchObject({
-      "--hand-card-w": expect.stringContaining("/ 5.86)"),
-    });
-    expect(String(handFanGeometry(8, "--hand-card-w", 1, 2).overlap))
-      .toContain("(var(--hand-fan-width-budget, 92vw) - var(--hand-card-w) * 2) / 6");
-    // Every card its own run: nothing left to tighten.
-    expect(handFanGeometry(3, "--hand-card-w", 1, 3).overlap).not.toContain("--hand-fan-width-budget");
-  });
-
-  it("never spreads a large hand wider than its card-width cap assumes", () => {
-    for (const cards of [8, 23, 24, 30, 40, 60]) {
-      const floor = /var\(--hand-card-w\) \* -([\d.]+)\)/.exec(String(handFanGeometry(cards).overlap));
-      const drawn = 1 + (cards - 1) * (1 - Number(floor?.[1]));
-      // The cap divides the budget by `spreadFactor`; the drawn fan, in card
-      // widths, must not exceed that divisor.
-      expect(drawn, `${cards} cards`).toBeLessThanOrEqual(spreadFactor(cards, "wide") + 0.01);
-    }
-  });
-
-  it("tightens the fan's overlap within the same width budget that caps the cards", () => {
-    const wide = handFanGeometry(8, "--hand-card-w");
-    expect(wide.overlap).toContain("var(--hand-fan-width-budget, 92vw)");
-    expect(wide.overlap).toContain("var(--hand-card-w) * -0.8");
-    // Only the player's own fan is budgeted; another surface keeps the raw overlap.
-    expect(handFanGeometry(8, "--opponent-hand-card-w").overlap).not.toContain("--hand-fan-width-budget");
-    expect(handFanGeometry(1, "--hand-card-w").overlap).not.toContain("--hand-fan-width-budget");
-  });
-
-  it("sizes the opponent's mirrored fan from the base card, not the hand's budget", () => {
-    expect(opponentHandFanSizingStyle()).toMatchObject({
-      "--opponent-hand-card-w": "calc(var(--card-w) * 0.78)",
-      "--opponent-hand-card-h": "calc(var(--card-h) * 0.78)",
     });
   });
 

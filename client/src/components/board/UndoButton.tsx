@@ -16,7 +16,6 @@ export function UndoButton() {
   if (!showUndo) return null;
   return (
     <button
-      data-undo-button=""
       onClick={() => void undoLastAction()}
       className="flex items-center gap-1 rounded-md bg-gray-800/80 px-2.5 py-1 text-[11px] font-medium text-gray-400 transition-colors hover:bg-gray-700/80 hover:text-gray-200"
     >

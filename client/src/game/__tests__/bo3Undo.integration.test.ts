@@ -1498,26 +1498,29 @@ it("a Standard write queued ahead of a captured Fewer stops press cannot downgra
     const offered = useGameStore.getState().gameState?.derived?.pass_turn_submission;
     expect(offered).toBeTruthy();
 
-    // The press is captured and on its way; its admission waits until a newer
-    // Standard write has reached the engine.
+    // A newer Standard write is in flight when the press captures its offer.
+    // The dispatch queue must admit that write before the captured interaction.
     const submit = adapter.mutateLocal.bind(adapter);
     const reached = defer<void>();
     const release = defer<void>();
-    const mutate = vi.spyOn(adapter, "mutateLocal").mockImplementation(async (request, admit) => {
-      if (request.command.kind === "interaction") {
-        reached.resolve();
-        await release.promise;
-      }
+    const mutate = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admit) => {
+      reached.resolve();
+      await release.promise;
       return submit(request, admit);
     });
-    const pressed = dispatchPassTurn();
-    await reached.promise;
-    const standard = await dispatchActionWithOutcome(
+    const standardWrite = dispatchActionWithOutcome(
       { type: "SetPriorityPassingMode", data: { mode: "Standard" } }, 0);
+    await reached.promise;
+    const pressed = dispatchPassTurn();
+    expect(mutate).toHaveBeenCalledOnce();
+    expect(mutate.mock.calls[0][0].command).toEqual({
+      kind: "action", actor: 0, action: { type: "SetPriorityPassingMode", data: { mode: "Standard" } },
+    });
+    release.resolve();
+    const standard = await standardWrite;
     expect(reachedEngine(standard)).toBe(true);
     // Standard is the default, which the engine stores as no entry.
     expect(priorityPassingModeInEngine(0) ?? "Standard").toBe("Standard");
-    release.resolve();
     await pressed;
 
     const presses = mutate.mock.calls.filter(([request]) => request.command.kind === "interaction");

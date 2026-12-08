@@ -2,7 +2,7 @@ import { act } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameState, LifeProjection, LifeTier, TargetRef, WaitingFor } from "../../../adapter/types.ts";
+import type { GameState, TargetRef, WaitingFor } from "../../../adapter/types.ts";
 import { OpponentHud } from "../OpponentHud.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -38,7 +38,6 @@ function setViewportWidth(width: number) {
 function createGameState(overrides: Partial<GameState> = {}): GameState {
   return buildGameState({
     active_player: 2,
-    derived: { turn: { owner: { type: "Individual", data: 2 } } },
     players: buildPlayers([
       { id: 0, life: 40 },
       { id: 1, life: 40 },
@@ -51,18 +50,6 @@ function createGameState(overrides: Partial<GameState> = {}): GameState {
     format_config: buildCommanderFormatConfig(),
     ...overrides,
   });
-}
-
-/** A projection literal, as the engine publishes it. */
-function projected(
-  tier: LifeTier,
-  starting: number,
-  filled: number,
-  layer = 0,
-  layer_filled = 0,
-  surplus = 0,
-): LifeProjection {
-  return { tier, bar: { starting, filled, layer, layer_filled, surplus } };
 }
 
 describe("OpponentHud", () => {
@@ -99,173 +86,6 @@ describe("OpponentHud", () => {
     render(<OpponentHud />);
 
     expect(screen.getByTitle("This player's turn is next.")).toHaveTextContent("Next Up");
-  });
-
-  it("draws a life bar under the name in a comfortable tab and none in a compact or split tab", () => {
-    // Seat 2 holds 63 of a 40 start: its 2x layer is drawn; the staging servers
-    // show the same bar under the tab's name row.
-    const state = createGameState({
-      players: buildPlayers([
-        { id: 0, life: 40 },
-        { id: 1, life: 40 },
-        { id: 2, life: 63 },
-        { id: 3, life: 40 },
-      ]),
-      derived: {
-        life_projections: {
-          "0": projected("High", 40, 40),
-          "1": projected("High", 40, 40),
-          "2": projected("High", 40, 40, 1, 23, 23),
-          "3": projected("High", 40, 40),
-        },
-      },
-    });
-    usePreferencesStore.setState({ opponentHudDensity: "comfortable" });
-    useGameStore.setState({ gameState: state });
-    const { container, unmount } = render(<OpponentHud />);
-    expect(container.querySelectorAll("[data-life-bar]")).toHaveLength(3);
-    expect(container.querySelector("[data-life-bar] .life-bar-over")).not.toBeNull();
-    unmount();
-
-    usePreferencesStore.setState({ opponentHudDensity: "compact" });
-    const compact = render(<OpponentHud />);
-    expect(compact.container.querySelectorAll("[data-life-bar]")).toHaveLength(0);
-  });
-
-  describe("the step chip yields to the player's name", () => {
-    // Seat 2 is the active opponent. The test DOM lays nothing out, so the row's room
-    // is stood in for: the name is clipped when the chip takes space from it.
-    let tight = false;
-    beforeEach(() => {
-      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(60);
-      vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
-        function (this: HTMLElement) {
-          const chip = this.closest("button")?.querySelector<HTMLElement>(
-            '[data-testid^="opponent-tab-step-"]',
-          );
-          return tight && chip && chip.style.display !== "none" ? 80 : 60;
-        },
-      );
-    });
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
-    it("shows the chip when the name still reads in full beside it", () => {
-      tight = false;
-      render(<OpponentHud />);
-      expect(screen.getByTestId("opponent-tab-step-2").style.display).toBe("");
-    });
-
-    it("drops the chip when it would shorten the name", () => {
-      tight = true;
-      render(<OpponentHud />);
-      expect(screen.getByTestId("opponent-tab-step-2").style.display).toBe("none");
-    });
-
-    it("measures again when the tab's content changes", async () => {
-      tight = false;
-      render(<OpponentHud />);
-      const chip = screen.getByTestId("opponent-tab-step-2");
-      tight = true;
-      act(() => {
-        useGameStore.setState({ gameState: createGameState({ monarch: 2 }) });
-      });
-      await waitFor(() => expect(chip.style.display).toBe("none"));
-    });
-  });
-
-  describe("tab life number follows the starting total's tiers", () => {
-    // Colours are relative to the starting total (Howard 2026-12-05): green above
-    // half, yellow above a quarter, red at or below it. The engine picks the tier.
-    const cases = [
-      { start: 20, lives: [11, 10, 5], expected: ["text-green-400", "text-yellow-400", "text-red-400"] },
-      { start: 30, lives: [16, 15, 7], expected: ["text-green-400", "text-yellow-400", "text-red-400"] },
-    ];
-    for (const density of ["comfortable", "compact"] as const) {
-      for (const { start, lives, expected } of cases) {
-        it(`${density} tab, ${start} starting life`, () => {
-          useGameStore.setState({
-            gameState: createGameState({
-              players: buildPlayers([
-                { id: 0, life: start },
-                { id: 1, life: lives[0] },
-                { id: 2, life: lives[1] },
-                { id: 3, life: lives[2] },
-              ]),
-              derived: {
-                life_projections: {
-                  "0": projected("High", start, start),
-                  "1": projected("High", start, lives[0]),
-                  "2": projected("Mid", start, lives[1]),
-                  "3": projected("Low", start, lives[2]),
-                },
-              },
-            }),
-          });
-          usePreferencesStore.setState({ opponentHudDensity: density });
-          render(<OpponentHud />);
-          lives.forEach((life, i) => {
-            const number = screen.getAllByText(String(life)).find((el) => el.parentElement?.className.includes("tabular-nums"));
-            expect(number?.parentElement?.className, `${life} of ${start}`).toContain(expected[i]);
-          });
-        });
-      }
-    }
-  });
-
-  describe("tab number colour does not depend on a bar existing", () => {
-    // Sol round 2: with no bar model (infinity, or no published starting total) the
-    // number must still take the tier colour, as the other number surfaces do.
-    const numberClass = (life: string) =>
-      screen.getAllByText(life).find((el) => el.parentElement?.className.includes("tabular-nums"))?.parentElement?.className ?? "";
-    for (const density of ["comfortable", "compact"] as const) {
-      it(`${density}: infinity with a published starting total reads high, no bar`, () => {
-        useGameStore.setState({
-          gameState: createGameState({
-            players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }, { id: 2, life: 20 }, { id: 3, life: 20 }]),
-            derived: {
-              life_magnitude: { "1": "Unbounded" },
-              life_projections: {
-                "0": projected("High", 20, 20),
-                "1": { tier: "High" },
-                "2": projected("High", 20, 20),
-                "3": projected("High", 20, 20),
-              },
-            },
-          }),
-        });
-        usePreferencesStore.setState({ opponentHudDensity: density });
-        const { container } = render(<OpponentHud />);
-        expect(numberClass("∞")).toContain("text-green-400");
-        // The infinite seat draws no bar; its two neighbours still do (comfortable).
-        expect(container.querySelectorAll("[data-life-bar]")).toHaveLength(density === "comfortable" ? 2 : 0);
-      });
-      it(`${density}: a finite total with no published projection has no tier colour and no bar`, () => {
-        const players = buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 15 }, { id: 2, life: 10 }, { id: 3, life: 4 }]);
-        const starting_life = { "0": 20, "1": 20, "2": 20, "3": 20 };
-        const life_projections = {
-          "1": projected("High", 20, 15),
-          "2": projected("Mid", 20, 10),
-          "3": projected("Low", 20, 4),
-        };
-        usePreferencesStore.setState({ opponentHudDensity: density });
-
-        // Control: the same board with projections is coloured.
-        useGameStore.setState({ gameState: createGameState({ players, derived: { starting_life, life_projections } }) });
-        const control = render(<OpponentHud />);
-        expect(numberClass("4")).toContain("text-red-400");
-        control.unmount();
-
-        useGameStore.setState({ gameState: createGameState({ players, derived: { starting_life } }) });
-        const { container } = render(<OpponentHud />);
-        expect(container.querySelectorAll("[data-life-bar]")).toHaveLength(0);
-        for (const life of ["15", "10", "4"]) {
-          expect(numberClass(life)).toContain("tabular-nums");
-          expect(numberClass(life)).not.toMatch(/text-(green|yellow|red)-400/);
-        }
-      });
-    }
   });
 
   it("renders opponent tabs clockwise from a non-zero viewer, including eliminated seats", () => {
@@ -859,38 +679,6 @@ describe("OpponentHud", () => {
       render(<OpponentHud />);
       return { dispatch };
     }
-
-    describe("no bar means no bar space", () => {
-      const mountWith = (derived: GameState["derived"]) => {
-        useGameStore.setState({
-          gameState: createGameState({
-            players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 17 }]),
-            seat_order: [0, 1],
-            format_config: buildFormatConfig(),
-            derived,
-          }),
-        });
-        return render(<OpponentHud />).container;
-      };
-      it("an infinite total", () => {
-        const c = mountWith({ life_magnitude: { "1": "Unbounded" }, life_projections: { "1": { tier: "High" } } });
-        const plate = c.querySelector("[data-hud-plate]")!;
-        expect(plate.querySelector("[data-life-bar]")).toBeNull();
-        expect(plate.innerHTML).not.toContain("min-w-[7.4rem]");
-      });
-      it("no published starting total", () => {
-        const c = mountWith({});
-        const plate = c.querySelector("[data-hud-plate]")!;
-        expect(plate.querySelector("[data-life-bar]")).toBeNull();
-        expect(plate.innerHTML).not.toContain("min-w-[7.4rem]");
-      });
-      it("control: a published total draws the bar and keeps the width", () => {
-        const c = mountWith({ life_projections: { "1": projected("High", 20, 17) } });
-        const plate = c.querySelector("[data-hud-plate]")!;
-        expect(plate.querySelector("[data-life-bar]")).not.toBeNull();
-        expect(plate.innerHTML).toContain("min-w-[7.4rem]");
-      });
-    });
 
     it("offers the opponent pill to the seated player", () => {
       const { dispatch } = mountOneOnOne(targetingLocalSeat([{ Player: 1 }]));

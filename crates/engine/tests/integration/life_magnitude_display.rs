@@ -10,7 +10,6 @@ use engine::analysis::resource::{ResourceAxis, ResourceVector};
 use engine::game::derived_views::{derive_views, DisplayMagnitude, UnboundedResourceView};
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::actions::GameAction;
-use engine::types::events::LifeProjection;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, GameState, LoopDetectionMode, PersistentAxisMaterialization, WaitingFor,
@@ -165,10 +164,6 @@ fn own_life_growth_reads_unbounded_until_the_collapse_lands() {
     }
     let unbounded_p0 = BTreeMap::from([(P0, DisplayMagnitude::Unbounded)]);
     assert_eq!(views.life_magnitude, unbounded_p0);
-    // A non-Commander table: the unbounded seat keeps its tier and has no bar,
-    // while its neighbour is still measured.
-    assert_eq!(views.life_projections[&P0], LifeProjection::UNBOUNDED);
-    assert!(views.life_projections[&P1].bar.is_some());
 
     pass_to_boundary(&mut runner);
     let state = runner.state();
@@ -188,9 +183,6 @@ fn own_life_growth_reads_unbounded_until_the_collapse_lands() {
     assert_eq!(life(state, P0), offer_life + 3);
     assert!(state.unbounded_resources.is_empty());
     assert!(derive_views(state, None).life_magnitude.is_empty());
-    assert!(derive_views(state, None).life_projections[&P0]
-        .bar
-        .is_some());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 
     let committed: serde_json::Value =
@@ -788,11 +780,10 @@ fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_collapse() 
         .get(&P0)
         .unwrap()
         .contains(&ResourceAxis::Life(P0)));
-    let views = derive_views(runner.state(), None);
-    assert_eq!(views.life_magnitude, unbounded(&[P0, P1]));
-    assert_eq!(views.life_projections[&P0], LifeProjection::UNBOUNDED);
-    assert_eq!(views.life_projections[&P1], LifeProjection::UNBOUNDED);
-    assert!(views.life_projections[&P2].bar.is_some());
+    assert_eq!(
+        derive_views(runner.state(), None).life_magnitude,
+        unbounded(&[P0, P1])
+    );
     let saved = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
     let restored = serde_json::from_slice::<PersistedGameState>(&saved)
         .unwrap()

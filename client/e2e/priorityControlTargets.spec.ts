@@ -190,15 +190,16 @@ for (const layout of LAYOUTS) {
   });
 }
 
-// A control narrower than 14rem shows glyphs, except that the narrowed
-// landscape desktop rail keeps the mode names. Wider controls keep text.
-// Either way each tile keeps its name and tooltip, and a tap target at least
-// 44px each way. Tablet sizes use a touch screen (`pointer: coarse`); desktop
-// sizes and the 1024x1366 mouse case use a mouse.
+// A control narrower than 14rem shows glyphs with any pointer. Every portrait
+// touch screen, the 1024-wide iPad Pro included, also shows each mode as its
+// glyph at any control width; the wide mouse-portrait and landscape layouts
+// tested here keep their text. Either way each tile keeps its name and tooltip,
+// and a tap target at least 44px each way. The tablet sizes run on a touch screen
+// (`pointer: coarse`), the desktop sizes and the 1024x1366 mouse case on a mouse.
 const FORMS = [
   { name: "iPad mini portrait", viewport: { width: 744, height: 1133 }, glyphs: true, touch: true },
   { name: "iPad Air portrait", viewport: { width: 820, height: 1180 }, glyphs: true, touch: true },
-  { name: "iPad Pro portrait", viewport: { width: 1024, height: 1366 }, glyphs: false, touch: true },
+  { name: "iPad Pro portrait", viewport: { width: 1024, height: 1366 }, glyphs: true, touch: true },
   { name: "1024x1366 portrait with a mouse", viewport: { width: 1024, height: 1366 }, glyphs: false, touch: false },
   { name: "iPad Pro landscape", viewport: { width: 1366, height: 1024 }, glyphs: false, touch: true },
   { name: "iPad Air landscape", viewport: { width: 1180, height: 820 }, glyphs: false, touch: true },
