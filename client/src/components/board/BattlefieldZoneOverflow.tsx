@@ -19,6 +19,7 @@ import { SelectField } from "../ui/SelectField.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
 import { ResizeHandle } from "../flexlayout/ResizeHandle.tsx";
+import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 type OverflowZone = "lands" | "support" | "creatures";
 type DrawerSide = "left" | "right";
@@ -312,6 +313,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
         <button
           type="button"
           onClick={onOpen}
+          style={KEEP_TAP_SIZE}
           aria-label={t("battlefieldOverflow.creatures.open", { count: objectIds.length })}
           className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-200 transition hover:bg-white/20 hover:text-white"
         >
@@ -535,7 +537,7 @@ function ZoneSummaryTile({
         type="button"
         onClick={onOpen}
         data-grouped-ids={objectIds.join(" ")}
-        style={tileMinStyle}
+        style={{ ...tileMinStyle, ...KEEP_TAP_SIZE }}
         className={`relative flex ${sizeClass} max-w-full flex-col justify-center rounded-lg border text-left shadow-[0_10px_24px_rgba(0,0,0,0.28)] backdrop-blur-md transition hover:border-white/30 hover:bg-slate-900/80 ${
           hasInteraction
             ? "border-cyan-300/60 bg-cyan-950/45 ring-1 ring-cyan-300/40"

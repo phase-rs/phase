@@ -758,6 +758,21 @@ for (const [seats, width, height] of sampled([[6, 1024, 768], [8, 1024, 768], [8
   });
 }
 
+// A split seat zoomed to fit its cards keeps its buttons at full size.
+test("8 seats split 1024x768: a zoomed seat's pile badge keeps its size", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "alternate", extras: { group: "staggered", moreLands: 3 } });
+  await page.waitForTimeout(3000);
+  const badges = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[data-debug-label="Opp Creatures"] button[aria-label^="Expand "]'), (button) => {
+    let zoom = 1;
+    for (let node: Element | null = button; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+    return { zoomedSeat: Number(button.parentElement?.closest<HTMLElement>('[style*="--seat-zoom:"]')?.style.zoom || 1), height: button.offsetHeight * zoom };
+  }));
+  expect(badges.length).toBeGreaterThan(0);
+  expect(badges.some((badge) => badge.zoomedSeat < 1), "a seat is zoomed on this board").toBe(true);
+  for (const badge of badges) expect(badge.height).toBeGreaterThanOrEqual(19.5);
+});
+
 // A summary button shares the middle row's width with its neighbour. Wrapping it below would take height from the creatures.
 test("1440x900 8 seats split: the lands and support summaries stay on one line", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });

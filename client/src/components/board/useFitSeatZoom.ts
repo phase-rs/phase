@@ -1,5 +1,8 @@
 import { type RefObject, useLayoutEffect } from "react";
 
+/** A control that undoes the seat's zoom: a seat zoomed to fit its cards must not shrink what a player taps. */
+export const KEEP_TAP_SIZE = { zoom: "calc(1 / var(--seat-zoom, 1))" } as const;
+
 /** Smallest zoom a seat shrinks to; below it the cards are not worth drawing smaller. */
 const MIN_SEAT_ZOOM = 0.35;
 /** Rows may not overlap at all; this is only the layout engine's sub-pixel rounding. */

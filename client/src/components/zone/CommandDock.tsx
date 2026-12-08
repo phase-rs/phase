@@ -21,6 +21,7 @@ import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { BossCardZone, CommanderCardZone, ConspiracyCardZone } from "./CommanderCardZone.tsx";
 import { CommandZone } from "./CommandZone.tsx";
+import { KEEP_TAP_SIZE } from "../board/useFitSeatZoom.ts";
 
 interface CommandDockProps {
   playerId: PlayerId;
@@ -268,7 +269,7 @@ function CompactCommandDock({
         onClick={openDock}
         className="relative flex h-12 w-12 items-center justify-center rounded-lg border border-amber-400/60 bg-stone-900 shadow-md transition-transform hover:scale-105"
         // A split seat zoomed to fit its cards (useFitSeatZoom) must not shrink this touch target below its size.
-        style={{ zoom: "calc(1 / var(--seat-zoom, 1))" }}
+        style={KEEP_TAP_SIZE}
         title={label}
         aria-expanded={open}
       >

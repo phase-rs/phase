@@ -36,6 +36,7 @@ import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { PermanentCard } from "./PermanentCard.tsx";
 import { type GroupRenderMode, groupStaggerPx, type BattlefieldRowType } from "./groupRenderMode.ts";
+import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface GroupedPermanentProps {
   group: GroupedPermanentType;
@@ -286,6 +287,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           type="button"
           onClick={onExpand}
           className="absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black"
+          style={KEEP_TAP_SIZE}
           aria-label={t("permanent.collapseGroup", { name: group.name })}
           title={t("permanent.collapseGroup", { name: group.name })}
         >
@@ -318,6 +320,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             onExpand();
           }}
           className="absolute -left-3 -top-3 z-40 flex h-8 min-w-8 items-center justify-center rounded-full bg-black px-1.5 text-sm font-extrabold text-white ring-2 ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105"
+          style={KEEP_TAP_SIZE}
           aria-label={t("permanent.expandGroup", { name: group.name })}
         >
           {group.isUnboundedPile ? "∞" : `×${group.count}`}
@@ -419,6 +422,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             ? "ring-2 ring-orange-500 shadow-[0_0_8px_2px_rgba(249,115,22,0.6)]"
             : "ring-1 ring-gray-500"
         }`}
+        style={KEEP_TAP_SIZE}
         aria-label={`Expand ${group.name} group`}
       >
         {group.isUnboundedPile ? "∞" : group.count}
