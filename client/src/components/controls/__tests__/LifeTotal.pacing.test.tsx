@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type * as FramerMotion from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { lifeChangeImpactDelayMs, type StepEffect } from "../../../animation/types.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -63,6 +64,30 @@ function lifeChange() {
       effects: [{ event: { type: "LifeChanged", data: { player_id: 0, amount: -3 } }, duration: 300 }],
     },
   }));
+}
+
+function delayedDamage() {
+  const lifeEffect: StepEffect = {
+    event: { type: "LifeChanged", data: { player_id: 0, amount: -3 } },
+    duration: 500,
+  };
+  const effects: StepEffect[] = [
+    {
+      event: {
+        type: "DamageDealt",
+        data: { source_id: 1, target: { Player: 0 }, amount: 3, is_combat: true },
+      },
+      duration: 500,
+    },
+    lifeEffect,
+  ];
+  const impactDelay = lifeChangeImpactDelayMs(lifeEffect, effects, 0);
+  expect(impactDelay).toBeGreaterThan(0);
+  act(() => useAnimationStore.setState({
+    pace: 1,
+    activeStep: { effects, duration: 500, snapshotSeq: 1 },
+  }));
+  return impactDelay;
 }
 
 function lifeTotal() {
@@ -140,6 +165,45 @@ describe("LifeTotal effects pacing", () => {
       pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 },
     }));
     act(() => vi.advanceTimersByTime(401));
+    expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
+  });
+
+  it("starts a delayed damage flash at the original impact after Effects rises from zero and keeps it for 800 ms", () => {
+    usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 } });
+    render(<LifeTotal playerId={0} />);
+    const impactDelay = delayedDamage();
+
+    act(() => vi.advanceTimersByTime(impactDelay / 2));
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 },
+    }));
+    act(() => vi.advanceTimersByTime(impactDelay / 2 - 1));
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+    act(() => vi.advanceTimersByTime(1));
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(true);
+
+    act(() => vi.advanceTimersByTime(799));
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(true);
+    act(() => vi.advanceTimersByTime(1));
+    expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
+  });
+
+  it("does not flash for delayed damage when Effects is zero at impact, even if enabled immediately afterwards", () => {
+    usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 } });
+    render(<LifeTotal playerId={0} />);
+    const impactDelay = delayedDamage();
+
+    act(() => vi.advanceTimersByTime(impactDelay - 1));
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 },
+    }));
+    act(() => vi.advanceTimersByTime(1));
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 },
+    }));
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+    act(() => vi.advanceTimersByTime(800));
     expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
   });
 

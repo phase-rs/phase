@@ -9,8 +9,7 @@ import { DialogShell } from "../DialogShell.tsx";
 interface DialogMotion extends HTMLAttributes<HTMLDivElement> {
   ref?: Ref<HTMLDivElement>;
   initial?: unknown;
-  exit?: unknown;
-  transition?: { duration: number };
+  animate?: { transition: { duration: number } };
 }
 
 const motionState = vi.hoisted(() => ({ reduced: false, dialogs: [] as DialogMotion[] }));
@@ -52,7 +51,7 @@ describe("DialogShell effects pacing", () => {
     { name: "instant effects", speed: 1, effects: 0, reduced: false, duration: 0 },
     { name: "instant global speed", speed: 0, effects: 2, reduced: false, duration: 0 },
     { name: "reduced motion", speed: 2, effects: 2, reduced: true, duration: 0 },
-  ])("uses $name for the backdrop and dialog entrance and exit", ({ speed, effects, reduced, duration }) => {
+  ])("uses $name for the backdrop and dialog entrance", ({ speed, effects, reduced, duration }) => {
     usePreferencesStore.setState({
       animationSpeedMultiplier: speed,
       pacingMultipliers: { ...preferences.pacingMultipliers, effects },
@@ -62,13 +61,11 @@ describe("DialogShell effects pacing", () => {
 
     expect(motionState.dialogs).toHaveLength(2);
     for (const dialog of motionState.dialogs) {
-      expect(dialog.transition?.duration).toBeCloseTo(duration, 8);
+      expect(dialog.animate?.transition.duration).toBeCloseTo(duration, 8);
       if (duration === 0) {
         expect(dialog.initial).toBe(false);
-        expect(dialog.exit).toBeUndefined();
       } else {
         expect(dialog.initial).toMatchObject({ opacity: 0 });
-        expect(dialog.exit).toMatchObject({ opacity: 0 });
       }
     }
   });
