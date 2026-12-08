@@ -80,7 +80,7 @@ function cornerButtonClass(
 const CORNER_STACK =
   "flex w-full flex-col gap-1.5 max-lg:portrait:gap-1 [@media(max-height:500px)]:w-auto [@media(max-height:500px)]:flex-row-reverse [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:w-full tight-rail:[@media(max-height:500px)]:[--corner-primary-min:min-content] tight-rail:[@media(max-height:500px)]:[--corner-secondary-min:0px]";
 const CORNER_ROW =
-  "flex gap-1.5 max-lg:portrait:flex-col max-lg:portrait:gap-1 max-sm:portrait:flex-row [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:!flex-[0_1_auto] tight-rail:[@media(max-height:500px)]:min-w-0";
+  "flex gap-1.5 max-lg:portrait:flex-col max-lg:portrait:gap-1 max-sm:portrait:flex-row [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:!flex-[0_1_auto] tight-rail:[@media(max-height:500px)]:min-w-min";
 
 export function ActionButton() {
   const { t } = useTranslation("game");

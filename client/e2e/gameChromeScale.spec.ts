@@ -1761,10 +1761,18 @@ for (const { viewport, logOpen } of [
       const bounds = (await panel.boundingBox())!;
       // This must remain the 200px rail, not a wider panel or another row.
       expect(bounds.width).toBeCloseTo(200, 0);
+      const expectSeparated = (boxes: { x: number; width: number }[]) => {
+        const ordered = [...boxes].sort((a, b) => a.x - b.x);
+        for (const [index, box] of ordered.entries()) {
+          const next = ordered[index + 1];
+          if (next) expect(box.x + box.width).toBeLessThanOrEqual(next.x + 0.6);
+        }
+      };
       const boxes = await controls.evaluateAll((buttons) => buttons.map((button) => {
         const { x, y, width, height } = button.getBoundingClientRect();
         return { x, y, width, height };
       }));
+      expectSeparated(boxes);
       for (const box of boxes) {
         expect(box.x).toBeGreaterThanOrEqual(bounds.x - 0.6);
         expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.6);
@@ -1783,6 +1791,10 @@ for (const { viewport, logOpen } of [
           expect(selected.x + selected.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.6);
           expect(selected.height).toBe(28);
         }
+        expectSeparated(await controls.evaluateAll((buttons) => buttons.map((button) => {
+          const { x, width } = button.getBoundingClientRect();
+          return { x, width };
+        })));
       }
     });
   }
