@@ -493,7 +493,9 @@ function residentOraclePrintings(oracleId: string): PrintingEntry[] | undefined 
  * Whether the oracle has more than one selectable printing, answered from the
  * list already in memory (see `residentOraclePrintings`); never loads. False
  * until that list is resident. A caller that needs the answer awaits
- * `getCardPrintings(oracleId)` first: the list is resident once it settles.
+ * `getCardPrintings(oracleId)` first: once it settles the list is resident,
+ * unless the shard read failed or no shard can hold the id, which leave the
+ * answer false.
  */
 export function hasAlternatePrintingsSync(oracleId: string): boolean {
   return selectablePrintings(residentOraclePrintings(oracleId) ?? []).length > 1;
