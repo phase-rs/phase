@@ -72,6 +72,8 @@ interface PopoverMenuProps {
    *  MUST attach `ref` and call `toggle`. Used by the stack yield control to
    *  keep its labeled pill while reusing this portaled-popover authority. */
   renderTrigger?: (args: PopoverMenuTriggerArgs) => ReactNode;
+  /** Drawn in the default trigger button in place of the kebab. */
+  triggerIcon?: ReactNode;
   /** Notified when the menu opens/closes — e.g. to dismiss a hover preview
    *  that would otherwise sit behind the portaled menu. */
   onOpenChange?: (open: boolean) => void;
@@ -101,6 +103,7 @@ export function PopoverMenu({
   matchTriggerScale = false,
   triggerClassName,
   renderTrigger,
+  triggerIcon,
   onOpenChange,
   dismissed = false,
   returnFocus,
@@ -340,9 +343,11 @@ export function PopoverMenu({
             "flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/35 text-gray-400 transition-colors hover:bg-white/15 hover:text-white"
           }
         >
-          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" className="h-4 w-4">
-            <path d="M8 4a1.25 1.25 0 1 0 0-2.5A1.25 1.25 0 0 0 8 4Zm0 5.25a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5ZM9.25 13.25a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z" />
-          </svg>
+          {triggerIcon ?? (
+            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" className="h-4 w-4">
+              <path d="M8 4a1.25 1.25 0 1 0 0-2.5A1.25 1.25 0 0 0 8 4Zm0 5.25a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5ZM9.25 13.25a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z" />
+            </svg>
+          )}
         </button>
       )}
 

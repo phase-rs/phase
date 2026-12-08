@@ -48,14 +48,24 @@ export function installReach(): void {
     };
     const [x0, x1] = extent(rects.filter((r) => r.top <= cy && r.bottom > cy).map((r) => [r.left, r.right]), cx);
     const [y0, y1] = extent(rects.filter((r) => r.left <= cx && r.right > cx).map((r) => [r.top, r.bottom]), cy);
+    // Chromium hit-tests a 1x1px area, so a press a quarter pixel inside an end
+    // can land on a neighbour that only touches it. That neighbour covers nothing:
+    // accept one that lies wholly past the end, or the button's own container
+    // behind it, and reject one that reaches inside.
+    const past = (x: number, y: number, outside: (other: DOMRect) => boolean) => {
+      const hit = document.elementFromPoint(x, y);
+      return !!hit && (hit.contains(button) || button.contains(hit) || outside(hit.getBoundingClientRect()));
+    };
     const clear = (from: number, to: number, at: (point: number) => boolean) => {
       for (let point = from + 1; point <= to - 1; point += 1) if (!at(point)) return false;
-      return at(from + 0.25) && at(to - 0.25);
+      return true;
     };
     return {
       centre: lands(cx, cy),
-      wide: x1 - x0 >= 44 && clear(x0, x1, (x) => lands(x, cy)),
-      tall: y1 - y0 >= 44 && clear(y0, y1, (y) => lands(cx, y)),
+      wide: x1 - x0 >= 44 && clear(x0, x1, (x) => lands(x, cy))
+        && past(x0 + 0.25, cy, (o) => o.right <= x0 + 0.01) && past(x1 - 0.25, cy, (o) => o.left >= x1 - 0.01),
+      tall: y1 - y0 >= 44 && clear(y0, y1, (y) => lands(cx, y))
+        && past(cx, y0 + 0.25, (o) => o.bottom <= y0 + 0.01) && past(cx, y1 - 0.25, (o) => o.top >= y1 - 0.01),
     };
   };
   (window as unknown as ReachWindow).reachOf = reachOf;

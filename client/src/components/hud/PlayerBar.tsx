@@ -17,6 +17,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
+import { PhaseIconFor } from "../controls/phaseIcons.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
@@ -213,6 +214,9 @@ export function PlayerBar({
     return shown.find((tile) => tile.getAttribute("aria-label") === name)
       ?? shown.find((tile) => tile.dataset.phaseCurrent === "true")
       ?? shown[0]
+      // The narrowest bar shows no tile, only the popover that holds them.
+      ?? Array.from(contentRef.current?.querySelectorAll<HTMLElement>("button") ?? [])
+        .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"))
       ?? null;
   };
   const TargetCluster = onClick ? "button" : "div";
@@ -394,7 +398,7 @@ export function PlayerBar({
         <div
           ref={contentRef}
           data-hud-bar-content=""
-          className={`flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap ${tight ? "gap-[6px] touch-tablet:-mr-[11px] touch-tablet:pr-[11px]" : "gap-[10px]"}`}
+          className={`flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap ${tight ? "gap-[6px] -mr-[2px] pr-[2px] touch-tablet:-mr-[11px] touch-tablet:pr-[11px]" : "gap-[10px] -mr-[2px] pr-[2px]"}`}
         >
         {/* Avatar + turn owner over the life total. While the seat is a legal
             target this whole cluster is the target button the plate used to
@@ -477,6 +481,10 @@ export function PlayerBar({
         <div
           className={`${layout === "full" ? "hidden" : "flex"} ${
             tight ? "min-w-0 shrink" : "shrink-0"
+          } ${
+            // Under 265px the current tile cannot sit beside the "more" button
+            // and the mode chips, so that button takes the tile's glyph.
+            tight && hasTile ? "@max-[264px]:hidden" : ""
           } items-center gap-[6px] touch-tablet:mr-[10px]`}
         >
           {stepChip}
@@ -516,6 +524,14 @@ export function PlayerBar({
           <PopoverMenu
             ariaLabel={t("playerBar.moreAria")}
             menuWidthPx={248}
+            triggerIcon={hasTile && step.phase != null ? (
+              <>
+                <span className="@max-[264px]:hidden">⋯</span>
+                <span data-bar-step-icon={step.phase} title={step.step} className="hidden text-white @max-[264px]:flex">
+                  <PhaseIconFor phase={step.phase} className="h-4 w-4" />
+                </span>
+              </>
+            ) : undefined}
             ownsActivationKeys
             // The trailing content is unmounted while collapsed, so a mana
             // spend or badge loss inside the popover is invisible to the

@@ -1326,11 +1326,9 @@ test("third review F4: a tap in the top-left corner of a x2 row's name button re
   const badge = row.getByTestId("stack-group-count");
   await expect(badge).toHaveText("\u00D72");
   const tag = row.getByTestId("stack-controller-name");
-  // The action rail's priority-mode control leaves the panel shorter than this
-  // row, so the pile scroller shows the pile's end (#11119) and the button can
-  // sit above the scroller's visible area: bring it into view first, as a
-  // player scrolling the pile would.
-  await expectReachableInPile(page, tag, { clippedAtStart: true });
+  // With the mode buttons gone from the action rail the panel holds this row
+  // whole: the button starts in view.
+  await expectReachableInPile(page, tag, { clippedAtStart: false });
   const tagBox = await rectangle(tag);
   const badgeRect = asRect(await rectangle(badge));
   // Premise: the badge really covers part of the button's top-left corner.
@@ -1700,14 +1698,10 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    // With the priority-mode control in the action rail the panel has less room,
-    // so the pile scroller shows the pile's end (#11119). Docked right, the rail
-    // takes the room and this controller starts clipped: scroll it into view as
-    // a player would. Docked left no rail shortens the panel, and the two 48px
-    // rows and their card fit this board whole: the controller is in view with
-    // nothing to scroll.
+    // With the mode buttons gone from the action rail, the two 48px rows and
+    // their card fit this board whole on either dock: the controller is in view.
     if (dock === "right") {
-      await expectReachableInPile(page, nextController, { clippedAtStart: true });
+      await expectReachableInPile(page, nextController, { clippedAtStart: false });
     } else {
       await expect(page.getByTestId("stack-pile-scroller")).toHaveCSS("overflow-y", "hidden");
       expect(await clippedByPile(nextController), "premise: the whole pile fits docked left").toBe(0);

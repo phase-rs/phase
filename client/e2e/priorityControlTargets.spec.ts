@@ -119,7 +119,7 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       }
 
       // Measure the drawn faces, not the coarse pointer's larger tap boxes.
-      const modeBox = (await chip.locator(":scope > span").boundingBox())!, manualBox = (await manual.locator(":scope > span").boundingBox())!;
+      const modeBox = (await chip.locator(":scope > span").first().boundingBox())!, manualBox = (await manual.locator(":scope > span").first().boundingBox())!;
       expect(Math.abs(manualBox.x - modeBox.x - modeBox.width - (layout.touch ? 4 : 2) * modeBox.width / 28)).toBeLessThan(1);
       await chip.click();
       const menu = page.getByRole("menu", { name: "Priority control" });
@@ -181,7 +181,8 @@ test.describe("touch-tablet reach", () => {
         await expect(undo).toBeVisible();
         await expectReach44(undo);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
-        await expectReach44(tiles);
+        // The narrowest bar has no tile of its own; its stops are in the popover.
+        if (await tiles.count()) await expectReach44(tiles);
         const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
         if (await overflow.count()) {
           await overflow.first().click();
@@ -228,7 +229,9 @@ for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
     const missed = await tiles.evaluateAll((buttons) => buttons.filter((button) => {
       const box = button.getBoundingClientRect();
       const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
-      return [[cx - 15.5, cy], [cx + 15.5, cy], [cx, cy - 15.5], [cx, cy + 15.5]]
+      // 15px: Chromium's 1x1px hit area gives a half pixel inside to a neighbour
+      // that only touches.
+      return [[cx - 15, cy], [cx + 15, cy], [cx, cy - 15], [cx, cy + 15]]
         .some(([x, y]) => !button.contains(document.elementFromPoint(x, y)));
     }).length);
     expect(missed).toBe(0);
