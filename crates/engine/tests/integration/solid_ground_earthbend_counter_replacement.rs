@@ -16,11 +16,13 @@
 //! dies or is exiled it returns to the battlefield tapped under your control.
 //! CR 614.1a: the enchantment's second ability is a replacement effect
 //! ("instead"), and the land its earthbend animates is a permanent its
-//! controller controls, so earthbend 3 places **four** +1/+1 counters while
-//! Solid Ground is on the battlefield. Three is the count only when another
-//! player controls the enchantment, which the printed `Word of Seizing` case
-//! below produces; withholding the replacement sentence from the fixture would
-//! only assert that a clause nobody parsed does not apply.
+//! controller controls, so earthbend 3 places **four** +1/+1 counters when
+//! Solid Ground's replacement ("a permanent you control") applies as the
+//! counters are placed: in the fixture below, Solid Ground's controller also
+//! controls the land. The printed `Word of Seizing` case gives the enchantment
+//! to the other player first, and there earthbend places three; withholding the
+//! replacement sentence from the fixture would only assert that a clause nobody
+//! parsed does not apply.
 //!
 //! The `wrong_player` row claims the earthbend is resolved against the wrong
 //! player. The assertions here pin the two player axes that claim can name: the
@@ -302,8 +304,9 @@ fn solid_ground_earthbend_places_four_counters_through_its_replacement() {
 /// (b) control: the same printed card with P1 holding the replacement when the
 /// earthbend resolves places exactly **three** +1/+1 counters (3/3). P1 takes
 /// Solid Ground with printed `Word of Seizing` in response to the earthbend
-/// trigger; CR 702.61a's split second bars later casts and activations while
-/// the spell is on the stack, and the trigger is already there, so it still
+/// trigger; CR 702.61a's split second bars casting spells and activating
+/// nonmana abilities while the spell is on the stack, and the trigger is
+/// already there, so it still
 /// resolves (CR 109.5) — but the replacement's "a permanent you control" now
 /// names P1's permanents, and the land is P0's.
 ///
