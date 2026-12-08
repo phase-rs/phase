@@ -327,7 +327,7 @@ function invalidateLifecycle(): number {
   return lifecycleGeneration;
 }
 
-function publishInitialState(generation: number): void {
+function publishInitialState(generation: number, difficulty?: number): void {
   useDraftStore.setState((state) => ({
     ...initialState,
     // Bot difficulty is the player's setup choice, not per-draft state. The
@@ -335,7 +335,7 @@ function publishInitialState(generation: number): void {
     // for Sealed/Hard+ can take seconds), so resetting it here would show the
     // selector snap back to Medium even though the chosen value was already
     // captured and forwarded to the engine.
-    difficulty: state.difficulty,
+    difficulty: difficulty ?? state.difficulty,
     interactionGeneration: generation,
     interactionGenerationCause: "lifecycle",
   }));
@@ -346,9 +346,9 @@ function nextInteractionGeneration(): number {
   return interactionGenerationCounter;
 }
 
-function beginLifecycle(): number {
+function beginLifecycle(difficulty?: number): number {
   const generation = invalidateLifecycle();
-  publishInitialState(nextInteractionGeneration());
+  publishInitialState(nextInteractionGeneration(), difficulty);
   return generation;
 }
 
@@ -680,7 +680,7 @@ async function startLocalDraft(input: {
   kind: LocalDraftKind;
   construction: LocalDraftConstruction;
 }): Promise<void> {
-  const lifecycle = beginLifecycle();
+  const lifecycle = beginLifecycle(input.difficulty);
   try {
     await Promise.all([drainDraftEngineOperations(), drainQuickDraftPersistence()]);
     if (lifecycle !== lifecycleGeneration) return;
@@ -2581,7 +2581,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       () => {
         if (generation === lifecycleGeneration && isExclusive(token, "end")) {
           retireExclusive(token);
-          publishInitialState(interaction);
+          publishInitialState(interaction, useDraftStore.getState().difficulty);
         }
         if (endingRun === operation) endingRun = null;
         resolve();
