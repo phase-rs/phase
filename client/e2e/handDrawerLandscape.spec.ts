@@ -70,6 +70,7 @@ async function loadHand(page: Page, seats: number) {
       version: 42,
       state: {
         language: "en", multiplayerSplitLayoutNudgeDismissed: true,
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
       },
     }));
@@ -79,12 +80,6 @@ async function loadHand(page: Page, seats: number) {
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  // Sandbox tooltips can sit over the hand; dismiss whatever is there.
-  // They appear one after another, so give each a moment to show before looking for the next.
-  for (let i = 0; i < 5; i++) {
-    await page.waitForTimeout(400);
-    await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1000 }).catch(() => undefined);
-  }
 }
 
 /** The scrollTop of the board's clipping containers, which a player cannot scroll back. */
@@ -112,14 +107,14 @@ for (const { name, viewport, hasTouch, isMobile } of SCREENS) {
         for (let round = 0; round < 2; round++) {
           await press(open);
           await expect(close).toBeFocused();
-          // The drawer has stopped sliding once its panel reaches the top of the screen or passes it.
-          await expect.poll(async () => (await dialog.boundingBox())?.y).toBeLessThanOrEqual(0);
-          // Asserted before the press, which would scroll Close into view by itself.
+          // The scroll, if any, happens with the focus above. Asserted before the
+          // press, which would scroll Close into view by itself.
           const scrolls = await boardScroll(page);
           expect(scrolls.length).toBeGreaterThan(0);
           expect(scrolls).toEqual(scrolls.map(() => 0));
+          // At rest the panel covers the screen from the top; its spring may pass 0 first.
+          await expect.poll(async () => (await dialog.boundingBox())?.y).toBe(0);
           await expect(close).toBeInViewport({ ratio: 1 });
-          expect((await dialog.boundingBox())?.y).toBe(0);
           await press(close);
           await expect(dialog).toHaveCount(0);
         }
