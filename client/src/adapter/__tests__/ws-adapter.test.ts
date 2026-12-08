@@ -2744,6 +2744,22 @@ describe("WebSocketAdapter", () => {
       subject.dispose();
     });
 
+    it("cancels the ping interval a completed handshake scheduled when disposed", async () => {
+      vi.useFakeTimers();
+      const { subject } = await liveReconnectFixture(SERVER_HELLO);
+      try {
+        expect((subject as unknown as { pingInterval: unknown }).pingInterval).not.toBeNull();
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+        subject.dispose();
+
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        subject.dispose();
+        vi.useRealTimers();
+      }
+    });
+
     it("does not close legacy servers during sixty seconds of visible AI silence", async () => {
       vi.useFakeTimers();
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");

@@ -1,4 +1,4 @@
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 
 import { WebSocketAdapter } from "../ws-adapter";
 
@@ -21,11 +21,15 @@ export function disposePingingAdaptersAfterEach(): void {
   };
 
   afterEach(() => {
+    // Read the handles first: dispose() nulls the field whether or not it cancels.
+    const live = [...pingingAdapters]
+      .map((pinging) => (pinging as unknown as { pingInterval: unknown }).pingInterval)
+      .filter((handle) => handle !== null);
+    const clear = vi.spyOn(globalThis, "clearInterval");
     for (const pinging of pingingAdapters) pinging.dispose();
-    const leaked = [...pingingAdapters].filter(
-      (pinging) => (pinging as unknown as { pingInterval: unknown }).pingInterval !== null,
-    );
+    const cancelled = new Set<unknown>(clear.mock.calls.map(([handle]) => handle));
+    clear.mockRestore();
     pingingAdapters.clear();
-    expect(leaked).toHaveLength(0);
+    expect(live.filter((handle) => !cancelled.has(handle))).toHaveLength(0);
   });
 }
