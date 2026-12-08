@@ -10477,6 +10477,20 @@ pub(super) fn handle_resolution_choice(
                 ));
             }
 
+            if let Some(pending) = source
+                .as_mut()
+                .and_then(|source| source.pending_mana_ability.take())
+            {
+                let recipient = choice
+                    .parse::<u8>()
+                    .map(crate::types::player::PlayerId)
+                    .map_err(|_| EngineError::InvalidAction("Invalid mana recipient".into()))?;
+                let waiting_for = mana_abilities::handle_choose_mana_recipient(
+                    state, &pending, recipient, events,
+                )?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
+            }
+
             // CR 608.2d: a chosen card name is public information; surface it for
             // every naming (resolving instruction or as-enters choice) so the log
             // shows what was named.

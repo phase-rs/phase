@@ -119000,3 +119000,27 @@ fn discard_this_way_binds_borderland_explorers_optional_search_and_shuffle() {
     );
     assert!(shuffle.sub_ability.is_none());
 }
+
+#[test]
+fn chosen_player_mana_victory_chimes_uses_valleymaker_binding() {
+    let chimes = parse_oracle_text(
+        "Untap this artifact during each other player's untap step.\n{T}: A player of your choice adds {C}.",
+        "Victory Chimes",
+        &[],
+        &["Artifact".into()],
+        &[],
+    );
+    let valleymaker = parse_oracle_text(
+        "{T}, Sacrifice a Mountain: This creature deals 3 damage to target creature.\n{T}, Sacrifice a Forest: Choose a player. That player adds {G}{G}{G}.",
+        "Valleymaker",
+        &[],
+        &["Creature".into()],
+        &["Giant".into(), "Shaman".into()],
+    );
+    for ability in [&chimes.abilities[0], &valleymaker.abilities[1]] {
+        let mana = crate::types::ability::chosen_player_mana_production(ability)
+            .expect("choice must bind the primary production to its chosen player");
+        assert!(extract_target_filter_from_effect(&mana.effect).is_none());
+        assert!(crate::types::ability::is_mana_ability(ability));
+    }
+}

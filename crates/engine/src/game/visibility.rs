@@ -57,6 +57,31 @@ pub(crate) fn redact_waiting_for_iteration_members(waiting_for: &mut WaitingFor)
     }
 }
 
+/// CR 400.2 + CR 605.4a: A recipient prompt can be parked behind trigger
+/// ordering. Its paid activation and source snapshot are server authority,
+/// even while that prompt is hidden behind another interaction.
+pub(crate) fn redact_mana_recipient_prompt_authority(state: &mut GameState) {
+    let redact = |waiting_for: &mut WaitingFor| {
+        if let WaitingFor::NamedChoice {
+            source: Some(source),
+            ..
+        } = waiting_for
+        {
+            if source.pending_mana_ability.take().is_some() {
+                source.context = None;
+            }
+        }
+    };
+    redact(&mut state.waiting_for);
+    if let Some(resume) = state
+        .pending_trigger_order
+        .as_mut()
+        .and_then(|order| order.resume_after_ordering.as_deref_mut())
+    {
+        redact(resume);
+    }
+}
+
 /// Produce a client-safe projection without changing the authoritative state.
 /// The public paid-cast prompt and permission remain intact; only the cleanup
 /// capability used to validate it is removed.  Both viewer filtering and the
@@ -4329,6 +4354,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         &hidden_zone_change_ids,
         &face_down_observed_ids,
     );
+    redact_mana_recipient_prompt_authority(&mut filtered);
     redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids);
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking

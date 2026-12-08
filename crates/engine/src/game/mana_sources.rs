@@ -1098,7 +1098,14 @@ fn sizing_resolutions(
     object_id: ObjectId,
     controller: PlayerId,
 ) -> Vec<ResolvedAbility> {
-    let resolved = super::ability_utils::build_resolved_from_def(ability, object_id, controller);
+    // CR 605.3a + CR 608.2d: The activator can choose themself. Size that
+    // production for manual payment without selecting a recipient in play.
+    let production = crate::types::ability::chosen_player_mana_production(ability);
+    let resolved = super::ability_utils::build_resolved_from_def(
+        production.unwrap_or(ability),
+        object_id,
+        controller,
+    );
     let Some(candidates) =
         mana_abilities::cost_paid_object_candidates(state, controller, object_id, ability)
     else {
@@ -3184,7 +3191,8 @@ fn payment_production_restrictions(ability: &AbilityDefinition) -> Option<&[Mana
         Effect::Mana { .. } => ability,
         _ => match reveal_then_mana_shape(ability) {
             Some(shape) => return Some(shape.restrictions),
-            None => crate::types::ability::inline_mana_preamble(ability)?,
+            None => crate::types::ability::inline_mana_preamble(ability)
+                .or_else(|| crate::types::ability::chosen_player_mana_production(ability))?,
         },
     };
     match &*production.effect {
@@ -3381,7 +3389,8 @@ fn usable_mana_ability_net(
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
 ) -> Option<u32> {
-    let Effect::Mana { produced, .. } = &*ability.effect else {
+    let production = crate::types::ability::chosen_player_mana_production(ability);
+    let Effect::Mana { produced, .. } = &*production.unwrap_or(ability).effect else {
         // CR 601.2g + CR 605.3b + CR 608.2c: mana that follows an inline
         // preamble is sized as it will be once the preamble has resolved
         // (Empowered Autogenerator's own counter counts), through the same
@@ -3542,7 +3551,8 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
                     // Autogenerator) likewise resolves its counter and colour choice
                     // live, which auto-tap does not drive.
                     let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
-                        || crate::types::ability::inline_mana_preamble(ability).is_some();
+                        || crate::types::ability::inline_mana_preamble(ability).is_some()
+                        || crate::types::ability::chosen_player_mana_production(ability).is_some();
                     payer_chooses_at_resolution
                         || !((has_tap_component(&ability.cost)
                             && !mana_abilities::cost_requires_object_choice(
@@ -3912,7 +3922,8 @@ fn activatable_mana_profiles_for_object(
         ) {
             continue;
         }
-        let Effect::Mana { .. } = &*ability.effect else {
+        let production = crate::types::ability::chosen_player_mana_production(ability);
+        let Effect::Mana { .. } = &*production.unwrap_or(ability).effect else {
             // CR 605.3a + CR 107.1c: a reveal-then-mana ability's production
             // follows its reveal, so it joins the shard profiles through the
             // same sizing as its capacity — else a colourless shard ({C}) is
@@ -4732,7 +4743,10 @@ fn is_active_tap_mana_ability(
     payability_mode: ManaPayabilityMode,
     gates: Option<&mana_abilities::ManaActivationGates>,
 ) -> bool {
-    if ability.kind != AbilityKind::Activated || !mana_abilities::is_mana_ability(ability) {
+    if ability.kind != AbilityKind::Activated
+        || !mana_abilities::is_mana_ability(ability)
+        || crate::types::ability::chosen_player_mana_production(ability).is_some()
+    {
         return false;
     }
     if !has_tap_component(&ability.cost) && !has_unambiguous_self_sacrifice_component(&ability.cost)

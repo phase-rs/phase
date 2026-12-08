@@ -40195,6 +40195,50 @@ pub fn inline_mana_preamble(ability_def: &AbilityDefinition) -> Option<&AbilityD
     }
 }
 
+/// CR 605.1a + CR 608.2d: A player choice followed by fixed production
+/// for that player (Victory Chimes, Valleymaker) is a mana ability with
+/// an inline answer, not an announcement target or a choice-free preamble.
+pub fn chosen_player_mana_production(ability: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    if !matches!(
+        &*ability.effect,
+        Effect::Choose {
+            chooser: ControllerRef::You,
+            choice_type: ChoiceType::Player {
+                distinctness: PlayerChoiceDistinctness::Independent,
+            },
+            persist: false,
+            selection: TargetSelectionMode::Chosen,
+        }
+    ) || ability.player_scope.is_some()
+        || ability.condition.is_some()
+        || ability.optional
+        || ability.else_ability.is_some()
+    {
+        return None;
+    }
+    let production = ability.sub_ability.as_deref()?;
+    let Effect::Mana {
+        produced:
+            ManaProduction::Fixed { .. }
+            | ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { .. },
+            },
+        target: Some(ManaTargetRole::Recipient { recipient }),
+        ..
+    } = &*production.effect
+    else {
+        return None;
+    };
+    (recipient.chosen_player_index() == Some(0)
+        && production.condition.is_none()
+        && !production.optional
+        && production.multi_target.is_none()
+        && production.player_scope.is_none()
+        && production.sub_ability.is_none()
+        && production.else_ability.is_none())
+    .then_some(production)
+}
+
 /// CR 605.1a, criteria (1)-(3) ONLY — no target (CR 115.6), the ability adds
 /// mana (`Effect::Mana`, or a pool doubling per CR 701.10f — see
 /// [`Effect::adds_mana_on_resolution`]), and it's not a loyalty ability
@@ -40261,6 +40305,7 @@ pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
         effect if effect.adds_mana_on_resolution() => {
             extract_target_filter_from_effect(effect).is_some()
         }
+        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => false,
         // CR 605.1a + CR 608.2c: a chain of non-targeting, choice-free instructions
         // that ends in mana production (Empowered Autogenerator); the leading
         // links were already checked target-free by `inline_mana_preamble`.
