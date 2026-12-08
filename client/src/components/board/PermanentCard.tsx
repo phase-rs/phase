@@ -60,7 +60,7 @@ import {
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
-import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
+import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
 import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface PermanentCardProps {
@@ -679,9 +679,11 @@ export const PermanentCard = memo(function PermanentCard({
 
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
+  const instantMoves = useContext(InstantMovesContext);
   const cardTransition = useMemo(() => {
     const spring = PERMANENT_SPRING;
-    if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring };
+    const moves = instantMoves ? { layout: { duration: 0 } } : {};
+    if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring, ...moves };
     // The spring stays on rotate/opacity (attackers tap while they slide); only
     // y and scale run keyframes.
     const keyframes = {
@@ -691,8 +693,8 @@ export const PermanentCard = memo(function PermanentCard({
       // A negative delay starts the run partway through.
       delay: -lunge.elapsedMs / 1000,
     };
-    return { rotate: spring, opacity: spring, y: keyframes, scale: keyframes };
-  }, [lunge]);
+    return { rotate: spring, opacity: spring, y: keyframes, scale: keyframes, ...moves };
+  }, [lunge, instantMoves]);
 
   if (!obj) return null;
 

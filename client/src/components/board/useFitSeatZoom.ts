@@ -77,9 +77,9 @@ const SETTLE_MS = 900;
  * Shrink a seat that does not fit its pane (many seats on a small screen), and only then: a seat that fits keeps its size.
  * Takes the largest zoom at which it fits.
  *
- * Trying full size again redraws the seat unzoomed for a few frames, so it happens only when the seat can have gained room: a
- * permanent left it, a pile was regrouped or expanded, a fan closed, the pane or a layout preference changed. Every other change
- * (a tap, a card arriving, any other render) can only make a seat tighter, and then it only ever steps down from where it is.
+ * Sizes are tried and measured within one task, so only the chosen one is ever drawn. A seat may grow again only when it can have
+ * gained room: a permanent left it, a pile was regrouped or expanded, a fan closed, the pane or a layout preference changed. Every
+ * other change (a tap, a card arriving, any other render) can only make a seat tighter, and then it only ever steps down.
  */
 export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, enabled: boolean, seatIds: string): void {
   const relaxRef = useRef<() => void>(() => {});
@@ -156,34 +156,27 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       if (wanted === "none") confirm();
       else schedule(wanted);
     };
-    // Fit from the rows as full size solved them, then once more from the rows as that zoom solved them.
-    const fitSettled = () => {
+    // A zoom changes the room the rows wrap and size their cards in, so one look is not the last word: fit again from the sizes the
+    // rows solve at the chosen zoom, until it holds.
+    const fitFromScratch = (passes = 10) => {
+      busy = true;
+      const before = Number(content.style.zoom || 1);
       fit();
+      const moved = Math.abs(Number(content.style.zoom || 1) - before) > 0.005;
       afterRowsResolve(() => {
-        if (content.style.zoom) fit();
-        done();
+        if (moved && passes > 1) fitFromScratch(passes - 1);
+        else done();
       });
     };
     const run = () => {
       const relaxing = wanted === "relax";
       wanted = "none";
       const zoomed = content.style.zoom;
-      if (relaxing && zoomed) {
-        // A zoomed seat gives its rows different room, so their card sizes are only true for the zoom they were solved at, and a
-        // seat that would fit at full size can look as if it did not. Try full size for real.
-        busy = true;
-        setZoom("");
-        afterRowsResolve(() => {
-          if (seatFits(content, true)) {
-            done();
-            return;
-          }
-          setZoom(zoomed);
-          afterRowsResolve(fitSettled);
-        });
+      if (relaxing) {
+        fitFromScratch();
         return;
       }
-      if (!relaxing && footprint() === fitted) return;
+      if (footprint() === fitted) return;
       if (seatFits(content)) {
         confirm();
         return;
@@ -191,22 +184,17 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       fit(zoomed);
       // The rows now have other room: measure once more from the sizes they solve for it.
       busy = true;
-      afterRowsResolve(() => {
-        if (content.style.zoom) fit();
-        done();
-      });
+      afterRowsResolve(() => fitFromScratch());
     };
     const schedule = (kind: "tighten" | "relax") => {
       if (wanted !== "relax") wanted = kind;
-      // A fit under way picks the request up when it ends: cutting it off could leave the seat unzoomed.
+      // A fit under way picks the request up when it ends.
       if (busy) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(run, SETTLE_MS);
     };
 
-    busy = true;
-    setZoom("");
-    afterRowsResolve(fitSettled);
+    fitFromScratch();
 
     // Expanding or regrouping a pile changes the footprint inside a pane that does not resize and renders nothing here. Cards
     // mounting, tapping or fanning out count: this hook's own zoom writes and hover decorations do not.

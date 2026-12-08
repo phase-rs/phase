@@ -41,3 +41,6 @@ export function useHeldTapIds(tapped: readonly number[]): readonly number[] {
 
 /** True while a row has room for every card's tilt: each card then keeps its tap room untapped, so a tap moves nothing. */
 export const TapRoomContext = createContext(false);
+
+/** Cards of this row take their new places at once: a slide to another line would cross the cards between. */
+export const InstantMovesContext = createContext(false);

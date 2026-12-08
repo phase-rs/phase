@@ -12,7 +12,7 @@ import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
 import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
-import { TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
+import { InstantMovesContext, TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 import {
@@ -68,6 +68,8 @@ const ART_CROP_AR = 4 / 3;
 const MINI_CARD_H = 44;
 /** The narrowest a creature row closes its 8px gaps to make room for tapped cards before it shrinks them. */
 const TIGHT_GAP_PX = 2;
+/** The gap an expanded pile keeps between its own cards (`gap-1`). */
+const PILE_GAP_PX = 4;
 /** The row's own gap (Tailwind gap-2). */
 const ROW_GAP_PX = 8;
 const FULL_CARD_AR = 5 / 7;
@@ -174,15 +176,15 @@ export function BattlefieldRow({
     return () => observer.disconnect();
   }, [hasGroups]);
 
-  // A row of lands, support or planeswalkers has room for tapping when every slot's tilt fits beside its siblings at the size it
-  // is drawn. (The creature row answers this in its size solve below.)
+  // A row of lands, support or planeswalkers, and a fixed-size creature grid, has room for tapping when every slot's tilt fits
+  // beside its siblings at the size it is drawn. (The measured creature row answers this in its size solve below.)
   const [lineHasRoom, setLineHasRoom] = useState(false);
   const lineRef = useRef({ slots: 0, extraPx: 0, angle: 0, artCrop: false });
   useLayoutEffect(() => {
     const row = containerRef.current;
     const parent = row?.parentElement;
     const face = row?.querySelector<HTMLElement>("[data-permanent-card]");
-    if (rowType === "creatures" || !row || !parent || !face || face.offsetWidth === 0) return;
+    if ((rowType === "creatures" && !fixedSize) || !row || !parent || !face || face.offsetWidth === 0) return;
     const { slots, extraPx, angle, artCrop } = lineRef.current;
     const aspect = face.offsetWidth / face.offsetHeight;
     const perSide = tapRestOverhang(aspect, angle).inline * face.offsetHeight + tapRestOverhangFixedPx(artCrop, aspect, angle);
@@ -282,24 +284,29 @@ export function BattlefieldRow({
   // The divider between two kinds in one row is 1px, with 4px margins and one more gap.
   const dividerPx = dividerBeforeIndex != null && dividerBeforeIndex > 0 && dividerBeforeIndex < groups.length ? 9 + ROW_GAP_PX : 0;
   lineRef.current = { slots: totalVisibleCardSlots, extraPx: totalVisibleStagger + dividerPx, angle: tapAngleNow, artCrop: isArtCrop };
-  let tapRoom = rowType !== "creatures" && lineHasRoom;
+  let tapRoom = (rowType !== "creatures" || fixedSize === true) && lineHasRoom;
 
   if (rowType === "creatures" && fixedSize) {
     // Inherit card size from the parent's CSS vars; wrap top-down and let the
     // parent scroll. A small tilt's room comes out of the gaps, so tapping does
     // not cost a card its place on the line; a quarter turn keeps them.
     creatureWrap = true;
-    if (anyTapped && tapAngleNow <= 45 && !renderedGroups.some(({ renderMode }) => renderMode === "expanded")) rowStyle = { columnGap: `${TIGHT_GAP_PX}px` };
+    // A grid with room for every tilt keeps its gaps, so a tap moves no card.
+    if (anyTapped && !tapRoom && tapAngleNow <= 45) rowStyle = { columnGap: `${TIGHT_GAP_PX}px` };
   } else if (rowType === "creatures") {
     if (containerSize && containerSize.height > 0) {
       // Measure-based sizing: fill available space
       const { width: cw, height: ch } = containerSize;
       const gap = ROW_GAP_PX;
-      // A tapped card's room comes out of the gaps first: cards shrink only once the gaps are down to TIGHT_GAP_PX. An expanded
-      // group spaces its own cards, so those gaps cannot close and its row keeps them all.
-      const closesGaps = anyTapped && !renderedGroups.some(({ renderMode }) => renderMode === "expanded");
+      // A tapped card's room comes out of the gaps first: cards shrink only once the gaps are down to TIGHT_GAP_PX.
+      const closesGaps = anyTapped;
       const tapGap = closesGaps ? TIGHT_GAP_PX : gap;
       const n = totalVisibleCardSlots;
+      // An expanded pile spaces its own cards (GroupedPermanent, gap-1): those gaps are fixed, the rest are the row's to close.
+      const pileGaps = renderedGroups.reduce((sum, { group, renderMode }) => sum + (renderMode === "expanded" ? group.ids.length - 1 : 0), 0);
+      const rowGaps = Math.max(0, n - 1 - pileGaps);
+      // Half a pixel spare when a pile is open, so rounding never wraps its last card.
+      const pilePx = pileGaps > 0 ? pileGaps * PILE_GAP_PX + 0.5 : 0;
       const activeAr = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
 
       // Try single-row first. Use the *natural* height (dictated by width
@@ -308,10 +315,10 @@ export function BattlefieldRow({
       // Only the rendered height is clamped up to MIN_CARD_H, keeping the
       // decision independent of the clamp.
       // Overhang reserve: (n - 1) gaps and both row edges each add `overhang.inline` per unit card height; top and bottom add `overhang.block`.
-      const availableForCards = cw - Math.max(0, n - 1) * tapGap - totalVisibleStagger - 2 * tappedFaces * overhangFixedPx - fanPx;
+      const availableForCards = cw - rowGaps * tapGap - pilePx - totalVisibleStagger - 2 * tappedFaces * overhangFixedPx - fanPx;
       const slotsPerHeight = totalVisibleSlotWidth * activeAr + 2 * tappedSlots * overhang.inline;
       // Never larger than the same row untapped: tapping must not grow cards out of the gaps it closed.
-      const untappedFromWidth = (cw - Math.max(0, n - 1) * gap - totalVisibleStagger - fanPx) / (totalVisibleSlotWidth * activeAr);
+      const untappedFromWidth = (cw - rowGaps * gap - pilePx - totalVisibleStagger - fanPx) / (totalVisibleSlotWidth * activeAr);
       const heightFromWidth = n > 0 ? Math.min(availableForCards / slotsPerHeight, untappedFromWidth) : cw;
       // A melded card (tallestCardScale > 1) tilts its whole oversized face, so its block overhang scales with it.
       const blockSolve = anyTapped ? blockPerHeight * tiltedCardScale : 0;
@@ -323,10 +330,10 @@ export function BattlefieldRow({
         // Room for every card's tilt at the size the untapped row takes: judged without the tapped state, so tapping never flips it.
         const restingH = Math.max(MIN_CARD_H, Math.min(ch / tallestCardScale, untappedFromWidth, MAX_CARD_H));
         tapRoom = n > 0 && restingH * totalVisibleSlotWidth * (activeAr + 2 * overhang.inline) + 2 * n * overhangFixedPx
-          + (n - 1) * gap + totalVisibleStagger + fanPx <= cw;
+          + rowGaps * gap + pilePx + totalVisibleStagger + fanPx <= cw;
         const spare = cw - totalVisibleStagger - fanPx - 2 * tappedFaces * overhangFixedPx - singleRowCardH * slotsPerHeight;
         rowStyle = {
-          ...(closesGaps && !tapRoom && n > 1 ? { columnGap: `${Math.max(TIGHT_GAP_PX, Math.min(gap, spare / (n - 1)))}px` } : {}),
+          ...(closesGaps && !tapRoom && rowGaps > 0 ? { columnGap: `${Math.max(TIGHT_GAP_PX, Math.min(gap, (spare - pilePx) / rowGaps))}px` } : {}),
           "--art-crop-w": `${singleRowCardH * ART_CROP_AR}px`,
           "--art-crop-h": `${singleRowCardH}px`,
           "--card-w": `${singleRowCardH * FULL_CARD_AR}px`,
@@ -478,6 +485,7 @@ export function BattlefieldRow({
       )}
       {/* A tap or untap moves a card's neighbours without re-rendering them: measured as one group they all slide together,
           where the tilted card would otherwise slide through a neighbour that had already jumped. */}
+      <InstantMovesContext.Provider value={creatureWrap && tapAngleNow > 45}>
       <LayoutGroup>
       {renderedGroups.map(({ group, renderMode }, index) => (
         <Fragment key={group.ids[0]}>
@@ -503,6 +511,7 @@ export function BattlefieldRow({
         </Fragment>
       ))}
       </LayoutGroup>
+      </InstantMovesContext.Provider>
     </div>
     </TapRoomContext.Provider>
   );
