@@ -160,6 +160,12 @@ jobs:
         # maps) and cold run.
         run: python3 scripts/lib/localized_image_shards_tests.py
 
+      - name: Locale card-art shard guard tests
+        # deploy-cf.sh and build-selfhost-web.sh refuse a public dir holding a
+        # stale whole locale map; deploy-cf.sh, which serves the shards from its
+        # bundle, also refuses one missing a declared shard.
+        run: python3 scripts/lib/require_locale_art_shards_tests.py
+
       - name: Integration card fixture shard tests
         # The committed shards must equal the writer's output (sorted, one record
         # per line, each in its first-letter shard); needs no card-data export.

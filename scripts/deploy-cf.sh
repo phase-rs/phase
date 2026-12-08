@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 # which decodes transparently). Fail early if brotli is missing.
 command -v brotli >/dev/null || { echo "ERROR: brotli required (brew install brotli)"; exit 1; }
 
+# This bundle serves the locale card-art shards itself, so every declared shard
+# must be present and no stale whole map may ride into dist. Checked before any
+# upload or build, not at Pages' file-size cap at the very end.
+bash scripts/lib/require-locale-art-shards.sh bundled data-files.json client/public
+
 PROJECT_NAME="${1:-phase-rs}"
 R2_BUCKET="phase-rs-data"
 R2_PUBLIC="https://data.phase-rs.dev"
@@ -45,6 +50,7 @@ upload_to_r2() {
     "card-data.it.json:public/card-data.it.json" \
     "card-data.ja.json:public/card-data.ja.json" \
     "card-data.pt.json:public/card-data.pt.json" \
+    "card-data.zh.json:public/card-data.zh.json" \
     "coverage-data.json:public/coverage-data.json" \
     "coverage-summary.json:public/coverage-summary.json"; do
     key="${entry%%:*}"
