@@ -567,6 +567,34 @@ async function closeCallout(entry: Locator) {
   await entry.evaluate((element) => (element as HTMLElement).blur());
 }
 
+/** Start a folded geometry case without the previous case's bubble, focus or raised card. */
+async function resetStackInteraction(page: Page) {
+  await page.mouse.move(0, 0);
+  await page.keyboard.press("Escape");
+  await page.mouse.click(1, 1); // Release a touch-raised card and a claimed bubble.
+  const entries = page.locator("[data-stack-entry]");
+  for (const entry of await entries.all()) {
+    const toggle = entry.getByTestId("stack-callout-toggle");
+    if (await toggle.count() > 0 && await toggle.getAttribute("aria-expanded") === "true") {
+      // Escape must originate in this entry to dismiss even an unasked default bubble.
+      await entry.press("Escape");
+      await closeCallout(entry);
+    }
+  }
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+  await expect.poll(() => entries.getByTestId("stack-callout-toggle").evaluateAll((buttons) =>
+    buttons.every((button) => button.getAttribute("aria-expanded") !== "true"),
+  )).toBe(true);
+  await expect.poll(() => entries.evaluateAll((cards) =>
+    cards.every((card) => !card.contains(document.activeElement)),
+  )).toBe(true);
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+  for (const entry of await entries.filter({ hasNot: page.getByTestId("stack-next-badge") }).all()) {
+    await expect.poll(() => raisedOver(entry)).toBe(false);
+  }
+}
+
 /** How far a control reaches outside its pile scroller's visible area (0 when wholly inside). */
 async function clippedByPile(control: Locator) {
   return control.evaluate((element) => {
@@ -1982,6 +2010,9 @@ test("bolt tab: shrinks the bubble into its card and back across desktop and tab
       await waitForStill(page.getByTestId("stack-panel"));
       const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
       const toggle = entry.getByTestId("stack-callout-toggle");
+      await resetStackInteraction(page);
+      await expect(toggle).not.toHaveAttribute("aria-expanded", "true");
+      expect(await entry.evaluate((element) => element.contains(document.activeElement))).toBe(false);
       await openCallout(page, entry);
       const bubble = shownCallout(page);
       await waitForStill(bubble);
@@ -2164,8 +2195,7 @@ for (const dock of ["left", "right"] as const) {
     await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
     for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
       await test.step(`${size.width}x${size.height}`, async () => {
-        await page.touchscreen.tap(1, 1);
-        await page.mouse.move(0, 0);
+        await resetStackInteraction(page);
         await page.setViewportSize(size);
         await waitForStill(page.getByTestId("stack-panel"));
         await waitForStill(page.locator('[data-stack-entry="200"]'));
@@ -2183,7 +2213,7 @@ for (const dock of ["left", "right"] as const) {
     await loadBoard(page, { dock, scale: 1, landfall: "imagos", logPanelLastChoice: "closed" });
     for (const size of [{ width: 390, height: 844 }, { width: 360, height: 780 }]) {
       await test.step(`${size.width}x${size.height}`, async () => {
-        await page.touchscreen.tap(1, 1);
+        await resetStackInteraction(page);
         await page.setViewportSize(size);
         expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
         await waitForStill(page.getByTestId("stack-panel"));
@@ -2204,7 +2234,7 @@ for (const dock of ["left", "right"] as const) {
     });
     for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
       await test.step(`${size.width}x${size.height}`, async () => {
-        await page.touchscreen.tap(1, 1);
+        await resetStackInteraction(page);
         await page.setViewportSize(size);
         await waitForStill(page.getByTestId("stack-panel"));
         await waitForStill(shock);
@@ -2303,7 +2333,7 @@ for (const dock of ["left", "right"] as const) {
     await castFireball(page, { crasher: true, dock, scale: 1, logPanelLastChoice: "closed", viewport: { width: 768, height: 1024 } });
     for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }]) {
       await test.step(`${size.width}x${size.height}`, async () => {
-        await page.touchscreen.tap(1, 1);
+        await resetStackInteraction(page);
         await page.setViewportSize(size);
         await waitForStill(page.getByTestId("stack-panel"));
         const entries = page.locator("[data-stack-entry]");
@@ -2400,7 +2430,7 @@ test.describe("with a mouse", () => {
       await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
       for (const size of [{ width: 1024, height: 768 }, { width: 1366, height: 1024 }]) {
         await test.step(`${size.width}x${size.height}`, async () => {
-          await page.mouse.move(0, 0);
+          await resetStackInteraction(page);
           await page.setViewportSize(size);
           expect(await page.evaluate(() => matchMedia("(pointer: fine)").matches)).toBe(true);
           await waitForStill(page.getByTestId("stack-panel"));
