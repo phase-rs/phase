@@ -953,7 +953,7 @@ function CardPreviewInner({
       animate={previewControls}
       onAnimationComplete={(definition) => {
         // Only an arrival counts: framer also completes its own return to `initial`.
-        if (isPresent && (definition as { opacity?: number }).opacity !== 0) setFadeSettled(true);
+        if (isPresent && (definition as { opacity?: number } | undefined)?.opacity !== 0) setFadeSettled(true);
       }}
       exit={{
         opacity: animatePreview && (!handPreview || !movePreview) ? 0 : 1,
