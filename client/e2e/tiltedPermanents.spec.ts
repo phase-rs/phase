@@ -1281,15 +1281,22 @@ test.describe("narrow split board", () => {
     await page.waitForTimeout(3000);
     const area = page.getByTestId("player-area-1");
     const launcher = area.locator(":scope > [data-tap-through] [data-command-dock] > button, :scope > .flex-col [data-command-dock] > button");
-    // Hold the refit open: it waits on animation frames to look again.
+    // The copy keeps no data attributes to find its launcher by; it keeps the title.
+    const title = (await launcher.getAttribute("title"))!;
+    // Hold the refit open: once the seat is behind its still copy, the frames it waits on to look again never come.
     await page.evaluate(() => {
-      window.requestAnimationFrame = () => 0;
+      const real = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (frame) => (document.querySelector('[data-testid="player-area-1"] > [data-seat-hold]') ? 0 : real(frame));
+      (window as unknown as { frames_: () => void }).frames_ = () => {
+        window.requestAnimationFrame = real;
+      };
     });
     await page.setViewportSize({ width: 772, height: 1024 });
     await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(1);
     // The launcher the player sees is the one in the still copy.
-    const box = (await area.locator(":scope > [data-seat-hold] [data-command-dock] > button").boundingBox())!;
+    const box = (await area.locator(`:scope > [data-seat-hold] button[title="${title}"]`).boundingBox())!;
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await page.evaluate(() => (window as unknown as { frames_: () => void }).frames_());
     await expect(launcher).toHaveAttribute("aria-expanded", "true");
     await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(0);
   });
