@@ -1419,11 +1419,13 @@ fn order_reversed(runner: &mut GameRunner, triggers: &[PendingTriggerSummary]) {
     );
 }
 
-/// Plays P0's end step out to P1's upkeep through public passes, answers P1's
-/// ordering of its upkeep triggers, and returns how many triggers it ordered.
-/// The producers are distinct permanents, so the reversed order P1 chooses is
-/// observable on the stack.
-fn reach_p1_upkeep(runner: &mut GameRunner, producers: usize) -> usize {
+/// Plays P0's end step out to P1's upkeep through public passes, until each of
+/// the `producers` has its upkeep trigger on the stack. CR 603.3b: an ordering
+/// prompt is answered in reverse and checked on the stack; the engine places a
+/// group whose triggers have the same effect without asking, so distinct
+/// producers alone do not make a prompt. Returns how many triggers P1 was asked
+/// to order, if it was asked.
+fn reach_p1_upkeep(runner: &mut GameRunner, producers: usize) -> Option<usize> {
     let mut ordered = None;
     for _ in 0..16 {
         match runner.state().waiting_for.clone() {
@@ -1455,7 +1457,58 @@ fn reach_p1_upkeep(runner: &mut GameRunner, producers: usize) -> usize {
         "reach guard: P1's upkeep"
     );
     assert_eq!(waiting_player(runner), P1, "reach guard: P1 holds priority");
-    ordered.expect("reach guard: P1 was asked to order its upkeep triggers")
+    let sources: std::collections::HashSet<ObjectId> = runner
+        .state()
+        .stack
+        .iter()
+        .map(|entry| entry.source_id)
+        .collect();
+    assert_eq!(
+        (runner.state().stack.len(), sources.len()),
+        (producers, producers),
+        "reach guard: one upkeep trigger from each producer"
+    );
+    if let Some(n) = ordered {
+        assert_eq!(n, producers, "P1 ordered every upkeep trigger at once");
+    }
+    ordered
+}
+
+/// CR 603.3b: P1's Verdant Force ("At the beginning of each upkeep, create a
+/// 1/1 green Saproling creature token.") and Fountain of Renewal ("At the
+/// beginning of your upkeep, you gain 1 life.") trigger together with different
+/// effects, so P1 is asked to order them. The reversed order is kept on the
+/// stack, and both triggers then resolve.
+#[test]
+fn pass_turn_upkeep_triggers_with_different_effects_are_ordered_by_p1() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::End);
+    scenario.add_creature_from_oracle(
+        P1,
+        "Verdant Force",
+        7,
+        7,
+        "At the beginning of each upkeep, create a 1/1 green Saproling creature token.",
+    );
+    scenario.add_artifact_from_oracle(
+        P1,
+        "Fountain of Renewal",
+        "At the beginning of your upkeep, you gain 1 life.\n{3}, Sacrifice this artifact: Draw a card.",
+    );
+    let mut runner = scenario.build();
+
+    assert_eq!(reach_p1_upkeep(&mut runner, 2), Some(2));
+    let life_before = runner.state().players[1].life;
+    let battlefield_before = runner.state().battlefield.len();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(runner.state().players[1].life, life_before + 1);
+    assert_eq!(runner.state().battlefield.len(), battlefield_before + 1);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }
 
 /// One window handed back to P0: how many tokens had entered, how many Warden
@@ -1470,13 +1523,15 @@ struct HandBack {
 /// P1 passes by hand and orders its triggers until the stack is empty. Every
 /// window handed to P0 with the stack non-empty is recorded, then answered by
 /// `answer` (P0's explicit pass, by default). Any ordering prompt is answered
-/// in reverse and the chosen order checked on the stack.
+/// in reverse and the chosen order checked on the stack. Tokens are counted
+/// from `battlefield_before`, the battlefield size the caller took before P1's
+/// first pass, so a batch that resolves while the request is installed counts.
 fn run_upkeep(
     runner: &mut GameRunner,
     wardens: [ObjectId; 2],
+    battlefield_before: usize,
     mut answer: impl FnMut(&mut GameRunner),
 ) -> Vec<HandBack> {
-    let start = runner.state().battlefield.len();
     let mut hand_backs = Vec::new();
     for _ in 0..200 {
         match runner.state().waiting_for.clone() {
@@ -1488,7 +1543,7 @@ fn run_upkeep(
             WaitingFor::Priority { player } if player == P0 => {
                 let state = runner.state();
                 hand_backs.push(HandBack {
-                    tokens: state.battlefield.len() - start,
+                    tokens: state.battlefield.len() - battlefield_before,
                     wardens_on_top: state
                         .stack
                         .iter()
@@ -1533,7 +1588,7 @@ fn spent_batch(tokens: usize) -> HandBack {
 fn pass_turn_hands_back_the_fifth_batch_once() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, wardens) = recurring_upkeep_board(db, 1);
-    assert_eq!(reach_p1_upkeep(&mut runner, DRYADS + 1), DRYADS + 1);
+    let _ = reach_p1_upkeep(&mut runner, DRYADS + 1);
     let life_before = runner.state().players[1].life;
     let tokens_before = runner.state().battlefield.len();
     runner.act(GameAction::PassPriority).expect("P1 passes");
@@ -1541,7 +1596,7 @@ fn pass_turn_hands_back_the_fifth_batch_once() {
         .act(armed())
         .expect("P0 arms its Pass turn at P1's upkeep");
 
-    let hand_backs = run_upkeep(&mut runner, wardens, p0_passes);
+    let hand_backs = run_upkeep(&mut runner, wardens, tokens_before, p0_passes);
 
     assert_eq!(
         hand_backs,
@@ -1567,7 +1622,7 @@ fn pass_turn_hands_back_the_fifth_batch_once() {
 fn pass_turn_hands_back_a_later_batch_once_of_its_own() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, wardens) = recurring_upkeep_board(db, 2);
-    assert_eq!(reach_p1_upkeep(&mut runner, DRYADS + 2), DRYADS + 2);
+    let _ = reach_p1_upkeep(&mut runner, DRYADS + 2);
     let life_before = runner.state().players[1].life;
     let tokens_before = runner.state().battlefield.len();
     runner.act(GameAction::PassPriority).expect("P1 passes");
@@ -1575,7 +1630,7 @@ fn pass_turn_hands_back_a_later_batch_once_of_its_own() {
         .act(armed())
         .expect("P0 arms its Pass turn at P1's upkeep");
 
-    let hand_backs = run_upkeep(&mut runner, wardens, p0_passes);
+    let hand_backs = run_upkeep(&mut runner, wardens, tokens_before, p0_passes);
 
     let of_batch = |tokens: usize| hand_backs.iter().filter(|hb| hb.tokens == tokens).count();
     assert_eq!(
@@ -1604,8 +1659,9 @@ fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
     // The runner: Auto-pass selected right after arming; the record still
     // spends its rounds, and batch five is passed like the others.
     let (mut runner, wardens) = recurring_upkeep_board(db, 1);
-    reach_p1_upkeep(&mut runner, DRYADS + 1);
+    let _ = reach_p1_upkeep(&mut runner, DRYADS + 1);
     let life_before = runner.state().players[1].life;
+    let battlefield_before = runner.state().battlefield.len();
     runner.act(GameAction::PassPriority).expect("P1 passes");
     runner
         .act(armed())
@@ -1618,7 +1674,7 @@ fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
         },
     )
     .expect("P0 selects Auto-pass");
-    let hand_backs = run_upkeep(&mut runner, wardens, p0_passes);
+    let hand_backs = run_upkeep(&mut runner, wardens, battlefield_before, p0_passes);
     assert!(
         hand_backs.is_empty(),
         "the standing pass took every window, got {hand_backs:?}"
@@ -1633,13 +1689,14 @@ fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
     // The published recommendation: at batch five's hand-back under "Fewer
     // stops", selecting Auto-pass makes the held window one to pass.
     let (mut runner, wardens) = recurring_upkeep_board(db, 1);
-    reach_p1_upkeep(&mut runner, DRYADS + 1);
+    let _ = reach_p1_upkeep(&mut runner, DRYADS + 1);
+    let battlefield_before = runner.state().battlefield.len();
     runner.act(GameAction::PassPriority).expect("P1 passes");
     runner
         .act(armed())
         .expect("P0 arms its Pass turn at P1's upkeep");
     let mut recommended = Vec::new();
-    let hand_backs = run_upkeep(&mut runner, wardens, |runner| {
+    let hand_backs = run_upkeep(&mut runner, wardens, battlefield_before, |runner| {
         let recommended_in = |state: &engine::types::game_state::GameState| {
             let actions = engine::ai_support::legal_actions(state);
             engine::ai_support::auto_pass_recommended_for_viewer(state, P0, &actions)

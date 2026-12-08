@@ -8493,34 +8493,58 @@ fn pass_turn_a_land_play_forgets_the_passed_triggers() {
 // Reaction-aware Pass turn: precedence over the standing Auto-pass mode
 // ---------------------------------------------------------------------------
 
-const RECURRING_TRIGGER_TEXT: &str =
-    "At the beginning of each upkeep, create a 1/1 green Saproling creature token.";
+/// Soul Warden's Oracle text, the trigger both the record and the stack entry
+/// describe.
+const RECURRING_TRIGGER_TEXT: &str = "Whenever another creature enters, you gain 1 life.";
 
+/// A printed Soul Warden on the battlefield and its gain-life trigger on the
+/// stack as entry `entry_id`. These are isolated decision inputs for the
+/// precedence checks below, not a trigger-placement test: the recurrence
+/// integrations in `pass_turn_reaction_gate` cover the Warden's delivery.
 fn push_opposing_recurring_trigger(
     state: &mut GameState,
     controller: PlayerId,
     entry_id: u64,
-    source_name: &str,
 ) -> ObjectId {
+    use crate::database::card_db::CardDatabase;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let face = db
+        .get_face_by_name("Soul Warden")
+        .expect("Soul Warden is in the integration fixture");
     // A real source object, so response probing sees a settled board rather
     // than a dangling stack entry.
-    let source_id = add_untapped_creature(state, controller, entry_id);
+    let card_id = CardId(state.next_object_id);
+    let source_id = create_object(
+        state,
+        card_id,
+        controller,
+        face.name.clone(),
+        Zone::Battlefield,
+    );
+    let source = state.objects.get_mut(&source_id).unwrap();
+    crate::game::printed_cards::apply_card_face_to_object(source, face);
+    source.summoning_sick = false;
+    let ability = crate::game::ability_utils::build_resolved_from_def_with_targets(
+        face.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Soul Warden's trigger has a body"),
+        source_id,
+        controller,
+        Vec::new(),
+    );
     state.stack.push_back(StackEntry {
         id: ObjectId(entry_id),
         source_id,
         controller,
         kind: StackEntryKind::TriggeredAbility {
             source_id,
-            ability: Box::new(ResolvedAbility::new(
-                insect_token_effect(),
-                Vec::new(),
-                source_id,
-                controller,
-            )),
+            ability: Box::new(ability),
             condition: None,
             trigger_event: None,
             description: Some(RECURRING_TRIGGER_TEXT.to_string()),
-            source_name: source_name.to_string(),
+            source_name: face.name.clone(),
             subject_match_count: None,
             damage_total: None,
             die_result: None,
@@ -8563,7 +8587,7 @@ fn standing_auto_pass_overrides_a_spent_recurring_hand_back() {
         let mut state = priority_state();
         state.priority_passing_modes.insert(PlayerId(0), mode);
         arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(1), "Soul Warden", 4);
-        let entry = push_opposing_recurring_trigger(&mut state, PlayerId(1), 10_000, "Soul Warden");
+        let entry = push_opposing_recurring_trigger(&mut state, PlayerId(1), 10_000);
 
         assert!(
             is_pass(&auto_pass_decision_detail(&state, PlayerId(0)).0),
@@ -8610,7 +8634,7 @@ fn full_control_keeps_the_window_with_an_armed_record() {
         .priority_passing_modes
         .insert(PlayerId(0), PriorityPassingMode::FullControl);
     arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(1), "Soul Warden", 4);
-    push_opposing_recurring_trigger(&mut state, PlayerId(1), 10_000, "Soul Warden");
+    push_opposing_recurring_trigger(&mut state, PlayerId(1), 10_000);
 
     assert!(
         !is_pass(&auto_pass_decision_detail(&state, PlayerId(0)).0),
@@ -8645,7 +8669,7 @@ fn shared_team_scan_lets_standing_auto_pass_override_a_spent_recurrence() {
             .priority_passing_modes
             .insert(PlayerId(1), PriorityPassingMode::AutoPass);
         arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(2), "Soul Warden", 4);
-        push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000, "Soul Warden");
+        push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000);
 
         assert!(
             is_pass(&priority_auto_pass_decision(&state, PlayerId(0))),
@@ -8703,7 +8727,7 @@ fn spent_recurrence_follows_the_controllers_standing_mode() {
             .insert(PlayerId(0), controller_mode);
         state.priority_passing_modes.insert(PlayerId(1), owner_mode);
         arm_spent_recurring_record(&mut state, PlayerId(1), PlayerId(2), "Soul Warden", 4);
-        push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000, "Soul Warden");
+        push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000);
         assert!(
             priority::pass_turn_shortcut(&state, PlayerId(1)).is_some(),
             "reach guard: the controlled seat's record is live"
