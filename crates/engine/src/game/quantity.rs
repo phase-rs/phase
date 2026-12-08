@@ -9868,14 +9868,28 @@ where
             .and_then(|a| a.cost_paid_object.as_ref())
             .and_then(|snapshot| {
                 // CR 608.2h + CR 400.7: A chosen permanent supplies its live
-                // characteristics or the departure LKI of that incarnation. The
-                // payment-time snapshot is the last fallback.
+                // characteristics or the departure LKI of that incarnation.
+                // CR 208.3 + CR 107.2: a located noncreature has no P/T, so it
+                // reads 0. Only a missing incarnation falls back to the
+                // payment-time snapshot.
                 if snapshot.resolution_read_zone == Some(Zone::Battlefield) {
                     crate::game::filter::read_pinned_permanent(
                         state,
                         ObjectIncarnationRef::of(snapshot.object_id, snapshot.incarnation),
-                        &obj_extract,
-                        &lki_extract,
+                        |obj| {
+                            Some(if obj.card_types.core_types.contains(&CoreType::Creature) {
+                                obj_extract(obj).unwrap_or(0)
+                            } else {
+                                0
+                            })
+                        },
+                        |lki| {
+                            Some(if lki.card_types.contains(&CoreType::Creature) {
+                                lki_extract(lki).unwrap_or(0)
+                            } else {
+                                0
+                            })
+                        },
                     )
                     .or_else(|| lki_extract(&snapshot.lki))
                 } else {

@@ -217,6 +217,13 @@ fn behold_damage_reads_the_selected_occurrence() {
             "Dragon's Fire",
             true,
             Some(Zone::Battlefield),
+            Some("Song of the Dryads"),
+            0,
+        ),
+        (
+            "Dragon's Fire",
+            true,
+            Some(Zone::Battlefield),
             Some("Giant Growth"),
             7,
         ),
@@ -246,8 +253,12 @@ fn behold_damage_reads_the_selected_occurrence() {
         let spell = card(&mut scenario, P0, name, Zone::Hand);
         let growth = card(&mut scenario, P0, "Giant Growth", Zone::Hand);
         let motion = response
-            .filter(|name| *name != "Giant Growth")
+            .filter(|name| matches!(*name, "Ephemerate" | "Unsummon"))
             .map(|name| card(&mut scenario, P0, name, Zone::Hand));
+        let song = (response == Some("Song of the Dryads")).then(|| {
+            card(&mut scenario, P0, "Sigarda's Aid", Zone::Battlefield);
+            card(&mut scenario, P0, "Song of the Dryads", Zone::Hand)
+        });
         for mana in [
             ManaColor::Red,
             ManaColor::Green,
@@ -357,7 +368,16 @@ fn behold_damage_reads_the_selected_occurrence() {
                 .targets,
             vec![TargetRef::Object(target)]
         );
-        if response.is_some() {
+        if let Some(song) = song {
+            let _ = runner.cast(song).target_object(chosen).commit();
+            assert_eq!(runner.state().stack.len(), 2);
+            runner.resolve_top();
+            assert_eq!(runner.state().stack.len(), 1);
+            let dragon = &runner.state().objects[&chosen];
+            assert_eq!(dragon.incarnation, incarnation);
+            assert_eq!(dragon.zone, Zone::Battlefield);
+            assert_eq!(dragon.card_types.core_types, vec![CoreType::Land]);
+        } else if response.is_some() {
             let _ = runner.cast(growth).target_objects(&[chosen]).commit();
             runner.resolve_top();
             assert_eq!(runner.state().stack.len(), 1);
@@ -391,11 +411,15 @@ fn behold_damage_reads_the_selected_occurrence() {
         }
         assert_priority(&runner);
         assert!(runner.state().stack.is_empty());
-        assert_eq!(
-            hits,
-            vec![(TargetRef::Object(target), damage)],
-            "{name} {choice:?} {response:?}"
-        );
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&target].damage_marked, damage);
+        // CR 120.8: Dealing zero damage produces no damage event.
+        let expected_hits = if damage == 0 {
+            vec![]
+        } else {
+            vec![(TargetRef::Object(target), damage)]
+        };
+        assert_eq!(hits, expected_hits, "{name} {choice:?} {response:?}");
     }
 }
 
@@ -472,6 +496,118 @@ fn paying_bargain_does_not_enable_the_declined_behold_rider() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(runner.state().objects[&dragon].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&target].damage_marked, 3);
+}
+
+#[test]
+fn foul_tongue_invocation_gains_life_for_revealing_or_controlling_a_dragon() {
+    for (dragon_zone, life_gain) in [
+        (Some(Zone::Hand), 4),
+        (Some(Zone::Battlefield), 4),
+        (None, 0),
+    ] {
+        let mut scenario = setup();
+        let spell = card(&mut scenario, P0, "Foul-Tongue Invocation", Zone::Hand);
+        let revealed_dragon = match dragon_zone {
+            Some(Zone::Hand) => Some(
+                scenario
+                    .add_creature_to_hand(P0, "Dragon", 4, 4)
+                    .with_subtypes(vec!["Dragon"])
+                    .id(),
+            ),
+            Some(Zone::Battlefield) => {
+                scenario
+                    .add_creature(P0, "Dragon", 4, 4)
+                    .with_subtypes(vec!["Dragon"]);
+                None
+            }
+            _ => None,
+        };
+        let sacrifice = scenario.add_vanilla(P1, 2, 2);
+        let survivor = scenario.add_vanilla(P1, 3, 3);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        let mut runner = scenario.build();
+        let life_before = runner.life(P0);
+        cast(&mut runner, spell, vec![]);
+
+        let mut targeted = false;
+        let mut accepted_reveal = false;
+        let mut revealed = false;
+        for _ in 0..4 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => break,
+                WaitingFor::TargetSelection { player: P0, .. } => {
+                    assert!(!targeted);
+                    targeted = true;
+                    GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(P1)],
+                    }
+                }
+                WaitingFor::OptionalCostChoice {
+                    player: P0,
+                    cost:
+                        AdditionalCost::Optional {
+                            cost: AbilityCost::Reveal { .. },
+                            ..
+                        },
+                    ..
+                } => {
+                    assert!(revealed_dragon.is_some() && !accepted_reveal);
+                    accepted_reveal = true;
+                    GameAction::DecideOptionalCost { index: 0 }
+                }
+                WaitingFor::PayCost {
+                    player: P0,
+                    kind: PayCostKind::Reveal { .. },
+                    choices,
+                    count: 1,
+                    ..
+                } => {
+                    let dragon = revealed_dragon.expect("Dragon to reveal");
+                    assert!(accepted_reveal && !revealed);
+                    assert!(choices.contains(&dragon));
+                    revealed = true;
+                    GameAction::SelectCards {
+                        cards: vec![dragon],
+                    }
+                }
+                other => panic!("unexpected Invocation casting prompt: {other:?}"),
+            };
+            runner.act(action).unwrap();
+        }
+        assert_priority(&runner);
+        assert!(targeted);
+        assert_eq!(revealed, revealed_dragon.is_some());
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+
+        let WaitingFor::EffectZoneChoice {
+            player: P1,
+            cards,
+            count: 1,
+            zone: Zone::Battlefield,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected Invocation sacrifice choice: {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert!(cards.contains(&sacrifice) && cards.contains(&survivor));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![sacrifice],
+            })
+            .unwrap();
+        assert_priority(&runner);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&sacrifice].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&survivor].zone, Zone::Battlefield);
+        assert_eq!(runner.life(P0) - life_before, life_gain, "{dragon_zone:?}");
+    }
 }
 
 #[test]
