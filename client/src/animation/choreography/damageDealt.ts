@@ -27,7 +27,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   // A still cue owns its actual timer; dependent totals do not predict it.
   const landStillHit = () => {
     const land = landings.registerHit(effect, () =>
-      classic.landDamageHit(pos, amount, "Player" in target, showNumber()));
+      classic.landDamageHit(pos, amount, "Player" in target, showNumber(), landings.exchangeAmount(effect)));
     const keepsContactBeat = "Player" in target || stepEffects.some((e) => e.event.type === "LifeChanged");
     const delayMs = (effect.strikeBand?.flightMs ?? (keepsContactBeat ? CARD_SLAM_FLIGHT_MS : 0)) * pace;
     if (delayMs > 0) classic.scheduleStepTimeout(land, delayMs);
@@ -61,7 +61,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
     const land = landings.registerHit(effect, () => {
       landBlow();
       knockBack();
-      classic.landDamageHit(pos, amount, false);
+      classic.landDamageHit(pos, amount, false, true, landings.exchangeAmount(effect));
     });
     // One start for the slam and its blow, so both land on one frame.
     const slamStartMs = performance.now();

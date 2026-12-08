@@ -91,6 +91,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
           event.data.amount,
           "Player" in event.data.target,
           showsDamageNumber(context.stepEffects, event.data.target),
+          landings.exchangeAmount(effect),
         );
       })
     : undefined;

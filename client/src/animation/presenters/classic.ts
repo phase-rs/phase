@@ -266,7 +266,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
 
     /** A damage hit landing: its sound, number and shake, and for a player the
      *  vignette. The presenter adds its own particles. */
-    landDamageHit: (position, amount, isPlayerTarget, showNumber = true) => {
+    landDamageHit: (position, amount, isPlayerTarget, showNumber = true, shakeAmount = amount) => {
       audioManager.playSfx("DamageDealt");
       if (showNumber) {
         const id = ++floatIdCounter;
@@ -277,7 +277,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
       }
 
       if (deps.vfxQuality === "full" && deps.containerRef.current) {
-        const intensity = amount >= 7 ? "heavy" : amount >= 4 ? "medium" : "light";
+        const intensity = shakeAmount >= 7 ? "heavy" : shakeAmount >= 4 ? "medium" : "light";
         screenShake(intensity);
       }
 

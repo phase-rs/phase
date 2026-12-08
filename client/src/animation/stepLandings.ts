@@ -63,6 +63,12 @@ export class StepLandings {
     return effect === lead ? undefined : lead;
   }
 
+  /** The damage a hit's shake is sized by: its exchange's larger hit. */
+  exchangeAmount(effect: StepEffect): number {
+    const hits = this.pairs.get(effect) ?? [effect];
+    return Math.max(...hits.map(({ event }) => event.type === "DamageDealt" ? event.data.amount : 0));
+  }
+
   isPending(effect: StepEffect): boolean {
     return !this.closed && this.hits.get(effect)?.landed === false;
   }

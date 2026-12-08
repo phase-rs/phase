@@ -57,6 +57,18 @@ const CARD_W = 63;
 const CARD_H = 88;
 const containerRef = { current: null } as { current: HTMLDivElement | null };
 
+function holdFrames() {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+  return frames;
+}
+
+async function runFrames(frames: FrameRequestCallback[]) {
+  await act(async () => {
+    for (const frame of frames.splice(0)) frame(performance.now());
+  });
+}
+
 /** A permanent as the board lays it out, with its face loaded. */
 function permanent(id: number, left: number) {
   const el = document.createElement("div");
@@ -170,16 +182,21 @@ describe("a fight through the real card effect layer", () => {
       expect(useAnimationStore.getState().cardVfxReady).toBe(true);
       expect(useAnimationStore.getState().activeStep).toBeNull();
 
+      // Hold the layer's frames: its impact comes only when one is run.
+      const frames = holdFrames();
       enqueue([...hits, gain]);
       const face = document.querySelector('img[src^="Daybreak Chaplain.png"]');
       expect(face).not.toBeNull();
       fireEvent.load(face!);
-      await advance(DAMAGE_CAUSE_IMPACT_MS - 100);
+      await advance(1);
+      await runFrames(frames); // the strike's first frame
+      expect(frames.length).toBeGreaterThan(0);
+      await advance(DAMAGE_CAUSE_IMPACT_MS + 100);
       for (const amount of ["-7", "-1", "+1"]) expect(painted(amount)).toEqual({ floats: 0, pops: 0 });
       expect(screen.getByText("20")).toBeInTheDocument();
       // Neither card is thrown as a Classic slam.
       for (const card of cards) expect(card.style.zIndex).not.toBe("100");
-      await advance(200);
+      await runFrames(frames);
       expect(painted("-7")).toEqual({ floats: 1, pops: 0 });
       expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
       expect(painted("+1")).toEqual({ floats: 0, pops: 1 });
@@ -190,21 +207,23 @@ describe("a fight through the real card effect layer", () => {
 
 describe("a blocked combat exchange in Classic", () => {
   // CR 702.9b, 510.2: Air Elemental blocks Flying Men; 4 and 1 damage land at once.
-  it("shakes the board once, for the larger hit, as both numbers land", async () => {
-    usePreferencesStore.setState({ cardAnimationStyle: "classic" });
-    useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
-    permanent(11, 100);
-    permanent(12, 400);
-    mountGame();
-    enqueue([
-      { type: "DamageDealt", data: { source_id: 12, target: { Object: 11 }, amount: 4, is_combat: true } },
-      { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 1, is_combat: true } },
-    ]);
-    for (let elapsed = 0; elapsed < 2000 && painted("-4").floats === 0; elapsed += 16) await advance(16);
-    expect(painted("-4")).toEqual({ floats: 1, pops: 0 });
-    expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
-    expect(vi.mocked(applyScreenShake).mock.calls.map((call) => call[1])).toEqual(["medium"]);
-  });
+  const big: GameEvent = { type: "DamageDealt", data: { source_id: 12, target: { Object: 11 }, amount: 4, is_combat: true } };
+  const small: GameEvent = { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 1, is_combat: true } };
+
+  for (const [order, hits] of [["first", [big, small]], ["second", [small, big]]] as const) {
+    it(`shakes the board once, for the larger hit reported ${order}, as both numbers land`, async () => {
+      usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+      useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
+      permanent(11, 100);
+      permanent(12, 400);
+      mountGame();
+      enqueue([...hits]);
+      for (let elapsed = 0; elapsed < 2000 && painted("-4").floats === 0; elapsed += 16) await advance(16);
+      expect(painted("-4")).toEqual({ floats: 1, pops: 0 });
+      expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
+      expect(vi.mocked(applyScreenShake).mock.calls.map((call) => call[1])).toEqual(["medium"]);
+    });
+  }
 });
 
 describe("a damage flurry through the real card effect layer", () => {
@@ -237,8 +256,7 @@ describe("a damage flurry through the real card effect layer", () => {
     expect(useAnimationStore.getState().cardVfxReady).toBe(true);
 
     // Hold the layer's frames: its impact comes only when one is run.
-    const frames: FrameRequestCallback[] = [];
-    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+    const frames = holdFrames();
     enqueue(events);
     expect(frames.length).toBeGreaterThan(0);
     await advance(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS + 2000);
@@ -246,9 +264,7 @@ describe("a damage flurry through the real card effect layer", () => {
     expect(screen.getByText("20")).toBeInTheDocument();
     expect(useAnimationStore.getState().activeStep).not.toBeNull();
 
-    await act(async () => {
-      for (const frame of frames.splice(0)) frame(performance.now());
-    });
+    await runFrames(frames);
     const shown = painted("-12");
     expect(shown.floats + shown.pops).toBe(1);
     expect(screen.getByText("8")).toBeInTheDocument();
