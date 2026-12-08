@@ -364,7 +364,6 @@ interface HitMotion {
   dir: Vec2;
   scale: number;
   amount: number;
-  pace: number;
   /** The mark the damage leaves; `null` (a creature's blow) leaves none. */
   mark: DamageCause | null;
   /** When the hit lands, in seconds after the copy starts, before pace. */
@@ -421,7 +420,7 @@ class DamageHit implements DamageHitEffect {
   }
 
   update(nowMs: number): boolean {
-    const { amount, scale, pace, impactS, mark, timeline } = this.motion;
+    const { amount, scale, impactS, mark, timeline } = this.motion;
     const t = timeline.at(nowMs);
     this.clock.value = t;
     const k = t - impactS;
@@ -880,7 +879,6 @@ export function createDamageStrike(
         dir,
         scale,
         amount: params.amount,
-        pace: params.pace,
         mark: cause,
         impactS: IMPACT_S,
         timeline,
@@ -960,7 +958,6 @@ export function createDamageKnockback(host: EffectHost, params: DamageKnockbackP
     dir,
     scale: 0.8 + Math.min(amount, 8) * 0.07,
     amount,
-    pace: params.pace,
     mark: null,
     impactS: params.impactS,
     timeline: new EffectClock(params.startMs, params.pace, null),
