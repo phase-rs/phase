@@ -179,7 +179,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     priority_passing_modes: { 0: "FullControl" },
-    // CR 508.1: the attacking player's creatures are tapped and attacking a player during their combat.
+    // CR 508.1f + CR 702.20b: Declaring attackers taps them unless they have vigilance.
     ...(attackers.length === 0 ? {} : {
       active_player: attackingSeat, phase: "DeclareBlockers",
       combat: {
