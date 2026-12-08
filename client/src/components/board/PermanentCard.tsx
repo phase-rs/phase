@@ -662,6 +662,10 @@ export const PermanentCard = memo(function PermanentCard({
     }
   }
   const [tapEdge, setTapEdge] = useState<{ sequence: number; tapped: boolean; from: boolean | null } | null>(null);
+  const previousTap = tapSeen.objectId === objectId ? tapSeen.painted : undefined;
+  const tapEdgeEligible = !reduceMotion && effectPace > 0 && tapVisible && previousTap?.visible === true
+    && previousTap.incarnation === incarnation && previousTap.sessionGeneration === sessionGeneration
+    && previousTap.rewindCount === rewindCount;
 
   // Only a fresh engine-published tap/untap turns and flashes. Takeback state
   // arrives before its approval notice on P2P, with no transition events; the
@@ -669,7 +673,6 @@ export const PermanentCard = memo(function PermanentCard({
   // (including reconnects) settle normally, never inventing a gameplay edge.
   useLayoutEffect(() => {
     const seen = tapSeenOnInstance.current;
-    const previous = seen.objectId === objectId ? seen.painted : undefined;
     const painted = {
       incarnation, sessionGeneration, rewindCount, tapped, visible: tapVisible,
     };
@@ -683,9 +686,7 @@ export const PermanentCard = memo(function PermanentCard({
       if (id === objectId || !member) continue;
       seenTaps.set(id, { ...painted, incarnation: member.incarnation, tapped: member.tapped });
     }
-    if (reduceMotion || !(effectPace > 0) || !tapVisible || !previous || !previous.visible
-      || previous.incarnation !== incarnation || previous.sessionGeneration !== sessionGeneration
-      || previous.rewindCount !== rewindCount) {
+    if (!tapEdgeEligible) {
       setTapEdge(null);
       return;
     }
@@ -693,10 +694,10 @@ export const PermanentCard = memo(function PermanentCard({
       setTapEdge(document.visibilityState !== "hidden"
         ? { sequence: pendingTap.edge.sequence, tapped, from: tapRemounted || pendingTap.member ? !tapped : null }
         : null);
-    } else if (previous.tapped !== tapped) {
+    } else if (previousTap?.tapped !== tapped) {
       setTapEdge(null);
     }
-  }, [objectId, incarnation, sessionGeneration, rewindCount, tapped, tapVisible, tapEvents, reduceMotion, effectPace, coveredIds, gameObjects, pendingTap, tapRemounted]);
+  }, [objectId, incarnation, sessionGeneration, rewindCount, tapped, tapVisible, tapEvents, tapEdgeEligible, previousTap?.tapped, coveredIds, gameObjects, pendingTap, tapRemounted]);
 
   useEffect(() => {
     if (!tapEdge) return;
@@ -797,17 +798,17 @@ export const PermanentCard = memo(function PermanentCard({
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
   const tapEdgeActive = tapEdge?.tapped === tapped && !reduceMotion && effectPace > 0;
+  // A layout effect publishes the consumed edge. Do not start the resting
+  // spring in the preceding commit while that eligible edge is still pending.
+  const tapTurnPending = pendingTap !== undefined && tapEdgeEligible && document.visibilityState !== "hidden";
   const tapTurnTransition = useMemo(() => ({
     type: "tween" as const, duration: 0.22 * effectPace, times: [0, 0.7, 1], ease: "easeOut" as const,
   }), [effectPace]);
   const cardTransition = useMemo<Transition>(() => {
     const spring = PERMANENT_SPRING;
-    const rotate: Transition = tapEdgeActive
-      ? tapTurnTransition
-      : spring;
-    if (!lunge) return { rotate, opacity: spring, y: spring, scale: spring };
-    // The spring (or a tap edge's tween) stays on rotate/opacity (attackers
-    // tap while they slide); only y and scale run keyframes.
+    if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring };
+    // Declarative rotation/opacity keep the spring; only y and scale run
+    // lunge keyframes. Tap edges own rotation through the imperative tween.
     const keyframes = {
       duration: lunge.durationMs / 1000,
       times: lunge.times,
@@ -815,15 +816,15 @@ export const PermanentCard = memo(function PermanentCard({
       // A negative delay starts the run partway through.
       delay: -lunge.elapsedMs / 1000,
     };
-    return { rotate, opacity: spring, y: keyframes, scale: keyframes };
-  }, [lunge, effectPace, tapEdgeActive, tapTurnTransition]);
-  const tapTurnTarget = useMemo(() => tapEdgeActive && tapEdge
-    ? [tapEdge.from === null ? null : tapEdge.from ? tapAngle : 0, tapped ? tapAngle + permanentTapOvershoot(tapAngle) : -permanentTapOvershoot(tapAngle), tapped ? tapAngle : 0]
-    : tapped ? tapAngle : 0, [tapEdgeActive, tapEdge, tapAngle, tapped]);
+    return { rotate: spring, opacity: spring, y: keyframes, scale: keyframes };
+  }, [lunge]);
+  const tapTurnTarget = useMemo(() =>
+    [tapEdge?.from === null ? null : tapEdge?.from ? tapAngle : 0, tapped ? tapAngle + permanentTapOvershoot(tapAngle) : -permanentTapOvershoot(tapAngle), tapped ? tapAngle : 0],
+  [tapEdge?.from, tapAngle, tapped]);
   useEffect(() => {
     if (!tapEdgeActive || !cardRef.current) return;
-    // Motion deduplicates identical declarative keyframes. A newly consumed
-    // sequence must start its own turn even when the pile's direction is unchanged.
+    // One owner per edge: a new sequence must restart even identical keyframes,
+    // without a competing declarative rotation on the same element.
     const turn = animateMotion(cardRef.current, { rotate: tapTurnTarget }, tapTurnTransition);
     return () => turn.stop();
   }, [tapEdgeActive, tapEdge?.sequence, tapTurnTarget, tapTurnTransition]);
@@ -1183,7 +1184,7 @@ export const PermanentCard = memo(function PermanentCard({
             : undefined,
       }}
       animate={{
-        rotate: tapTurnTarget,
+        ...(tapEdgeActive || tapTurnPending ? {} : { rotate: tapped ? tapAngle : 0 }),
         opacity: tapOpacity,
         y: lungeY ?? attackSlide,
         ...(lungeScale ? { scale: lungeScale } : {}),
