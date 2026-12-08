@@ -790,6 +790,7 @@ function matchingAdjacentDamageUnit(
   events: GameEvent[],
   index: number,
   playerId: number | null,
+  order: "either" | "life-first" = "either",
 ): {
   damage: Extract<GameEvent, { type: "DamageDealt" }>;
   consumed: number[];
@@ -808,7 +809,10 @@ function matchingAdjacentDamageUnit(
   const first = events[firstIndex];
   const interveningSideEffects: number[] = [];
   let nextIndex = firstIndex + 1;
-  while (isCombatDamageSideEffect(events[nextIndex])) {
+  // Only the single-hit, engine-order path admits replacement bookkeeping.
+  // Aggregate/fallback matching retains its existing side-effect boundaries.
+  while (isCombatDamageSideEffect(events[nextIndex])
+    || (order === "life-first" && events[nextIndex]?.type === "ReplacementApplied")) {
     interveningSideEffects.push(nextIndex);
     nextIndex++;
   }
@@ -827,7 +831,7 @@ function matchingAdjacentDamageUnit(
     }
   }
 
-  if (first && isCombatPlayerDamage(first, playerId ?? undefined)) {
+  if (order === "either" && first && isCombatPlayerDamage(first, playerId ?? undefined)) {
     const targetPlayer = playerDamageTarget(first);
     const trailingSideEffects: number[] = [];
     let lifeIndex = firstIndex + 1;
@@ -991,11 +995,11 @@ export function normalizeEvents(
     }
     destructionTail = null;
 
-    // The engine reports a combat hit's life loss before DamageDealt. Keep
-    // that cue with its hit, just as the flurry path does, rather than merging
-    // it into the preceding beat and showing the total before contact.
-    const damageUnit = event.type === "LifeChanged" || event.type === "DamageDealt"
-      ? matchingAdjacentDamageUnit(events, index, null)
+    // The engine reports each hit's results before DamageDealt. A following
+    // loss can belong to the NEXT attacker (e.g. ordinary damage after infect),
+    // so only a life-first unit can attach a life cue to a single hit.
+    const damageUnit = event.type === "LifeChanged"
+      ? matchingAdjacentDamageUnit(events, index, null, "life-first")
       : null;
     if (damageUnit?.lifeEventOrder !== undefined
       && damageUnit.consumed.every((eventIndex) => !skipIndices.has(eventIndex))) {

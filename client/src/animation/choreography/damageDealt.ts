@@ -28,32 +28,25 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   // and screen shake, as the forge does.
   const still = reduceMotion === true;
 
-  /**
-   * The reduced-motion hit. There is no travel to show, but the hit keeps its
-   * landing clock: the life total and its flash wait
-   * `lifeChangeImpactDelayMs` for this same step, so the number, sound and
-   * vignette land on that frame instead of jumping ahead of them.
-   */
-  const landStillHit = () => {
+  // A player's hit keeps the total and LifeTotal's flash on the same contact
+  // clock even without travel (reduced motion, Minimal VFX, or a missing/busy
+  // source card). Skipping a slam must not show its number early.
+  const scheduleHit = (land: () => void) => {
     const delayMs =
       ("Player" in target
         ? lifeChangeImpactDelayMs(effect, stepEffects, target.Player, damageCauseState())
         : impactDelayMsForAnimationEvent(event, damageCauseState(), effect.strikeBand)) * pace;
-    const isPlayerTarget = "Player" in target;
     if (delayMs > 0) {
-      classic.scheduleStepTimeout(
-        () => classic.landDamageHit(pos, amount, isPlayerTarget),
-        delayMs,
-      );
+      classic.scheduleStepTimeout(land, delayMs);
     } else {
-      classic.landDamageHit(pos, amount, isPlayerTarget);
+      land();
     }
   };
 
   // Creature-on-creature: slam the actual card element (Arena-style)
   if ("Object" in target && vfxQuality !== "minimal") {
     if (still) {
-      landStillHit();
+      scheduleHit(() => classic.landDamageHit(pos, amount, "Player" in target));
       return;
     }
     // For bidirectional pairs (combat or fight), only slam the first direction.
@@ -148,7 +141,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   // Creature-to-player: card slam at the player HUD
   {
     if (still) {
-      landStillHit();
+      scheduleHit(() => classic.landDamageHit(pos, amount, "Player" in target));
       return;
     }
     // Resolve via the group representative for a collapsed swarm member.
@@ -185,8 +178,12 @@ export const presentDamageDealt: Choreography = (effect, context) => {
     }
 
     if (!slammed) {
-      audioManager.playSfx("DamageDealt");
-      classic.spawnFloat(pos, -amount, "#ef4444");
+      const showHit = () => {
+        audioManager.playSfx("DamageDealt");
+        classic.spawnFloat(pos, -amount, "#ef4444");
+      };
+      if ("Player" in target) scheduleHit(showHit);
+      else showHit();
     }
   }
 };
