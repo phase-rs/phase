@@ -192,7 +192,12 @@ export const presentDamageDealt: Choreography = (effect, context) => {
         audioManager.playSfx("DamageDealt");
         classic.spawnFloat(pos, -amount, "#ef4444");
       };
-      if ("Player" in target) scheduleHit(showHit);
+      // Only a hit whose step carries that player's life change shares a
+      // contact clock with it. An unpaired non-combat hit (its loss played in
+      // the step before) shows at once, as without this change.
+      const sharesLifeCue = "Player" in target && stepEffects.some(({ event: other }) =>
+        other.type === "LifeChanged" && other.data.player_id === target.Player);
+      if (sharesLifeCue) scheduleHit(showHit);
       else showHit();
     }
   }
