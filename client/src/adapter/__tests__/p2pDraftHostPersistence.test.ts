@@ -28,6 +28,7 @@ import {
 } from "../../network/draftProtocol";
 import type { DraftPeerSession } from "../../network/draftPeerSession";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
+import type { PersistedDraftHostSession } from "../../services/draftPersistence";
 
 type PersistenceHost = {
   adapter: { exportSession: () => Promise<string> };
@@ -1176,6 +1177,83 @@ describe("P2PDraftHost persistence disposal", () => {
       }
     },
   );
+
+  it.each([
+    { lobby: "saved-code", draftCode: "ABC123" },
+    { lobby: "legacy empty-code", draftCode: "" },
+  ])("keeps one public pod code across $lobby lobby recovery, reconnect, and start", async ({ draftCode }) => {
+    const snapshot: PersistedDraftHostSession = {
+      persistenceId: "shared-recovery",
+      roomCode: "ABCDE",
+      kind: "Premier",
+      podSize: 2,
+      hostDisplayName: "Host",
+      tournamentFormat: "Swiss",
+      podPolicy: "Casual",
+      seatTokens: { 1: "guest-token" },
+      seatNames: { 0: "Host", 1: "Alice" },
+      kickedTokens: [],
+      reconnectDeadlines: { 1: Date.now() + 60_000 },
+      draftStarted: false,
+      draftCode,
+      draftSessionJson: null,
+      poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+    };
+    let acceptConnection!: Parameters<ConstructorParameters<typeof P2PDraftHost>[1]>[0];
+    const host = new P2PDraftHost(
+      { id: "host" } as never,
+      (handler) => { acceptConnection = handler; return () => {}; },
+      snapshot.poolInput,
+      snapshot.kind, snapshot.podSize, snapshot.hostDisplayName,
+      snapshot.tournamentFormat, snapshot.podPolicy, undefined, snapshot.persistenceId, snapshot.roomCode,
+    );
+    const { adapter } = host as unknown as {
+      adapter: {
+        draftProcedure: ReturnType<typeof vi.fn>;
+        createMultiplayerDraft: ReturnType<typeof vi.fn>;
+        getViewForSeat: ReturnType<typeof vi.fn>;
+        exportSession: ReturnType<typeof vi.fn>;
+      };
+    };
+    const queues = host as unknown as { persistQueue: Promise<void>; mutationQueue: Promise<void> };
+    adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3, min_deck_size: 40, launch_capability: "None", commanders_required: 0,
+      pick_selection_mode: "Direct", match_config: { match_type: "Bo1" }, distribution: "PickAndPass",
+    }));
+    adapter.createMultiplayerDraft = vi.fn(async () => {});
+
+    try {
+      await host.restoreFromPersisted(snapshot);
+      await host.initialize();
+      await queues.persistQueue;
+      const savedLobby = saveDraftHostSession.mock.lastCall?.[1] as PersistedDraftHostSession | undefined;
+      expect(savedLobby?.draftCode).toEqual(draftCode || expect.stringMatching(/^[A-Z0-9]{6}$/));
+      const recoveredCode = savedLobby!.draftCode;
+
+      const guest = new FakeDraftDataConnection();
+      acceptConnection(guest as never);
+      await guest.receiveRaw(await encodeDraftWireMessage({
+        type: "draft_reconnect", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: snapshot.seatTokens[1]!,
+      }));
+      await queues.mutationQueue;
+      const messages = await Promise.all(guest.sentRaw.map(decodeDraftWireMessage));
+      expect(messages).toContainEqual(expect.objectContaining({
+        type: "draft_reconnect_ack", seatIndex: 1, draftCode: recoveredCode,
+      }));
+
+      const draftView: DraftPlayerView = { ...await host.getHostView(), status: "Drafting" };
+      adapter.getViewForSeat = vi.fn(async () => draftView);
+      adapter.exportSession = vi.fn(async () => JSON.stringify(draftView));
+      await host.startDraft(false);
+      expect(adapter.createMultiplayerDraft).toHaveBeenCalledOnce();
+      expect(adapter.createMultiplayerDraft.mock.calls[0]?.[4]).toBe(recoveredCode);
+      expect(saveDraftHostSession).toHaveBeenLastCalledWith(snapshot.persistenceId, expect.objectContaining({
+        draftStarted: true, draftCode: recoveredCode,
+      }));
+    } finally {
+      await host.dispose();
+    }
+  });
 
   it("restores a leave's live recovery state when its durability fence fails", async () => {
     const host = recoveredHost("Host");
