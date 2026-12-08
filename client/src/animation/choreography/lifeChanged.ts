@@ -1,12 +1,46 @@
-import { damageCauseState } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   impactDelayMsForAnimationEvent,
   isPlayerDamageAnimationEvent,
-  lifeChangeImpactDelayMs,
+  lifeChangeImpactEffect,
+  type StepEffect,
 } from "../types.ts";
-import type { Choreography } from "../presenters/types.ts";
+import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
+
+// Record the engine's result, not a second client-side life total. Capture the
+// pre-hit epoch and side so a late impact cannot overwrite a newer commit.
+function captureLifeTotal(context: ChoreographyContext, playerId: number) {
+  const { engineCommitEpoch, gameState } = useGameStore.getState();
+  const members = gameState?.derived?.shared_life
+    ?.find((side) => side.members.includes(playerId))?.members ?? [playerId];
+  return (life: number, sourceEventOrder = 0) => {
+    if (context.presentationLifetime?.aborted
+        || useGameStore.getState().engineCommitEpoch !== engineCommitEpoch) return;
+    useAnimationStore.getState().recordDisplayedLife(
+      members, life, engineCommitEpoch, sourceEventOrder, context.snapshotSeq,
+    );
+  };
+}
+
+/** Bind the totals the player's damage presenter will publish at contact. */
+export function captureDamageLifeImpact(damage: StepEffect, context: ChoreographyContext) {
+  const { event } = damage;
+  if (event.type !== "DamageDealt" || !("Player" in event.data.target)) return;
+  const playerId = event.data.target.Player;
+  const { stepEffects } = context;
+  if (stepEffects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId)) !== damage
+      || !stepEffects.some(({ event }) => event.type === "LifeChanged"
+        && event.data.player_id === playerId && event.data.new_total !== undefined)) return;
+  const publish = captureLifeTotal(context, playerId);
+  return () => {
+    for (const { event, sourceEventOrder } of stepEffects) {
+      if (event.type === "LifeChanged" && event.data.player_id === playerId && event.data.new_total !== undefined) {
+        publish(event.data.new_total, sourceEventOrder);
+      }
+    }
+  };
+}
 
 export const presentLifeChanged: Choreography = (effect, context) => {
   const { event } = effect;
@@ -14,31 +48,21 @@ export const presentLifeChanged: Choreography = (effect, context) => {
   const { classic, cardVfx, pace, stepEffects, vfxQuality } = context;
   const { player_id, amount, new_total } = event.data;
 
-  // Tick every life readout the moment this hit lands, rather than
-  // leaving them on the pre-action snapshot until the whole step queue
-  // has drained. The engine supplies the resulting total, so nothing is
-  // derived here; an event from a peer that predates the field has none,
-  // and those readouts keep their snapshot value as before.
-  if (new_total !== undefined) {
-    const impactEpoch = useGameStore.getState().engineCommitEpoch;
-    const members = useGameStore.getState().gameState?.derived?.shared_life
-      ?.find((side) => side.members.includes(player_id))?.members ?? [player_id];
+  const impact = lifeChangeImpactEffect(effect, stepEffects, player_id);
+  // The damage presenter publishes player-hit totals with its floating number.
+  // A flurry or a standalone change still uses its step clock.
+  if (new_total !== undefined && impact?.event.type !== "DamageDealt") {
+    const publish = captureLifeTotal(context, player_id);
+    const delay = impact ? impactDelayMsForAnimationEvent(impact.event) * pace : 0;
     classic.scheduleStepTimeout(
-      () => {
-        if (useGameStore.getState().engineCommitEpoch !== impactEpoch) return;
-        useAnimationStore.getState().recordDisplayedLife(
-          members, new_total, impactEpoch, effect.sourceEventOrder ?? 0, context.snapshotSeq,
-        );
-      },
-      lifeChangeImpactDelayMs(effect, stepEffects, player_id, damageCauseState()) * pace,
+      () => publish(new_total, effect.sourceEventOrder),
+      delay,
     );
   }
 
   // Skip floating number when DamageDealt already covers this player
   // in the same step (avoids duplicate floating numbers)
-  const hasDamageDealt = stepEffects.some(
-    (e) => isPlayerDamageAnimationEvent(e.event, player_id),
-  );
+  const hasDamageDealt = impact !== undefined && isPlayerDamageAnimationEvent(impact.event, player_id);
   const groupedDamageEvent = effect.displayOnly
     ? stepEffects.find((e) => e.event.type === "GroupedDamageFlurry")
     : undefined;

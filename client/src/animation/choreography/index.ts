@@ -12,7 +12,7 @@ import { presentCardsRevealed } from "./cardsRevealed.ts";
 import { presentDamageDealt } from "./damageDealt.ts";
 import { presentDestruction } from "./destruction.ts";
 import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
-import { presentLifeChanged } from "./lifeChanged.ts";
+import { captureDamageLifeImpact, presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
 import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
 import { presentSpellCast } from "./spellCast.ts";
@@ -65,14 +65,16 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
         stepEvents: stepEventsOf(context.stepEffects),
       })
     : null;
-  const onImpact =
-    event.type === "DamageDealt"
-      ? () => context.classic.landDamageHit(
-          context.classic.damageTargetPosition(event.data.target),
-          event.data.amount,
-          "Player" in event.data.target,
-        )
-      : undefined;
-  if (spec) context.cardVfx.present(spec, classic, onImpact);
+  if (spec && event.type === "DamageDealt") {
+    const landLife = captureDamageLifeImpact(effect, context);
+    context.cardVfx.present(spec, classic, () => {
+      landLife?.();
+      context.classic.landDamageHit(
+        context.classic.damageTargetPosition(event.data.target),
+        event.data.amount,
+        "Player" in event.data.target,
+      );
+    });
+  } else if (spec) context.cardVfx.present(spec, classic);
   else classic();
 }

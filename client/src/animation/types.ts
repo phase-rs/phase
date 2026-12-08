@@ -187,6 +187,17 @@ export function impactDelayMsForAnimationEvent(
   return 0;
 }
 
+export function lifeChangeImpactEffect(
+  lifeEffect: StepEffect,
+  effects: readonly StepEffect[],
+  playerId: number,
+): StepEffect | undefined {
+  return effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId))
+    ?? (lifeEffect.displayOnly
+      ? effects.find((effect) => effect.event.type === "GroupedDamageFlurry")
+      : undefined);
+}
+
 /**
  * How long after its step begins a life change for `playerId` visually lands,
  * before the speed multiplier.
@@ -194,9 +205,7 @@ export function impactDelayMsForAnimationEvent(
  * A life change is presented by whatever hit caused it — a card slam or damage
  * cause for direct player damage, the flurry for a collapsed swarm — so the delay comes from that
  * impact event, and is zero when the change has no hit behind it (a drain, a
- * paid cost). The displayed total, its flash, and the impact VFX must land
- * together, so every one of them resolves the delay here rather than each
- * picking its own impact event out of the step.
+ * paid cost). This is the nominal delay; a rendered hit reports actual contact.
  */
 export function lifeChangeImpactDelayMs(
   lifeEffect: StepEffect,
@@ -204,15 +213,9 @@ export function lifeChangeImpactDelayMs(
   playerId: number,
   causeState: GameState | null = null,
 ): number {
-  const playerDamageEffect = effects.find(
-    (effect) => isPlayerDamageAnimationEvent(effect.event, playerId),
-  );
-  const groupedDamageEffect = lifeEffect.displayOnly
-    ? effects.find((effect) => effect.event.type === "GroupedDamageFlurry")
-    : undefined;
-  const impactEvent = playerDamageEffect?.event ?? groupedDamageEffect?.event;
-  return impactEvent
-    ? impactDelayMsForAnimationEvent(impactEvent, causeState, playerDamageEffect?.strikeBand)
+  const impact = lifeChangeImpactEffect(lifeEffect, effects, playerId);
+  return impact
+    ? impactDelayMsForAnimationEvent(impact.event, causeState, impact.strikeBand)
     : 0;
 }
 

@@ -1,8 +1,8 @@
 import { motion } from "framer-motion";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { lifeChangeImpactDelayMs } from "../../animation/types.ts";
+import { lifeChangeImpactDelayMs, lifeChangeImpactEffect } from "../../animation/types.ts";
 import {
   formatLifeReadout,
   lifeReadoutTitle,
@@ -49,7 +49,6 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   const effectPace = pace * effectMultiplier;
   // Reduced motion drops the scale pop only; the colour flash is not motion.
   const popDuration = reduceMotion ? 0 : 0.2 * effectPace;
-  const impactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Read through a ref so moving the effects slider never reschedules a hit
   // that is already waiting to land.
   const effectPaceRef = useRef(effectPace);
@@ -69,7 +68,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   // amount must never be accumulated into a second client-side life total.
   // Flash timer is managed via ref — returning it from this effect would cancel
   // the flash when activeStep advances to the next step.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeStep) return;
     for (const effect of activeStep.effects) {
       if (effect.event.type !== "LifeChanged") continue;
@@ -87,23 +86,31 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
         );
       };
 
-      // Same delay the overlay records the new total on, so the flash and the
-      // number it is flashing about land together.
+      if (lifeEvent.data.new_total !== undefined
+          && lifeChangeImpactEffect(effect, activeStep.effects, playerId)?.event.type === "DamageDealt") {
+        // Subscribe before the overlay presents. The damage contact publishes
+        // this specific life event with its number, including on a late frame.
+        return useAnimationStore.subscribe((next, previous) => {
+          if (next.activeStep !== activeStep || next.displayedLife === previous.displayedLife) return;
+          const landed = next.displayedLife?.eventOrders.get(playerId);
+          if (landed && landed !== previous.displayedLife?.eventOrders.get(playerId)
+              && landed.batch === activeStep.snapshotSeq && landed.order === (effect.sourceEventOrder ?? 0)) {
+            flashLifeChange();
+          }
+        });
+      }
+
+      // Standalone changes, flurries and old peers without new_total use the
+      // nominal beat delay; none reports a rendered player hit's life total.
       const impactDelay = lifeChangeImpactDelayMs(effect, activeStep.effects, playerId, damageCauseState());
       if (impactDelay > 0) {
-        impactTimerRef.current = setTimeout(flashLifeChange, impactDelay * pace);
+        const timer = setTimeout(flashLifeChange, impactDelay * pace);
+        return () => clearTimeout(timer);
       } else {
         flashLifeChange();
       }
       break;
     }
-
-    return () => {
-      if (impactTimerRef.current) {
-        clearTimeout(impactTimerRef.current);
-        impactTimerRef.current = null;
-      }
-    };
   }, [activeStep, playerId, pace]);
 
   const colorClass = lifeTierClass(readout);

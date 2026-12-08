@@ -11,6 +11,7 @@ import {
   type StepEffect,
 } from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
+import { captureDamageLifeImpact } from "./lifeChanged.ts";
 import { visiblePreEventSnapshot } from "./snapshots.ts";
 
 /** Hits whose card slam actually started, so a pair's return can follow it. */
@@ -143,8 +144,12 @@ export const presentDamageDealt: Choreography = (effect, context) => {
 
   // Creature-to-player: card slam at the player HUD
   {
+    const landLife = captureDamageLifeImpact(effect, context);
     if (still) {
-      scheduleHit(() => classic.landDamageHit(pos, amount, "Player" in target));
+      scheduleHit(() => {
+        landLife?.();
+        classic.landDamageHit(pos, amount, "Player" in target);
+      });
       return;
     }
     // Resolve via the group representative for a collapsed swarm member.
@@ -158,6 +163,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           pos.y,
           pace,
           () => {
+            landLife?.();
             landBlow();
             classic.landDamageHit(pos, amount, "Player" in target);
           },
@@ -182,6 +188,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
 
     if (!slammed) {
       const showHit = () => {
+        landLife?.();
         audioManager.playSfx("DamageDealt");
         classic.spawnFloat(pos, -amount, "#ef4444");
       };
