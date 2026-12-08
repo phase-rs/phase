@@ -3913,21 +3913,30 @@ mod tests {
         assert_eq!(header.max_choices, 2);
     }
 
+    // Blustering Barnyard's printed Oracle text, as exported to
+    // `crates/engine/tests/fixtures/blustering_barnyard_pawprint.json`.
+    const BLUSTERING_BARNYARD_ORACLE: &str = "Storm (Pretend it works on a land.)\n{T}: Add one mana of any color and lose life equal to the number of barnyards you control.\nChannelstorm \u{2014} {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} \u{2014} Create a 1/1 white Bird token with flying.\n{P}{P} \u{2014} Create a 2/2 white Horse token with horsemanship.\n{P}{P}{P} \u{2014} Create a 3/3 green Ox token with trample.";
+
     #[test]
-    fn weighted_budget_equality_warns_on_the_header() {
-        let text = "{T}: Add {C}.\nChannelstorm — {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} — Create a 1/1 white Bird token with flying.\n{P}{P} — Create a 2/2 white Horse token with horsemanship.";
+    fn blustering_barnyard_warns_once_on_the_channelstorm_header() {
         let parsed = crate::parser::oracle::parse_oracle_text(
-            text,
-            "Budget Fixture",
-            &[],
+            BLUSTERING_BARNYARD_ORACLE,
+            "Blustering Barnyard",
+            &["Storm".to_owned()],
             &["Land".to_owned()],
-            &[],
+            &["Barnyard".to_owned()],
         );
-        let warning = parsed.parse_warnings.iter().find(|warning| {
-            matches!(warning, super::super::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause { detector, .. }
-                if detector == MODAL_WEIGHTED_BUDGET_EQUALS)
-        }).expect("header budget diagnostic");
-        assert_eq!(warning.line_index(), 1);
+        let budget_warning_lines: Vec<_> = parsed
+            .parse_warnings
+            .iter()
+            .filter(|warning| {
+                matches!(warning, super::super::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause { detector, .. }
+                    if detector == MODAL_WEIGHTED_BUDGET_EQUALS)
+            })
+            .map(|warning| warning.line_index())
+            .collect();
+        // Line 2 (zero-based) is the printed Channelstorm header.
+        assert_eq!(budget_warning_lines, [2]);
     }
 
     #[test]

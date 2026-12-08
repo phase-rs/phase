@@ -277,35 +277,35 @@ fn whole_season_cycle_parses_as_pawprint_budget() {
     }
 }
 
-/// Test 7 (mode #5 verification) — Season of Loss `{P}{P}` "draw a card for each
-/// creature that died under your control this turn". This is a documented
-/// VERIFY target. Whatever the body lowers to, selecting it MUST resolve
-/// cleanly (no panic) and the budget gate must accept the weight-2 selection.
 #[test]
-fn season_loss_died_count_mode_resolves_cleanly() {
-    let Some(db) = load_db() else {
-        return;
-    };
-    let modal = season_modal(db, "Season of Loss");
-    assert_eq!(modal.mode_pawprints, vec![1u8, 2, 3]);
-    // The weight-2 died-count mode alone is within budget.
-    assert!(validate_modal_indices(&modal, &[1], &[]).is_ok());
+fn season_loss_draws_for_its_controllers_creature_death_only() {
+    use engine::types::game_state::WaitingFor;
 
+    let db = load_db().expect("Season of Loss fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Swamp", "Swamp"]);
+    scenario.with_library_top(P1, &["Forest"]);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let memnite = scenario.add_real_card(P1, "Memnite", Zone::Battlefield, db);
     let loss = scenario.add_real_card(P0, "Season of Loss", Zone::Hand, db);
     fund_season_pool(&mut scenario, P0, ManaType::Black);
 
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
-    // Selecting the died-count mode resolves without panicking; with zero
-    // creatures dead this turn the count is 0, so no cards are drawn either way.
-    let outcome = runner.cast(loss).modes(&[1]).resolve();
-    assert!(
-        outcome.state().stack.is_empty(),
-        "the died-count mode resolves and clears the stack"
-    );
+    // CR 608.2c + CR 700.4: Both creatures die before the draw mode counts deaths.
+    let outcome = runner.cast(loss).modes(&[0, 1]).resolve();
+    outcome.assert_zone(&[bears, memnite], Zone::Graveyard);
+    outcome.assert_hand_drawn(P0, 1);
+    outcome.assert_hand_drawn(P1, 0);
+    assert_eq!(outcome.state().players[0].library.len(), 1);
+    assert_eq!(outcome.state().players[1].library.len(), 1);
+    assert!(outcome.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { player: P0 }
+    ));
 }
 
 #[test]
@@ -378,8 +378,20 @@ fn advance_to_next_main(runner: &mut GameRunner) {
             return;
         }
         match runner.state().waiting_for {
-            WaitingFor::DeclareAttackers { .. } => runner.declare_attackers(&[]).unwrap(),
-            WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority).unwrap(),
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).unwrap();
+            }
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().unwrap();
+            }
+            // CR 121.2d + CR 805.6a: The active team chooses its draw order.
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    })
+                    .unwrap();
+            }
             ref prompt => panic!("unexpected prompt while advancing turns: {prompt:?}"),
         };
     }
@@ -486,6 +498,122 @@ fn season_bold_delayed_damage_lasts_through_its_controllers_next_turn() {
     advance_to_next_main(&mut runner);
     assert_eq!(runner.state().active_player, P1);
     assert!(runner.state().delayed_triggers.is_empty());
+}
+
+#[test]
+fn season_bold_delayed_damage_expires_after_its_controllers_shared_turn() {
+    use engine::types::{
+        ability::TargetRef, actions::GameAction, format::FormatConfig, game_state::WaitingFor,
+        player::PlayerId,
+    };
+
+    let db = load_db().expect("Season of the Bold fixture");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p2 = PlayerId(2);
+    for player in [P0, P1, p2, PlayerId(3)] {
+        scenario.with_library_top(player, &["Mountain", "Mountain"]);
+    }
+    let bears = scenario.add_real_card(p2, "Grizzly Bears", Zone::Battlefield, db);
+    let other_bears = scenario.add_real_card(p2, "Grizzly Bears", Zone::Battlefield, db);
+    let bold = scenario.add_real_card(P1, "Season of the Bold", Zone::Hand, db);
+    let memnite = scenario.add_real_card(P1, "Memnite", Zone::Hand, db);
+    let ornithopter = scenario.add_real_card(P1, "Ornithopter", Zone::Hand, db);
+    fund_season_pool(&mut scenario, P1, ManaType::Red);
+    let mut runner = scenario.build();
+
+    let cast_as_teammate = |runner: &mut GameRunner, object_id| {
+        let card_id = runner.state().objects[&object_id].card_id;
+        engine::game::engine::apply(
+            runner.state_mut(),
+            P1,
+            GameAction::CastSpell {
+                object_id,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            },
+        )
+        .unwrap();
+    };
+
+    // CR 805.4 + CR 805.5a: P1 can cast on the shared turn represented by P0.
+    assert_eq!(runner.state().active_player, P0);
+    cast_as_teammate(&mut runner, bold);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ModeChoice { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::SelectModes { indices: vec![2] })
+        .unwrap();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bold].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let creation_turn = runner.state().turn_number;
+
+    advance_to_next_main(&mut runner);
+    assert_eq!(runner.state().active_player, p2);
+    advance_to_next_main(&mut runner);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().turn_number, creation_turn + 2);
+    cast_as_teammate(&mut runner, memnite);
+    // CR 603.7d + CR 603.3d: The caster chooses the delayed ability's target.
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected delayed damage target selection");
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(target_slots.len(), 1);
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(bears)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .unwrap();
+    runner.resolve_top();
+    // CR 704.5g + CR 700.4: The damage destroys the 2/2 before Memnite resolves.
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&memnite].zone, Zone::Battlefield);
+    assert!(runner.state().stack.is_empty());
+
+    advance_to_next_main(&mut runner);
+    assert_eq!(runner.state().active_player, p2);
+    // Capture this before the later cast so the cast itself still tests expiry.
+    let expired_at_cleanup = runner.state().delayed_triggers.is_empty();
+    advance_to_next_main(&mut runner);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().turn_number, creation_turn + 4);
+    assert_eq!(runner.state().objects[&other_bears].zone, Zone::Battlefield);
+    cast_as_teammate(&mut runner, ornithopter);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the later cast should not request delayed trigger targets"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "only Ornithopter went on the stack"
+    );
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&ornithopter].zone, Zone::Battlefield);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    // CR 514.2: The delayed ability's duration ends in the next shared cleanup.
+    assert!(expired_at_cleanup);
 }
 
 #[test]

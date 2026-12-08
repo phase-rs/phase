@@ -3027,6 +3027,18 @@ fn untap_permanents(
     hold_turn_based_action_triggers(state, events, untap_start);
 }
 
+/// CR 805.4 + CR 805.4a: A teammate's next turn is the team's next shared turn.
+fn delayed_trigger_controller_turn(
+    state: &GameState,
+    controller: PlayerId,
+    active: PlayerId,
+) -> bool {
+    use super::topology::normalize_shared_turn_recipient;
+
+    normalize_shared_turn_recipient(state, controller)
+        == normalize_shared_turn_recipient(state, active)
+}
+
 /// CR 611.2a: end the durations whose deadline is the start of `active`'s
 /// turn, as that turn's untap step begins (with the untap-step
 /// casting-permission deadline, CR 500.4, which that seam also runs).
@@ -3058,7 +3070,8 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
                         ends: NextTurnExpiryBoundary::Start,
                     },
                     ..
-                } if trigger.controller == active && turn_number > *floor
+                } if turn_number > *floor
+                    && delayed_trigger_controller_turn(state, trigger.controller, active)
             ) {
                 expired.push(trigger);
             } else {
@@ -4493,8 +4506,12 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
                     ..
                 } => {
                     *ends == NextTurnExpiryBoundary::Start
-                        || trigger.controller != state.active_player
                         || !matches!(after, TurnGate::After(floor) if state.turn_number > *floor)
+                        || !delayed_trigger_controller_turn(
+                            state,
+                            trigger.controller,
+                            state.active_player,
+                        )
                 }
                 _ => false,
             };
@@ -12814,11 +12831,24 @@ card into your hand at the beginning of your next end step.";
     #[test]
     fn delayed_trigger_next_turn_expiry_respects_its_boundary() {
         let mut state = setup();
+        let controller = state.active_player;
+        assert_delayed_trigger_next_turn_boundaries(&mut state, controller);
+    }
+
+    #[test]
+    fn delayed_trigger_next_turn_expiry_uses_the_controllers_shared_turn() {
+        let mut state = GameState::new(crate::types::FormatConfig::two_headed_giant(), 4, 42);
+        // CR 805.4a: P1 is on P0's active team and shares its turn.
+        assert_eq!(state.active_player, PlayerId(0));
+        assert_delayed_trigger_next_turn_boundaries(&mut state, PlayerId(1));
+    }
+
+    fn assert_delayed_trigger_next_turn_boundaries(state: &mut GameState, controller: PlayerId) {
         let active = state.active_player;
         let source = create_object(
-            &mut state,
+            state,
             CardId(1),
-            active,
+            controller,
             "Source".to_owned(),
             Zone::Battlefield,
         );
@@ -12831,20 +12861,25 @@ card into your hand at the beginning of your next end step.";
                         ends,
                     },
                 },
-                Box::new(ResolvedAbility::new(Effect::NoOp, vec![], source, active)),
-                active,
+                Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    source,
+                    controller,
+                )),
+                controller,
                 source,
                 false,
             ));
         }
         let mut events = Vec::new();
         state.phase = Phase::Cleanup;
-        execute_cleanup(&mut state, &mut events);
+        execute_cleanup(state, &mut events);
         assert_eq!(state.delayed_triggers.len(), 2);
 
         state.turn_number += 2;
         state.phase = Phase::Untap;
-        expire_next_turn_durations(&mut state, active);
+        expire_next_turn_durations(state, active);
         assert_eq!(state.delayed_triggers.len(), 1);
         assert!(matches!(
             state.delayed_triggers[0].condition,
@@ -12857,7 +12892,7 @@ card into your hand at the beginning of your next end step.";
             }
         ));
         state.phase = Phase::Cleanup;
-        execute_cleanup(&mut state, &mut events);
+        execute_cleanup(state, &mut events);
         assert!(state.delayed_triggers.is_empty());
     }
 
