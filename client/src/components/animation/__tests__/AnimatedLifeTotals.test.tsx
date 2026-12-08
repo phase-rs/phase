@@ -107,7 +107,8 @@ describe("life totals during a damage animation", () => {
     playSteps(steps);
     for (const expected of ["18", "16", "14"]) {
       act(() => {
-        vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS);
+        // The slam lands on the first frame at or after its flight.
+        vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS + 16);
       });
       expect(screen.getByText(expected)).toBeInTheDocument();
       // The snapshot is still the pre-combat one — the tick came from the
@@ -264,8 +265,9 @@ describe("life totals during a damage animation", () => {
       { type: "LifeChanged", data: { player_id: 0, amount, new_total: { total } } },
     ]);
     playSteps(steps);
-    expect(readings()).toEqual(["30", "30", "30", "30"]);
-    act(() => { vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS); });
+    // A change no hit causes has nothing to wait for.
+    expect(readings()).toEqual(amount < 0 ? ["30", "30", "30", "30"] : [String(total), String(total), "30", "30"]);
+    act(() => { vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS + 16); });
     expect(readings()).toEqual([String(total), String(total), "30", "30"]);
     expect(useGameStore.getState().gameState?.derived?.shared_life?.[0].current).toBe(30);
     act(() => { vi.advanceTimersByTime(steps.reduce((sum, step) => sum + step.duration, 0) * 2); });
