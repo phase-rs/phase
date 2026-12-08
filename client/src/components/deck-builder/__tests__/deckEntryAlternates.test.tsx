@@ -83,7 +83,17 @@ async function preloadScryfallData() {
   await loadScryfallData();
 }
 
-async function renderDeckList() {
+/**
+ * The fetches the mounted hooks have issued, snapshotted after the render's
+ * effects ran and before `settle()`, whose own accessor calls fetch shards 3
+ * and 0 and so would mask a hook that never requested.
+ */
+async function mountedCalls(fetchMock: ReturnType<typeof stubFetch>) {
+  await act(async () => {});
+  return calls(fetchMock);
+}
+
+async function renderDeckList(fetchMock: ReturnType<typeof stubFetch>) {
   const { DeckList } = await import("../DeckList");
   const entry: DeckEntry = { name: WITNESS, count: 1 };
   const target: CommanderTarget = {
@@ -106,11 +116,12 @@ async function renderDeckList() {
       onChooseArt={vi.fn()}
     />,
   );
+  const mounted = await mountedCalls(fetchMock);
   await settle();
-  return view;
+  return { view, mounted };
 }
 
-async function renderDeckStack() {
+async function renderDeckStack(fetchMock: ReturnType<typeof stubFetch>) {
   const { DeckStack } = await import("../DeckStack");
   render(
     <DeckStack
@@ -125,7 +136,9 @@ async function renderDeckStack() {
       groupMode="type"
     />,
   );
+  const mounted = await mountedCalls(fetchMock);
   await settle();
+  return { mounted };
 }
 
 const stackTile = (name: string) => screen.getByTitle(`Remove one ${name}`).parentElement!.parentElement!;
@@ -142,7 +155,7 @@ describe("deck-entry alternate-printings indicator", () => {
     vi.unstubAllGlobals();
   });
 
-  async function expectListVerdicts(view: Awaited<ReturnType<typeof renderDeckList>>) {
+  async function expectListVerdicts(view: Awaited<ReturnType<typeof renderDeckList>>["view"]) {
     // A-1: the main row and the commander row each carry Witness's button.
     expect(chooseArtButtons(WITNESS)).toHaveLength(2);
     expect(chooseArtButtons(SEEDSHIP)).toHaveLength(0);
@@ -155,16 +168,17 @@ describe("deck-entry alternate-printings indicator", () => {
     const fetchMock = stubFetch();
     await preloadScryfallData();
     const { printingsShardUrl } = await import("../../../services/scryfall");
-    const view = await renderDeckList();
+    const { view, mounted } = await renderDeckList(fetchMock);
+    // Reach: the mounted hooks themselves requested both shards, before settle().
+    expect(mounted).toEqual(expect.arrayContaining([printingsShardUrl("3"), printingsShardUrl("0")]));
     await expectListVerdicts(view);
-    expect(calls(fetchMock)).toEqual(expect.arrayContaining([printingsShardUrl("3"), printingsShardUrl("0")]));
     expect(calls(fetchMock)).not.toContain(FULL);
   });
 
   it("A-3 shows the stack item badge from per-oracle shards", async () => {
     const fetchMock = stubFetch();
     await preloadScryfallData();
-    await renderDeckStack();
+    await renderDeckStack(fetchMock);
     expect(within(stackTile(WITNESS)).queryAllByText("✦")).toHaveLength(1);
     expect(within(stackTile(SEEDSHIP)).queryAllByText("✦")).toHaveLength(0);
     expect(calls(fetchMock)).not.toContain(FULL);
@@ -173,7 +187,7 @@ describe("deck-entry alternate-printings indicator", () => {
   it("A-4 offers Choose Art in the stack context menu only for a card with alternates", async () => {
     const fetchMock = stubFetch();
     await preloadScryfallData();
-    await renderDeckStack();
+    await renderDeckStack(fetchMock);
     fireEvent.contextMenu(stackTile(WITNESS), { clientX: 10, clientY: 10 });
     await settle();
     const witnessMenu = screen.getByRole("menu", { name: WITNESS });
@@ -190,7 +204,7 @@ describe("deck-entry alternate-printings indicator", () => {
 
   it("A-6 shows the indicator when scryfall-data is not resident at mount", async () => {
     const fetchMock = stubFetch();
-    const view = await renderDeckList();
+    const { view } = await renderDeckList(fetchMock);
     await expectListVerdicts(view);
     expect(calls(fetchMock)).toContain(DATA);
     expect(calls(fetchMock)).not.toContain(FULL);
@@ -202,7 +216,7 @@ describe("deck-entry alternate-printings indicator", () => {
     const { loadPrintingsData } = await import("../../../services/scryfall");
     await loadPrintingsData();
     const before = calls(fetchMock).length;
-    const view = await renderDeckList();
+    const { view } = await renderDeckList(fetchMock);
     await expectListVerdicts(view);
     expect(calls(fetchMock).slice(before).filter((url) => url.includes("-shard-"))).toEqual([]);
   });
@@ -211,12 +225,16 @@ describe("deck-entry alternate-printings indicator", () => {
     const fetchMock = stubFetch({ failShard3: true });
     await preloadScryfallData();
     const { printingsShardUrl } = await import("../../../services/scryfall");
-    await renderDeckList();
+    const list = await renderDeckList(fetchMock);
+    // Reach: the mounted hooks themselves requested both shards, before settle().
+    expect(list.mounted).toEqual(expect.arrayContaining([printingsShardUrl("3"), printingsShardUrl("0")]));
     expect(chooseArtButtons(WITNESS)).toHaveLength(0);
     cleanup();
-    await renderDeckStack();
+    const stack = await renderDeckStack(fetchMock);
+    // The failed shard 3 is not retained, so the stack's own hooks request it again.
+    const shard3Requests = (urls: string[]) => urls.filter((url) => url === printingsShardUrl("3")).length;
+    expect(shard3Requests(stack.mounted)).toBeGreaterThan(shard3Requests(list.mounted));
     expect(within(stackTile(WITNESS)).queryAllByText("✦")).toHaveLength(0);
-    expect(calls(fetchMock)).toEqual(expect.arrayContaining([printingsShardUrl("3"), printingsShardUrl("0")]));
     expect(calls(fetchMock)).not.toContain(FULL);
   });
 
@@ -236,12 +254,14 @@ describe("deck-entry alternate-printings indicator", () => {
         emptyHint="Move cards from the sideboard"
       />,
     );
+    const mounted = await mountedCalls(fetchMock);
     await settle();
     const row = (name: string) => document.querySelector<HTMLElement>(`[data-card-name="${name.toLowerCase()}"]`)!;
     expect(within(row(WITNESS)).queryAllByText("✦")).toHaveLength(1);
     expect(within(row(SEEDSHIP)).queryAllByText("✦")).toHaveLength(0);
     expect(screen.queryAllByRole("button", { name: /Choose art for/ })).toHaveLength(0);
-    expect(calls(fetchMock)).toEqual(expect.arrayContaining([printingsShardUrl("3"), printingsShardUrl("0")]));
+    // Reach: the mounted hooks themselves requested both shards, before settle().
+    expect(mounted).toEqual(expect.arrayContaining([printingsShardUrl("3"), printingsShardUrl("0")]));
     expect(calls(fetchMock)).not.toContain(FULL);
   });
 });
@@ -298,5 +318,44 @@ describe("useCardOracleId identity", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(result.current).toBe(WITNESS_ORACLE);
+  });
+});
+
+describe("useHasAlternatePrintings settle", () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    (await import("react-i18next")).setI18n(i18n);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("re-renders on the retry's settle when the id returns to the one whose first request failed", async () => {
+    // Shard 3 (Eternal Witness) fails on its first request only.
+    const helper = printingsFixtureFetch({ [WITNESS_ORACLE]: WITNESS_ROWS }, () => new Response(null, { status: 404 }));
+    let shard3Requests = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("-shard-3.json") && (shard3Requests += 1) === 1) return new Response(null, { status: 503 });
+      return helper(input);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { useHasAlternatePrintings } = await import("../deckGrouping");
+    const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const { result, rerender } = renderHook(
+      ({ id }: { id: string | null }) => useHasAlternatePrintings(id),
+      { initialProps: { id: WITNESS_ORACLE as string | null } },
+    );
+    await flush();
+    expect(shard3Requests).toBe(1);
+    expect(result.current).toBe(false);
+    rerender({ id: null });
+    await flush();
+    rerender({ id: WITNESS_ORACLE });
+    await flush();
+    // Reach: the retry requested the shard again, and its list is now resident.
+    expect(shard3Requests).toBe(2);
+    expect(result.current).toBe(true);
   });
 });

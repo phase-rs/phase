@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type PointerEvent } from "react";
 import { useLongPress } from "../../hooks/useLongPress";
 import { hasAutomaticBasicLandArt, selectSubmissionPrinting } from "../../services/artSelection";
 import { getCardPrintings, getCanonicalFinishPrinting, hasAlternatePrintingsSync, loadScryfallData, resolveOracleIdSync, type FinishPrintingEntry, type PrintingEntry } from "../../services/scryfall";
@@ -294,12 +294,14 @@ export function useCardOracleId(cardName: string | null): string | null {
  * false when the accessor yields no list.
  */
 export function useHasAlternatePrintings(oracleId: string | null): boolean {
-  const [, setSettled] = useState<string>();
+  // A counter, so every settle re-renders even when the id is unchanged since
+  // the last one (X -> null -> X after a failed first request).
+  const [, bump] = useReducer((settles: number) => settles + 1, 0);
   useEffect(() => {
     if (!oracleId) return;
     let active = true;
     const settle = () => {
-      if (active) setSettled(oracleId);
+      if (active) bump();
     };
     void getCardPrintings(oracleId).then(settle, settle);
     return () => { active = false; };
