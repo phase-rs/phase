@@ -5124,7 +5124,7 @@ pub(crate) fn restore_optional_effect_offer(
         ManaAbilityResume::OptionalEffectPayment { .. }
     ));
     let wait = resume_waiting_for(mana_source_controller, resume);
-    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame);
+    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame, &wait);
     wait
 }
 

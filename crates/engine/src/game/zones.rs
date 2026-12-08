@@ -4552,6 +4552,12 @@ pub fn apply_resolved_object_provenance(
             }
             object.discarded_turn = *new;
         }
+        ObjectProvenanceEdit::EntryGroup { old, new } => {
+            if object.entry_group != *old {
+                return Err(mismatch());
+            }
+            object.entry_group = *new;
+        }
     }
     Ok(())
 }

@@ -6617,6 +6617,7 @@ fn delayed_referent_run_key<'a>(
         description: _,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -20094,6 +20095,7 @@ mod stack_entry_edit_tests {
             expected_old_cast_occurrence: None,
             resulting_cast_occurrence: None,
             resulting_cycling_occurrence: None,
+            interrupted_actors: Vec::new(),
             cause,
         };
         assert_eq!(

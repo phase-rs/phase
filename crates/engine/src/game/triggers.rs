@@ -7627,6 +7627,7 @@ fn stamp_entry_groups(state: &mut GameState, group: &LogicalZoneChangeGroup) {
             .get(id)
             .is_some_and(|object| object.zone == Zone::Battlefield)
     };
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let Some(first) = members
         .iter()
         .filter(|id| on_battlefield(state, id))
@@ -7637,9 +7638,15 @@ fn stamp_entry_groups(state: &mut GameState, group: &LogicalZoneChangeGroup) {
     };
     for id in members {
         if on_battlefield(state, &id) {
-            if let Some(object) = state.objects.get_mut(&id) {
-                object.entry_group = Some(first);
-            }
+            let old = state.objects[&id].entry_group;
+            super::zones::resolve_and_apply_object_provenance(
+                state,
+                id,
+                crate::types::resolved_commands::ObjectProvenanceEdit::EntryGroup {
+                    old,
+                    new: Some(first),
+                },
+            );
         }
     }
 }

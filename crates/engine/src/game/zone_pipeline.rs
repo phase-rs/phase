@@ -3988,7 +3988,7 @@ fn schedule_staged_decisions(
         return StagedConsult::AllConsulted;
     };
     if let Some(order) = staged_discard_replacement_order(state, staged, chooser) {
-        state.waiting_for = order;
+        state.set_waiting_for(order);
         return StagedConsult::Paused;
     }
     if let [(index, _)] = mine.as_slice() {
@@ -7360,9 +7360,9 @@ fn reconcile_staged_owner(
         .as_ref()
         .is_some_and(staged_discard_replacement_order_candidate)
     {
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
     }
     // CR 101.4c + CR 101.4d: this batch's selection prompt (only an approving
     // batch with no asking member raises one) stays while its chooser and

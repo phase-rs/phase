@@ -18472,6 +18472,7 @@ fn trial_resolution_target_assignments(
             }
             if share_payment {
                 // Modifier profiles preserve colored obligations and reduction elections.
+                #[expect(clippy::disallowed_methods, reason = "trial profile key")]
                 let profile = (
                     spell
                         .strive_cost

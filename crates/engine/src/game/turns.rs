@@ -4118,14 +4118,15 @@ pub(super) fn reconcile_cleanup_order(state: &mut GameState) {
     }
     if batch.choices.is_empty() {
         // Synchronously consumed by the departure hook, never published or restored.
-        state.waiting_for = WaitingFor::DiscardToHandSize {
+        state.set_waiting_for(WaitingFor::DiscardToHandSize {
             player: departed,
             count: 0,
             cards: Vec::new(),
-        };
+        });
     } else if !matches!(state.waiting_for, WaitingFor::DiscardToHandSize { player, .. } if super::players::is_alive(state, player))
     {
-        state.waiting_for = next_cleanup_prompt(state, &batch.choices);
+        let prompt = next_cleanup_prompt(state, &batch.choices);
+        state.set_waiting_for(prompt);
     }
     state.pending_cleanup_discards = Some(batch);
 }
@@ -4136,11 +4137,11 @@ pub(super) fn reconcile_cleanup_order(state: &mut GameState) {
 pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<WaitingFor> {
     // CR 514.3a: this step's already-latched beginning triggers share cleanup's
     // first priority boundary, including an intervening SBA-owned choice.
-    for context in &mut state.deferred_triggers {
+    super::triggers::rewrite_deferred(state, 0.., |_, context| {
         if context.batch_origin == super::triggers::DeferredTriggerBatchOrigin::TurnBasedAction {
             context.batch_origin = super::triggers::DeferredTriggerBatchOrigin::PriorityBoundary;
         }
-    }
+    });
     if let Some(start) = events.iter().rposition(|event| {
         matches!(
             event,
@@ -4785,6 +4786,7 @@ fn entered_together(
 /// timestamp. Ties fall back to the engine's source id and written order.
 pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<usize> {
     let definitions = hand_size_definitions(state, player);
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let setter = definitions
         .iter()
         .filter_map(|(key, obj, effect)| match effect {

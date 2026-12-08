@@ -30916,7 +30916,13 @@ mod pt_publication_work_tests {
             r.cast(growth).target_object(bear).commit();
             apply(r.state_mut(), P0, GameAction::PassPriority).unwrap();
             let result = if admitted {
-                apply_admitted_recorded_action(r.state_mut(), P1, P1, GameAction::PassPriority)
+                apply_admitted_recorded_action(
+                    r.state_mut(),
+                    P1,
+                    P1,
+                    GameAction::PassPriority,
+                    AnswerJournal::Record,
+                )
             } else {
                 apply_recorded_action(r.state_mut(), P1, GameAction::PassPriority)
             }

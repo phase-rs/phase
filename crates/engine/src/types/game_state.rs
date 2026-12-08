@@ -1431,6 +1431,7 @@ impl PartialEq for TriggerSourceContext {
             printed_ref,
             printing,
             is_token,
+            created_outside_game,
             face_down,
             mana_cost,
             transformed,
@@ -1478,6 +1479,7 @@ impl PartialEq for TriggerSourceContext {
             && card_id == &other.card_id
             && printed_ref == &other.printed_ref
             && is_token == &other.is_token
+            && created_outside_game == &other.created_outside_game
             && face_down == &other.face_down
             && mana_cost == &other.mana_cost
             && transformed == &other.transformed
@@ -1532,6 +1534,7 @@ impl std::fmt::Debug for TriggerSourceContext {
             printed_ref,
             printing: _,
             is_token,
+            created_outside_game,
             face_down,
             mana_cost,
             transformed,
@@ -1588,6 +1591,9 @@ impl std::fmt::Debug for TriggerSourceContext {
             .field("is_saddled", is_saddled);
         if *transformed_permanent {
             debug.field("transformed_permanent", transformed_permanent);
+        }
+        if *created_outside_game {
+            debug.field("created_outside_game", created_outside_game);
         }
         if *echo_due {
             debug.field("echo_due", echo_due);
@@ -17235,7 +17241,7 @@ pub enum PtDirection {
 /// whenever the distinction is intrinsic to the effect rather than to this
 /// one announcement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(tag = "type", content = "value")]
+#[serde(tag = "type")]
 pub enum TargetEffectDetail {
     /// The kind is self-describing; no extra fact is needed (the default, and
     /// the honest answer whenever the deciding value is not statically known).
@@ -31557,6 +31563,7 @@ impl StackResolutionEntryFence {
                 description,
                 source_name,
                 subject_match_count,
+                damage_total,
                 die_result,
                 provenance,
             } => {
@@ -31572,6 +31579,7 @@ impl StackResolutionEntryFence {
                     description: captured_description,
                     source_name: captured_source_name,
                     subject_match_count: captured_subject_match_count,
+                    damage_total: captured_damage_total,
                     die_result: captured_die_result,
                     provenance: captured_provenance,
                 } = &**captured;
@@ -31582,6 +31590,7 @@ impl StackResolutionEntryFence {
                     && description == captured_description
                     && source_name == captured_source_name
                     && subject_match_count == captured_subject_match_count
+                    && damage_total == captured_damage_total
                     && die_result == captured_die_result
                     && provenance == captured_provenance
             }
@@ -43240,10 +43249,22 @@ impl GameState {
     pub fn set_optional_effect_prompt_owner(
         &mut self,
         owner: crate::types::resolution::OptionalEffectPromptOwner,
+        prompt: &WaitingFor,
     ) {
-        if let Some(frame) = self.active_optional_effect_frame_mut() {
-            frame.prompt_owner = owner;
-        }
+        let Some(frame) = self
+            .active_optional_effect_frame()
+            .filter(|frame| frame.prompt_owner != owner)
+            .cloned()
+        else {
+            return;
+        };
+        // The frame validator pairs the new owner with the live prompt: publish the prompt first.
+        self.set_waiting_for(prompt.clone());
+        self.replace_active_optional_effect_frame(OptionalEffectFrame {
+            prompt_owner: owner,
+            ..frame
+        })
+        .expect("the active optional-effect frame is the stack top");
     }
 
     /// Parks one optional-effect prompt with its trigger context.
@@ -46455,12 +46476,14 @@ impl GameState {
             None => Ok(()),
             Some(false) => Err(PersistedRestoreError::LegacyDiscardChoiceOccurrenceNotRestorable),
             Some(true) => {
-                if let WaitingFor::DiscardChoice {
-                    occurrence_owner, ..
-                } = &mut self.waiting_for
-                {
-                    *occurrence_owner = Some(DiscardOccurrenceOwner::EnclosingAction);
-                }
+                self.edit_waiting_for(|prompt| {
+                    if let WaitingFor::DiscardChoice {
+                        occurrence_owner, ..
+                    } = prompt
+                    {
+                        *occurrence_owner = Some(DiscardOccurrenceOwner::EnclosingAction);
+                    }
+                });
                 Ok(())
             }
         }
@@ -82900,7 +82923,9 @@ mod prompt_and_frame_journal_tests {
         for detail in [
             TargetEffectDetail::None,
             TargetEffectDetail::Destination(Zone::Graveyard),
-            TargetEffectDetail::Modification(PtDirection::Increase),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase,
+            },
         ] {
             let value = serde_json::to_value(detail).unwrap();
             assert_eq!(
@@ -83862,6 +83887,7 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
             description: Some("a trigger".to_string()),
             source_name: "Source".to_string(),
             subject_match_count: Some(2),
+            damage_total: Some(4),
             die_result: Some(3),
             provenance: Some(SyntheticTriggerProvenance::Storm { copy_count: 2 }),
         };
@@ -83990,6 +84016,11 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
                 }
             },
             |entry| {
+                if let StackEntryKind::TriggeredAbility { damage_total, .. } = &mut entry.kind {
+                    *damage_total = None;
+                }
+            },
+            |entry| {
                 if let StackEntryKind::TriggeredAbility { die_result, .. } = &mut entry.kind {
                     *die_result = None;
                 }
@@ -84026,7 +84057,7 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
         }
         assert_eq!(
             (refused, checked),
-            (57, 90),
+            (59, 96),
             "reach: the edits change captured fields"
         );
     }

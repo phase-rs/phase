@@ -283,6 +283,7 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
 pub const FOREIGN_POSITION_EQ: &[&str] = &[
     "Vec",
     "VecDeque",
+    "SmallVec",
     "BTreeMap",
     "BTreeSet",
     "HashMap",
@@ -588,6 +589,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         public_state_dirty,
         // A reader-side memo key, not game state.
         state_revision: _,
+        // A presentation count of opened priority windows, excluded from `PartialEq`.
+        priority_windows_opened: _,
         transient_continuous_effects,
         next_continuous_effect_id,
         next_end_effect_group_id,
@@ -648,6 +651,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         auto_pass,
         phase_stops,
         priority_passing_modes,
+        priority_passing_interrupted,
         lands_tapped_for_mana,
         prepaid_mulligan_bottoms,
         debug_mode,
@@ -772,6 +776,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_player_scope_unless_punishment,
         pending_simultaneous_unless,
         pending_discard_batch,
+        pending_cleanup_discards,
         pending_hero_event,
         pending_horde_reveal,
         pending_damage_post_loss,
@@ -822,6 +827,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         exile_rider_countered_ids,
         last_vote_ballots,
         player_actions_this_way,
+        settled_discards_this_way,
         last_effect_amount,
         last_effect_excess_amount,
         die_result_this_resolution,
@@ -850,6 +856,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_untap_declines,
         current_trigger_event,
         current_trigger_match_count,
+        current_trigger_damage_total,
         resolving_stack_entry,
         resolving_trigger_firing,
         resolving_spell_final_part,
@@ -988,7 +995,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         leaving_game_departure, resolution_coin_flip, repeat_process_requested,
         pending_player_scope_sacrifice_choice, pending_player_scope_choice,
         pending_player_scope_unless_payment, pending_player_scope_unless_punishment,
-        pending_simultaneous_unless, pending_discard_batch, pending_hero_event,
+        pending_simultaneous_unless, pending_discard_batch, pending_cleanup_discards, pending_hero_event,
         pending_horde_reveal, pending_damage_post_loss, pending_damage_post_counter,
         pending_single_discard, pending_exile_from_top_until, pending_mass_library_order_choice,
         pending_scoped_library_search, pending_library_search_delivery,
@@ -1011,7 +1018,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_phase_transition_progress,
         deferred_step_trigger_resume, step_entry_resume, pending_team_draw_step,
         pending_draw_step_teams, pending_untap_declines, current_trigger_event, current_trigger_match_count,
-        resolving_stack_entry, resolving_trigger_firing, resolving_spell_final_part,
+        current_trigger_damage_total, resolving_stack_entry, resolving_trigger_firing, resolving_spell_final_part,
         resolving_stack_outcome, resolving_stack_object, resolving_stack_metadata, pending_resolution_completion,
         announced_source_x,
         turn_up_paid_cost_source, resolution_source_relatch, current_trigger_events,
@@ -1030,7 +1037,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         tracked_object_sets, tracked_set_member_causes, tracked_set_member_origins,
         tracked_set_participants, commander_cast_count, commander_cast_owners,
         commander_declined_zone_return, objects_that_dealt_damage, steps_to_skip, auto_pass,
-        phase_stops, priority_passing_modes, lands_tapped_for_mana, prepaid_mulligan_bottoms,
+        phase_stops, priority_passing_modes, priority_passing_interrupted, lands_tapped_for_mana, prepaid_mulligan_bottoms,
         triggers_fired_this_turn, trigger_fire_counts_this_turn,
         triggers_fired_this_turn_per_opponent, trigger_indicated_actions_this_turn,
         triggers_fired_this_game, triggered_abilities_added_mana_this_turn,
@@ -1060,6 +1067,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         creature_types_dealt_combat_damage_this_turn, mana_spent_on_spells_this_turn,
         modal_modes_chosen_this_turn, modal_modes_chosen_this_game, revealed_cards,
         public_revealed_cards, card_face_registry, meld_pair_registry, player_actions_this_way,
+        settled_discards_this_way,
         last_effect_counts_by_player, city_blessing, enduring_story, stack_trigger_event_batches,
         stack_trigger_firings, lki_cache, lki_copiable_values, lki_by_incarnation,
         lki_copiable_values_by_incarnation, departed_stack_spells, departed_activated_abilities,
@@ -1638,6 +1646,7 @@ pub(crate) enum ReadingRef<'a> {
     U64(&'a mut u64),
     Usize(&'a mut usize),
     I32(&'a mut i32),
+    I64(&'a mut i64),
 }
 
 /// The resource kind a recorded amount belongs to.
@@ -2773,6 +2782,11 @@ impl AdvanceOperands for ResolvedObjectProvenanceCommand {
                 old.operands(f);
                 new.operands(f);
             }
+            ObjectProvenanceEdit::EntryGroup { old, new } => {
+                for timestamp in [old.as_mut(), new.as_mut()].into_iter().flatten() {
+                    f(Operand::Id(Allocator::Timestamp, timestamp));
+                }
+            }
             ObjectProvenanceEdit::PlayedFrom { old: _, new: _ }
             | ObjectProvenanceEdit::Discarded { old: _, new: _ } => {}
         }
@@ -3210,6 +3224,7 @@ impl AdvanceOperands for PlayerActionKind {
             | Self::Investigate
             | Self::Forage
             | Self::Draw
+            | Self::Discard
             | Self::FaceDilemma => {}
         }
     }
@@ -3641,6 +3656,7 @@ impl AdvanceOperands for ResolvingTriggerContext {
             event,
             events,
             match_count: _,
+            damage_total: _,
             die_result: _,
         } = self;
         event.operands(f);
@@ -3654,6 +3670,7 @@ impl AdvanceOperands for CapturedDeclarationPayload {
             targets,
             target_pins,
             ahead: _,
+            declared_players: _,
         } = self;
         targets.operands(f);
         target_pins.operands(f);
@@ -3667,9 +3684,11 @@ impl AdvanceOperands for OptionalEffectFrame {
             trigger_event,
             trigger_events,
             trigger_match_count: _,
+            damage_total: _,
             return_result_occurrence: _,
             replacement_action: _,
             parked_poll,
+            prompt_owner: _,
         } = self;
         ability.operands(f);
         trigger_event.operands(f);
@@ -3895,6 +3914,7 @@ impl AdvanceOperands for TriggerSourceContext {
             printed_ref: _,
             printing: _,
             is_token: _,
+            created_outside_game: _,
             face_down: _,
             mana_cost: _,
             transformed: _,
@@ -3995,6 +4015,7 @@ impl AdvanceOperands for ZoneChangeRecord {
             was_prepared: _,
             departure: _,
             instruction_lead: _,
+            departure_copy: _,
         } = &mut *self;
         if let Some(incarnation) = entered_incarnation {
             f(Operand::Incarnation(*object_id, incarnation));
@@ -4397,6 +4418,7 @@ impl AdvanceOperands for StackEntryKind {
                 description: _,
                 source_name: _,
                 subject_match_count: _,
+                damage_total: _,
                 die_result: _,
                 provenance: _,
             } => {
@@ -4760,6 +4782,7 @@ impl AdvanceOperands for PendingTrigger {
             description: _,
             may_trigger_origin,
             subject_match_count: _,
+            damage_total: _,
             die_result: _,
             provenance: _,
         } = self;
@@ -4958,6 +4981,7 @@ impl AdvanceOperands for ResolvedStackPushCommand {
             origin: _,
             resulting_position,
             spell_announcement,
+            interrupted_actors: _,
             cause,
         } = self;
         entry.operands(f);
@@ -4984,6 +5008,7 @@ impl AdvanceOperands for ResolvedStackEntryFinalizeCommand {
             expected_old_cast_occurrence,
             resulting_cast_occurrence,
             resulting_cycling_occurrence,
+            interrupted_actors: _,
             cause,
         } = self;
         object.operands(f);
@@ -5824,6 +5849,18 @@ impl AdvanceOperands for ManaAbilityResume {
             Self::ManaAbilityManaPayment {
                 pending_mana_ability,
             } => pending_mana_ability.operands(f),
+            Self::OptionalEffectPayment {
+                player: _,
+                decision_subject_id,
+                source_id,
+                description: _,
+                may_trigger_key,
+                same_card_may_trigger_choice_available: _,
+            } => {
+                decision_subject_id.operands(f);
+                source_id.operands(f);
+                may_trigger_key.operands(f);
+            }
             Self::Priority
             | Self::CompanionToHand { .. }
             | Self::PlanarDieRoll { .. }
@@ -6676,8 +6713,14 @@ impl AdvanceOperands for GameEvent {
                 }
                 declaration_records.operands(f);
             }
-            Self::BlockersDeclared { assignments } => {
-                for (blocker, attacker) in assignments {
+            Self::BlockersDeclared {
+                assignments,
+                blocker_incarnations,
+            } => {
+                for (index, (blocker, attacker)) in assignments.iter_mut().enumerate() {
+                    if let Some(Some(incarnation)) = blocker_incarnations.get_mut(index) {
+                        f(Operand::Incarnation(*blocker, incarnation));
+                    }
                     blocker.operands(f);
                     attacker.operands(f);
                 }
@@ -6856,11 +6899,16 @@ impl AdvanceOperands for GameEvent {
             }
             Self::PowerToughnessChanged {
                 object_id,
+                incarnation,
+                kind: _,
                 power,
                 toughness,
                 power_delta,
                 toughness_delta,
             } => {
+                if let Some(incarnation) = incarnation {
+                    f(Operand::Incarnation(*object_id, incarnation));
+                }
                 object_id.operands(f);
                 let id = *object_id;
                 reading(
@@ -6873,8 +6921,8 @@ impl AdvanceOperands for GameEvent {
                     ReadingSubject::Count(Count::Characteristic(id, Characteristic::Toughness)),
                     ReadingRef::I32(toughness),
                 );
-                reading(f, ReadingSubject::Reports, ReadingRef::I32(power_delta));
-                reading(f, ReadingSubject::Reports, ReadingRef::I32(toughness_delta));
+                reading(f, ReadingSubject::Reports, ReadingRef::I64(power_delta));
+                reading(f, ReadingSubject::Reports, ReadingRef::I64(toughness_delta));
             }
             Self::CascadeMissed {
                 controller: _,
@@ -6895,6 +6943,7 @@ impl ReadingRef<'_> {
             Self::U64(value) => i128::from(**value),
             Self::Usize(value) => **value as i128,
             Self::I32(value) => i128::from(**value),
+            Self::I64(value) => i128::from(**value),
         }
     }
 
@@ -6905,6 +6954,7 @@ impl ReadingRef<'_> {
             Self::U64(stored) => **stored = value.try_into().ok()?,
             Self::Usize(stored) => **stored = value.try_into().ok()?,
             Self::I32(stored) => **stored = value.try_into().ok()?,
+            Self::I64(stored) => **stored = value.try_into().ok()?,
         }
         Some(())
     }
@@ -7642,6 +7692,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
         was_prepared: _,
         departure,
         instruction_lead,
+        departure_copy,
     } = std::mem::replace(record, fresh);
     record.library_pile_seat = library_pile_seat;
     record.arrival = arrival;
@@ -7656,6 +7707,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
     record.recorded_turn_number = recorded_turn_number;
     record.departure = departure;
     record.instruction_lead = instruction_lead;
+    record.departure_copy = departure_copy;
 }
 
 /// What [`move_onto`] produced: the moved slice, each positional card with its successor, the
@@ -14447,6 +14499,7 @@ mod tests {
             ReadingRef::U64(v) => **v,
             ReadingRef::Usize(v) => **v as u64,
             ReadingRef::I32(v) => **v as u64,
+            ReadingRef::I64(v) => **v as u64,
         };
         let mut out = Vec::new();
         value.operands(&mut |operand| {

@@ -5,13 +5,14 @@ use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::{
-    ManaPaymentRecipient, RulesExecutionNodeKind, RulesExecutionNodeRef,
+    ManaPaymentRecipient, ResolvedPromptTransition, ResolvedRulesCommand, RulesExecutionNodeKind,
+    RulesExecutionNodeRef,
 };
 
 const DIMIR_SIGNET_ORACLE: &str = "{1}, {T}: Add {U}{B}.";
@@ -146,14 +147,45 @@ fn provenance_journal_is_truncated_at_the_turn_boundary() {
             "turn must roll over within a bounded pass count"
         );
     }
+    let state = runner.state();
+    let journal = &state.resolved_rules_journal;
+    // CR 503.1: the new turn's upkeep priority grant is journaled after the truncation, in the
+    // turn it begins; it must be the only record.
+    let commands: Vec<_> = journal
+        .entries()
+        .iter()
+        .filter_map(|entry| entry.command.as_ref())
+        .collect();
+    let [ResolvedRulesCommand::PromptTransition(grant)] = commands.as_slice() else {
+        panic!("the journal must hold only the new turn's priority grant, got {commands:?}");
+    };
     assert!(
-        runner
-            .state()
-            .resolved_rules_journal
-            .produced_mana()
-            .is_empty()
-            && runner.state().resolved_rules_journal.nodes().is_empty(),
+        matches!(
+            &grant.transition,
+            ResolvedPromptTransition::Prompt {
+                resulting: WaitingFor::Priority { player },
+                ..
+            } if *player == state.active_player
+        ),
+        "the surviving record is the new active player's priority grant"
+    );
+    assert!(
+        journal.produced_mana().is_empty() && journal.spent_mana().is_empty(),
         "the turn boundary must truncate the provenance journal"
+    );
+    assert!(
+        journal.nodes().len() == 1
+            && journal.nodes()[0].identity == grant.cause
+            && journal
+                .entries()
+                .iter()
+                .all(|entry| entry.node == grant.cause)
+            && journal
+                .entries()
+                .iter()
+                .map(|entry| entry.ordinal)
+                .eq(journal.nodes()[0].journal_ordinals.iter().copied()),
+        "only the grant's node and its own entries survive the boundary"
     );
 }
 

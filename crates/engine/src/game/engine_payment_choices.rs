@@ -3501,7 +3501,7 @@ fn hand_offer_prompt_to_mana_ability_child(state: &mut GameState, waiting_for: &
         WaitingFor::OptionalEffectChoice { .. } => OptionalEffectPromptOwner::Frame,
         _ => OptionalEffectPromptOwner::ManaAbility,
     };
-    state.set_optional_effect_prompt_owner(owner);
+    state.set_optional_effect_prompt_owner(owner, waiting_for);
 }
 
 /// CR 800.4f + CR 605.3a + CR 608.2g: a payer who leaves the game while a mana
@@ -3567,7 +3567,8 @@ pub(crate) fn return_departed_payer_to_optional_offer(state: &mut GameState) {
             retire_paused_replacement_choice(state);
         }
     }
-    state.waiting_for = mana_abilities::restore_optional_effect_offer(state, player, root);
+    let offer = mana_abilities::restore_optional_effect_offer(state, player, root);
+    state.set_waiting_for(offer);
 }
 
 /// CR 616.1: the replacement choice a retired activation's cost payment was

@@ -295,7 +295,7 @@ fn collect_scoped_discard_choices(
                     None
                 };
                 if let Some(prompt) = order {
-                    state.waiting_for = prompt;
+                    state.set_waiting_for(prompt);
                 } else {
                     remaining.remove(0);
                     set_scoped_discard_waiting_for(state, template, player, count, up_to, cards);
