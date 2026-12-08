@@ -1251,6 +1251,18 @@ pub(crate) fn parse_static_line_inner(
             if let Some(def) = try_parse_persistent_exile_play_permission(&text, &lower) {
                 return Some(def);
             }
+            // CR 508.1c + CR 611.3a: Read the combat cap and its gate separately.
+            if let Some(mode) = parse_max_combat_creatures_static(&split.effect_text.to_lowercase())
+            {
+                let condition = parse_static_condition(&split.condition_text).unwrap_or(
+                    StaticCondition::Unrecognized {
+                        text: split.condition_text,
+                    },
+                );
+                let mut def = StaticDefinition::new(mode).description(text.to_string());
+                attach_leading_condition(&mut def, condition);
+                return Some(def);
+            }
             // CR 400.2 + CR 701.20a: "As long as <condition>, all players
             // play with their hands revealed." The generic continuous fallback
             // can otherwise accept the canonical rewrite before this data-

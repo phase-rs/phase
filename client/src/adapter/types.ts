@@ -3992,9 +3992,7 @@ export type GameAction =
   | {
       type: "SetAutoPass";
       data: {
-        mode:
-          | { type: "UntilStackEmpty" }
-          | { type: "UntilTurnBoundary"; until: TurnBoundary };
+        mode: AutoPassRequest;
       };
     }
   | { type: "CancelAutoPass" }
@@ -4851,6 +4849,9 @@ export interface DerivedViews {
   pass_destination?: PassDestination | null;
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
+  /** The engine's reaction-aware Pass turn for the viewer's decision, as the
+   *  exact interaction submission. `null` or absent: nothing to send. */
+  pass_turn_submission?: InteractionSubmission | null;
   /** CR 117.1 + CR 117.4: the viewer's own Resolve All run waits on their
    *  explicit pass at a window they answer (absent otherwise). Visibility only:
    *  `pass_destination` says whether the pass can be sent now. */
@@ -5817,6 +5818,11 @@ export function persistedGameStateView(state: PersistedGameState): GameState {
 
 export type TurnBoundary = "EndOfCurrentTurn" | "MyNextTurnStart";
 
+/** Mirrors the engine's `FirstPass` (wire key `first_pass`, omitted when
+ *  `Unconditional`). `UnlessResponse` is the request's own intent: the engine
+ *  keeps it for the request's lifetime, whatever the seat's mode becomes. */
+export type FirstPass = "Unconditional" | "UnlessResponse";
+
 /** Mirrors the engine's per-window stack-resolution policy. A missing policy
  * on UntilStackEmpty is the legacy committed behavior. */
 export type StackResolutionPolicy =
@@ -5830,6 +5836,11 @@ export type AutoPassMode =
       policy?: StackResolutionPolicy;
     }
   | { type: "UntilTurnBoundary"; until: TurnBoundary };
+
+/** What `SetAutoPass` asks for; the engine stores it as an `AutoPassMode`. */
+export type AutoPassRequest =
+  | { type: "UntilStackEmpty" }
+  | { type: "UntilTurnBoundary"; until: TurnBoundary; first_pass?: FirstPass };
 
 /**
  * CR 732.2a: user-controllable opt-in gate for the live combo (infinite-loop)
