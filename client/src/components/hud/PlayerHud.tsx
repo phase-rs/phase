@@ -38,6 +38,8 @@ interface PlayerHudProps {
   ref?: Ref<HTMLDivElement>;
   /** Narrow slim-bar slots borrow the top of the bottom-anchored action rail. */
   sideControlsHost?: HTMLDivElement | null;
+  /** The cap on the rail's drawn scale, which the docked buttons counter. */
+  railMaxScale?: number;
 }
 
 /** The narrowest slot, in HUD px, whose widest bar leaves the side buttons their
@@ -88,7 +90,7 @@ function useMovableNode(target: HTMLElement | null | undefined) {
   return node;
 }
 
-export function PlayerHud({ ref, sideControlsHost }: PlayerHudProps) {
+export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: PlayerHudProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
   // CR 805.4a: the engine's turn owner, resolved by the one display model, so a
@@ -154,7 +156,8 @@ export function PlayerHud({ ref, sideControlsHost }: PlayerHudProps) {
   const sideControlsNode = useMovableNode(
     sideControlsDocked ? sideControlsHost : sideControlsAnchor,
   );
-  const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
+  const savedRailScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
+  const railScale = Math.min(savedRailScale, railMaxScale);
   const label = getPlayerDisplayName(playerId, playerId);
   const targetClick = isValidTarget ? handleTargetClick : undefined;
   // The turn-owner line is the only part of the bar that can be empty before a

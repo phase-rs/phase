@@ -153,6 +153,37 @@ test("the hand and the bar keep clear of an action rail that Flex Layout scales 
   expect(await coveredByRail(page)).toEqual([]);
 });
 
+for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
+  test(`a rail saved at 200% stops where the bar still holds its buttons at ${width}x${height}`, async ({ page }) => {
+    // Flex Layout's saved scale, written into the preferences the page seeds.
+    await page.addInitScript(() => {
+      const set = localStorage.setItem.bind(localStorage);
+      localStorage.setItem = (key: string, value: string) => {
+        if (key !== "phase-preferences") return set(key, value);
+        const stored = JSON.parse(value);
+        stored.state.flexLayout ??= { widgets: {}, opponentHudByTableSize: {} };
+        stored.state.flexLayout.scales = { ...stored.state.flexLayout.scales, actionRail: 2 };
+        set(key, JSON.stringify(stored));
+      };
+    });
+    await load(page, width, height, "open", 7, 4);
+    const rail = page.locator('[data-flex-zone="actionRail"]');
+    // Drawn, not doubled: the saved 200% would take 400px of this 704px board.
+    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(260);
+    for (const control of [
+      page.getByTestId("bar-manual"),
+      page.locator('[data-player-bar-layout] [aria-label^="Priority control"]'),
+      page.locator('[data-player-bar-layout] button[data-phase-current="true"]').filter({ visible: true }),
+    ]) {
+      await expect.poll(() => control.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return !!hit && node.contains(hit);
+      })).toBe(true);
+    }
+  });
+}
+
 // The buttons beside the bar sit outside it; the action panel must not take
 // their clicks. Sizes where the bar fills its slot, with each log setting.
 for (const [width, height, log, seats] of [

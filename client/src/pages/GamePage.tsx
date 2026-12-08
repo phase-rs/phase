@@ -1005,6 +1005,9 @@ interface GamePageContentProps {
   onDismissBracketViolation: () => void;
 }
 
+/** The slim bar's narrowest arrangement that still shows every control, in HUD px. */
+const MIN_BAR_BESIDE_RAIL_PX = 265;
+
 function GamePageContent({
   gameId,
   mode,
@@ -1267,9 +1270,12 @@ function GamePageContent({
   // is stable, so the memo holds) hands over each node the HUD mounts with.
   const [playerHudElement, setPlayerHudElement] = useState<HTMLDivElement | null>(null);
   const [sideControlsHost, setSideControlsHost] = useState<HTMLDivElement | null>(null);
+  // With the slim bar the action rail stops growing where the bar beside it
+  // would no longer hold its controls; the saved scale is left alone.
+  const [railMaxScale, setRailMaxScale] = useState(Infinity);
   const playerHud = useMemo(
-    () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} />,
-    [sideControlsHost],
+    () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} railMaxScale={railMaxScale} />,
+    [sideControlsHost, railMaxScale],
   );
 
   useAudioContext("battlefield");
@@ -1539,7 +1545,19 @@ function GamePageContent({
     if (!page || !reservesRail) return;
     const rail = document.querySelector<HTMLElement>('[data-flex-zone="actionRail"]');
     if (!rail) return;
+    const slot = document.querySelector<HTMLElement>("[data-player-bar-slot]");
     const publish = () => {
+      const hud = slot?.querySelector<HTMLElement>("[data-player-hud]");
+      if (slot && hud?.offsetHeight && rail.offsetWidth) {
+        const screenScale = hud.getBoundingClientRect().height / hud.offsetHeight;
+        // The slot's width, less its pile reserve, the 16px and 8px kept
+        // beside the rail, and the narrowest bar.
+        const room = slot.clientWidth - parseFloat(getComputedStyle(slot).paddingLeft)
+          - 24 - MIN_BAR_BESIDE_RAIL_PX * screenScale;
+        setRailMaxScale(Math.max(1, room / rail.offsetWidth));
+      } else {
+        setRailMaxScale(Infinity);
+      }
       const width = rail.getBoundingClientRect().width;
       page.style.setProperty("--corner-column-width", `${width}px`);
       page.style.setProperty("--corner-hand-reserve", `${width + 16}px`);
@@ -1547,6 +1565,7 @@ function GamePageContent({
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(rail);
+    if (slot) observer.observe(slot);
     // Flex Layout scales and moves the rail with a transform, which resizes
     // nothing; it arrives as a style write.
     const styleObserver = new MutationObserver(publish);
@@ -1557,7 +1576,7 @@ function GamePageContent({
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
     };
-  }, [reservesRail]);
+  }, [reservesRail, slimBar]);
 
   const isReconnecting = reconnectState.status !== "idle";
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
@@ -1987,6 +2006,7 @@ function GamePageContent({
         target={{ kind: "widget", key: "actionRail" }}
         flexZone="actionRail"
         scaleKey="actionRail"
+        maxScale={railMaxScale}
         resizeCorner="bl"
         className="fixed z-30 flex flex-col items-end gap-1.5 max-lg:portrait:w-full max-lg:portrait:flex-row max-lg:portrait:items-end max-lg:portrait:justify-between max-lg:portrait:gap-2"
         style={{
