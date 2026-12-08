@@ -78,6 +78,17 @@ class UploadDataFilesTests(unittest.TestCase):
         for name in sorted(missing):
             self.assertTrue(any(line.endswith(f"/{name} was not generated") for line in errors), result.stdout)
 
+    def test_duplicate_entry_fails_before_any_upload(self):
+        # Two workers given one entry share its work file: one's compression
+        # truncates the file while the other's upload reads it.
+        names = ["dup.json", "x.json", "dup.json"]
+        result, uploads, _ = self.run_helper(["dup.json", "x.json"], names)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(uploads, [])
+        errors = [line for line in result.stdout.splitlines() if line.startswith("::error::Duplicate entry ")]
+        self.assertEqual(len(errors), 1, result.stdout)
+        self.assertIn(" dup.json ", errors[0])
+
     def test_present_best_effort_entry_is_uploaded(self):
         names = [f"f{i:02}.json" for i in range(3)] + ["combo-table.json"]
         result, uploads, _ = self.run_helper(names, names)

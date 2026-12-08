@@ -11,8 +11,10 @@
 # and release 65-124 s for ~50-60 puts); the manifest's per-locale art shards
 # would add ~5 minutes sequentially and push release past its 90-minute
 # limit (phase-rs/phase#11920). Fail-closed: a missing non-best-effort file
-# fails before anything is uploaded, and any failed compression or upload
-# fails the run (xargs exits 123).
+# or a duplicate entry fails before anything is uploaded, and any failed
+# compression or upload fails the run (xargs exits 123). Duplicates are
+# rejected because two workers given the same entry share "$work/$f.br": one
+# worker's `>` truncates it while the other's upload reads it.
 #
 # Tests: scripts/lib/upload_data_files_tests.py (CI step "R2 data upload helper tests").
 set -euo pipefail
@@ -46,7 +48,8 @@ is_best_effort() {
   esac
 }
 
-# Every required file must exist before anything is uploaded; each missing one is named.
+# Every required file must exist and appear once before anything is uploaded;
+# each missing or duplicate entry is named.
 missing=0
 while IFS= read -r f; do
   [ -f "$source/$f" ] && continue
@@ -57,6 +60,10 @@ while IFS= read -r f; do
     missing=1
   fi
 done < <(jq -r '.[]' "$manifest")
+while IFS= read -r f; do
+  echo "::error::Duplicate entry $f in $manifest"
+  missing=1
+done < <(jq -r 'group_by(.)[] | select(length > 1) | .[0]' "$manifest")
 [ "$missing" = 0 ]
 
 jq -r '.[]' "$manifest" \
