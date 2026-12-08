@@ -68,6 +68,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  useUiStore.setState({ logPanelOpen: false });
   useUiStore.getState().resetDiceRoll();
   document.body.innerHTML = "";
   if (widthDescriptor) Object.defineProperty(window, "innerWidth", widthDescriptor);
@@ -97,22 +98,31 @@ describe("DiceRollOverlay centres the starting-player roll on the board", () => 
 
   it("follows the board when the log docks while the roll is up, with no window resize", async () => {
     setViewport(1920, 1080);
-    const observed: ResizeObserverCallback[] = [];
+    // Each observer is told only about the elements it observes.
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
     vi.stubGlobal("ResizeObserver", class {
-      constructor(callback: ResizeObserverCallback) { observed.push(callback); }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      private entry: { callback: ResizeObserverCallback; targets: Set<Element> };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: new Set() };
+        observers.push(this.entry);
+      }
+      observe(target: Element) { this.entry.targets.add(target); }
+      unobserve(target: Element) { this.entry.targets.delete(target); }
+      disconnect() { this.entry.targets.clear(); }
     });
     let logOpen = false;
-    const { ref } = boardColumn(() => window.innerWidth - (logOpen ? DOCKED_LOG_PX : 0));
+    const { board, ref } = boardColumn(() => window.innerWidth - (logOpen ? DOCKED_LOG_PX : 0));
     render(<DiceRollOverlay boardRef={ref} />);
     await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });
     expect(rollCentre().x).toBe(960);
 
-    // Opening the log narrows the board column; only its observer reports it.
+    // Opening the log narrows the board column; only the board's observer reports it.
     logOpen = true;
-    await act(async () => { observed.forEach((callback) => callback([], {} as ResizeObserver)); });
+    await act(async () => {
+      for (const { callback, targets } of observers) {
+        if (targets.has(board)) callback([], {} as ResizeObserver);
+      }
+    });
     expect(rollCentre().x).toBe(800);
   });
 
@@ -136,8 +146,10 @@ describe("DiceRollOverlay centres the starting-player roll on the board", () => 
   });
 
   it("keeps the viewport's height when a log docked below leaves a short board", async () => {
-    // A 568x320 phone in landscape with the log open under the board.
+    // A 568x320 phone in landscape with the log open under the board (the
+    // overlay's tight layout).
     setViewport(568, 320);
+    useUiStore.setState({ logPanelOpen: true });
     const { ref } = boardColumn(() => window.innerWidth, () => 160);
     render(<DiceRollOverlay boardRef={ref} />);
     await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });

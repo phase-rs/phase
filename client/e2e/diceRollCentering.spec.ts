@@ -58,10 +58,21 @@ for (const { width, height } of SIZES) {
       await page.setViewportSize({ width, height });
       await openContest(page, log);
       const logPanel = page.getByRole("region", { name: "Game log panel", exact: true });
-      if (log === "open") await expect(logPanel).toBeVisible();
-      else await expect(logPanel).toHaveCount(0);
-      await page.screenshot({ path: info.outputPath(`dice-${width}x${height}-log-${log}.png`) });
+      if (log === "open") {
+        await expect(logPanel).toBeVisible();
+        // The log docks beside the board: the board column ends where the log begins.
+        const sides = await page.evaluate(() => ({
+          boardRight: document.querySelector("[data-game-board-column]")!.getBoundingClientRect().right,
+          logLeft: document.querySelector("[role=region][aria-label='Game log panel']")!.getBoundingClientRect().left,
+          viewport: window.innerWidth,
+        }));
+        expect(Math.abs(sides.boardRight - sides.logLeft)).toBeLessThanOrEqual(1);
+        expect(sides.boardRight).toBeLessThan(sides.viewport);
+      } else {
+        await expect(logPanel).toHaveCount(0);
+      }
       await expect.poll(() => offCentre(page)).toBeLessThanOrEqual(2);
+      await page.screenshot({ path: info.outputPath(`dice-${width}x${height}-log-${log}.png`) });
     });
   }
 }
