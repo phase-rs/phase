@@ -362,7 +362,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
         return [];
       }));
     // A control can be disabled or relabelled for a moment after the board loads: read once all four that act are there.
-    const acting = [/^Current phase/, /^View full hand/, /^Fewer stops$/, /^Pass$/];
+    const acting = [/^Current phase/, /^View full hand/, /^Fewer stops$/, /^Pass turn$/];
     let shared = await readShared();
     await expect.poll(async () => {
       shared = await readShared();
@@ -384,7 +384,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
     await expect.poll(pressed).not.toBe(before);
     const turn = page.getByRole("button", { name: /^Current phase/ });
     const phase = await turn.getAttribute("aria-label");
-    const pass = at(/^Pass$/);
+    const pass = at(/^Pass turn$/);
     await page.touchscreen.tap(pass.x, pass.y);
     await expect(turn).not.toHaveAttribute("aria-label", phase!);
     await page.touchscreen.tap(drawer.x, drawer.y);
