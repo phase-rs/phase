@@ -7,7 +7,7 @@ use engine::game::combat::{
     collect_blocker_allowed_statics, collect_blocker_restriction_statics, AttackTarget,
     BlockRestrictions, CombatTaxPosture,
 };
-use engine::game::combat_damage::combat_damage_to_defender;
+use engine::game::combat_damage::forecast_defender_damage;
 use engine::game::commander::commander_lethal_headroom;
 use engine::game::players;
 use engine::types::ability::{
@@ -2181,8 +2181,11 @@ pub(crate) fn choose_blocker_declaration(
             (id, commander_lethal_headroom(state, player, id))
         })
         .collect();
+    let defender = &state.players[player.0 as usize];
+    let poison = players::poison_loss_measure(state, defender);
     let survives = |assignments: &[(ObjectId, ObjectId)]| {
-        let mut life = state.players[player.0 as usize].life;
+        let mut life = i64::from(defender.life);
+        let mut poison = poison;
         let mut blockers = Vec::new();
         for &(attacker, commander_headroom) in &player_attackers {
             blockers.clear();
@@ -2191,9 +2194,15 @@ pub(crate) fn choose_blocker_declaration(
                     .iter()
                     .filter_map(|&(blocker, target)| (target == attacker).then_some(blocker)),
             );
-            let damage = combat_damage_to_defender(state, attacker, &blockers);
-            life -= damage;
-            if life <= 0 || commander_headroom.is_some_and(|headroom| damage as u32 >= headroom) {
+            let damage = forecast_defender_damage(state, attacker, &blockers);
+            life -= i64::from(damage.life_loss);
+            if let Some(pool) = &mut poison {
+                pool.count = pool.count.saturating_add(damage.poison);
+            }
+            if life <= 0
+                || poison.is_some_and(|pool| pool.is_lethal())
+                || commander_headroom.is_some_and(|headroom| damage.damage >= headroom)
+            {
                 return false;
             }
         }

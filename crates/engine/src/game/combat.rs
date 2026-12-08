@@ -3696,6 +3696,9 @@ impl BlockDeclarationConstraints {
         budget: &mut usize,
         accept: &mut impl FnMut(&[(ObjectId, ObjectId)]) -> bool,
     ) -> bool {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_preferred_blocker_search_node();
+
         let Some(left) = budget.checked_sub(1) else {
             return false;
         };

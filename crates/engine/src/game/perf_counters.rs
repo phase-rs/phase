@@ -37,6 +37,21 @@ pub fn blocker_requirement_search_nodes() -> u64 {
     BLOCKER_REQUIREMENT_SEARCH_NODES.with(Cell::get)
 }
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PREFERRED_BLOCKER_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_preferred_blocker_search_node() {
+    PREFERRED_BLOCKER_SEARCH_NODES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn preferred_blocker_search_nodes() -> u64 {
+    PREFERRED_BLOCKER_SEARCH_NODES.with(Cell::get)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PerfCounterSnapshot {
     pub state_clone_for_legality: u64,
@@ -1612,6 +1627,8 @@ pub fn reset() {
     reset_pt_publication_scans();
     #[cfg(feature = "test-support")]
     BLOCKER_REQUIREMENT_SEARCH_NODES.with(|count| count.set(0));
+    #[cfg(feature = "test-support")]
+    PREFERRED_BLOCKER_SEARCH_NODES.with(|count| count.set(0));
     #[cfg(feature = "test-support")]
     HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS
         .with(|counters| counters.set(HomogeneousTargetWalkCacheCounters::default()));

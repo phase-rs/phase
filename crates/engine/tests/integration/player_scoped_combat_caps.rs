@@ -343,13 +343,13 @@ fn preferred_blocker_proposal_search_is_bounded_on_a_wide_board() {
 
     // CR 509.1b: Caverns of Despair allows two blockers, so the unbounded search
     // would visit 1 + 30 * 2 + C(30, 2) * 2^2 = 1,801 declarations.
-    let mut examined = 0;
-    let found = find_blocker_proposal(runner.state(), P1, CombatTaxPosture::Refuse, |_| {
-        examined += 1;
-        false
-    });
+    perf_counters::reset();
+    let found = find_blocker_proposal(runner.state(), P1, CombatTaxPosture::Refuse, |_| false);
     assert_eq!(found, None);
-    assert_eq!(examined, MAX_PREFERRED_BLOCKER_PROPOSALS);
+    assert_eq!(
+        perf_counters::preferred_blocker_search_nodes(),
+        MAX_PREFERRED_BLOCKER_PROPOSALS as u64
+    );
 }
 
 #[test]
