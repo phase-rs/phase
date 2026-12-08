@@ -3,6 +3,7 @@ import { LayoutGroup } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../../utils/screenScale.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -108,6 +109,7 @@ export function BattlefieldRow({
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const isCompactHeight = useIsCompactHeight();
+  const isPhone = useIsPhoneScreen();
   const combatMode = useUiStore((s) => s.combatMode);
   const [viewportScale, setViewportScale] = useState(screenScale);
   useEffect(() => observeViewportSize(() => setViewportScale(screenScale())), []);
@@ -196,7 +198,9 @@ export function BattlefieldRow({
 
   const tapAngleNow = permanentTapAngle(isCompactHeight, tapRotation);
   // A quarter turn reserves its own height, so classic taps never need the nudge.
-  useTiltClearance(containerRef, rowType === "creatures" && tapAngleNow <= 45);
+  // A fixed-size row sits in a scrollport, where moving it only pushes its cards out of view. A phone's scrollport is shorter than a
+  // card, so there it still moves to keep the two sides' tilts apart.
+  useTiltClearance(containerRef, rowType === "creatures" && tapAngleNow <= 45 && (!fixedSize || isPhone), !isPhone);
 
   if (!hasGroups) return null;
 
@@ -281,8 +285,10 @@ export function BattlefieldRow({
 
   if (rowType === "creatures" && fixedSize) {
     // Inherit card size from the parent's CSS vars; wrap top-down and let the
-    // parent scroll. No rowStyle override.
+    // parent scroll. A small tilt's room comes out of the gaps, so tapping does
+    // not cost a card its place on the line; a quarter turn keeps them.
     creatureWrap = true;
+    if (anyTapped && tapAngleNow <= 45 && !renderedGroups.some(({ renderMode }) => renderMode === "expanded")) rowStyle = { columnGap: `${TIGHT_GAP_PX}px` };
   } else if (rowType === "creatures") {
     if (containerSize && containerSize.height > 0) {
       // Measure-based sizing: fill available space
@@ -371,7 +377,11 @@ export function BattlefieldRow({
         // the row at the band and scroll it (the opponent's rows scroll the same way). Only a row that really overflows gets a
         // scrollport, so hover lifts, lunges and badges of an ordinary row are never clipped.
         const facesHeight = bestRows * tallestCardScale * bestH + (bestRows - 1) * Math.max(rowGap, facingTilts * spillPerHeight * tiltedCardScale * bestH) + (anyTapped ? 2 * bestRows * blockPerHeight * tiltedCardScale * bestH : 0);
-        if (facesHeight > ch + 0.5) creatureScrolls = { maxHeight: ch };
+        // A split pane of closed piles never scrolls, as a scrolled pile is a whole pile out of sight: its lines may use the empty
+        // room around the band, and the seat is zoomed only if they reach other cards (useFitSeatZoom). A pile the player has opened
+        // can hold more cards than any zoom fits, so that pane scrolls and every member stays reachable.
+        const staysOpen = splitOverview && !isPhone && !renderedGroups.some(({ renderMode }) => renderMode === "expanded");
+        if (!staysOpen && facesHeight > ch + 0.5) creatureScrolls = { maxHeight: ch };
 
         rowStyle = {
           ...(closesGaps ? { columnGap: `${bestGap}px` } : {}),

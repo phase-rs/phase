@@ -8,6 +8,7 @@ import { manaPipToDisplayColors } from "../card/cardFrame.ts";
 import { ManaSymbol } from "../mana/ManaSymbol.tsx";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { ZoneCollapseMode } from "../../stores/preferencesStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -246,6 +247,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
   const { committedAttackerIds, incomingAttackerCounts } = useBoardInteractionState();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ top: false, bottom: false });
+  const isPhone = useIsPhoneScreen();
 
   const objects = useMemo(
     () => objectIds
@@ -316,9 +318,13 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
           {t("battlefieldOverflow.creatures.viewAll")}
         </button>
       </div>
-      {/* The scroll region fills what the band leaves under the header and scrolls. It used to be floored at one full card row, which in a
-          band shorter than header + card pushed the panel into the lands row below it; a cut first row is reachable by scrolling. */}
-      <div className="relative min-h-0 flex-1" style={CREATURE_GRID_VARS}>
+      {/* Floor the scroll region at one full card row (+ the pb-1 padding) so a
+          cramped half-row never clips the first row of creatures; flex-1 still
+          lets it grow to fill the available space. A phone's band can be shorter
+          than header + card, where the floor would push into the lands below:
+          there a cut first row is reached by scrolling. */}
+      {/* While something is tapped the row inside pads its top for the tilt; the region takes the header's gap back for it. */}
+      <div className={`relative flex-1 ${isPhone ? "min-h-0" : "min-h-[calc(var(--card-h)_+_0.25rem)] has-[[data-tap-angle]]:-mt-1"}`} style={CREATURE_GRID_VARS}>
         <div
           aria-hidden
           className={`pointer-events-none absolute inset-x-0 top-0 z-10 h-5 bg-gradient-to-b from-slate-950 to-transparent transition-opacity ${edges.top ? "opacity-100" : "opacity-0"}`}

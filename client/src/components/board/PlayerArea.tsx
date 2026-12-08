@@ -15,6 +15,7 @@ import {
 } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps.ts";
 import type { PlayerBattlefieldView } from "../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
@@ -352,6 +353,7 @@ export function PlayerArea({
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const isCompactHeight = useIsCompactHeight();
+  const isPhone = useIsPhoneScreen();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const showKeywordStrip = usePreferencesStore((s) => s.showKeywordStrip) ?? true;
@@ -383,6 +385,16 @@ export function PlayerArea({
     () => [...(battlefieldView?.support ?? []), ...(battlefieldView?.planeswalkers ?? [])],
     [battlefieldView?.support, battlefieldView?.planeswalkers],
   );
+
+  // A split pane's lands and support cells never go narrower than one of their cards, so neither paints into the other, and they stay
+  // side by side: stacking them would take the creatures' height. A cell showing its summary button shares the width as when focused.
+  // A phone's pane has no width for both, so there they keep their content width and support wraps below the lands.
+  const stacksMiddleRow = splitOverview && isPhone;
+  const middleCellWidth = stacksMiddleRow
+    ? "min-w-fit basis-auto"
+    : splitOverview
+      ? "min-w-0 basis-0 has-[[data-battlefield-row]]:min-w-min has-[[data-battlefield-row]]:basis-auto"
+      : "min-w-0 basis-0";
 
   // Many seats on a small screen: a split pane (or the viewer's area beside them) that does not fit is zoomed until it does.
   const seatContentRef = useRef<HTMLDivElement>(null);
@@ -507,7 +519,7 @@ export function PlayerArea({
     lands: {
       // `flexGrow` overrides `flex-1`'s grow so the lands/support boundary sits
       // at the stored ratio; shrink/basis from `flex-1` are unchanged.
-      className: `z-10 flex gap-2 pl-2 ${splitOverview ? "min-w-fit basis-auto" : "min-w-0 basis-0"} flex-1 ${landAlignClass}`,
+      className: `z-10 flex gap-2 pl-2 ${middleCellWidth} flex-1 ${landAlignClass}`,
       style: { ...landStyle, flexGrow: landSupportRatio },
       debugLabel: "Lands",
       flexZone: isOwnArea ? "lands-col" : undefined,
@@ -534,7 +546,7 @@ export function PlayerArea({
     // (mirrors the lands column). A thin divider (`supportDividerIndex`) separates
     // the two sub-clusters without stacking them onto a second row.
     support: {
-      className: `z-10 flex gap-2 ${splitOverview ? "min-w-fit basis-auto" : "min-w-0 basis-0"} flex-1 ${supportAlignClass}`,
+      className: `z-10 flex gap-2 ${middleCellWidth} flex-1 ${supportAlignClass}`,
       style: { ...supportStyle, flexGrow: 1 - landSupportRatio },
       debugLabel: "Support",
       flexZone: isOwnArea ? "support-col" : undefined,
@@ -592,9 +604,7 @@ export function PlayerArea({
   const middleRowGap = "gap-2";
   // Focused opponents keep preference-sized cards in one bounded viewport for
   // every row above creatures. The HUD remains outside the scroller.
-  // Split panes can be narrower than a lands cell and a support cell side by side (a tilted land then paints into the support card): there
-  // the cells keep their content width and the support cell wraps below the lands instead of overlapping them.
-  const middleRowClass = `flex min-h-0 min-w-0 items-stretch justify-between ${splitOverview ? "flex-wrap " : ""}${middleRowGap}`;
+  const middleRowClass = `flex min-h-0 min-w-0 items-stretch justify-between ${stacksMiddleRow ? "flex-wrap " : ""}${middleRowGap}`;
   // Drag-to-reorder is enabled only in the viewer's own area while editing; the
   // resulting order persists globally and applies to every area (incl. plain
   // render below). Framer's Reorder distinguishes a drag from a tap, so cards

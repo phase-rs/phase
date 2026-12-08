@@ -93,7 +93,7 @@ type Layout = "focused" | "split";
 type Setup = {
   seats: number; layout: Layout; display: "art_crop" | "full_card"; tapRotation: "mtga" | "classic";
   /** Creatures per seat (every second one tapped, a Thopter token among them). */
-  creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
+  creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
 };
 
@@ -122,6 +122,8 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     // Distinct lands, the middle one untapped: identical permanents would form a staggered stack by design.
     landKeys.forEach((key, index) => objects.push(boardObject(key, nextId++, seat, { tapped: isTapped(index !== 1) })));
     objects.push(boardObject("sol ring", nextId++, seat));
+    for (let index = 0; index < (extras.moreLands ?? 0); index++) objects.push(boardObject(landKeys[index % 2], nextId++, seat, { counters: { charge: index + 1 } }));
+    for (let index = 0; index < (extras.moreArtifacts ?? 0); index++) objects.push(boardObject("sol ring", nextId++, seat, { counters: { charge: index + 1 } }));
     if (extras.meld) {
       // CR 701.42a: a melded permanent is one oversized object (1.4x), keyed on merge_kind.
       objects.push(boardObject("serra angel", nextId++, seat, { name: "Brisela, Voice of Nightmares", base_name: "Brisela, Voice of Nightmares", merge_kind: "Meld", merged_components: [], tapped: isTapped(true), power: 9, base_power: 9, toughness: 10, base_toughness: 10 }));
@@ -711,6 +713,62 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
   });
 }
 
+// A crowded creature panel scrolls, but its first line is whole: it is never cut to fit a band shorter than one card.
+for (const [seats, layout, tapped] of sampled([[3, "focused", "none"], [4, "split", "none"], [4, "split", "alternate"], [8, "split", "none"]] as const, (entry) => entry.join(" "), ["3 focused none", "4 split none"])) {
+  test(`1366x768 ${seats} seats ${layout}, 13 creatures, ${tapped} tapped: every crowded panel shows its first line whole`, async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await loadBoard(page, { seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 13, tapped });
+    const panels = await page.evaluate(() => Array.from(document.querySelectorAll("[data-card-swing-clip]"), (panel) => {
+      const view = panel.getBoundingClientRect();
+      const cards = Array.from(panel.querySelectorAll<HTMLElement>("[data-permanent-card]:not([data-tap-angle])"), (card) => card.getBoundingClientRect());
+      const first = Math.min(...cards.map((rect) => rect.top));
+      return { cards: cards.length, cut: Math.max(...cards.filter((rect) => rect.top < first + rect.height / 2).map((rect) => rect.bottom - view.bottom)) };
+    }));
+    expect(panels.length).toBeGreaterThan(1);
+    for (const panel of panels) {
+      expect(panel.cards).toBeGreaterThan(0);
+      expect(panel.cut, "first line below the panel").toBeLessThanOrEqual(0.5);
+    }
+  });
+}
+
+// A split pane too short for its creature lines draws them smaller. It never scrolls a pile, and its badge, out of sight.
+for (const [seats, width, height] of sampled([[6, 1024, 768], [8, 1024, 768], [8, 1366, 768], [8, 1440, 900]] as const, (entry) => entry.join(" "), ["8 1024 768"])) {
+  test(`${seats} seats split ${width}x${height}: no opponent pile is scrolled out of reach`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "alternate", extras: { group: "staggered" } });
+    await page.waitForTimeout(3000);
+    const panes = await page.evaluate(() => Array.from(document.querySelectorAll('[data-debug-label="Opp Creatures"]'), (band) => {
+      const badges = Array.from(band.querySelectorAll("button")).filter((button) => /^Expand .* group$/.test(button.getAttribute("aria-label") ?? ""));
+      return {
+        badges: badges.length,
+        missed: badges.filter((button) => {
+          const rect = button.getBoundingClientRect();
+          return !button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        }).length,
+        scrolled: Array.from(band.querySelectorAll("[data-battlefield-row]")).filter((row) => getComputedStyle(row).overflowY === "auto").length,
+      };
+    }));
+    expect(panes).toHaveLength(seats - 1);
+    for (const pane of panes) {
+      expect(pane.badges).toBeGreaterThan(0);
+      expect(pane.missed, "badges that cannot be tapped").toBe(0);
+      expect(pane.scrolled, "scrolling creature rows").toBe(0);
+    }
+  });
+}
+
+// A summary button shares the middle row's width with its neighbour. Wrapping it below would take height from the creatures.
+test("1440x900 8 seats split: the lands and support summaries stay on one line", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 13, tapped: "none", extras: { moreLands: 6, moreArtifacts: 4 } });
+  const tops = await page.evaluate(() => Array.from(document.querySelectorAll('[data-testid^="player-area-"]:not([data-testid="player-area-0"]) [data-debug-label="Middle Row"]'), (row) => (
+    Array.from(row.querySelectorAll(':scope > [data-debug-label="Lands"] button, :scope > [data-debug-label="Support"] button'), (button) => Math.round(button.getBoundingClientRect().top))
+  )));
+  expect(tops.map((row) => row.length), "a lands and a support summary per opponent").toEqual(Array(7).fill(2));
+  for (const [lands, support] of tops) expect(support, "support summary top").toBeLessThanOrEqual(lands + 24);
+});
+
 // Hit areas are unchanged by the tilt reserve: a tapped (tilted) card is hit anywhere inside its rotated rectangle, by mouse and by
 // touch, and the point just outside a corner (inside the old bounding box) is not that card. The probe points are derived from the
 // painted box and the tap angle, as in measureSeats.
@@ -795,19 +853,23 @@ function expectFrameClean(seat: Awaited<ReturnType<typeof measureSeats>>[number]
 }
 
 // Any player count (the rule is not "up to four"): 5 to 8 seats, focused and split, phone and iPad in both orientations.
-// Split views of five to eight seats where wrapping the lands is what keeps every card whole and apart. Lines allowed, by board.
-const crowdedSplitLandLines = (orientation: string, seats: number, display: string) => {
+// Split views of five to eight seats where wrapping the lands is what keeps every card whole and apart. Lines allowed, by board: on
+// iPad the lands and support cells share one row, so a narrow pane wraps the lands inside their cell (never onto more lines than main).
+const crowdedSplitLandLines = (orientation: string, display: "art_crop" | "full_card", seats: number) => {
   if (orientation === "phone portrait") return 3;
-  if (orientation === "ipad portrait" && display === "full_card" && seats >= 6) return seats === 8 ? 3 : 2;
-  if (orientation === "ipad landscape" && seats >= 7) return seats === 8 && display === "art_crop" ? 3 : 2;
+  if (orientation === "ipad portrait") return display === "full_card" && seats === 5 ? 2 : 3;
+  if (orientation === "ipad landscape") {
+    if (display === "art_crop") return seats === 5 ? 2 : 3;
+    return seats === 5 ? 1 : seats === 8 ? 3 : 2;
+  }
   return 1;
 };
 const orientations = { "phone portrait": { width: 390, height: 844 }, "phone landscape": { width: 844, height: 390 }, "ipad portrait": { width: 768, height: 1024 }, "ipad landscape": { width: 1024, height: 768 } };
 const manySeats = (["art_crop", "full_card"] as const).flatMap((display) => Object.entries(orientations).flatMap(([orientation, viewport]) => [5, 6, 7, 8].flatMap((seats) => (["focused", "split"] as const).flatMap((layout) => (["alternate", "all"] as const).map((tapped) => (
   { name: `${orientation} ${seats} seats ${layout}, ${display}, 4 creatures, ${tapped} tapped`, viewport, seats, layout, display, tapped,
-    maxLandLines: layout === "split" ? crowdedSplitLandLines(orientation, seats, display) : landLinesAllowed(viewport) }
+    maxLandLines: layout === "split" ? crowdedSplitLandLines(orientation, display, seats) : landLinesAllowed(viewport) }
 ))))));
-for (const { name, viewport, seats, layout, display, tapped, maxLandLines } of sampled(manySeats, (entry) => entry.name, ["ipad landscape 8 seats split, art_crop, 4 creatures, all tapped", "ipad portrait 7 seats split, art_crop, 4 creatures, all tapped"])) {
+for (const { name, viewport, seats, layout, display, tapped, maxLandLines } of sampled(manySeats, (entry) => entry.name, ["ipad landscape 8 seats split, art_crop, 4 creatures, all tapped", "ipad portrait 5 seats split, art_crop, 4 creatures, all tapped"])) {
   test(`${name}: tilted permanents stay inside their row and the window`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const setup: Setup = { seats, layout, display, tapRotation: "mtga", creatures: 4, tapped };
