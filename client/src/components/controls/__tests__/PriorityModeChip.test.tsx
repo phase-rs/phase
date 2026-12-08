@@ -19,6 +19,14 @@ const NAMES = {
   AutoPass: "Auto-pass",
 } as const;
 const initialPreferences = usePreferencesStore.getState();
+const APPROVED_DESCRIPTIONS: Record<(typeof PRIORITY_PASSING_MODES)[number], string> = {
+  FullControl: "Stops every time you receive priority.",
+  Standard: "Stops when you can act and at your phase stops.",
+  SkipLowUseWindows:
+    "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
+  AutoPass:
+    "Passes until an opponent adds a spell or ability to the stack, you have a choice to make, or you switch it off.",
+};
 
 function trigger() {
   return screen.getByRole("button", { name: /^Priority control:/ });
@@ -51,6 +59,18 @@ describe("PriorityModeChip", () => {
     });
     useUiStore.setState({ manualManaOverride: false });
     vi.restoreAllMocks();
+  });
+
+  it("explains each mode with the approved English text, on the chip and in the menu", () => {
+    render(<PriorityModeChip />);
+    for (const mode of PRIORITY_PASSING_MODES) {
+      act(() => usePreferencesStore.setState({ priorityPassingMode: mode }));
+      expect(trigger()).toHaveAccessibleDescription(APPROVED_DESCRIPTIONS[mode]);
+    }
+    fireEvent.click(trigger());
+    for (const mode of PRIORITY_PASSING_MODES) {
+      expect(screen.getByRole("menuitemradio", { name: NAMES[mode] })).toHaveAccessibleDescription(APPROVED_DESCRIPTIONS[mode]);
+    }
   });
 
   it("shows one icon-only mode trigger and one Manual chip; opening it never changes the mode", () => {

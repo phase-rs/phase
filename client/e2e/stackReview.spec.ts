@@ -38,7 +38,7 @@ const imagoTrigger = imagoFixture.card.triggers[0].description;
 // (Fireball's divided X damage and its {1}-per-extra-target cost, Opt's Scry 1 then Draw).
 type CardExport = Record<string, unknown> & {
   name: string; mana_cost: unknown; card_type: unknown; oracle_text: string | null; abilities: unknown[];
-  power: unknown; toughness: unknown; strive_cost?: unknown;
+  triggers?: unknown[]; power: unknown; toughness: unknown; strive_cost?: unknown;
 };
 const cardExport = (key: string) => JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
   .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!).card as CardExport;
@@ -46,6 +46,11 @@ const fireballExport = cardExport("fireball");
 const optExport = cardExport("opt");
 const mountainExport = cardExport("mountain");
 const islandExport = cardExport("island");
+const shockExport = cardExport("shock");
+// Festival Crasher (MID #140), verified Oracle text: "Whenever you cast an instant or sorcery spell,
+// this creature gets +2/+0 until end of turn." Cast a spell while controlling it, and its trigger
+// goes on the stack right above that spell (CR 603.3), a legal spell-then-trigger pair.
+const crasherExport = cardExport("festival crasher");
 // The game's own English and Japanese strings name the casting controls.
 const gameStrings = (language: "en" | "ja") => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as Record<string, Record<string, string>>;
 const landfallIds = [110, 111, 112];
@@ -68,6 +73,7 @@ const database = {
     power: "5", toughness: "6", loyalty: null, defense: null, oracle_text: elderText,
   },
   fireball: fireballExport,
+  "festival crasher": crasherExport,
   mountain: mountainExport,
   island: islandExport,
   "grizzly bears": {
@@ -309,14 +315,16 @@ function imagoBoardState() {
 
 test.use({ hasTouch: true });
 
-async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5, custom }: {
+async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5, custom, motion = false }: {
   language?: "en" | "ja"; dock?: "left" | "right"; dx?: number; dy?: number; withShock?: boolean; shockOnly?: boolean; logPanelLastChoice?: "open" | "closed";
   targetCount?: number; coveredShock?: boolean; modal?: { targetCount: 1 | 2; paid: boolean };
   landfall?: "hellkites" | "geopede" | "imagos"; scale?: number;
   /** A pre-built native save and its stack-entry count, for boards the named options do not cover. */
   custom?: { state: unknown; count: number };
+  /** Play animations at normal speed with full motion, for tests that watch one. */
+  motion?: boolean;
 } = {}) {
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: motion ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/card-data.ja.json", (route) => route.fulfill({ json: {
     "elder deep-fiend": { name: "老いたる深海鬼", oracle_text: elderJapanese },
@@ -324,11 +332,11 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ language, dock, dx, dy, logPanelLastChoice, scale }) => {
+  await page.addInitScript(({ language, dock, dx, dy, logPanelLastChoice, scale, motion }) => {
     // Seed schema 41 so the board also exercises the 41 -> 42 preferences migration.
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
       language, stackDockSide: dock, logPanelLastChoice: logPanelLastChoice ?? "open", cardSize: "small", multiplayerBoardLayout: "focused",
-      multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
+      multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: motion ? 1 : 0,
       battlefieldCardDisplay: "full_card", cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
       priorityPassingMode: "FullControl",
       flexLayout: {
@@ -409,7 +417,7 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
         observed.stackReviewMessages.push(request.action?.type ?? request.type);
       }
     };
-  }, { language, dock, dx, dy, logPanelLastChoice, scale });
+  }, { language, dock, dx, dy, logPanelLastChoice, scale, motion });
   await page.goto("/");
   await page.getByRole("button", { name: language === "ja" ? "ゲーム状態を読み込む" : "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(custom ? custom.state : shockOnly ? shockBoardState() : landfall === "imagos" ? imagoBoardState() : landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
@@ -421,9 +429,23 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   } else if (shockOnly) {
     await expect(page.locator('[data-stack-entry="2"]')).toHaveAccessibleName("Shock");
   } else {
-    await expect(page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`)).toContainText(
+    // The ability's text is in its callout beside the panel, which hovering its card opens.
+    // Focus opens it at every width (hover is off below 1024px, where a tap opens it).
+    const entry = page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`);
+    const bubble = await openCallout(page, entry);
+    await expect(bubble).toContainText(
       landfall ? landfall === "hellkites" ? hellkiteTrigger : landfall === "imagos" ? imagoTrigger : geopedeTrigger : triggerText,
     );
+    // Move focus off the entry and put the browser's Tab starting point back at the top of
+    // the page, as on a fresh load: a blurred entry would otherwise stay the starting point.
+    await page.evaluate(() => {
+      const start = document.createElement("span");
+      start.tabIndex = -1;
+      document.body.prepend(start);
+      start.focus();
+      start.remove();
+    });
+    await expect(entry).not.toBeFocused();
   }
   await expect.poll(() => page.evaluate(() => {
     const observation = window as unknown as EngineObservation;
@@ -520,10 +542,29 @@ async function tap(page: Page, control: Locator) {
 
 async function tabTo(page: Page, control: Locator) {
   for (let index = 0; index < 150; index++) {
-    if (await control.evaluate((element) => element === document.activeElement)) return;
+    // A control in an ability's callout exists only while that entry is active.
+    if (await control.count() > 0 && await control.evaluate((element) => element === document.activeElement)) return;
     await page.keyboard.press("Tab");
   }
   await expect(control).toBeFocused();
+}
+
+/** The open ability callout: one at a time, beside the panel, holding an ability's text and controls. */
+function shownCallout(page: Page) {
+  return page.getByTestId("stack-callout");
+}
+
+/** Open an ability entry's callout the way a keyboard user does (focus, without scrolling the pile). */
+async function openCallout(page: Page, entry: Locator) {
+  await entry.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
+  await expect(entry).toHaveAttribute("aria-describedby", /.+/);
+  const bubble = page.locator(`[id="${await entry.getAttribute("aria-describedby")}"]`);
+  await expect(bubble).toBeVisible();
+  return bubble;
+}
+
+async function closeCallout(entry: Locator) {
+  await entry.evaluate((element) => (element as HTMLElement).blur());
 }
 
 /** How far a control reaches outside its pile scroller's visible area (0 when wholly inside). */
@@ -603,9 +644,12 @@ test("F1: compact Japanese trigger controls have separate touch hit areas", asyn
   await loadBoard(page, { language: "ja" });
   const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
   await expectCompactEntry(entry);
-  const reader = entry.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true });
-  const more = entry.getByRole("button", { name: "他1件", exact: true });
-  const yieldControl = entry.getByRole("button", { name: "この誘発を自動パス", exact: true });
+  // The trigger resolves next, so its callout is open beside the panel.
+  const bubble = shownCallout(page);
+  await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
+  const reader = bubble.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true });
+  const more = bubble.getByRole("button", { name: "他1件", exact: true });
+  const yieldControl = bubble.getByRole("button", { name: "この誘発を自動パス", exact: true });
   await tap(page, more);
   const targets = page.getByRole("dialog", { name: "すべての対象", exact: true });
   await expect(targets.locator("li")).toHaveText(targetIds.map(() => `→ ${mountainName}`));
@@ -724,7 +768,8 @@ for (const dismiss of ["Escape", "Close"] as const) {
     const shock = page.locator('[data-stack-entry="2"]');
     expect(await entry.evaluate((element) => Number(getComputedStyle(element).zIndex)))
       .toBeLessThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
-    const more = entry.getByRole("button", { name: "+1 more", exact: true });
+    // Tab from the covered trigger's card goes on into its callout beside the panel.
+    const more = shownCallout(page).getByRole("button", { name: "+1 more", exact: true });
     await tabTo(page, more);
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
@@ -742,7 +787,8 @@ for (const dismiss of ["Escape", "Close"] as const) {
       .toBeGreaterThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
     await hitTest(more);
     await page.keyboard.press("Tab");
-    await expect(entry.getByRole("button", { name: "Auto-pass this trigger", exact: true })).toBeFocused();
+    await expect(shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true })).toBeFocused();
+    await expect(entry).toHaveAttribute("aria-describedby", await shownCallout(page).getAttribute("id") ?? "");
   });
 }
 
@@ -788,9 +834,10 @@ for (const count of [1, 2]) {
     await loadBoard(page, { targetCount: count });
     const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
     await expectCompactEntry(entry);
-    // Premise: real WASM projected exactly the selected long permanent labels.
-    const chips = entry.getByText(`→ ${mountainName}`, { exact: true });
-    await expect(chips).toHaveCount(count);
+    // Premise: real WASM projected exactly the selected long permanent labels, named in one chip.
+    const bubble = shownCallout(page);
+    const chips = bubble.getByTestId("stack-targets-chip");
+    await expect(chips).toHaveText(`→ ${Array.from({ length: count }, () => mountainName).join(", ")}`);
     expect(await chips.first().evaluate((element) => {
       const range = document.createRange();
       range.selectNodeContents(element);
@@ -798,7 +845,7 @@ for (const count of [1, 2]) {
     })).toBeGreaterThan(56); // the reviewed compact row's available width
     await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
     await expect(page.locator("[data-card-preview]")).toHaveCount(0);
-    const all = entry.getByRole("button", { name: "All targets", exact: true });
+    const all = bubble.getByRole("button", { name: "All targets", exact: true });
     await tap(page, all);
     await expect(page.locator("[data-card-preview]")).toHaveCount(0);
     const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
@@ -825,18 +872,19 @@ test("review F2: compact English ability glyphs stay readable beside both touch 
   await loadBoard(page);
   const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
   await expectCompactEntry(entry);
-  // The save selects three distinct permanents; real WASM projects two chips
-  // and one additional target into the production entry.
-  await expect(entry.getByText(`→ ${mountainName}`, { exact: true })).toHaveCount(2);
-  await expect(entry.getByTestId("stack-read-ability")).toHaveCount(0);
-  const more = entry.getByRole("button", { name: "+1 more", exact: true });
-  const yieldControl = entry.getByRole("button", { name: "Auto-pass this trigger", exact: true });
+  // The save selects three distinct permanents; real WASM projects two names
+  // and one additional target into the trigger's callout chip.
+  const bubble = shownCallout(page);
+  await expect(bubble.getByTestId("stack-targets-chip")).toHaveText(`→ ${mountainName}, ${mountainName} +1`);
+  await expect(bubble.getByTestId("stack-read-ability")).toHaveCount(0);
+  const more = bubble.getByRole("button", { name: "+1 more", exact: true });
+  const yieldControl = bubble.getByRole("button", { name: "Auto-pass this trigger", exact: true });
   await hitTest(more);
   await hitTest(yieldControl);
-  const description = entry.getByText(triggerText, { exact: true });
+  const description = bubble.getByText(triggerText, { exact: true });
   await expect(description).toBeVisible();
   // Inspect every non-space glyph's painted location. Text presence alone
-  // passes when z-30 corner buttons cover the z-10 description at this head.
+  // passes when a control or a card covers the description.
   expect(await description.evaluate((element) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     let glyphs = 0;
@@ -856,6 +904,12 @@ test("review F2: compact English ability glyphs stay readable beside both touch 
     }
     return glyphs > 0;
   })).toBe(true);
+  const card = await rectangle(entry);
+  const bubbleBox = await rectangle(bubble);
+  expect(Math.min(
+    Math.min(card.x + card.width, bubbleBox.x + bubbleBox.width) - Math.max(card.x, bubbleBox.x),
+    Math.min(card.y + card.height, bubbleBox.y + bubbleBox.height) - Math.max(card.y, bubbleBox.y),
+  )).toBeLessThanOrEqual(0.05);
   await tap(page, more);
   const targets = page.getByRole("dialog", { name: "All targets", exact: true });
   await expect(targets.locator("li")).toHaveText(targetIds.map(() => `→ ${mountainName}`));
@@ -954,6 +1008,8 @@ function preCastBoardState(hand: Array<[number, CardExport]>, lands: Array<[numb
       power: fixed(card.power), base_power: fixed(card.power), toughness: fixed(card.toughness), base_toughness: fixed(card.toughness),
       color: colors(card), base_color: colors(card),
       ...(card.strive_cost ? { strive_cost: card.strive_cost } : {}),
+      // A printed trigger is the card's own, base slot and live alike.
+      ...(card.triggers?.length ? { trigger_definitions: card.triggers, base_trigger_definitions: card.triggers } : {}),
     };
   };
   const objects = [
@@ -979,11 +1035,14 @@ type CastOptions = Omit<Parameters<typeof loadBoard>[1] & object, "custom"> & { 
 
 // Fireball is cast the way a player could: printed cost {X}{R}, X=4, four legal targets (both
 // players and a Grizzly Bears on each side, CR 115.4), so {1} more for each target beyond the first
-// makes 4 + 1 + 3 = 8 mana from eight Mountains. It is a sorcery, so it is alone on the stack.
-async function castFireball(page: Page, options: CastOptions = {}) {
+// makes 4 + 1 + 3 = 8 mana from eight Mountains. It is a sorcery, cast on an empty stack.
+// With `crasher`, player 0 also controls a Festival Crasher (a fifth legal target, not chosen),
+// whose trigger goes on the stack above Fireball.
+async function castFireball(page: Page, { crasher = false, ...options }: CastOptions & { crasher?: boolean } = {}) {
   const bears = cardExport("grizzly bears");
   const mountains = Array.from({ length: 8 }, (_, index): [number, CardExport] => [50 + index, mountainExport]);
-  await castOnBoard(page, options, preCastBoardState([[2, fireballExport]], mountains, [[30, 0, bears], [31, 1, bears]]), async (language) => {
+  const creatures: Array<[number, number, CardExport]> = [[30, 0, bears], [31, 1, bears], ...(crasher ? [[crasherId, 0, crasherExport] as [number, number, CardExport]] : [])];
+  await castOnBoard(page, options, preCastBoardState([[2, fireballExport]], mountains, creatures), async (language) => {
     const game = gameStrings(language);
     await playFromHand(page, 2);
     // CR 601.2b: X is announced first, through the game's X chooser.
@@ -1007,8 +1066,32 @@ async function castFireball(page: Page, options: CastOptions = {}) {
     await expect(increments).toHaveCount(4);
     for (let index = 0; index < 4; index++) await increments.nth(index).click();
     await division.getByRole("button", { name: game.choiceOverlay.confirm, exact: true }).click();
-  });
+  }, crasher ? 2 : 1);
   return page.locator("[data-stack-entry]").first();
+}
+
+// A real Shock under a real trigger: player 0 controls a Festival Crasher and a Mountain and casts
+// Shock ({R}, one way to pay) at the opponent. Crasher's trigger goes on the stack above Shock
+// (CR 603.3), and Full Control keeps priority with player 0 (CR 117.3c).
+const crasherId = 32;
+async function castShockUnderCrasher(page: Page, options: CastOptions = {}) {
+  await castOnBoard(page, options, preCastBoardState([[2, shockExport]], [[50, mountainExport]], [[crasherId, 0, crasherExport]]), async (language) => {
+    const game = gameStrings(language);
+    await playFromHand(page, 2);
+    const choosePlayer = new RegExp(`^${game.targeting.choosePlayerTarget.replace("{{name}}", ".+")}$`);
+    const choices = page.locator("[data-board-choice-actions]");
+    // The opponent: "You" is the other player button.
+    await choices.getByRole("button", { name: choosePlayer }).filter({ hasNotText: game.player.you }).click();
+  }, 2);
+  const entries = page.locator("[data-stack-entry]");
+  // Reach guard: the engine put the two rows there, Crasher's trigger on top of Shock.
+  await expect(entries).toHaveCount(2);
+  const shock = entries.filter({ hasText: "Shock" });
+  const trigger = entries.filter({ has: page.getByTestId("stack-callout-toggle") });
+  await expect(shock).toHaveCount(1);
+  await expect(trigger).toHaveCount(1);
+  await expect(trigger).toContainText("Festival Crasher");
+  return { shock, trigger, triggerId: Number(await trigger.getAttribute("data-stack-entry")) };
 }
 
 // In a two-player game player 0 retains priority (CR 117.3c, Full Control) and casts two printed
@@ -1029,12 +1112,13 @@ async function castOptPair(page: Page, options: CastOptions = {}) {
   return page.locator("[data-stack-entry]").first();
 }
 
-async function castOnBoard(page: Page, { viewport, ...options }: CastOptions, state: unknown, cast: (language: "en" | "ja") => Promise<void>) {
+async function castOnBoard(page: Page, { viewport, ...options }: CastOptions, state: unknown, cast: (language: "en" | "ja") => Promise<void>, count = 1) {
   // Cast at a desktop size where the hand fan and every target stay clear of even a 2x stack card,
   // then show the stack at the test's size.
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { ...options, custom: { state, count: 0 } });
   await cast(options.language ?? "en");
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(count);
   // Leave no hovered card inspected: at a phone size an inspected card opens as a modal preview.
   const preview = page.locator("[data-card-preview]");
   await page.mouse.move(0, 0);
@@ -1195,26 +1279,32 @@ for (const { label, viewport, scale, cardHeight } of [
   // 170px: the overlap reaches the 26px cap while the pill's usual top is 25px.
   { label: "170px cards", viewport: { width: 768, height: 1024 }, scale: 1.02, cardHeight: 170 },
 ]) {
-  test(`second and third review F4/F2: the whole target of Shock is hittable under a focused Imago row, ${label}`, async ({ page }) => {
+  test(`second and third review F4/F2: the whole target of Shock is hittable under an Imago row whose text is in its callout, ${label}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await loadBoard(page, { scale, custom: { state: shockAfterImagoState(), count: 3 } });
     const imago = page.locator('[data-stack-entry="201"]');
     const shock = page.locator('[data-stack-entry="2"]');
-    await imago.focus();
-    expect(await imago.evaluate((element) => Number(getComputedStyle(element).zIndex)))
-      .toBeGreaterThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
-    // Premise: the raised Imago card reaches into Shock's row by (card height - 144)px.
+    // Imago's text and controls open beside the panel, off every card.
+    const bubble = await openCallout(page, imago);
+    await expect(bubble).toContainText(imagoTrigger);
+    const bubbleBox = await rectangle(bubble);
+    const panelBox = await rectangle(page.getByTestId("stack-panel"));
+    expect(bubbleBox.x + bubbleBox.width <= panelBox.x + 0.05 || bubbleBox.x >= panelBox.x + panelBox.width - 0.05).toBe(true);
+    await closeCallout(imago);
+    await page.mouse.move(0, 0);
+    // Premise: an ability row now steps like a spell's, by its name strip alone, so Imago's card
+    // reaches past Shock's top edge and nothing of Imago is drawn over Shock unless it is raised.
     const imagoBox = await rectangle(imago);
     const shockBox = await rectangle(shock);
     expect(Math.round(imagoBox.height)).toBe(cardHeight);
-    expect(Math.round(imagoBox.y + imagoBox.height - shockBox.y)).toBe(cardHeight - 144);
+    expect(shockBox.y - imagoBox.y).toBeLessThan(64);
+    expect(await imago.evaluate((element) => Number(getComputedStyle(element).zIndex)))
+      .toBeLessThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
     const tag = shock.getByTestId("stack-controller-name");
     const box = await rectangle(tag);
     expect(box.height).toBeGreaterThanOrEqual(43.99);
     await hitTest(tag);
-    // The whole button starts below the raised Imago card, and every pixel row of it, at its
-    // left edge, middle and right edge, reaches the button.
-    expect(box.y).toBeGreaterThanOrEqual(imagoBox.y + imagoBox.height - 0.01);
+    // Every pixel row of the button, at its left edge, middle and right edge, reaches it.
     expect(await tag.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       const misses: string[] = [];
@@ -1379,25 +1469,35 @@ for (const { dock, scale, width } of [
         const label = labels[index];
         return typeof label === "string" ? `→ ${label}` : new RegExp(`^→ ${label.source.slice(1)}`);
       };
-      const controls = entries.map((entry) => [
-        entry.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true }),
-        entry.getByRole("button", { name: "すべての対象", exact: true }),
-        entry.getByRole("button", { name: "この誘発を自動パス", exact: true }),
-        entry.getByTestId("stack-controller-name"),
-      ]);
+      // Each entry's reader, targets and yield sit in its own callout beside the panel, which
+      // shows for one entry at a time; its controller pill stays on its card.
+      const bubble = shownCallout(page);
+      const calloutControls = [
+        bubble.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true }),
+        bubble.getByRole("button", { name: "すべての対象", exact: true }),
+        bubble.getByRole("button", { name: "この誘発を自動パス", exact: true }),
+      ];
+      const tags = entries.map((entry) => entry.getByTestId("stack-controller-name"));
       // Reach: separate WASM-authored groups, not three fabricated display rows.
       for (const [index, entry] of entries.entries()) {
-        await expect(entry).toContainText(hellkiteTrigger);
+        const own = await openCallout(page, entry);
+        await expect(own).toContainText(hellkiteTrigger);
         const expected = arrowLabel(index);
-        const chip = typeof expected === "string" ? entry.getByText(expected, { exact: true }) : entry.getByText(expected);
-        await expect(chip).toHaveCount(1);
+        await expect(own.getByTestId("stack-targets-chip")).toHaveText(expected);
+        await closeCallout(entry);
       }
       if (scale === 0.5) for (const entry of entries) await expectCompactEntry(entry);
       await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
         await expectLogState(page, logPanelLastChoice, "ja");
         await waitForStill(entries[2]);
-        // All pairs, not just the reported lower-yield/upper-target pair.
-        const boxes = await Promise.all(controls.flat().map(rectangle));
+        if (width === 320) {
+          // No bubble fits beside a 2x panel on a 320px screen, so none opens unasked; ask for the top one.
+          await expect(bubble).toHaveCount(0);
+          await openCallout(page, entries[2]);
+          await waitForStill(bubble);
+        }
+        // All pairs: every controller pill and the open callout's controls.
+        const boxes = await Promise.all([...tags, ...calloutControls].map(rectangle));
         for (const [index, a] of boxes.entries()) {
           expect(a.width).toBeGreaterThanOrEqual(43.99);
           expect(a.height).toBeGreaterThanOrEqual(43.99);
@@ -1408,20 +1508,19 @@ for (const { dock, scale, width } of [
             )).toBeLessThanOrEqual(0.05);
           }
         }
-        for (const [entryIndex, row] of controls.entries()) {
-          // Release the previous entry's raised focus before touching the next
-          // controller inside its card. The fan intentionally overlaps artwork.
+        for (const [entryIndex, entry] of entries.entries()) {
+          // Release the previous entry's raised focus, then make this entry the active one.
           await page.touchscreen.tap(0, 0);
-          for (const [slot, control] of row.entries()) {
+          await openCallout(page, entries[entryIndex]);
+          for (const [slot, control] of [...calloutControls, tags[entryIndex]].entries()) {
             await control.scrollIntoViewIfNeeded();
             await waitForStill(control);
             await tap(page, control);
-            // An adjacent entry opening an identically named surface is wrong.
+            // The open surface belongs to this entry: its callout is the one the card names.
             if (slot < 3) {
               await expect(control).toHaveAttribute("aria-expanded", "true");
-              for (const other of controls.filter((_, index) => index !== entryIndex)) {
-                await expect(other[slot]).toHaveAttribute("aria-expanded", "false");
-              }
+              await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
+              await expect(page.getByTestId("stack-callout")).toHaveCount(1);
             }
             if (slot === 0) {
               await expect(page.getByRole("dialog")).toContainText(hellkiteJapanese);
@@ -1447,7 +1546,11 @@ for (const dock of ["left", "right"] as const) {
       await page.setViewportSize({ width: 320, height: 844 });
       await loadBoard(page, { dock, scale, landfall: "geopede", logPanelLastChoice: "closed" });
       const entry = page.locator('[data-stack-entry="200"]');
-      await expect(entry).toContainText(geopedeTrigger);
+      // 320px at 2x: no bubble fits beside the panel, so none opens unasked; ask for this one.
+      await expect(shownCallout(page)).toHaveCount(0);
+      await expect(await openCallout(page, entry)).toContainText(geopedeTrigger);
+      await closeCallout(entry);
+      await expect(shownCallout(page)).toHaveCount(0);
       await expect(entry).toHaveAccessibleName(/Tunneling Geopede/);
       // Premise: the persisted supported 2x setting really reached a large
       // card. Do not let a preference-migration/reset silently test 0.5x.
@@ -1477,8 +1580,15 @@ for (const dock of ["left", "right"] as const) {
         }
         await hitTest(swap);
         await hitTest(collapse);
-        const yieldControl = entry.getByRole("button", { name: "Auto-pass this trigger", exact: true });
-        await yieldControl.scrollIntoViewIfNeeded();
+        // The single trigger resolves next; a tap on its card opens its callout, inside the viewport.
+        const point = await stripPoint(entry);
+        await page.touchscreen.tap(point.x, point.y);
+        await expect(shownCallout(page)).toContainText(geopedeTrigger);
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        const yieldControl = shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true });
+        const bubbleBox = await rectangle(shownCallout(page));
+        expect(bubbleBox.x).toBeGreaterThanOrEqual(-0.05);
+        expect(bubbleBox.x + bubbleBox.width).toBeLessThanOrEqual(320.05);
         await waitForStill(yieldControl);
         await tap(page, yieldControl);
         await expect(page.getByRole("menu", { name: "Auto-pass this trigger", exact: true })).toBeVisible();
@@ -1524,6 +1634,43 @@ async function expectBoundedHeader(page: Page, inset = 0, count = "1") {
     .or(header.getByText(count, { exact: true })).or(header.getByRole("button")).all()) await hitTest(item);
 }
 
+// Matt, third review of the bubble, F2: Tab from the bubble's last control, its bell, once
+// its menu was open went on to the next row, whose bubble replaced this one's and took the menu.
+test("third bubble review F2: the keyboard alone picks an option of a covered row's auto-pass menu", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await loadBoard(page, { landfall: "imagos" });
+  const covered = page.locator('[data-stack-entry="200"]');
+  const next = page.locator('[data-stack-entry="201"]');
+  // The two triggers come from different Imagos (imagoBoardState), so "Only this one" is one row's.
+  await tabTo(page, covered);
+  const bell = shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true });
+  await tabTo(page, bell);
+  await expect(covered).toHaveAttribute("aria-describedby", await shownCallout(page).getAttribute("id") ?? "");
+  await page.keyboard.press("Enter");
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Tab");
+  const onlyThis = menu.getByRole("menuitem", { name: /Only this one/ });
+  await expect(onlyThis).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeHidden();
+  // The covered row's trigger auto-passes, and focus is back on its bell, not on the page.
+  const active = shownCallout(page).getByRole("button", { name: "Auto-passing — change or revoke", exact: true });
+  await expect(active).toBeFocused();
+  // Tab out of the menu's last option closes it and goes on to the next row.
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+  for (let option = 0; option < 3 && !(await menu.getByRole("menuitem").last().evaluate((element) => element === document.activeElement)); option += 1) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(menu.getByRole("menuitem").last()).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(menu).toBeHidden();
+  await expect.poll(() => next.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  // The next row's trigger does not auto-pass.
+  await expect(shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true })).toBeVisible();
+});
+
 for (const dock of ["left", "right"] as const) {
   test(`fourth review F1: open landscape log retains two Imago controllers and scrolling, ${dock}`, async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 800 });
@@ -1541,8 +1688,10 @@ for (const dock of ["left", "right"] as const) {
     const entries = [200, 201].map((id) => page.locator(`[data-stack-entry="${id}"]`));
     for (const entry of entries) {
       await expectCompactEntry(entry);
-      await expect(entry).toContainText(imagoTrigger);
-      await expect(entry.getByText("→ Genemorph Imago", { exact: true })).toHaveCount(1);
+      const own = await openCallout(page, entry);
+      await expect(own).toContainText(imagoTrigger);
+      await expect(own.getByTestId("stack-targets-chip")).toHaveText("→ Genemorph Imago");
+      await closeCallout(entry);
     }
     const rail = await rectangle(page.locator('[data-flex-zone="actionRail"]'));
     const frame = await rectangle(panel);
@@ -1554,13 +1703,23 @@ for (const dock of ["left", "right"] as const) {
     // With the priority-mode control in the action rail the panel has less room,
     // so the pile scroller shows the pile's end (#11119). Docked right, the rail
     // takes the room and this controller starts clipped: scroll it into view as
-    // a player would. Docked left, it starts wholly in view.
-    await expectReachableInPile(page, nextController, { clippedAtStart: dock === "right" });
+    // a player would. Docked left no rail shortens the panel, and the two 48px
+    // rows and their card fit this board whole: the controller is in view with
+    // nothing to scroll.
+    if (dock === "right") {
+      await expectReachableInPile(page, nextController, { clippedAtStart: true });
+    } else {
+      await expect(page.getByTestId("stack-pile-scroller")).toHaveCSS("overflow-y", "hidden");
+      expect(await clippedByPile(nextController), "premise: the whole pile fits docked left").toBe(0);
+    }
     await tap(page, nextController);
     await expect(entries[1].getByRole("tooltip")).toHaveText(await nextController.getAttribute("aria-label") ?? "");
-    // Make the board smaller than the two compact entries. The log stays open
-    // and the production pile scroller, not an ancestor, must expose both.
-    await page.setViewportSize({ width: 900, height: 720 });
+    // Leave the panel less room than the two compact entries (one 48px name strip and a
+    // 156px card). The log stays open and the production pile scroller, not an ancestor,
+    // must expose both. Docked left the board itself must shrink; docked right the action
+    // rail already bounds the panel, and 720px (as on main) leaves it a pile scroller,
+    // where a shorter board would leave it only its header.
+    await page.setViewportSize({ width: 900, height: dock === "right" ? 720 : 540 });
     await waitForStill(panel);
     const scroller = page.getByTestId("stack-pile-scroller");
     expect(await scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(20);
@@ -1568,6 +1727,8 @@ for (const dock of ["left", "right"] as const) {
     await expect(scroller).toHaveCSS("touch-action", "pan-y");
     await scroller.evaluate((element) => { element.scrollTop = 0; });
     for (const entry of entries) {
+      // Release the previous entry's raised focus before touching the next controller.
+      await page.touchscreen.tap(0, 0);
       const controller = entry.getByTestId("stack-controller-name");
       await controller.scrollIntoViewIfNeeded();
       await waitForStill(controller);
@@ -1580,11 +1741,12 @@ for (const dock of ["left", "right"] as const) {
       await expect(entry.getByRole("tooltip")).toBeVisible();
     }
     // A controller near the top of the next card can fit without scrolling;
-    // the lowest rail control proves the actual pile scroll range is usable.
-    const yieldControl = entries[1].getByRole("button", { name: "Auto-pass this trigger", exact: true });
-    await yieldControl.scrollIntoViewIfNeeded();
-    await waitForStill(yieldControl);
+    // the next card's foot proves the actual pile scroll range is usable.
+    await entries[1].evaluate((element) => element.scrollIntoView({ block: "end" }));
+    await waitForStill(entries[1]);
     expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(10);
+    const yieldControl = shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true });
+    await waitForStill(yieldControl);
     await tap(page, yieldControl);
     await expect(yieldControl).toHaveAttribute("aria-expanded", "true");
     await page.keyboard.press("Escape");
@@ -1602,7 +1764,11 @@ for (const dock of ["left", "right"] as const) {
           await loadBoard(page, { dock, scale, dx, dy, landfall: "geopede", logPanelLastChoice });
           const entry = page.locator('[data-stack-entry="200"]');
           await expect(entry).toHaveAccessibleName(/Tunneling Geopede/);
-          await expect(entry).toContainText(geopedeTrigger);
+          // 320px at 2x: no bubble fits beside the panel, so none opens unasked; ask for this one.
+          await expect(shownCallout(page)).toHaveCount(0);
+          await expect(await openCallout(page, entry)).toContainText(geopedeTrigger);
+          await closeCallout(entry);
+          await expect(shownCallout(page)).toHaveCount(0);
           expect(await page.evaluate(() => {
             const saved = JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout;
             return { offset: saved.widgets.stackPanel, scale: saved.scales.stack };
@@ -1651,22 +1817,32 @@ for (const dock of ["left", "right"] as const) {
       const trigger = page.locator(`[data-stack-entry="${triggerId}"]`);
       await expect(shock).toHaveAccessibleName("Shock");
       await expect(elder).toHaveAccessibleName("Elder Deep-Fiend");
-      await expect(trigger).toContainText(triggerText);
+      // 390px leaves no room for a bubble beside the panel, so none opens unasked:
+      // a tap on the trigger opens its bubble (below or above the panel) without the inspector.
+      const openTrigger = async () => {
+        await expect(shownCallout(page)).toHaveCount(0);
+        await tap(page, trigger);
+        await expect(shownCallout(page)).toContainText(triggerText);
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        await waitForStill(shownCallout(page));
+      };
+      await openTrigger();
       const controls = [
         { row: shock, control: shock.getByTestId("stack-controller-name"), surface: "controller" },
         { row: shock, control: shock.getByRole("button", { name: "All targets", exact: true }), surface: "targets" },
         { row: elder, control: elder.getByTestId("stack-controller-name"), surface: "controller" },
         // No printed-text reader in English: it appears only with a localized
         // card text, and the Japanese compact-controls case covers it.
-        { row: trigger, control: trigger.getByRole("button", { name: "+1 more", exact: true }), surface: "targets" },
-        { row: trigger, control: trigger.getByRole("button", { name: "Auto-pass this trigger", exact: true }), surface: "yield" },
+        // The trigger resolves next; its targets and yield are in its callout beside the panel.
+        { row: trigger, control: shownCallout(page).getByRole("button", { name: "+1 more", exact: true }), surface: "targets" },
+        { row: trigger, control: shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true }), surface: "yield" },
         { row: trigger, control: trigger.getByTestId("stack-controller-name"), surface: "controller" },
       ];
         await expectLogState(page, "open");
         await expectBoundedHeader(page, 0, "3");
         // Spell details intentionally overlap in the fan; the controller tag
         // raises a covered spell before its target button is used. Controller
-        // tags and the ability rail themselves must clear every adjacent pair.
+        // tags and the trigger's callout controls must clear every adjacent pair.
         const boxes = await Promise.all(controls
           .filter(({ row, surface }) => row === trigger || surface !== "targets")
           .map(({ control }) => rectangle(control)));
@@ -1684,6 +1860,7 @@ for (const dock of ["left", "right"] as const) {
         for (const { row, control, surface } of controls) {
           if (row !== previousRow) {
             await page.touchscreen.tap(0, 0);
+            if (row === trigger) await openTrigger();
             previousRow = row;
           }
           await control.scrollIntoViewIfNeeded();
@@ -1704,6 +1881,693 @@ for (const dock of ["left", "right"] as const) {
         }
     });
 }
+
+/**
+ * A point on the entry's visible strip that belongs to the card itself, not to a control on
+ * it: the one farthest from every control, as Chromium's touch adjustment hands a tap that
+ * lands a few pixels from a button (the name tag, the bolt tab) to that button.
+ */
+async function stripPoint(entry: Locator) {
+  const point = await entry.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const controls = Array.from(element.querySelectorAll("button"), (control) => control.getBoundingClientRect());
+    const clearance = (x: number, y: number) => Math.min(Infinity, ...controls.map((rect) => Math.hypot(
+      Math.max(rect.left - x, 0, x - rect.right),
+      Math.max(rect.top - y, 0, y - rect.bottom),
+    )));
+    let best: { x: number; y: number; room: number } | null = null;
+    for (let y = box.top + 2; y < box.bottom - 2; y += 4) {
+      for (let x = box.left + 2; x < box.right - 2; x += 8) {
+        const hit = document.elementFromPoint(x, y);
+        // Not a control, nor a raised card's stand-in for a covered card's bolt.
+        if (hit?.closest("[data-stack-entry]") !== element || hit.closest("button, [data-covered-entry]")) continue;
+        const room = clearance(x, y);
+        if (!best || room > best.room) best = { x, y, room };
+      }
+    }
+    return best && { x: best.x, y: best.y };
+  });
+  if (!point) throw new Error("The entry shows no strip of its own");
+  return point;
+}
+
+test("sixth review: a covered ability's strip opens its bubble on a 320px screen at 2x", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await loadBoard(page, { dock: "right", scale: 2, landfall: "hellkites", logPanelLastChoice: "closed" });
+  const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  await waitForStill(page.getByTestId("stack-panel"));
+  // No bubble fits beside the panel here, so none opens unasked over the header or the pile.
+  await expect(shownCallout(page)).toHaveCount(0);
+  await hitTest(page.getByRole("button", { name: "Collapse stack panel", exact: true }));
+  for (const entry of entries) await hitTest(entry.getByTestId("stack-controller-name"));
+  // Every ability carries its bolt tab; the covered ones are those without the Next badge.
+  const covered = [];
+  for (const entry of entries) {
+    await expect(entry.getByTestId("stack-callout-toggle")).toHaveCount(1);
+    if (await entry.getByTestId("stack-next-badge").count() === 0) covered.push(entry);
+  }
+  expect(covered.length).toBeGreaterThan(0);
+  for (const entry of covered) {
+    // First tap on the strip opens this entry's bubble, without the inspector.
+    const point = await stripPoint(entry);
+    await page.touchscreen.tap(point.x, point.y);
+    const bubble = shownCallout(page);
+    await expect(bubble).toContainText(hellkiteTrigger);
+    await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    // Escape closes it.
+    await expect(entry).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(shownCallout(page)).toHaveCount(0);
+    // Tap again to reopen, then the next tap inspects.
+    const again = await stripPoint(entry);
+    await page.touchscreen.tap(again.x, again.y);
+    await expect(shownCallout(page)).toContainText(hellkiteTrigger);
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    const open = await stripPoint(entry);
+    await page.touchscreen.tap(open.x, open.y);
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.touchscreen.tap(1, 1);
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await expect(shownCallout(page)).toHaveCount(0);
+  }
+});
+
+test("sixth review: the game menu opens over an open bubble and stays usable", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loadBoard(page, { scale: 1, logPanelLastChoice: "closed" });
+  const bubble = shownCallout(page);
+  await expect(bubble).toContainText(triggerText);
+  await waitForStill(bubble);
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  const item = page.getByRole("button", { name: "Open Game Log", exact: true });
+  // Premise: the open bubble lies under the menu item, so drawing order decides who gets the tap.
+  const [a, b] = [await rectangle(item), await rectangle(bubble)];
+  expect(Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)).toBeGreaterThan(10);
+  expect(Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)).toBeGreaterThan(10);
+  await hitTest(item);
+  await tap(page, item);
+  await expectLogState(page, "open");
+});
+
+// Howard, 2026-12-06: the bolt tab on an ability card shrinks its bubble back into the card,
+// so the board behind it can be clicked, and opens it again.
+for (const size of [{ width: 1440, height: 900 }, { width: 820, height: 1180 }]) {
+  test(`bolt tab: shrinks the bubble into its card and back, ${size.width}x${size.height}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await loadBoard(page, { scale: 1, logPanelLastChoice: "closed" });
+    const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
+    const toggle = entry.getByTestId("stack-callout-toggle");
+    await openCallout(page, entry);
+    const bubble = shownCallout(page);
+    await waitForStill(bubble);
+    const where = await rectangle(bubble);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    // A mouse where hover opens bubbles (1024px and wider), a touch below.
+    const press = async () => {
+      await hitTest(toggle);
+      if (size.width >= 1024) await toggle.click();
+      else await tap(page, toggle);
+    };
+    await press();
+    // Gone, its fade included: the board under where it was takes the pointer again.
+    await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const under = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit === null ? null : Boolean(hit.closest("[data-stack-callout], [data-stack-entry]"));
+    }, { x: where.x + where.width / 2, y: where.y + where.height / 2 });
+    expect(under).toBe(false);
+    // With a mouse, use the freed board, then come back onto the tab: reaching the tab does not
+    // reopen the bubble, so the click opens it rather than shutting it again.
+    if (size.width >= 1024) {
+      await page.mouse.move(where.x + where.width / 2, where.y + where.height / 2);
+      await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+    }
+    await press();
+    await expect(shownCallout(page)).toContainText(triggerText);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+}
+
+// Howard, 2026-12-06: a covered card raised by the pointer resting on its strip (or by focus or a
+// tap) buried the bolt tab of the card over it, which sits beside that strip.
+const raisedOver = (entry: Locator) => entry.evaluate((element) => {
+  const others = Array.from(document.querySelectorAll<HTMLElement>("[data-stack-entry]"), (other) => Number(other.style.zIndex));
+  return Number((element as HTMLElement).style.zIndex) === Math.max(...others);
+});
+test("bolt tab: a raised covered card never covers the tabs of the cards over it, by mouse and keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+  await waitForStill(page.getByTestId("stack-panel"));
+  const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  // The drawn tabs show through the raised card; the bolts are the buttons around them.
+  const tabs = entries.map((entry) => entry.getByTestId("stack-callout-toggle-tab"));
+  const bolts = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
+  for (const [lower, higher] of [[0, 1], [0, 2], [1, 2]]) {
+    // The pointer rests on the lower card's strip, long enough to raise it.
+    const point = await stripPoint(entries[lower]);
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => raisedOver(entries[lower])).toBe(true);
+    await hitTest(tabs[higher]);
+    const box = await rectangle(tabs[higher]);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(bolts[higher]).toHaveAttribute("aria-expanded", "true");
+    await page.mouse.move(1, 1);
+    await page.mouse.click(1, 1);
+  }
+  // Focus raises a card too.
+  await openCallout(page, entries[0]);
+  expect(await raisedOver(entries[0])).toBe(true);
+  await hitTest(tabs[1]);
+  await hitTest(tabs[2]);
+});
+
+// Howard, 2026-12-06: when the stack emptied, the open bubble stayed whole while the panel
+// faded, then vanished at once. At full motion it now fades out while the panel is still leaving.
+test("the open ability bubble fades out with the panel when the stack empties", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadBoard(page, { landfall: "geopede", logPanelLastChoice: "closed", motion: true });
+  const bubble = shownCallout(page);
+  // Premise: the only entry is an ability whose bubble is open and whole, with no dialog.
+  await expect(bubble).toContainText(geopedeTrigger);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect.poll(() => bubble.evaluate((element) => Number(getComputedStyle(element).opacity))).toBe(1);
+  // Each frame from the Resolve click until the panel has gone: is the panel mounted, and the
+  // bubble's computed opacity (null once it is gone).
+  await page.evaluate(() => {
+    const frames: { panel: boolean; bubble: number | null }[] = [];
+    (window as unknown as { stackExitFrames: typeof frames }).stackExitFrames = frames;
+    const tick = () => {
+      const bubble = document.querySelector("[data-stack-callout]");
+      const panel = document.querySelector('[data-testid="stack-panel"]') !== null;
+      frames.push({ panel, bubble: bubble ? Number(getComputedStyle(bubble).opacity) : null });
+      if (panel || bubble) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+  await expect(page.getByTestId("stack-panel")).toHaveCount(0, { timeout: 15_000 });
+  const frames = await page.evaluate(() =>
+    (window as unknown as { stackExitFrames: { panel: boolean; bubble: number | null }[] }).stackExitFrames);
+  // Mid-exit: the bubble part-way through its fade while the panel is still there.
+  expect(frames.some((frame) => frame.panel && frame.bubble !== null && frame.bubble > 0 && frame.bubble < 1)).toBe(true);
+  // At the end, both are gone.
+  await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+  await expect(page.getByTestId("stack-panel")).toHaveCount(0);
+});
+
+test("bolt tab: a covered card raised by a tap never covers the tabs of the cards over it", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+  await waitForStill(page.getByTestId("stack-panel"));
+  const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  const point = await stripPoint(entries[0]);
+  await page.touchscreen.tap(point.x, point.y);
+  await expect.poll(() => raisedOver(entries[0])).toBe(true);
+  await tap(page, entries[2].getByTestId("stack-callout-toggle-tab"));
+  await expect(entries[2].getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+});
+
+// Matt's third review F1, Howard 2026-12-07: on a touch screen up to an iPad's width each bolt
+// takes taps in a 44x44 box of its own, also while a neighbouring card is raised over it. Docked
+// right, the name tag moves in beside it to make room; docked left nothing visible moves.
+/** Which of the bolt's 44x44 box's centre and inset corners reach that bolt: the bolt itself, or
+ *  the raised card's stand-in for it. Also the box's size. */
+const boltReach = (bolt: Locator, id: number) => bolt.evaluate((element, id) => {
+  const box = element.getBoundingClientRect();
+  const inset = 2;
+  const points = [
+    [box.left + box.width / 2, box.top + box.height / 2],
+    [box.left + inset, box.top + inset], [box.right - inset, box.top + inset],
+    [box.left + inset, box.bottom - inset], [box.right - inset, box.bottom - inset],
+  ];
+  const misses = points.flatMap(([x, y]) => {
+    const hit = document.elementFromPoint(x, y);
+    // A miss names what took the point instead.
+    return hit && (element.contains(hit) || hit.closest(`[data-covered-entry="${id}"]`))
+      ? [] : [{ x, y, hit: hit?.outerHTML.slice(0, 120) ?? "none" }];
+  });
+  return { width: box.width, height: box.height, misses };
+}, id);
+const overlaps = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
+  Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x) && Math.min(a.y + a.height, b.y + b.height) > Math.max(a.y, b.y);
+/** Every bolt keeps its whole 44x44 box, corners included, with each neighbour raised in turn;
+ *  the name tags and the raised card's own bolt stay pressable on their own. */
+async function boltBoxesWithNeighbourRaised(page: Page, ids: number[], dock: "left" | "right") {
+  const entries = ids.map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  const bolts = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
+  const names = entries.map((entry) => entry.getByTestId("stack-controller-name"));
+  // Nothing raised: every name tag and bolt is its own target, and they do not meet. Docked
+  // right the name tag sits beside the bolt's box; docked left it stays 7px in.
+  for (const [index, entry] of entries.entries()) {
+    const [card, bolt, name] = [await rectangle(entry), await rectangle(bolts[index]), await rectangle(names[index])];
+    expect(overlaps(bolt, name)).toBe(false);
+    await hitTest(names[index]);
+    expect(name.x - card.x).toBeCloseTo(dock === "right" ? 30 : 7, 0);
+  }
+  // Each card under the top one is raised in turn, over the cards drawn after it.
+  for (const raised of ids.slice(0, -1).keys()) {
+    for (const other of [...ids.keys()].filter((index) => index !== raised)) {
+      for (const corner of ["top-left", "bottom-right"] as const) {
+        // Raise the neighbour by a tap on its strip.
+        await page.touchscreen.tap(1, 1);
+        const point = await stripPoint(entries[raised]);
+        await page.touchscreen.tap(point.x, point.y);
+        await expect.poll(() => raisedOver(entries[raised])).toBe(true);
+        // The raised card's own name tag and bolt still take their own taps.
+        await hitTest(names[raised]);
+        expect((await boltReach(bolts[raised], ids[raised])).misses).toEqual([]);
+        const reach = await boltReach(bolts[other], ids[other]);
+        expect(reach.width).toBeGreaterThanOrEqual(44);
+        expect(reach.height).toBeGreaterThanOrEqual(44);
+        expect(reach.misses).toEqual([]);
+        // A tap in the box's corner works the bolt, not the card under it.
+        const before = await bolts[other].getAttribute("aria-expanded");
+        const box = await rectangle(bolts[other]);
+        const [x, y] = corner === "top-left" ? [box.x + 2, box.y + 2] : [box.x + box.width - 2, box.y + box.height - 2];
+        await page.touchscreen.tap(x, y);
+        await expect(bolts[other]).toHaveAttribute("aria-expanded", before === "true" ? "false" : "true");
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+      }
+    }
+  }
+}
+for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
+  for (const dock of ["left", "right"] as const) {
+    test(`bolt tab: a 44x44 touch target per bolt with a neighbour raised, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+      await waitForStill(page.getByTestId("stack-panel"));
+      await boltBoxesWithNeighbourRaised(page, [200, 201, 202], dock);
+    });
+  }
+}
+// Matt's fourth review F1: below 768px the pile's padding was 12px, and it clips what overflows
+// it, so 4px of the box of a bolt reaching 16px past its card were lost. A touch screen keeps 16px
+// there. Two Genemorph Imagos and a Forest, the Imagos choosing different creatures (two rows).
+for (const size of [{ width: 390, height: 844 }, { width: 360, height: 780 }]) {
+  for (const dock of ["left", "right"] as const) {
+    test(`bolt tab: a 44x44 touch target per bolt on a phone with a neighbour raised, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await loadBoard(page, { dock, scale: 1, landfall: "imagos", logPanelLastChoice: "closed" });
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      await waitForStill(page.getByTestId("stack-panel"));
+      await boltBoxesWithNeighbourRaised(page, [200, 201], dock);
+    });
+  }
+}
+// Howard 2026-12-07: a raised spell with targets under an ability. Matt's fourth review F4: a
+// legal stack, Shock cast while controlling Festival Crasher, whose trigger goes on above it. On
+// the same touch screens, docked right, the spell's targets button moves in past the trigger's
+// bolt box, so each keeps a 44x44 box of its own.
+for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
+  for (const dock of ["left", "right"] as const) {
+    test(`bolt tab: a raised spell's targets button and the next row's bolt each keep 44x44, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+      const { shock, trigger, triggerId: crasherTriggerId } = await castShockUnderCrasher(page, { dock, scale: 1, logPanelLastChoice: "closed", viewport: size });
+      await waitForStill(page.getByTestId("stack-panel"));
+      const point = await stripPoint(shock);
+      await page.touchscreen.tap(point.x, point.y);
+      await expect.poll(() => raisedOver(shock)).toBe(true);
+      const targets = shock.getByRole("button", { name: "All targets", exact: true });
+      const bolt = trigger.getByTestId("stack-callout-toggle");
+      const [card, targetsBox] = [await rectangle(shock), await rectangle(targets)];
+      // Docked right the targets button has moved in; docked left it stays 7px in.
+      expect(targetsBox.x - card.x).toBeCloseTo(dock === "right" ? 40 : 7, 0);
+      expect(targetsBox.width).toBeGreaterThanOrEqual(44);
+      expect(targetsBox.height).toBeGreaterThanOrEqual(44);
+      await hitTest(targets);
+      const reach = await boltReach(bolt, crasherTriggerId);
+      expect(reach.width).toBeGreaterThanOrEqual(44);
+      expect(reach.height).toBeGreaterThanOrEqual(44);
+      expect(reach.misses).toEqual([]);
+      expect(overlaps(targetsBox, await rectangle(bolt))).toBe(false);
+      // However long its chip, the targets button never reaches the bolt's box: the row it sits
+      // in ends short of it (docked left) or starts past it (docked right).
+      const row = await targets.evaluate((element) => {
+        const wrapper = element.parentElement!;
+        const box = wrapper.getBoundingClientRect();
+        const style = getComputedStyle(wrapper);
+        return { left: box.left + Number.parseFloat(style.paddingLeft), right: box.right - Number.parseFloat(style.paddingRight) };
+      });
+      const boltEdge = await rectangle(bolt);
+      if (dock === "left") expect(row.right).toBeLessThanOrEqual(boltEdge.x - 2 + 0.5);
+      else expect(row.left).toBeGreaterThanOrEqual(boltEdge.x + boltEdge.width + 2 - 0.5);
+      // The bolt's corner nearest the targets button works the bolt.
+      const before = await bolt.getAttribute("aria-expanded");
+      const boltBox = await rectangle(bolt);
+      const nearX = dock === "right" ? boltBox.x + boltBox.width - 2 : boltBox.x + 2;
+      await page.touchscreen.tap(nearX, boltBox.y + 2);
+      await expect(bolt).toHaveAttribute("aria-expanded", before === "true" ? "false" : "true");
+      await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+      // Raised again, a tap on the targets button opens the spell's targets and never presses the
+      // bolt. (The top card's bubble may show again by itself, so count the bolt's presses.)
+      await page.touchscreen.tap(1, 1);
+      const again = await stripPoint(shock);
+      await page.touchscreen.tap(again.x, again.y);
+      await expect.poll(() => raisedOver(shock)).toBe(true);
+      await bolt.evaluate((element) => {
+        (window as unknown as { boltPresses: number }).boltPresses = 0;
+        element.addEventListener("click", () => { (window as unknown as { boltPresses: number }).boltPresses += 1; });
+      });
+      await tap(page, targets);
+      await expect(page.getByRole("dialog", { name: "All targets", exact: true })).toBeVisible();
+      expect(await page.evaluate(() => (window as unknown as { boltPresses: number }).boltPresses)).toBe(0);
+    });
+  }
+}
+// A mouse-sized screen keeps a spell's targets button 7px in.
+for (const dock of ["left", "right"] as const) {
+  test(`bolt tab: a spell's targets button stays 7px in on a desktop screen, docked ${dock}`, async ({ page }) => {
+    const { shock } = await castShockUnderCrasher(page, { dock, scale: 1, logPanelLastChoice: "closed", viewport: { width: 1440, height: 900 } });
+    await waitForStill(page.getByTestId("stack-panel"));
+    const targets = shock.getByRole("button", { name: "All targets", exact: true });
+    expect((await rectangle(targets)).x - (await rectangle(shock)).x).toBeCloseTo(7, 0);
+  });
+}
+
+// A mouse-sized screen keeps the name tag where it was.
+for (const dock of ["left", "right"] as const) {
+  test(`bolt tab: the name tag stays 7px in on a desktop screen, docked ${dock}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+    await waitForStill(page.getByTestId("stack-panel"));
+    for (const id of [200, 201, 202]) {
+      const entry = page.locator(`[data-stack-entry="${id}"]`);
+      const [card, name, tab] = [await rectangle(entry), await rectangle(entry.getByTestId("stack-controller-name")),
+        await rectangle(entry.getByTestId("stack-callout-toggle-tab"))];
+      expect(name.x - card.x).toBeCloseTo(7, 0);
+      expect([tab.width, tab.height]).toEqual([18, 26]);
+      expect(overlaps(await rectangle(entry.getByTestId("stack-callout-toggle")), name)).toBe(false);
+    }
+  });
+}
+
+// Matt's fourth review F3: an X chip comes only from a cast's paid snapshot, so it is on a spell's
+// row, never an ability's. Fireball X=4 cast while controlling Festival Crasher: Fireball's row,
+// with its X chip and name, sits under the trigger's row and its 44x44 bolt box. With Fireball
+// covered and raised, the X label stays clear of the controller button and bolt, and hit tests
+// reach both controls.
+for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }]) {
+  for (const dock of ["left", "right"] as const) {
+    test(`bolt tab: a cast spell's X chip and name stay clear of the next row's bolt box, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+      await castFireball(page, { crasher: true, dock, scale: 1, logPanelLastChoice: "closed", viewport: size });
+      await waitForStill(page.getByTestId("stack-panel"));
+      const entries = page.locator("[data-stack-entry]");
+      const fireball = entries.filter({ has: page.getByTestId("stack-x-badge") });
+      const trigger = entries.filter({ has: page.getByTestId("stack-callout-toggle") });
+      await expect(fireball).toHaveCount(1);
+      await expect(trigger).toContainText("Festival Crasher");
+      const crasherTriggerId = Number(await trigger.getAttribute("data-stack-entry"));
+      const chip = fireball.getByTestId("stack-x-badge");
+      const name = fireball.getByTestId("stack-controller-name");
+      const bolt = trigger.getByTestId("stack-callout-toggle");
+      await expect(chip).toContainText("X=4");
+      for (const raised of [false, true]) {
+        if (raised) {
+          await page.touchscreen.tap(1, 1);
+          const point = await stripPoint(fireball);
+          await page.touchscreen.tap(point.x, point.y);
+          await expect.poll(() => raisedOver(fireball)).toBe(true);
+          await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        }
+        const [card, chipBox, nameBox, boltBox] = [await rectangle(fireball), await rectangle(chip), await rectangle(name), await rectangle(bolt)];
+        expect([boltBox.width, boltBox.height]).toEqual([44, 44]);
+        expect(overlaps(chipBox, boltBox)).toBe(false);
+        expect(overlaps(nameBox, boltBox)).toBe(false);
+        expect(overlaps(chipBox, nameBox)).toBe(false);
+        expect(chipBox.x).toBeGreaterThanOrEqual(card.x);
+        expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(card.x + card.width);
+        expect((await boltReach(bolt, crasherTriggerId)).misses).toEqual([]);
+        await hitTest(name);
+      }
+    });
+  }
+}
+
+// The room rule is for touch screens up to an iPad's width only. A mouse, at a width the touch
+// screens share, keeps main's layout; a touch screen 1px past 1366 does too.
+test.describe("with a mouse", () => {
+  test.use({ hasTouch: false });
+  for (const size of [{ width: 1024, height: 768 }, { width: 1366, height: 1024 }]) {
+    for (const dock of ["left", "right"] as const) {
+      test(`bolt tab: a mouse keeps main's layout, ${size.width}x${size.height}, docked ${dock}`, async ({ page }) => {
+        await page.setViewportSize(size);
+        await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+        expect(await page.evaluate(() => matchMedia("(pointer: fine)").matches)).toBe(true);
+        await waitForStill(page.getByTestId("stack-panel"));
+        for (const id of [200, 201, 202]) {
+          const entry = page.locator(`[data-stack-entry="${id}"]`);
+          const [card, name, bolt] = [await rectangle(entry), await rectangle(entry.getByTestId("stack-controller-name")),
+            await rectangle(entry.getByTestId("stack-callout-toggle"))];
+          expect(name.x - card.x).toBeCloseTo(7, 0);
+          expect([bolt.width, bolt.height]).toEqual([18, 26]);
+        }
+      });
+    }
+  }
+});
+for (const width of [1366, 1367]) {
+  test(`bolt tab: a touch screen ${width}px wide ${width <= 1366 ? "makes room for" : "keeps main's layout around"} the bolt`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1024 });
+    await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    await waitForStill(page.getByTestId("stack-panel"));
+    const entry = page.locator('[data-stack-entry="200"]');
+    const [card, name, bolt] = [await rectangle(entry), await rectangle(entry.getByTestId("stack-controller-name")),
+      await rectangle(entry.getByTestId("stack-callout-toggle"))];
+    expect(name.x - card.x).toBeCloseTo(width <= 1366 ? 30 : 7, 0);
+    expect([bolt.width, bolt.height]).toEqual(width <= 1366 ? [44, 44] : [18, 26]);
+  });
+}
+
+// A touch screen 1024px wide or more (an iPad in landscape) takes hover from a mouse only. A tap's
+// emulated mouse events must not open the card preview after the hover rest: the first tap on a
+// shut ability opens its bubble alone, as on narrower touch screens.
+test("a tap on a covered ability's strip opens its bubble without the inspector on a wide touch screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+  await waitForStill(page.getByTestId("stack-panel"));
+  const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  const covered = [];
+  for (const entry of entries) {
+    if (await entry.getByTestId("stack-next-badge").count() === 0) covered.push(entry);
+  }
+  expect(covered.length).toBeGreaterThan(0);
+  const entry = covered[0];
+  // Premise: the tap's emulated mouse events reach the card, so its hover listener sees them.
+  await entry.evaluate((card) => {
+    const seen: string[] = [];
+    (window as unknown as { stackTapEvents: string[] }).stackTapEvents = seen;
+    card.addEventListener("pointerover", (event) => seen.push(`pointerover:${(event as PointerEvent).pointerType}`));
+    card.addEventListener("mouseover", () => seen.push("mouseover"));
+  });
+  const point = await stripPoint(entry);
+  await page.touchscreen.tap(point.x, point.y);
+  const bubble = shownCallout(page);
+  await expect(bubble).toContainText(hellkiteTrigger);
+  await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
+  expect(await page.evaluate(() => (window as unknown as { stackTapEvents: string[] }).stackTapEvents))
+    .toEqual(expect.arrayContaining(["pointerover:touch", "mouseover"]));
+  // Throughout and past the hover rest (250ms), no inspector.
+  for (let waited = 0; waited < 1000; waited += 100) {
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await page.waitForTimeout(100);
+  }
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+  // The next tap inspects, as before.
+  const again = await stripPoint(entry);
+  await page.touchscreen.tap(again.x, again.y);
+  await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+  // Away and back: the bubble shut and the preview gone, a long press still inspects at once.
+  await page.keyboard.press("Escape");
+  await page.touchscreen.tap(1, 1);
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+  const hold = await stripPoint(entry);
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: hold.x, y: hold.y }] });
+  try {
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible({ timeout: 2_000 });
+  } finally {
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  }
+});
+
+/** Open Flex Layout's editor from the game menu; returns its Done button. */
+async function customizeLayout(page: Page) {
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  await expect(done).toBeVisible();
+  return done;
+}
+
+/** Drag the stack panel horizontally by `dx` from a point of its own that the pointer reaches
+ *  (no control, no menu over it), and release. */
+async function dragPanel(page: Page, dx: number) {
+  const pointer = await page.getByTestId("stack-panel").evaluate((panel) => {
+    const box = panel.getBoundingClientRect();
+    const widget = panel.closest('[data-flex-zone="stackPanel"]')!;
+    for (let y = box.top + 6; y < box.bottom - 6; y += 6) {
+      for (let x = box.left + 6; x < box.right - 6; x += 6) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit && widget.contains(hit) && !hit.closest("button, [data-stack-callout]")) return { x, y };
+      }
+    }
+    return null;
+  });
+  if (!pointer) throw new Error("No point of the stack panel is under the pointer");
+  await page.mouse.move(pointer.x, pointer.y);
+  await page.mouse.down();
+  await page.mouse.move(pointer.x + Math.sign(dx) * 8, pointer.y);
+  await page.mouse.move(pointer.x + dx, pointer.y, { steps: 8 });
+  await page.mouse.up();
+  await waitForStill(page.getByTestId("stack-panel"));
+}
+
+/** The panel's room on the board, left and right of it. */
+async function panelSideRoom(page: Page) {
+  return page.getByTestId("stack-panel").evaluate((panel) => {
+    const box = panel.getBoundingClientRect();
+    const board = panel.closest(".contain-paint")!.getBoundingClientRect();
+    return { left: box.left - board.left, right: board.right - box.right };
+  });
+}
+
+test("seventh review: dragging the panel across the bubble's room shuts and reopens the unasked bubble", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await loadBoard(page, { dock: "right", scale: 2, logPanelLastChoice: "closed" });
+  // A board 130px wider than the panel on each side once it is centred: docked, the room on its
+  // free side is well over a bubble's 160px; centred, neither side has it. The panel's width
+  // follows the screen's, so settle the two together.
+  for (let round = 0; round < 4; round++) {
+    const width = (await rectangle(page.getByTestId("stack-panel"))).width;
+    const target = Math.round(width + 2 * 130);
+    if (page.viewportSize()!.width === target) break;
+    await page.setViewportSize({ width: target, height: 800 });
+    await waitForStill(page.getByTestId("stack-panel"));
+  }
+  // Premise: docked, a bubble fits beside the panel, so the next ability's opens unasked.
+  await expect(shownCallout(page)).toContainText(triggerText);
+  const done = await customizeLayout(page);
+  const docked = await rectangle(page.getByTestId("stack-panel"));
+  const board = await panelSideRoom(page);
+  // Centred, neither side has a readable bubble's 160px (plus its gap and edge).
+  const toCentre = Math.round((board.right - board.left) / 2);
+  expect(toCentre).toBeLessThan(-10);
+  await dragPanel(page, toCentre);
+  const centred = await panelSideRoom(page);
+  expect(Math.max(centred.left, centred.right)).toBeLessThan(160);
+  // Released there, no bubble stays open unasked, in the editor and after it.
+  await expect(shownCallout(page)).toHaveCount(0);
+  await done.click();
+  await expect(done).toHaveCount(0);
+  await expect(shownCallout(page)).toHaveCount(0);
+
+  // Dragged back to its dock, the next ability's bubble opens again beside it.
+  const back = await customizeLayout(page);
+  const now = await rectangle(page.getByTestId("stack-panel"));
+  await dragPanel(page, Math.round(docked.x - now.x));
+  await expect(shownCallout(page)).toContainText(triggerText);
+  await back.click();
+  await expect(back).toHaveCount(0);
+  await expect(shownCallout(page)).toContainText(triggerText);
+  const bubble = await rectangle(shownCallout(page));
+  const panel = await rectangle(page.getByTestId("stack-panel"));
+  expect(bubble.x + bubble.width).toBeLessThanOrEqual(panel.x);
+});
+
+// Birthing Ritual's end-step trigger (the engine's committed export of the printed card): one of
+// the longest printed triggers, no targets. Every nested ability carries its source.
+function longTriggerState() {
+  const base = imagoBoardState();
+  const ritual = cardExport("birthing ritual") as CardExport & { triggers: Array<{ description: string; execute: Record<string, unknown> }> };
+  const trigger = ritual.triggers[0];
+  const sourceId = 113;
+  const stamp = (ability: unknown): unknown => {
+    if (!ability || typeof ability !== "object") return ability;
+    const node = ability as Record<string, unknown>;
+    return {
+      ...node, source_id: sourceId, controller: 0, targets: [],
+      ...(node.sub_ability ? { sub_ability: stamp(node.sub_ability) } : {}),
+      ...(node.else_ability ? { else_ability: stamp(node.else_ability) } : {}),
+    };
+  };
+  const imago = base.objects[landfallIds[0]];
+  const source = {
+    ...imago, id: sourceId, name: ritual.name, card_id: 12, card_types: ritual.card_type, mana_cost: ritual.mana_cost,
+    power: null, base_power: null, toughness: null, base_toughness: null,
+    color: ["Green"], base_color: ["Green"], timestamp: sourceId,
+  };
+  return {
+    ...base,
+    objects: { ...base.objects, [sourceId]: source },
+    battlefield: [...base.battlefield, sourceId],
+    stack: [{
+      id: 200, source_id: sourceId, controller: 0,
+      kind: { type: "TriggeredAbility", data: {
+        source_id: sourceId, source_name: ritual.name, description: trigger.description,
+        ability: { ...(stamp(trigger.execute) as Record<string, unknown>), source_card_id: 12, description: trigger.description },
+      } },
+    }],
+  };
+}
+
+test("seventh review: a keyboard reaches and scrolls to the last line of ability text taller than its cap", async ({ page }) => {
+  // The smallest phone on its side: the text's cap is 40% of 320px.
+  await page.setViewportSize({ width: 568, height: 320 });
+  await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed", custom: { state: longTriggerState(), count: 1 } });
+  const entry = page.locator('[data-stack-entry="200"]');
+  const bubble = await openCallout(page, entry);
+  // The ability's text, by its 40vh cap (the box that scrolls).
+  const description = bubble.locator('[class*="max-h-[40vh]"]');
+  await expect(description).toHaveCount(1);
+  // Premise: the printed text is taller than its 40vh cap here, so it scrolls.
+  await expect.poll(() => description.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(8);
+  // Tab from the card reaches the text before any of the bubble's controls (the card's Tab
+  // bridge; Chromium also makes scrollers focusable on its own, Safari does not, so the order
+  // is what matters).
+  const stops: string[] = [];
+  for (let press = 0; press < 30; press++) {
+    await page.keyboard.press("Tab");
+    const stop = await page.evaluate(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active?.closest("[data-stack-callout]")) return "outside";
+      if (active.matches('[class*="max-h-[40vh]"]')) return "text";
+      return active.tagName === "BUTTON" ? "button" : "other";
+    });
+    stops.push(stop);
+    if (stop === "text" || stop === "button") break;
+  }
+  expect(stops[stops.length - 1], `stops from the card: ${stops.join(", ")}`).toBe("text");
+  await expect(description).toBeFocused();
+  const sent = () => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages.length);
+  const sentBefore = await sent();
+  for (let press = 0; press < 20; press++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("End");
+  await expect.poll(() => description.evaluate((element) =>
+    element.scrollTop + element.clientHeight >= element.scrollHeight - 1)).toBe(true);
+  // Its last line is on screen, inside the text's own box.
+  const lastLine = await description.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rects = Array.from(range.getClientRects());
+    const last = rects[rects.length - 1];
+    const box = element.getBoundingClientRect();
+    return { bottom: last.bottom, boxBottom: box.bottom, top: last.top, boxTop: box.top };
+  });
+  expect(lastLine.bottom).toBeLessThanOrEqual(lastLine.boxBottom + 1);
+  expect(lastLine.top).toBeGreaterThanOrEqual(lastLine.boxTop - 1);
+  // Scrolling the text sent nothing to the game.
+  await expect(description).toBeFocused();
+  expect(await sent()).toBe(sentBefore);
+  await expect(shownCallout(page)).toBeVisible();
+});
 
 test("fifth review F1: crossing the menu preserves a held stack drag and saves the drop", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 800 });

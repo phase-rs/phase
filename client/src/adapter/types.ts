@@ -4873,6 +4873,8 @@ export interface DerivedViews {
   pass_destination?: PassDestination | null;
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
+  /** A shortened-shortcut refusal for the eligible viewer, or a server frame without a decision. */
+  auto_pass_refusal?: "ShortenedShortcut" | "NoDecision";
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];

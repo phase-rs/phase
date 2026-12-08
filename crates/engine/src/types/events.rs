@@ -2011,6 +2011,11 @@ pub enum GameEvent {
     },
     BlockersDeclared {
         assignments: Vec<(ObjectId, ObjectId)>,
+        /// CR 400.7 + CR 509.3a: the exact blocker incarnation for each
+        /// assignment, parallel to `assignments`. Legacy and synthetic events
+        /// may leave this empty; those callers retain the bare-id fallback.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocker_incarnations: Vec<Option<u64>>,
     },
     /// CR 509.3c + CR 509.3e: An attacker-side becomes-blocked occurrence whose
     /// referent is the ATTACKER. Raw form: an effect or an entering blocker

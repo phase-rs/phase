@@ -33,3 +33,12 @@ export function manualPassOffered(store: PassInputs): boolean {
   if (needsBoundPass(store) && !currentPass(store, getPlayerId())) return false;
   return destination !== undefined || legalActions.some(action => action.type === "PassPriority");
 }
+
+/**
+ * The engine publishes `pass_destination: null` when it withholds the pass at a priority window: Pass Priority,
+ * Resolve and Space send nothing. Every other waiting state is also null and is not a withheld pass, and an absent
+ * field (an older writer) is not withheld either.
+ */
+export function isPassWithheld({ gameState }: Pick<GameStore, "gameState">): boolean {
+  return gameState?.waiting_for?.type === "Priority" && gameState.derived?.pass_destination === null;
+}
