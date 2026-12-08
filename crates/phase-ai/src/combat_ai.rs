@@ -2153,14 +2153,10 @@ pub(crate) fn choose_blocker_declaration(
     let posture = crate::combat_tax::plan_block_tax(state, player, features, &proposed);
     let action = complete_blocker_proposal(state, player, &proposed, posture);
 
+    // Under a blocker cap the heuristic passes spend the allowance in value order,
+    // even when the cap equals the number of available blockers, so check survival.
     let allowance = distinct_blocker_allowance(state, player);
-    if allowance == 0
-        || allowance
-            >= valid_block_targets
-                .values()
-                .filter(|targets| !targets.is_empty())
-                .count()
-    {
+    if allowance == 0 || allowance == usize::MAX {
         return action;
     }
     let GameAction::DeclareBlockers { assignments } = &action else {
