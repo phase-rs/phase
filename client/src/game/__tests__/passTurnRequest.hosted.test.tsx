@@ -248,6 +248,14 @@ describe("hosted Pass turn", () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith(OFFER, 0);
     expect(present.mock.calls.filter(([effect]) => effect.event.type === "DamageDealt")
       .map(([effect]) => effect.event)).toEqual([resolution[0]]);
+    // A player hit whose step also changes that player's life shows its number
+    // at the hit's contact point, not as the step begins. Step frame by frame
+    // to it; the board stays uncommitted on every frame before it.
+    for (let ms = 0; ms < 2_000 && screen.queryAllByText("-3").length === 0; ms += 16) {
+      expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+      expect(useGameStore.getState().gameState?.stack).toEqual(offered.stack);
+      await act(async () => { await vi.advanceTimersByTimeAsync(16); });
+    }
     expect(screen.getAllByText("-3")).toHaveLength(1);
     expect(useAnimationStore.getState().activeStep).not.toBeNull();
     expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
