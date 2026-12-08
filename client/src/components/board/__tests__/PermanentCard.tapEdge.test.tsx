@@ -620,12 +620,15 @@ describe("PermanentCard tap edges", () => {
       visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    // Resume well inside the flash's own 300 ms, so only the hide can end it.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
     act(() => {
       visibility.mockReturnValue("visible");
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(card.querySelector("[data-tap-flash]")).toBeNull();
+    expect(rotate.get()).toBe(90);
+    expect(rotate.isAnimating()).toBe(false);
     for (const elapsed of [10, 160, 1000]) {
       await advanceMotionTime(elapsed);
       expect(rotate.get()).toBe(90);
