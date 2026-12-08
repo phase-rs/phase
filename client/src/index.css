@@ -583,7 +583,8 @@ select.select-dark option {
     min-width: 2.75rem;
   }
 
-  .touch-size {
+  .touch-size,
+  [data-combat-phase-indicator] > button {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }
