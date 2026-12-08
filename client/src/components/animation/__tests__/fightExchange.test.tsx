@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { RefObject } from "react";
-import type { Scene, Texture } from "three";
+import type { Mesh, Scene, ShaderMaterial, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
@@ -20,8 +20,9 @@ import { applyScreenShake } from "../ScreenShake.tsx";
 // strike code run on a renderer that draws nothing.
 /** For each submitted frame, whether it drew a flurry's impact ring. */
 const drawnImpacts = vi.hoisted(() => [] as boolean[]);
-/** For each submitted frame, whether it drew a strike and a struck copy. */
-const drawnStrikes = vi.hoisted(() => [] as { strike: boolean; copy: boolean }[]);
+/** For each submitted frame: whether it drew a strike's impact ring and a
+ *  struck copy, and how far that copy is knocked from rest. */
+const drawnStrikes = vi.hoisted(() => [] as { ring: boolean; copy: boolean; push: number }[]);
 
 vi.mock("three", async (importOriginal) => {
   const three = await importOriginal<typeof import("three")>();
@@ -36,9 +37,13 @@ vi.mock("three", async (importOriginal) => {
     render(scene: Scene) {
       const blow = scene.getObjectByName("damage-blow");
       drawnImpacts.push(Boolean(blow?.visible && blow.children.at(-1)?.visible));
+      const strike = scene.getObjectByName("damage-strike");
+      const copy = scene.getObjectByName("damage-hit");
+      const uniforms = copy && ((copy.children[0] as Mesh).material as ShaderMaterial).uniforms;
       drawnStrikes.push({
-        strike: Boolean(scene.getObjectByName("damage-strike")?.visible),
-        copy: Boolean(scene.getObjectByName("damage-hit")?.visible),
+        ring: Boolean(strike?.children.some((child) => child.visible && "RING" in (((child as Mesh).material as ShaderMaterial).defines ?? {}))),
+        copy: Boolean(copy?.visible),
+        push: uniforms?.uPush.value.length() ?? 0,
       });
     }
     dispose() {}
@@ -357,11 +362,12 @@ describe("a spell's strike on a permanent through the real card effect layer", (
     expect(painted("-3")).toEqual({ floats: 0, pops: 0 });
     drawnStrikes.length = 0;
     await runFrames(frames);
-    expect(drawnStrikes).toEqual([{ strike: true, copy: true }]);
+    expect(drawnStrikes).toEqual([{ ring: true, copy: true, push: 0 }]);
     expect(painted("-3")).toEqual({ floats: 1, pops: 0 });
     await advance(100);
     await runFrames(frames);
-    expect(drawnStrikes.at(-1)).toEqual({ strike: true, copy: true });
+    expect(drawnStrikes.at(-1)).toMatchObject({ copy: true });
+    expect(drawnStrikes.at(-1)!.push).toBeGreaterThan(0);
     expect(painted("-3")).toEqual({ floats: 1, pops: 0 });
   });
 });
