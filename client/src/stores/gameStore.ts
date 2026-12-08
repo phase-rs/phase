@@ -1976,7 +1976,10 @@ export const useGameStore = create<GameStore>()(
           ...(opts?.events
             ? {
                 events: opts.events,
-                eventsPresented: accepted && opts.presentEvents !== false,
+                // Visibility can change while the director is awaited. Fence publication,
+                // including unmounted cards' pending tap edges, not just animation startup.
+                eventsPresented: accepted && opts.presentEvents !== false
+                  && (typeof document === "undefined" || !document.hidden),
                 eventHistory: [...prev.eventHistory, ...opts.events].slice(-1000),
               }
             : {}),
