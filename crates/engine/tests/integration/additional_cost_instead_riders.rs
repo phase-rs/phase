@@ -224,6 +224,13 @@ fn behold_damage_reads_the_selected_occurrence() {
             "Dragon's Fire",
             true,
             Some(Zone::Battlefield),
+            Some("Boomerang"),
+            0,
+        ),
+        (
+            "Dragon's Fire",
+            true,
+            Some(Zone::Battlefield),
             Some("Giant Growth"),
             7,
         ),
@@ -252,10 +259,18 @@ fn behold_damage_reads_the_selected_occurrence() {
         let mut scenario = setup();
         let spell = card(&mut scenario, P0, name, Zone::Hand);
         let growth = card(&mut scenario, P0, "Giant Growth", Zone::Hand);
-        let motion = response
-            .filter(|name| matches!(*name, "Ephemerate" | "Unsummon"))
-            .map(|name| card(&mut scenario, P0, name, Zone::Hand));
-        let song = (response == Some("Song of the Dryads")).then(|| {
+        let motion = match response {
+            Some("Boomerang") => {
+                scenario.add_basic_land(P1, ManaColor::Blue);
+                scenario.add_basic_land(P1, ManaColor::Blue);
+                Some(card(&mut scenario, P1, "Boomerang", Zone::Hand))
+            }
+            Some(name @ ("Ephemerate" | "Unsummon")) => {
+                Some(card(&mut scenario, P0, name, Zone::Hand))
+            }
+            _ => None,
+        };
+        let song = matches!(response, Some("Song of the Dryads" | "Boomerang")).then(|| {
             card(&mut scenario, P0, "Sigarda's Aid", Zone::Battlefield);
             card(&mut scenario, P0, "Song of the Dryads", Zone::Hand)
         });
@@ -384,6 +399,11 @@ fn behold_damage_reads_the_selected_occurrence() {
             assert_eq!(runner.state().objects[&chosen].power, Some(7));
         }
         if let Some(motion) = motion {
+            if response == Some("Boomerang") {
+                // CR 608.2h + CR 208.3 + CR 107.2: The chosen permanent
+                // leaves as a land, so its last known power is undetermined.
+                runner.act(GameAction::PassPriority).unwrap();
+            }
             let _ = runner.cast(motion).target_objects(&[chosen]).commit();
             runner.resolve_top();
             assert_eq!(runner.state().stack.len(), 1);
@@ -500,28 +520,34 @@ fn paying_bargain_does_not_enable_the_declined_behold_rider() {
 
 #[test]
 fn foul_tongue_invocation_gains_life_for_revealing_or_controlling_a_dragon() {
-    for (dragon_zone, life_gain) in [
-        (Some(Zone::Hand), 4),
-        (Some(Zone::Battlefield), 4),
-        (None, 0),
+    for (dragon_zone, bounce, life_gain) in [
+        (Some(Zone::Hand), false, 4),
+        (Some(Zone::Battlefield), false, 4),
+        (Some(Zone::Battlefield), true, 4),
+        (None, false, 0),
     ] {
         let mut scenario = setup();
         let spell = card(&mut scenario, P0, "Foul-Tongue Invocation", Zone::Hand);
-        let revealed_dragon = match dragon_zone {
+        let dragon = match dragon_zone {
             Some(Zone::Hand) => Some(
                 scenario
                     .add_creature_to_hand(P0, "Dragon", 4, 4)
                     .with_subtypes(vec!["Dragon"])
                     .id(),
             ),
-            Some(Zone::Battlefield) => {
+            Some(Zone::Battlefield) => Some(
                 scenario
                     .add_creature(P0, "Dragon", 4, 4)
-                    .with_subtypes(vec!["Dragon"]);
-                None
-            }
+                    .with_subtypes(vec!["Dragon"])
+                    .id(),
+            ),
             _ => None,
         };
+        let revealed_dragon = dragon.filter(|_| dragon_zone == Some(Zone::Hand));
+        let unsummon = bounce.then(|| {
+            scenario.add_basic_land(P1, ManaColor::Blue);
+            card(&mut scenario, P1, "Unsummon", Zone::Hand)
+        });
         let sacrifice = scenario.add_vanilla(P1, 2, 2);
         let survivor = scenario.add_vanilla(P1, 3, 3);
         for _ in 0..3 {
@@ -580,6 +606,17 @@ fn foul_tongue_invocation_gains_life_for_revealing_or_controlling_a_dragon() {
         assert!(targeted);
         assert_eq!(revealed, revealed_dragon.is_some());
         assert_eq!(runner.state().stack.len(), 1);
+        if let Some(unsummon) = unsummon {
+            // CR 601.2i: Invocation checks control when it becomes cast.
+            let dragon = dragon.expect("Dragon controlled when Invocation was cast");
+            runner.act(GameAction::PassPriority).unwrap();
+            let _ = runner.cast(unsummon).target_object(dragon).commit();
+            assert_eq!(runner.state().stack.len(), 2);
+            runner.resolve_top();
+            assert_priority(&runner);
+            assert_eq!(runner.state().stack.len(), 1);
+            assert_eq!(runner.state().objects[&dragon].zone, Zone::Hand);
+        }
         runner.resolve_top();
 
         let WaitingFor::EffectZoneChoice {
@@ -606,7 +643,11 @@ fn foul_tongue_invocation_gains_life_for_revealing_or_controlling_a_dragon() {
         assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
         assert_eq!(runner.state().objects[&sacrifice].zone, Zone::Graveyard);
         assert_eq!(runner.state().objects[&survivor].zone, Zone::Battlefield);
-        assert_eq!(runner.life(P0) - life_before, life_gain, "{dragon_zone:?}");
+        assert_eq!(
+            runner.life(P0) - life_before,
+            life_gain,
+            "{dragon_zone:?}, bounce={bounce}"
+        );
     }
 }
 
