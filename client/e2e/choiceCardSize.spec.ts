@@ -185,12 +185,18 @@ test("a thirty-card choice keeps compact cards and never scrolls sideways", asyn
   expect(sideways).toBeLessThanOrEqual(0);
 });
 
-for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 768 }, { width: 640, height: 360 }, { width: 1024, height: 360 }]) {
+// The width a whole seven-card set is known to fit at: above 92px, a fallback to
+// 92px is a regression. Nothing above 92px fits at 640x360.
+for (const viewport of [
+  { width: 1366, height: 768, fitted: 147 }, { width: 1024, height: 768, fitted: 147 },
+  { width: 640, height: 360, fitted: 92 }, { width: 1024, height: 360, fitted: 102 },
+]) {
   test(`legal Faithless Looting discard fits complete cards or the 92px fallback at ${viewport.width}x${viewport.height}`, async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.setViewportSize(viewport);
     const tiles = await loadDiscard(page, 7);
+    await expect.poll(async () => Math.abs(await tileWidth(tiles)() - viewport.fitted)).toBeLessThanOrEqual(2);
     // Check regrouping and the keep counter as well as the initial layout.
     for (const mode of ["initial", "grouped", "keep", "ungrouped"] as const) {
       if (mode === "grouped") await page.getByRole("combobox", { name: "Group", exact: true }).selectOption("type");
@@ -254,3 +260,24 @@ for (const count of [7, 13]) {
     for (const sideways of overflow) expect(sideways).toBeLessThanOrEqual(0);
   });
 }
+
+test("resizing refits the cards without a ResizeObserver loop error, with classic scrollbars", async ({ playwright, baseURL }) => {
+  // Headless Chromium hides scrollbars by default; the loop needs one that takes width.
+  const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+  try {
+    const page = await browser.newPage({ baseURL, viewport: { width: 640, height: 360 } });
+    await page.addInitScript(() => {
+      const messages: string[] = [];
+      Object.assign(window, { resizeErrors: messages });
+      window.addEventListener("error", (event) => messages.push(event.message));
+    });
+    const tiles = await loadDiscard(page, 7);
+    for (const [width, height, fitted] of [[1366, 768, 147], [1024, 360, 102], [1366, 768, 147]]) {
+      await page.setViewportSize({ width, height });
+      await expect.poll(async () => Math.abs(await tileWidth(tiles)() - fitted)).toBeLessThanOrEqual(2);
+    }
+    expect(await page.evaluate(() => (window as unknown as { resizeErrors: string[] }).resizeErrors)).toEqual([]);
+  } finally {
+    await browser.close();
+  }
+});

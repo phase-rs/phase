@@ -116,7 +116,14 @@ export default function SelectableCardGrid({
       if (scroller.style.getPropertyValue("--card-w") !== next) scroller.style.setProperty("--card-w", next);
     };
     fit();
-    const observer = new ResizeObserver(fit);
+    // Writing --card-w resizes the observed probe, so a write made while the
+    // observer is delivering raises "ResizeObserver loop" errors: wait a frame.
+    let frame = 0;
+    const scheduleFit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    };
+    const observer = new ResizeObserver(scheduleFit);
     observer.observe(dialog);
     observer.observe(scroller);
     observer.observe(probe);
@@ -125,10 +132,11 @@ export default function SelectableCardGrid({
     for (const element of scroller.parentElement!.children) {
       if (element !== scroller) observer.observe(element);
     }
-    window.addEventListener("resize", fit);
+    window.addEventListener("resize", scheduleFit);
     return () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
-      window.removeEventListener("resize", fit);
+      window.removeEventListener("resize", scheduleFit);
     };
   }, [groups, counterDisplay, toolbarStart, showToolbar]);
 
