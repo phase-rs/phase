@@ -650,11 +650,13 @@ fn overabundance_tyrant_board(torbran: bool) -> (GameRunner, ObjectId, ObjectId,
 }
 
 /// CR 608.2g + CR 605.4a + CR 616.1: P1 pays Leyline Tyrant's {R} during
-/// resolution, a payment that has no way to suspend for a choice. Tapping the
-/// Mountain sets off Overabundance, whose 1 damage to P1 meets Furnace of
-/// Rath and Torbran, and P1 must choose their order (CR 616.1). The payment
-/// cannot ask, so the Mountain cannot fund it: the prompt offers 0, and
-/// paying 0 taps nothing and deals no damage.
+/// resolution. Tapping the Mountain sets off Overabundance, whose 1 damage to
+/// P1 meets Furnace of Rath and Torbran, and P1 must choose their order
+/// (CR 616.1). The rules let P1 tap the Mountain and answer (CR 608.2g), but
+/// the engine's rootless payment cannot suspend for the question, so it
+/// refuses the Mountain as a source (engine limitation, tracker #11908; this
+/// row changes when that lands): the prompt offers 0, and paying 0 taps
+/// nothing and deals no damage.
 #[test]
 fn rootless_tyrant_payment_refuses_a_source_whose_overabundance_damage_needs_an_order() {
     let (mut runner, mountain, _, _) = overabundance_tyrant_board(true);
@@ -1108,9 +1110,10 @@ fn painland_tyrant_board(
 
 /// CR 608.2g + CR 605.3b + CR 615.1a + CR 616.1: the Forge's damage is part
 /// of its mana ability. Under Urza's Armor and Furnace of Rath, P0 chooses
-/// their order (1 → 0 → 0, or 1 → 2 → 1). The rootless payment cannot ask,
-/// so the Forge cannot fund it: the prompt offers 0, and paying 0 taps
-/// nothing. The reflexive trigger still resolves and the game continues.
+/// their order (1 → 0 → 0, or 1 → 2 → 1). The engine's rootless payment
+/// cannot suspend for that question, so it refuses the Forge as a source
+/// (engine limitation, tracker #11908): the prompt offers 0, and paying 0
+/// taps nothing. The reflexive trigger still resolves and the game continues.
 #[test]
 fn rootless_tyrant_payment_refuses_a_painland_whose_damage_needs_an_order() {
     let (mut runner, forge, _, _) = painland_tyrant_board(false, true);
@@ -1166,8 +1169,9 @@ fn rootless_tyrant_payment_counts_a_painland_under_one_replacement() {
 }
 
 /// CR 608.2g + CR 616.1: two sources, only one of which raises the order
-/// question. Two {R} would need the Forge, so 2 is refused; one {R} is paid
-/// from the Mountain, leaving the Forge untapped.
+/// question. Two {R} would need the Forge, which the rootless payment refuses
+/// (engine limitation, tracker #11908), so 2 is refused; one {R} is paid from
+/// the Mountain, leaving the Forge untapped.
 #[test]
 fn rootless_tyrant_payment_uses_the_mountain_beside_a_refused_painland() {
     let (mut runner, forge, mountain, _) = painland_tyrant_board(true, true);

@@ -28948,8 +28948,8 @@ pub(super) fn can_pay_effect_mana_cost_after_auto_tap(
     // CR 605.4a + CR 608.2d: the pre-spend settlement resolves deterministic
     // bonuses without needing a continuation. The live rootless boundary
     // settles exactly the same choice-free firings and carries the rest to its
-    // release boundary, so a settled bonus is payable regardless of what else
-    // the frame owes.
+    // release boundary, so a settled bonus is payable even when other firings
+    // in the frame are carried.
     let settlement = super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &tap_events);
     // CR 608.2g + CR 605.3b + CR 605.4a + CR 616.1: a payment with no resume
     // root cannot suspend for an interaction its mana frame leaves unanswered
