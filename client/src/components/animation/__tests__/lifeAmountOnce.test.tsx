@@ -218,11 +218,11 @@ const aggregate = (amounts: [number, number][]): GameEvent => ({
   },
 });
 
-/** Eleven Warrior tokens hit seat 1, and its own lifelink blocker of another attacker gains it 3. */
+/** Twelve Warrior tokens hit seat 1, and its own lifelink blocker of another attacker gains it 3. */
 const flurryThenGain: GameEvent[] = [
-  ...Array.from({ length: 11 }, (_, i) => [lose(1, 19 - i, 20 + i), strikeFrom(20 + i, 1)]).flat(),
-  change(3, 12),
-  aggregate(Array.from({ length: 11 }, (_, i): [number, number] => [20 + i, 1])),
+  ...Array.from({ length: 12 }, (_, i) => [lose(1, 19 - i, 20 + i), strikeFrom(20 + i, 1)]).flat(),
+  change(3, 11),
+  aggregate(Array.from({ length: 12 }, (_, i): [number, number] => [20 + i, 1])),
 ];
 
 /** A change on seat 0, the attacking seat, that is no hit's. */
@@ -345,9 +345,9 @@ describe("each hit paints its own amount at its own impact", () => {
       });
 
       it("a gain collected into a flurry is not netted against the hits' loss", () => {
-        const { paints } = record(flurryThenGain, ["-11", "+3", "-8"]);
-        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-11"]);
-        expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(12);
+        const { paints } = record(flurryThenGain, ["-12", "+3", "-9"]);
+        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-12"]);
+        expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(11);
       });
 
       // Seat 0 gains or loses beside damage to another seat or to creatures.
@@ -362,7 +362,9 @@ describe("each hit paints its own amount at its own impact", () => {
               motionPreference.reduced = reduced;
               const { paints, landedAt } = record([...events], [amount], readoutOnHud, 0);
               expect(paints.map((paint) => paint.amount)).toEqual([amount]);
+              // With the damage: not before it, nor a frame or two after.
               expect(paints[0].at).toBeGreaterThanOrEqual(impact);
+              expect(paints[0].at).toBeLessThan(impact + 40);
               expect(paints[0].total).toBe(total);
               expect(landedAt).toBeGreaterThanOrEqual(impact);
             });

@@ -667,6 +667,8 @@ function findAggregateReplacements(
 interface FallbackRun {
   nextIndex: number;
   step: AnimationStep;
+  /** Events past `nextIndex` that this step also presents. */
+  consumedIndices?: Set<number>;
 }
 
 interface EventRunCollapseRule {
@@ -820,6 +822,7 @@ function findFallbackRun(
   startIndex: number,
   pacingMultipliers: Record<PacingCategory, number>,
   heldLosses: Map<number, StepEffect[]>,
+  consumed: Set<number>,
 ): FallbackRun | null {
   const firstUnit = matchingAdjacentDamageUnit(events, startIndex, null);
   if (!firstUnit) return null;
@@ -854,8 +857,16 @@ function findFallbackRun(
     heldLosses.delete(damageIndex);
   }
 
+  const aggregateIndex = events.findIndex(
+    (event, eventIndex) => eventIndex >= index && event.type === "CombatDamageDealtToPlayer",
+  );
+  const segmentEnd = aggregateIndex === -1 ? index - 1 : aggregateIndex - 1;
+  const unlinkedLife = findUnlinkedLifeChanges(events, index, segmentEnd, consumed);
+  for (const [key, change] of unlinkedLife.changes) lifeChanges.set(key, change);
+
   return {
     nextIndex: index,
+    consumedIndices: unlinkedLife.indices,
     step: buildGroupedStep(
       playerId,
       sourceIds,
@@ -932,9 +943,10 @@ export function normalizeEvents(
 
     const fallbackRun = fallbackBlockedIndices.has(index)
       ? null
-      : findFallbackRun(events, index, pacingMultipliers, heldLosses);
+      : findFallbackRun(events, index, pacingMultipliers, heldLosses, skipIndices);
     if (fallbackRun) {
       steps.push(fallbackRun.step);
+      for (const consumed of fallbackRun.consumedIndices ?? []) skipIndices.add(consumed);
       index = fallbackRun.nextIndex - 1;
       continue;
     }

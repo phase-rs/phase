@@ -175,6 +175,18 @@ export function isLossOfHit(life: AnimationEvent, hit: AnimationEvent): boolean 
  *  takes to reach its target (ms, before speed multiplier). */
 export const DAMAGE_CAUSE_IMPACT_MS = 440;
 
+/** How long damage takes to reach what it hits: its cause's strike, else the
+ *  source's slam. */
+function damageFlightMs(
+  event: AnimationEvent,
+  causeState: GameState | null,
+  strikeBand: CombatStrikeBand | undefined,
+): number {
+  return damageCauseOf(event, causeState)
+    ? DAMAGE_CAUSE_IMPACT_MS
+    : (strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS);
+}
+
 /** When `event`'s hit lands. `causeState` is the pre-event state when card VFX
  *  present damage causes (`damageCauseOf`), else `null`. `strikeBand` is the
  *  band the normalizer carried on the effect; without one (non-combat damage,
@@ -186,11 +198,7 @@ export function impactDelayMsForAnimationEvent(
 ): number {
   if (event.type === "GroupedDamageFlurry") return GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS;
   if (event.type === "DamageDealt") {
-    if ("Player" in event.data.target) {
-      return damageCauseOf(event, causeState)
-        ? DAMAGE_CAUSE_IMPACT_MS
-        : (strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS);
-    }
+    if ("Player" in event.data.target) return damageFlightMs(event, causeState, strikeBand);
     // A creature strike lands when its slam does; only a carried band (a
     // combat hit normalized from the pre-event state) reports it.
     return strikeBand?.flightMs ?? 0;
@@ -233,11 +241,11 @@ export function lifeChangeImpactDelayMs(
 }
 
 /** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
- *  A struck permanent with no combat band still takes a card's slam to reach. */
+ *  A struck permanent takes as long to reach as a struck player. */
 function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
   const { event, strikeBand } = effect;
   if (event.type === "DamageDealt" && !("Player" in event.data.target)) {
-    return strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS;
+    return damageFlightMs(event, causeState, strikeBand);
   }
   return impactDelayMsForAnimationEvent(event, causeState, strikeBand);
 }
