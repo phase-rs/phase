@@ -8,6 +8,7 @@ import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
 import { director } from "../../../animation/director.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { lifeChangeImpactDelayMs, type StepEffect } from "../../../animation/types.ts";
+import { audioManager } from "../../../audio/AudioManager.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -115,8 +116,9 @@ function delayedDamage() {
   return impactDelay;
 }
 
-function lifeTotal() {
-  const total = screen.queryByText("20");
+// A missing total fails as an assertion, not a lookup error.
+function lifeTotal(shown = "20") {
+  const total = screen.queryByText(shown);
   expect(total).not.toBeNull();
   return total!;
 }
@@ -208,15 +210,15 @@ describe("LifeTotal effects pacing", () => {
           const isInfect = attacker.id === elf.id;
           const flight = isInfect ? COMBAT_STRIKE_BANDS.light.flightMs : COMBAT_STRIKE_BANDS.medium.flightMs;
           const duration = useAnimationStore.getState().activeStep!.duration;
-          expect(screen.getByText(shownLife).classList.contains("bg-red-500/30")).toBe(false);
+          expect(lifeTotal(shownLife).classList.contains("bg-red-500/30")).toBe(false);
           expect(screen.queryByText(isInfect ? "-1" : "-3")).toBeNull();
           act(() => vi.advanceTimersByTime(flight - 1));
           expect(screen.queryByText(isInfect ? "-1" : "-3")).toBeNull();
-          expect(screen.getByText(shownLife).classList.contains("bg-red-500/30")).toBe(false);
+          expect(lifeTotal(shownLife).classList.contains("bg-red-500/30")).toBe(false);
           act(() => vi.advanceTimersByTime(1));
           expect(screen.queryByText(isInfect ? "-1" : "-3")).not.toBeNull();
           if (!isInfect) shownLife = "17";
-          expect(screen.getByText(shownLife).classList.contains("bg-red-500/30")).toBe(!isInfect);
+          expect(lifeTotal(shownLife).classList.contains("bg-red-500/30")).toBe(!isInfect);
           expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
           act(() => vi.advanceTimersByTime(duration - flight));
         }
@@ -258,14 +260,35 @@ describe("LifeTotal effects pacing", () => {
     });
   });
 
+  describe("non-combat hit feedback", () => {
+    it.each([0, 0.1])("keeps Prodigal Pyromancer's hit sound with Minimal VFX at combat pacing %s", async (combat) => {
+      usePreferencesStore.setState({
+        vfxQuality: "minimal",
+        pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1, combat },
+      });
+      const playSfx = vi.spyOn(audioManager, "playSfx");
+      // Prodigal Pyromancer (1/1): "{T}: This creature deals 1 damage to any target."
+      const pyromancer = gameObjectFactory.withId(15).named("Prodigal Pyromancer")
+        .creature(1, 1).ownedBy(1).build();
+      const events: GameEvent[] = [
+        { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: 19 } },
+        { type: "DamageDealt", data: { source_id: 15, target: { Player: 0 }, amount: 1, is_combat: false } },
+      ];
+      const { playback } = playCombatBatch([pyromancer], events, 19);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      await playback;
+      expect(playSfx.mock.calls.filter(([sound]) => sound === "DamageDealt")).toHaveLength(1);
+    });
+  });
+
   describe("visible combat hit timing", () => {
     it.each([
       { name: "Minimal VFX", quality: "minimal", source: "rendered", startsAtZero: false },
       { name: "a rendered slam", quality: "full", source: "rendered", startsAtZero: false },
-      { name: "a missing source card", quality: "full", source: "missing", startsAtZero: false },
-      { name: "Minimal VFX after Effects rises from zero", quality: "minimal", source: "rendered", startsAtZero: true },
-      { name: "a rendered slam after Effects rises from zero", quality: "full", source: "rendered", startsAtZero: true },
-    ] as const)("lands the damage number, total and flash together with $name", async ({ quality, source, startsAtZero }) => {
+      { name: "no source card", quality: "full", source: "missing", startsAtZero: false },
+      { name: "Minimal VFX, Effects from 0", quality: "minimal", source: "rendered", startsAtZero: true },
+      { name: "a rendered slam, Effects from 0", quality: "full", source: "rendered", startsAtZero: true },
+    ] as const)("lands number, total and flash together with $name", async ({ quality, source, startsAtZero }) => {
       usePreferencesStore.setState({
         vfxQuality: quality,
         pacingMultipliers: { ...preferences.pacingMultipliers, effects: startsAtZero ? 0 : 1 },
