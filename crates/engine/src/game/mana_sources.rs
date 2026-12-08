@@ -1404,8 +1404,11 @@ pub(crate) fn activate_mana_source_option_with_output(
     }
     // CR 605.4a + CR 608.2d: the fallback tap has no mana-ability frame whose
     // completion settles its range, so it is the last owner of the selections
-    // it wrote for its own tap. Its coupled triggered mana abilities resolve
-    // here, using those selections, and what none of them took is released.
+    // it wrote for its own tap. Its coupled triggered mana abilities that only
+    // add mana resolve here, using those selections, and what none of them
+    // took is released. One that does more (Overabundance's damage) is left
+    // to the caller's fixed point; this row produces one type, so that
+    // occurrence owes no choice and needs no selection.
     if option.ability_index.is_none() {
         super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
         super::triggers::release_tap_selections(state, &events[start..]);
