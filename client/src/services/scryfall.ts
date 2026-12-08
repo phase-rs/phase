@@ -353,8 +353,8 @@ export function loadPrintingsData(): Promise<PrintingsDataMap | null> {
  * would fetch. Pack planning also awaits `warmPrintingsShards`, which the
  * first plan in a tab starts; a measurement in a tab where that warm-up last
  * failed transiently retries it, and one where the family is not served does
- * not (the answer is kept for the tab). Its failure direction is the safe
- * one — it declines to measure rather than declining to protect.
+ * not (the answer is kept for the tab). The conjunction's failure direction is
+ * the safe one — it declines to measure rather than declining to protect.
  *
  * Same shape as `isLocaleArtReady`: a synchronous predicate over this module's
  * own resolved state, doubling as the caller's "do I need to load?" gate.

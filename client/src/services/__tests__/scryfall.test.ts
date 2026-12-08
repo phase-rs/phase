@@ -2368,6 +2368,39 @@ describe("printings shard warm-up", () => {
     expect(rejecting).toHaveBeenCalledTimes(16);
   });
 
+  it("reports a shard body that errors partway through the drain as failed, and retries the family on the next call", async () => {
+    let erroring: string | null = null;
+    const fetchMock = vi.fn(async (url: string) => {
+      const served = printingsFixtureResponse(witnessCatalog, url)!;
+      if (url !== erroring) return served;
+      const reader = served.body!.getReader();
+      let chunks = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (chunks === 0) {
+            const { done, value } = await reader.read();
+            if (!done) {
+              chunks += 1;
+              controller.enqueue(value);
+              return;
+            }
+          }
+          controller.error(new TypeError("network error"));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { printingsShardUrl, warmPrintingsShards } = await loadScryfallModule();
+    erroring = printingsShardUrl("a");
+
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    erroring = null;
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+  });
+
   it.each([404, 410, 403])("reports a family whose every shard answers %i as not served, and keeps that answer", async (status) => {
     const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses(() => status);
 
