@@ -18092,6 +18092,12 @@ pub struct CastingVariantChoiceOption {
     /// alternative cost of their own (CR 118.9a).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_permission: Option<TopOfLibraryCastLatch>,
+    /// CR 601.2a: the exact object-attached grant elected by this option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_permission_index: Option<CastingPermissionIndex>,
+    /// The granting object to display beside the cast method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_permission_source: Option<ObjectId>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
     /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
@@ -74803,6 +74809,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             additional_cost: None,
             authority: None,
             library_permission: None,
+            casting_permission_index: None,
+            casting_permission_source: None,
             alternative_cost_keyword: Some(keyword.clone()),
         };
         let mut json = serde_json::to_value(&option).expect("serialize option");

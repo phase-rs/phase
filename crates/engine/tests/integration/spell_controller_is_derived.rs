@@ -2077,6 +2077,7 @@ fn announcement_window_display_uses_the_stack_entry_controller() {
             std::sync::Arc::make_mut(&mut obj.base_abilities).push(pump);
             obj.casting_permissions.push(
                 engine::types::ability::CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: engine::types::ability::PlayFromExileProvenance::Impulse,
                     duration: Duration::UntilEndOfTurn,
                     granted_to: caster,

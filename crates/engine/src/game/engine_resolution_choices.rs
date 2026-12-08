@@ -1973,6 +1973,7 @@ pub(crate) fn grant_search_found_permission_after_delivery(
     let mut ability = ResolvedAbility::new(
         Effect::GrantCastingPermission {
             permission: crate::types::ability::CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: crate::types::ability::Duration::Permanent,
@@ -15879,6 +15880,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::Permanent,

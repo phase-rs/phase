@@ -1018,6 +1018,7 @@ fn resident_seatless_condition_both_seats() {
 
 fn impulse_grant(to: PlayerId) -> CastingPermission {
     CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
         provenance: PlayFromExileProvenance::Impulse,
         duration: Duration::UntilEndOfTurn,
         granted_to: to,

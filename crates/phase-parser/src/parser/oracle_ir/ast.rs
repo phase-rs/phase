@@ -4102,6 +4102,7 @@ mod duration_distribution_tests_7923 {
             card_filter: None,
             single_use_group: None,
             single_use: false,
+            graveyard_replacement: None,
             cast_cost_modifier: None,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             // #7948: a self-standing play permission with full cast authority,

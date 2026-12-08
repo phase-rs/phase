@@ -379,6 +379,7 @@ fn stage_lara_class_grant(runner: &mut GameRunner, id: ObjectId) {
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,

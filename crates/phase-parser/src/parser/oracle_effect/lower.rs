@@ -1325,6 +1325,26 @@ pub(super) fn attach_cast_cost_modifier_to_previous_play_from_exile(
     true
 }
 
+/// CR 614.1a + CR 608.2c: Attach the redirect to the preceding cast grant.
+pub(super) fn attach_graveyard_redirect_rider_to_previous_play_from_exile(
+    defs: &mut [AbilityDefinition],
+    destination: SpellStackToGraveyardReplacement,
+) -> bool {
+    let Some(CastingPermission::PlayFromExile {
+        provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+        graveyard_replacement,
+        ..
+    }) = find_prev_play_from_exile_permission_mut(defs)
+    else {
+        return false;
+    };
+    if graveyard_replacement.is_some() {
+        return false;
+    }
+    *graveyard_replacement = Some(destination);
+    true
+}
+
 /// Walk the previous def and its `sub_ability` chain for the rider slot on a
 /// `CastFromZone` with a lingering driver. Mirrors
 /// [`find_prev_play_from_exile_permission_mut`]: the grant lands as a sibling

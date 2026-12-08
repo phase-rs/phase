@@ -12767,6 +12767,7 @@ fn effect_fields_read_filter_population(
                         card_filter,
                         single_use_group: _,
                         single_use: _,
+                        graveyard_replacement: _,
                         cast_cost_modifier: _,
                         alt_ability_cost,
                         without_paying_mana_cost: _,
@@ -62500,6 +62501,7 @@ mod tests {
         let grant = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::Permanent,
@@ -71560,6 +71562,7 @@ mod tests {
         let grant = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextTurnOf {

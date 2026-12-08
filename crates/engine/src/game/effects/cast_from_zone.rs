@@ -3497,6 +3497,7 @@ fn record_lingering_permissions(
                 let play_duration = granted_duration.clone().unwrap_or(Duration::Permanent);
 
                 let play_permission = CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::LandLookCompanion,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: play_duration,

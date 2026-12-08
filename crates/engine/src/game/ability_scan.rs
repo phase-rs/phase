@@ -3094,6 +3094,7 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             card_filter,
             single_use_group: _,
             single_use: _,
+            graveyard_replacement: _,
             cast_cost_modifier: _,
             alt_ability_cost,
             without_paying_mana_cost: _,

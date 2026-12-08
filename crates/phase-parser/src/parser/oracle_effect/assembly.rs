@@ -46,6 +46,7 @@ use super::lower::{
     apply_where_x_to_latest_def, attach_alt_ability_cost_to_previous_play_from_exile,
     attach_cast_cost_modifier_to_previous_play_from_exile,
     attach_cast_cost_modifier_to_prior_cast_from_zone,
+    attach_graveyard_redirect_rider_to_previous_play_from_exile,
     attach_graveyard_redirect_rider_to_prior_cast_from_zone,
     attach_graveyard_redirect_rider_to_prior_free_cast_from_zones,
     attach_graveyard_redirect_rider_to_prior_graveyard_cast_grant,
@@ -3619,14 +3620,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             }
         }
 
-        // CR 614.1a + CR 608.2n: a "if that spell would be put into a graveyard,
-        // [put on library / return to hand] instead" rider that trails an
-        // optional `CastFromZone` (Kylox's Voltstrider) is a CR 608.2n
-        // destination-replacement on the cast spell. Fold the canonical rider
-        // onto the prior cast so the runtime stamps the redirect, intercepting it
-        // before the generic chain assembly mistakes a `PutAtLibraryPosition{
-        // Bottom}` for the Sanwell free-cast bottom-cleanup. Every destination,
-        // including exile, becomes the same ParentTarget rider shape.
+        // CR 614.1a + CR 608.2n: Bind "if that spell would be put into a
+        // graveyard ... instead" to the preceding cast instruction. A timed
+        // play grant carries the destination until elected. The CastFromZone
+        // fallback keeps the ParentTarget form and intercepts library-bottom
+        // redirects before generic assembly can mistake them for cleanup.
         if let Some(dest) = parse_spell_graveyard_replacement_rider(
             &clause_ir
                 .source
@@ -3634,6 +3632,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 .unwrap_or_default()
                 .to_lowercase(),
         ) {
+            if attach_graveyard_redirect_rider_to_previous_play_from_exile(&mut defs, dest.clone())
+            {
+                prev_boundary = clause_ir.boundary;
+                continue;
+            }
             if attach_graveyard_redirect_rider_to_prior_cast_from_zone(&mut defs, dest) {
                 prev_boundary = clause_ir.boundary;
                 continue;

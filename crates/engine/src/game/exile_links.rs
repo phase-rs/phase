@@ -1157,6 +1157,7 @@ mod tests {
         let play_grant = exiled(
             "Play grant",
             CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilSourceExilesAnotherCard,
@@ -1338,6 +1339,7 @@ mod tests {
 
     fn play_from_exile_permission(duration: Duration, source_id: ObjectId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
@@ -3039,6 +3041,7 @@ mod object_sweep_sharing_tests {
     /// A "play from exile" permission with the given lifetime and source.
     fn play_from_exile(duration: Duration, source_id: ObjectId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,

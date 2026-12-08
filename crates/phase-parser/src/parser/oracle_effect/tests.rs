@@ -34,6 +34,105 @@ use crate::types::mana::{ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
 
 #[test]
+fn timed_cast_grants_bind_the_printed_graveyard_redirect() {
+    for (name, text, keywords, types, subtypes) in [
+        (
+            "Dire Fleet Daredevil",
+            "First strike\nWhen this creature enters, exile target instant or sorcery card from an opponent's graveyard. You may cast it this turn, and mana of any type can be spent to cast that spell. If that spell would be put into a graveyard, exile it instead.",
+            &["First strike"][..],
+            &["Creature"][..],
+            &["Human", "Pirate"][..],
+        ),
+        (
+            "Mission Briefing",
+            "Surveil 2, then choose an instant or sorcery card in your graveyard. You may cast it this turn. If that spell would be put into your graveyard, exile it instead. (To surveil 2, look at the top two cards of your library, then put any number of them into your graveyard and the rest on top of your library in any order.)",
+            &[],
+            &["Instant"][..],
+            &[],
+        ),
+        (
+            "Nita, Forum Conciliator",
+            "Whenever you cast a spell you don't own, put a +1/+1 counter on each creature you control.\n{2}, Sacrifice another creature: Exile target instant or sorcery card from an opponent's graveyard. You may cast it this turn, and mana of any type can be spent to cast that spell. If that spell would be put into a graveyard, exile it instead. Activate only as a sorcery.",
+            &[],
+            &["Legendary", "Creature"][..],
+            &["Human", "Advisor"][..],
+        ),
+    ] {
+        let parsed = parse_oracle_text(
+            text,
+            name,
+            &boon_strings(keywords),
+            &boon_strings(types),
+            &boon_strings(subtypes),
+        );
+        let mut defs = Vec::new();
+        collect_parsed_roots(&parsed, true, &mut defs);
+        assert!(defs.iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: Some(SpellStackToGraveyardReplacement::Exile),
+                    ..
+                },
+                ..
+            }
+        )), "{name}: expected a timed grant carrying the exile redirect");
+        let gaps = outer_gap_names(&parsed);
+        assert!(gaps.is_empty(), "{name}: {gaps:?}");
+        assert!(parsed.parse_warnings.is_empty(), "{name}: {:?}", parsed.parse_warnings);
+    }
+}
+
+#[test]
+fn unattached_spell_redirect_keeps_its_parser_gap() {
+    // Daredevil's printed rider, with its authorizing cast instruction omitted.
+    let parsed = parse_oracle_text(
+        "When this creature enters, exile target instant or sorcery card from an opponent's graveyard. If that spell would be put into a graveyard, exile it instead.",
+        "Dire Fleet Daredevil",
+        &[],
+        &["Creature".into()],
+        &["Human".into(), "Pirate".into()],
+    );
+    assert!(
+        outer_gap_names(&parsed)
+            .iter()
+            .any(|name| name == "unparsed_replacement"),
+        "a redirect without a cast instruction should report its missing owner"
+    );
+}
+
+#[test]
+fn quintorius_loremaster_keeps_the_library_bottom_redirect() {
+    let parsed = parse_oracle_text(
+        "Vigilance\nAt the beginning of your end step, exile target noncreature, nonland card from your graveyard. Create a 3/2 red and white Spirit creature token.\n{1}{R}{W}, {T}, Sacrifice a Spirit: Choose target card exiled with Quintorius. You may cast that card this turn without paying its mana cost. If that spell would be put into a graveyard, put it on the bottom of its owner's library instead.",
+        "Quintorius, Loremaster",
+        &["Vigilance".into()],
+        &["Legendary".into(), "Creature".into()],
+        &["Elephant".into(), "Cleric".into()],
+    );
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut defs);
+    assert!(defs.iter().any(
+        |def| matches!(def.effect.as_ref(), Effect::CastFromZone { .. })
+            && def.sub_ability.as_deref().is_some_and(|rider| {
+                crate::types::ability::graveyard_destination_rider(
+                    &rider.effect,
+                    rider.condition.as_ref(),
+                ) == Some(SpellStackToGraveyardReplacement::Library {
+                    position: LibraryPosition::Bottom,
+                })
+            })
+    ));
+    let gaps = outer_gap_names(&parsed);
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
+
+#[test]
 fn oblation_draw_retains_the_terminal_shuffle_owner_population() {
     let parsed = parse_oracle_text(
         "The owner of target nonland permanent shuffles it into their library, then draws two cards.",

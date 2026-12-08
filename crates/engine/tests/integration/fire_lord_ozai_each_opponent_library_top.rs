@@ -499,6 +499,7 @@ fn paid_play_from_exile_sibling() -> CastingPermission {
         card_filter: None,
         single_use_group: None,
         single_use: false,
+        graveyard_replacement: None,
         cast_cost_modifier: None,
         alt_ability_cost: None,
         without_paying_mana_cost: false,

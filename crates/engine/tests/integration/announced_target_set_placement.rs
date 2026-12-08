@@ -2693,6 +2693,7 @@ fn misinformation_from_owners_exile_board() -> (GameRunner, ObjectId, [ObjectId;
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,

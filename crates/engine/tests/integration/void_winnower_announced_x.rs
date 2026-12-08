@@ -313,6 +313,7 @@ fn free_mind_spring(scenario: GameScenario) -> (GameRunner, ObjectId) {
         .get_mut(&spell)
         .expect("spell exists")
         .casting_permissions = vec![CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
         provenance: engine::types::ability::PlayFromExileProvenance::Impulse,
         duration: Duration::Permanent,
         granted_to: P0,

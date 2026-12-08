@@ -2347,6 +2347,8 @@ fn a_printed_option_through_a_blitz_only_permission_is_refused() {
         additional_cost: None,
         authority: None,
         library_permission: None,
+        casting_permission_index: None,
+        casting_permission_source: None,
     });
     let stale = options.len() - 1;
     runner.state_mut().waiting_for = WaitingFor::CastingVariantChoice {

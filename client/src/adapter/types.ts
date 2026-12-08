@@ -1465,6 +1465,9 @@ export interface CastingVariantChoiceOption {
    * each is its own once-each-turn permission.
    */
   library_permission?: TopOfLibraryCastLatch | null;
+  /** The exact object-attached grant elected by this option. */
+  casting_permission_index?: number | null;
+  casting_permission_source?: ObjectId | null;
   /**
    * CR 113.2c + CR 601.2b: the keyword instance whose alternative cost this
    * option pays (Deep Analysis' printed flashback or Lier's granted one).
@@ -1861,6 +1864,7 @@ export type CastingPermission =
   | {
       type: "PlayFromExile";
       duration: string | Record<string, unknown>;
+      graveyard_replacement?: SpellStackToGraveyardReplacement;
       provenance?: "Impulse" | "LandLookCompanion" | "GraveyardAdventure";
       /** CR 601.2f: see `ExileWithAltCost.cast_cost_modifier`. CR 305.1: a
        *  land played under this same grant is never a spell and is

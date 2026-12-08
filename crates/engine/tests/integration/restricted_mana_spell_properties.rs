@@ -247,6 +247,7 @@ fn jeweled_lotus_commander_gate_rejects_non_commander_and_foreign_commander() {
         object
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: PlayFromExileProvenance::Impulse,
                 duration: Duration::Permanent,
                 granted_to: P0,

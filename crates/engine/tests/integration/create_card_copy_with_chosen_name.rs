@@ -1486,6 +1486,7 @@ fn grant_exile_cast(runner: &mut GameRunner, card: ObjectId) {
         .expect("the exiled card exists")
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,

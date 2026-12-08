@@ -57,6 +57,7 @@ fn red_mana(n: usize) -> Vec<ManaUnit> {
 /// Experimental Synthesizer leave on the exiled card.
 fn impulse_grant(granted_to: PlayerId, modifier: Option<CastCostModifier>) -> CastingPermission {
     CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
         provenance: PlayFromExileProvenance::Impulse,
         mode: CardPlayMode::Play,
         duration: Duration::Permanent,
