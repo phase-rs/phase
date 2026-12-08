@@ -1813,6 +1813,9 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
     throw new Error("Invalid draft message: malformed player view");
   }
   const view = raw as Record<string, unknown>;
+  if (view.p2p_deck_submission !== undefined && view.p2p_deck_submission !== "NamesOnly") {
+    throw new Error("Invalid draft message: unknown P2P deck submission route");
+  }
   if (
     view.launch_capability !== "None"
     && view.launch_capability !== "CommanderMultiplayer"

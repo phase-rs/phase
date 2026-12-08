@@ -953,28 +953,33 @@ it("keeps a later seat's command queued while a failed deck snapshot is being fl
 
 });
 
-it("replays a predecessor receipt with the current names-only owner from the reducer snapshot", async () => {
-  const key = "names-only-owner-upgrade";
-  const original = newHost("Traditional", key);
+it.each(["Traditional", "CommanderDraft"] as const)("replays a predecessor %s receipt with the current names-only owner", async (kind) => {
+  const key = `names-only-owner-upgrade-${kind}`;
+  const original = newHost(kind, key);
   const previous = asPrivate(original);
   previous.draftStarted = true;
   previous.draftCode = "legacy-test";
   const view = {
     status: "RoundComplete", seats: [{ has_submitted_deck: false, is_bot: false }],
-    match_config: { match_type: "Bo3" }, pairings: [],
+    match_config: { match_type: kind === "Traditional" ? "Bo3" : "Bo1" }, pairings: [],
+    distribution: "PickAndPass", launch_capability: "None",
+    commanders_required: kind === "CommanderDraft" ? 1 : 0,
   };
+  const commanders = kind === "CommanderDraft" ? ["The Prismatic Piper"] : [];
+  const mainDeck = ["Island", ...commanders];
+  const exportSession = vi.fn(async () => JSON.stringify({
+    status: view.status,
+    submitted_decks: { 2: { seat: 2, main_deck: mainDeck, commanders, companion: null } },
+  }));
   previous.adapter = stubAdapter({
     getViewForSeat: vi.fn(async () => view),
     submitDeckForSeat: vi.fn(async () => view),
-    exportSession: vi.fn(async () => JSON.stringify({
-      status: view.status,
-      submitted_decks: { 2: { seat: 2, main_deck: ["Island"], commanders: [], companion: null } },
-    })),
+    exportSession,
   });
   seatGuestSession(previous, 2);
-  const oldCommand = { type: "draft_submit_deck", submissionId: "old", mainDeck: ["Forest"], commanders: [] };
-  const currentCommand = { ...oldCommand, submissionId: "current", mainDeck: ["Island"] };
-  const restored = newHost("Traditional");
+  const oldCommand = { type: "draft_submit_deck" as const, submissionId: "old", mainDeck: ["Forest", ...commanders], commanders };
+  const currentCommand = { ...oldCommand, submissionId: "current", mainDeck, commanders };
+  const restored = newHost(kind);
   onTestFinished(async () => {
     await original.dispose();
     await restored.dispose();
@@ -985,17 +990,49 @@ it("replays a predecessor receipt with the current names-only owner from the red
   const saved = await persistence.loadDraftHostSession(key);
   if (saved.type !== "admitted") throw new Error("expected a durable snapshot");
   delete saved.session.acceptedDeckOwners;
+  if (kind === "CommanderDraft") {
+    for (const receipt of saved.session.deckSubmissionReceipts ?? []) delete receipt.acceptedRevision;
+  }
   const runtime = asPrivate(restored);
   runtime.adapter = stubAdapter({
     importSession: vi.fn(async () => view),
-    getViewForSeat: vi.fn(async (seat) => seat === 2 ? { ...view, submitted_main_deck: ["Island"] } : view),
+    getViewForSeat: vi.fn(async (seat) => seat === 2 ? { ...view, submitted_main_deck: mainDeck } : view),
+    exportSession,
   });
   await restored.restoreFromPersisted(saved.session);
   const send = seatGuestSession(runtime, 2);
   await runtime.handleGuestMessage(2, oldCommand);
   expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledWith(expect.objectContaining({
-    type: "draft_deck_submit_ack", submissionId: "old", acceptedRevision: 1,
-    acceptedDeckOwner: expect.objectContaining({ mainDeck: ["Island"], submissionId: "current" }),
+    type: "draft_deck_submit_ack", submissionId: "old",
+    ...(kind === "Traditional" ? { acceptedRevision: 1 } : {}),
+  }));
+
+  const owner = { roomCode: "ABCDE", draftToken: "retained-seat-token" };
+  const guest = new P2PDraftGuest({} as never, key, {} as never, {
+    kind: "reconnect", ...owner, displayName: "Guest",
+  });
+  const guestRuntime = guest as unknown as {
+    session: typeof delivery;
+    seatIndex: number;
+    draftCode: string;
+    replayDeckSubmission(): Promise<void>;
+    handleHostMessage(message: DraftP2PMessage, session: typeof delivery): Promise<void>;
+  };
+  const delivery = { send: vi.fn(async (_message: DraftP2PMessage) => {}) };
+  Object.assign(guestRuntime, { session: delivery, seatIndex: 2, draftCode: "legacy-test" });
+  const { type: _type, ...pending } = oldCommand;
+  await persistence.saveDraftDeckSubmission(key, { ...pending, ...owner, draftCode: "legacy-test" });
+  await guestRuntime.replayDeckSubmission();
+  expect(delivery.send).toHaveBeenCalledWith(oldCommand);
+  const events = vi.fn();
+  guest.onEvent(events);
+  const ack = send.mock.calls.map(([message]) => message as DraftP2PMessage)
+    .find((message) => message.type === "draft_deck_submit_ack");
+  if (!ack) throw new Error("Missing acknowledgement for retained receipt");
+  await guestRuntime.handleHostMessage(ack, delivery);
+  expect(await persistence.loadDraftDeckSubmission(key, owner)).toBeNull();
+  expect(events).toHaveBeenCalledWith(expect.objectContaining({
+    type: "viewUpdated", acceptedDeckOwner: expect.objectContaining({ mainDeck, commanders, submissionId: "current" }),
   }));
 });

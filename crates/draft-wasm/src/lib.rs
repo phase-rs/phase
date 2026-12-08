@@ -1823,9 +1823,24 @@ pub fn check_restorable_draft_session(json: &str) -> JsValue {
 /// original session's RNG stream, which is fine.
 #[wasm_bindgen]
 pub fn import_draft_session(json: &str, difficulty: u8) -> Result<JsValue, JsValue> {
-    import_draft_session_inner(json, difficulty)
-        .map(|view| to_js(&view))
-        .map_err(|error| JsValue::from_str(&error))
+    #[derive(Serialize)]
+    struct RestoredView {
+        #[serde(flatten)]
+        view: DraftPlayerView,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        p2p_deck_submission: Option<&'static str>,
+    }
+
+    let view =
+        import_draft_session_inner(json, difficulty).map_err(|error| JsValue::from_str(&error))?;
+    with_draft(|session| {
+        to_js(&RestoredView {
+            view,
+            p2p_deck_submission: check_exact_cube_session(session)
+                .is_err()
+                .then_some("NamesOnly"),
+        })
+    })
 }
 
 fn import_draft_session_inner(

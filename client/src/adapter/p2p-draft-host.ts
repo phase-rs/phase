@@ -62,6 +62,10 @@ export function ordinaryP2PDraftRoute(kind: DraftKind, matchConfig: MatchConfig)
   return (kind === "Premier" || kind === "Sealed") && matchConfig?.match_type === "Bo1";
 }
 
+export function usesExactP2PDraftDecks(view: DraftPlayerView, kind = view.kind): boolean {
+  return view.p2p_deck_submission !== "NamesOnly" && ordinaryP2PDraftRoute(kind, view.match_config);
+}
+
 function matchConfigForView(view: DraftPlayerView): MatchConfig {
   return view.match_config;
 }
@@ -734,14 +738,18 @@ export class P2PDraftHost {
     }
   }
 
+  private restoredDeckSubmission: DraftPlayerView["p2p_deck_submission"];
+
   /**
    * Keep every reducer-return seam on one raw admission boundary.  A caller
    * must use the value returned here; a later `getViewForSeat` cannot bless an
-   * already refused mutation result.  Only `resumeDraftingAfterRestore`'s last
-   * read is returned unread, to the wrapper's own `requireDraft27HostValue`.
+   * already refused mutation result. Carry the restored pod's compatibility
+   * route with every admitted view.
    */
   private admitHostView(view: DraftPlayerView): DraftPlayerView {
-    return requireDraft27HostValue(view);
+    const admitted = requireDraft27HostValue(view);
+    return this.restoredDeckSubmission
+      ? { ...admitted, p2p_deck_submission: this.restoredDeckSubmission } : admitted;
   }
 
   private async awaitAdmittedHostView(
@@ -1961,8 +1969,10 @@ export class P2PDraftHost {
         receiptDurable = true;
       } else {
         const exact = hasExactDraftDeckIntent(intent);
-        if (exact && !ordinaryP2PDraftRoute(this.kind,
-          (await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat))).match_config)) {
+        if (exact && !usesExactP2PDraftDecks(
+          await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat)),
+          this.kind,
+        )) {
           throw new Error("Exact submission is unavailable for this P2P draft kind");
         }
         if (this.deckAcceptanceRevision !== this.persistedDeckAcceptanceRevision || this.pendingDraftSnapshot) {
@@ -3142,7 +3152,7 @@ export class P2PDraftHost {
       return;
     }
 
-    const ordinary = ordinaryP2PDraftRoute(this.kind, view.match_config);
+    const ordinary = usesExactP2PDraftDecks(view, this.kind);
     if (seatAIsBot || seatBIsBot) {
       const humanSeat = seatAIsBot ? seatB : seatA;
       const frozen = this.matchLaunches.get(pairing.match_id)?.get(humanSeat);
@@ -4259,18 +4269,23 @@ export class P2PDraftHost {
     const draftSessionJson = session.draftSessionJson;
     if (draftSessionJson) {
       const view = await this.awaitAdmittedHostView(() => this.adapter.importSession(draftSessionJson, 2));
-      for (const seat of new Set([...this.deckSubmissionReceipts.values()].map((receipt) => receipt.seat))) {
-        if (this.kind === "CommanderDraft" || this.acceptedDeckOwners.has(seat)) continue;
+      this.restoredDeckSubmission = view.p2p_deck_submission;
+      const missingOwners = [...new Set([...this.deckSubmissionReceipts.values()].map(({ seat }) => seat))]
+        .filter((seat) => !this.acceptedDeckOwners.has(seat));
+      const commanderDecks = missingOwners.length > 0 && this.kind === "CommanderDraft"
+        ? Object.values((await this.exportDraftSession()).submitted_decks ?? {}) : [];
+      for (const seat of missingOwners) {
         const current = seat === 0 ? view : await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat));
         if (!current.submitted_main_deck) continue;
         this.acceptedDeckOwners.set(seat, {
           seat, revision: 1, submissionId: this.latestDeckReceipt(seat)?.[0],
-          mainDeck: current.submitted_main_deck, commanders: [],
+          mainDeck: current.submitted_main_deck,
+          commanders: commanderDecks.find((deck) => deck.seat === seat)?.commanders ?? [],
           companion: current.submitted_companion ?? null,
         });
       }
       if (session.matchLaunches?.some(({ launch }) => launch.type !== "Bot" && launch.roomAdmission)
-        && !ordinaryP2PDraftRoute(view.kind, view.match_config)) {
+        && !usesExactP2PDraftDecks(view)) {
         throw new Error("Retained draft room does not match the pod route");
       }
       for (const seat of this.expiredDisconnectedSeats) {
@@ -4382,7 +4397,7 @@ export class P2PDraftHost {
       });
       return view;
     }
-    return this.adapter.getViewForSeat(0);
+    return this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
   }
 
   /**

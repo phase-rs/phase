@@ -1137,6 +1137,8 @@ export interface DraftPlayerViewFields {
   submitted_companion?: string;
   submitted_main_deck?: string[];
   submitted_main_printings?: DeckPrinting[];
+  /** Compatibility route for a restored Cube with unsupported exact additions. */
+  p2p_deck_submission?: "NamesOnly";
   draft_effects: DraftCardInstance[];
   /** Engine-owned grouping, ordering, and duplicate counts for the pool. */
   pool_groups: DraftPoolGroups;

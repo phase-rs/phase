@@ -93,7 +93,7 @@ import {
   type PersistedP2PHostSession,
   saveGame,
   saveDraftRoomHostStrict,
-  loadDraftRoomHostAdmissionStrict,
+  loadDraftRoomHostResumeStrict,
   retainDraftRoomClosure,
   hasRetainedDraftRoomClosure,
   saveResumableGameStrict,
@@ -1938,10 +1938,12 @@ export class P2PHostAdapter implements EngineAdapter {
     this.draftRoomClosed = savedDraftRoom?.closed === true;
 
     if (persistence?.resumeData) {
-      this.resumeGameState = persistence.resumeData.state ?? null;
       this.resumeTerminalResult = persistence.resumeData.terminalResult ?? null;
-      this.rehydrateFromPersistedSession(persistence.resumeData.session);
-      this.pregameSeatView = seatStateToView(this.pregameSeatState);
+      if (!this.draftRoom) {
+        this.resumeGameState = persistence.resumeData.state ?? null;
+        this.rehydrateFromPersistedSession(persistence.resumeData.session);
+        this.pregameSeatView = seatStateToView(this.pregameSeatState);
+      }
     }
     const nativeOptions = this.draftRoom ? undefined : native;
     const nativeResume = persistence?.resumeData?.session.nativeSession;
@@ -2015,8 +2017,8 @@ export class P2PHostAdapter implements EngineAdapter {
   /**
    * Restore in-memory adapter maps from a persisted session so the
    * resumed host agrees with its guests about seat assignments,
-   * kicked tokens, and eliminated players. Called from the constructor
-   * when `resumeData` is provided.
+   * kicked tokens, and eliminated players. Reserved rooms call this during
+   * initialization with the record read under the newly claimed lease.
    *
    * Engine state is restored separately via
    * `wasm.resumeMultiplayerHostState` in `initialize()` — this method
@@ -2732,11 +2734,16 @@ export class P2PHostAdapter implements EngineAdapter {
 
     try {
       if (this.draftRoom && this.isResume && this.gameId) {
-        const admission = await loadDraftRoomHostAdmissionStrict(
+        // The predecessor can commit Start after the caller's first read.
+        // Read the session and checkpoint together after claiming the lease.
+        const { session, state } = await loadDraftRoomHostResumeStrict(
           this.gameId, this.sessionKey, this.draftRoom.binding.lifetime,
         );
-        this.draftRoomTokenAuthenticated ||= admission.tokenAuthenticated === true;
-        this.draftRoomClosed ||= admission.closed === true;
+        this.draftRoomTokenAuthenticated ||= session.draftRoom?.tokenAuthenticated === true;
+        this.draftRoomClosed ||= session.draftRoom?.closed === true;
+        this.resumeGameState = state;
+        this.rehydrateFromPersistedSession(session);
+        this.pregameSeatView = seatStateToView(this.pregameSeatState);
       }
       await this.wasm.initialize();
       if (this.nativeBridge) {
@@ -5870,10 +5877,10 @@ export class P2PHostAdapter implements EngineAdapter {
 
   publishPendingDisconnect(listener: P2PAdapterEventListener): void {
     if (this.gameRunState !== "paused-disconnect") return;
+    // The host board translates the disconnect reason from the seat event.
     for (const playerId of this.disconnectedSeats.keys()) {
       listener({ type: "opponentDisconnectedWithChoice", playerId, gracePeriodMs: this.gracePeriodMs });
     }
-    listener({ type: "gamePaused", reason: "Player disconnected" });
   }
 
   /** Tell every other seat and the host that `pid` is away mid-game, offering the host its choice. */
@@ -5890,7 +5897,6 @@ export class P2PHostAdapter implements EngineAdapter {
       playerId: pid,
       gracePeriodMs: this.gracePeriodMs,
     });
-    this.emit({ type: "gamePaused", reason: "Player disconnected" });
   }
 
   private restoreRewoundSeats(snapshot: EngineSnapshot): void {
@@ -6711,7 +6717,9 @@ export class P2PGuestAdapter implements EngineAdapter {
       return;
     }
     const challenge = crypto.randomUUID();
-    const timeout = setTimeout(() => this.failDraftHostProof(session), RECONNECT_DIAL_TIMEOUT_MS);
+    const timeout = setTimeout(() => {
+      if (this.draftProof?.session === session) session.close("Draft host proof timed out");
+    }, RECONNECT_DIAL_TIMEOUT_MS);
     this.draftProof = { session, challenge, timeout };
     void session.send({ type: "draft_room_challenge", challenge }).then((sent) => {
       if (!sent && this.draftProof?.session === session) session.close("Draft host challenge could not be delivered");

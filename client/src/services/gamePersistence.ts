@@ -571,14 +571,16 @@ export function hasRetainedDraftRoomClosure(gameId: string, lifetime: string): b
   }
 }
 
-export async function loadDraftRoomHostAdmissionStrict(gameId: string, sessionKey: string, lifetime: string) {
+export async function loadDraftRoomHostResumeStrict(gameId: string, sessionKey: string, lifetime: string) {
   return withGameWriteLock(gameId, async () => {
     const session = await loadP2PHostSessionStrict(gameId);
     if (!session?.draftRoom || session.sessionKey !== sessionKey
       || session.draftRoom.admission.binding.lifetime !== lifetime) {
       throw new Error("Draft room admission is no longer available");
     }
-    return session.draftRoom;
+    const state = session.gameStarted ? await loadGameStrict(gameId) : null;
+    if (session.gameStarted && !state) throw new Error("Draft room is missing its game checkpoint");
+    return { session, state };
   });
 }
 

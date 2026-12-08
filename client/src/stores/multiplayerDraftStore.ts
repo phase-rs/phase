@@ -32,7 +32,7 @@ import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/t
 import type { DraftCardPlacement, DraftWorkspaceState } from "../components/draft/workspace/types";
 import { BASIC_LAND_NAMES } from "../constants/game";
 import { autosaveDraftDeck } from "../services/draftDeckAutosave";
-import { ordinaryP2PDraftRoute } from "../adapter/p2p-draft-host";
+import { ordinaryP2PDraftRoute, usesExactP2PDraftDecks } from "../adapter/p2p-draft-host";
 import { captureSubmissionArtPreferences, captureSeatSleeve, submitDeckList } from "../services/deckSubmission";
 import {
   appendWorkspaceInstanceToResolvedDestination,
@@ -61,7 +61,7 @@ import { processRemoteUpdate } from "../game/dispatch";
 import type { P2PGuestAdapter, P2PHostAdapter } from "../adapter/p2p-adapter";
 import type { SeatKind, SeatMutation } from "../multiplayer/seatTypes";
 import type { HostResult, JoinResult } from "../network/connection";
-import { loadGameStrict, loadP2PHostSessionStrict } from "../services/gamePersistence";
+import { loadP2PHostSessionStrict } from "../services/gamePersistence";
 import { clearP2PSession, loadP2PSessionStrict } from "../services/p2pSession";
 import { loadP2PTerminalResult } from "../services/p2pTerminalResult";
 import { debugLog } from "../game/debugLog";
@@ -3386,7 +3386,7 @@ export const useMultiplayerDraftStore = create<
     }
     const adapter = role === "host" ? installedHost() : role === "guest" ? installedGuest() : null;
     if (!adapter) return;
-    if (ordinaryP2PDraftRoute(view.kind, view.match_config)) {
+    if (usesExactP2PDraftDecks(view)) {
       if (!view.deck_submission_open) return;
       const { mainDeck, sideboard, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
       const generation = lifecycleGeneration;
@@ -3401,7 +3401,7 @@ export const useMultiplayerDraftStore = create<
       return;
     }
     const { mainDeck } = projectWorkspacePartition(workspace, view.pool);
-    if (view.match_config.match_type === "Bo3") {
+    if (view.match_config.match_type === "Bo3" || view.p2p_deck_submission === "NamesOnly") {
       const captured = cloneWorkspace(workspace);
       await adapter.submitDeck(mainDeck, commanders, companion ?? undefined, undefined, (submissionId) => {
         if (installedDraftOwner === owner && installedDeckRevision?.submissionId !== submissionId
@@ -4173,8 +4173,6 @@ export const useMultiplayerDraftStore = create<
         const saved = await loadDraftGameHost(matchPairing);
         assertCurrent();
         if (saved && (saved.draftRoom?.closed || await loadP2PTerminalResult(saved.sessionKey))) return null;
-        const state = saved?.gameStarted ? await loadGameStrict(gameId) : null;
-        if (saved?.gameStarted && !state) throw new Error("Draft room is missing its game checkpoint");
         assertCurrent();
         const host = await hostRoom(abort.signal, {
           preferredRoomCode: endpoint?.roomId ?? matchPairing.matchRoomCode,
@@ -4199,7 +4197,7 @@ export const useMultiplayerDraftStore = create<
           undefined,
           draftRoom ? {
             gameId, roomCode: matchPairing.matchRoomCode,
-            ...(saved ? { resumeData: { session: saved, state: state ?? undefined } } : {}),
+            ...(saved ? { resumeData: { session: saved } } : {}),
           } : undefined,
           undefined,
           {
@@ -4296,8 +4294,8 @@ export const useMultiplayerDraftStore = create<
         });
 
         await matchAdapter.initialize();
-        if (!saved?.gameStarted) await roomFull;
-        const resumed = saved?.gameStarted ? await matchAdapter.resumeRestoredGameState() : null;
+        const resumed = saved ? await matchAdapter.resumeRestoredGameState() : null;
+        if (!resumed) await roomFull;
         runtime = {
           adapter: matchAdapter,
           initResult: resumed ? { events: [] } : await matchAdapter.startPregameGame(),

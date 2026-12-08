@@ -25,7 +25,8 @@ import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 import type { SeatKind, SeatState } from "../../multiplayer/seatTypes";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
-import { PEER_CONNECT_OPTIONS } from "../../network/connection";
+import { PEER_CONNECT_OPTIONS, peerIdForRoom, RECONNECT_DIAL_TIMEOUT_MS } from "../../network/connection";
+import { draftRoomHostProof, type DraftRoomBinding } from "../../network/draftProtocol";
 import { WIRE_PROTOCOL_VERSION, encodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type * as Protocol from "../../network/protocol";
 import { buildGameObject } from "../../test/factories/gameObjectFactory";
@@ -1208,6 +1209,76 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each(["valid", "invalid"] as const)("retries reserved admission after a proof timeout and checks the next %s proof", async (proofKind) => {
+    const endpoint = {
+      roomId: "draft-endpoint-10000000-0000-4000-8000-000000000001",
+      proofKey: "20000000-0000-4000-8000-000000000002",
+    };
+    const binding: DraftRoomBinding = {
+      route: "OrdinaryLimited", roomCode: "ABCDE", lifetime: crypto.randomUUID(), hostEndpoint: endpoint,
+      match: {
+        podId: "pod", matchId: "match", round: 1, sessionKey: "match-session", lease: "lease",
+        nonce: "nonce", revision: 1, matchAuthoritySeat: 0,
+      },
+      minimumDeckSize: 40, gameToPod: [0, 1], podToGame: { 0: 0, 1: 1 },
+    };
+    const hostPeerId = peerIdForRoom(endpoint.roomId);
+    const guestPeerId = "returning-guest";
+    const first = Object.assign(new FakeDataConnection(), { peer: hostPeerId });
+    const retry = Object.assign(new FakeDataConnection(), { peer: hostPeerId });
+    const peer = Object.assign(createFakePeer().peer, { id: guestPeerId, connect: vi.fn(() => retry) });
+    const token = "retained-seat-token";
+    const credential = "private-credential";
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: ["Forest"], sideboard: [] } }, peer as unknown as Peer,
+      hostPeerId, first as unknown as DataConnection, token, undefined, credential,
+      undefined, undefined, false, { playerId: 1, binding },
+    );
+    const events = vi.fn();
+    guest.onEvent(events);
+    const setup = guest.initializeGame();
+    void setup.catch(() => {});
+    const challengeWithoutAdmission = (conn: FakeDataConnection) => vi.waitFor(async () => {
+      const sent = await conn.getSentMessages() as P2PMessage[];
+      const challenge = sent.find((message) => message.type === "draft_room_challenge");
+      if (!challenge) throw new Error("Expected the proof challenge");
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: "guest_deck" }));
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: "reconnect" }));
+      expect(JSON.stringify(sent)).not.toContain(token);
+      expect(JSON.stringify(sent)).not.toContain(credential);
+      return challenge;
+    });
+    try {
+      await guest.initialize();
+      await challengeWithoutAdmission(first);
+      await vi.advanceTimersByTimeAsync(RECONNECT_DIAL_TIMEOUT_MS + 1_000);
+      expect(peer.connect).toHaveBeenCalledOnce();
+      expect(events).toHaveBeenCalledWith({ type: "reconnecting", attempt: 1 });
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "reconnectFailed" }));
+      const { challenge } = await challengeWithoutAdmission(retry);
+      const proof = proofKind === "valid"
+        ? await draftRoomHostProof(binding, challenge, guestPeerId) : "0".repeat(64);
+      await retry.simulateData({ type: "draft_room_proof", challenge, proof });
+      if (proofKind === "invalid") {
+        await expect(setup).rejects.toThrow("host proof");
+        expect(await retry.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "reconnect" }));
+        return;
+      }
+      await vi.waitFor(async () => expect(await retry.getSentMessages()).toContainEqual(expect.objectContaining({
+        type: "reconnect", playerToken: token,
+      })));
+      await retry.simulateData({
+        type: "reconnect_ack", assignedPlayerId: 1, wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        state: remoteState("restored"), legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+        authority: { sessionKey: "restored-session", hostIncarnation: "restored-host" },
+      });
+      await expect(setup).resolves.toEqual({ events: [] });
+      expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "bootstrapDelivered" }));
+    } finally {
+      guest.dispose();
+    }
   });
 
   it("exposes decision diagnostics only on the browser WASM host", () => {

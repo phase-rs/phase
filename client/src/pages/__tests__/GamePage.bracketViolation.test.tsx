@@ -28,6 +28,7 @@ import type { FormatConfig, TakebackEvent, TakebackResolution } from "../../adap
 import type { WsAdapterEvent } from "../../adapter/ws-adapter";
 import type { P2PAdapterEvent } from "../../adapter/p2p-adapter";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
+import i18n from "../../i18n";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { WebSocketAdapter } from "../../adapter/ws-adapter";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -241,6 +242,8 @@ vi.mock("../../stores/gameStore", async () => {
 // importing the real module.
 vi.mock("../../stores/multiplayerStore", () => ({
   useMultiplayerStore: mockUseMultiplayerStore,
+  getPlayerDisplayName: () => "Guest",
+  getOpponentDisplayName: () => "Guest",
   FORMAT_DEFAULTS: new Proxy({}, { get: (_target, key) => ({ format: String(key) }) }),
 }));
 
@@ -739,6 +742,35 @@ describe("GamePage — takeback rewind signal", () => {
 });
 
 describe("GamePage — P2P pause resume control", () => {
+  it.each(["attachment", "live drop"])("localizes a reserved draft disconnect on %s", async (delivery) => {
+    const originalLanguage = i18n.language;
+    await i18n.changeLanguage("de");
+    try {
+      const host = new P2PHostAdapter({}, {} as TransportPeer, () => () => {}, 2);
+      Object.assign(host, {
+        gameRunState: "paused-disconnect",
+        disconnectedSeats: new Map([[1, { disconnectedAt: Date.now(), timer: null }]]),
+      });
+      storeOverrides.adapter = host;
+      storeOverrides.gameMode = "draft-match";
+      renderGamePage("/game/test-game-123?mode=draft-match");
+      expect(capturedOnP2PEvent).toBeTypeOf("function");
+      const listener = capturedOnP2PEvent!;
+      act(() => {
+        if (delivery === "attachment") host.publishPendingDisconnect(listener);
+        else {
+          const unsubscribe = host.onEvent(listener);
+          (host as unknown as { announceSeatAway(seat: number): void }).announceSeatAway(1);
+          unsubscribe();
+        }
+      });
+      expect(screen.getByText("Spiel pausiert — Guest getrennt")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await i18n.changeLanguage(originalLanguage);
+    }
+  });
+
   it("wires Resume to a P2P host adapter", async () => {
     const requestResume = vi.fn();
     const host = Object.create(P2PHostAdapter.prototype) as P2PHostAdapter;
