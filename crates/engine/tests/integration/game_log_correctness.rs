@@ -1656,14 +1656,24 @@ fn copying_opponents_face_down_spell_exposes_no_original_identity() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let ambusher = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Hand, db);
-    let see_double = scenario
-        .add_spell_to_hand_from_oracle(P1, "See Double", true, "Copy target spell.")
-        .id();
+    let see_double = scenario.add_real_card(P1, "See Double", Zone::Hand, db);
     scenario.with_mana_pool(
         P0,
         (0..3)
             .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
             .collect(),
+    );
+    scenario.with_mana_pool(
+        P1,
+        [
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
     );
     let mut runner = scenario.build();
 
@@ -1682,7 +1692,16 @@ fn copying_opponents_face_down_spell_exposes_no_original_identity() {
     let _ = runner
         .act(GameAction::PassPriority)
         .expect("P0 passes priority to P1");
-    let _ = runner.cast(see_double).target_object(ambusher).commit();
+    let _ = runner
+        .cast(see_double)
+        .modes(&[0])
+        .target_object(ambusher)
+        .commit();
+    assert_eq!(
+        runner.state().players[1].mana_pool.total(),
+        0,
+        "CR 601.2h: printed See Double must spend {{2}}{{U}}{{U}}"
+    );
 
     let _ = runner
         .act(GameAction::PassPriority)
@@ -2579,9 +2598,7 @@ fn copying_purelaced_face_down_spell_stays_colorless_on_stack() {
     scenario.at_phase(Phase::PreCombatMain);
     let ambusher = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Hand, db);
     let purelace = scenario.add_real_card(P1, "Purelace", Zone::Hand, db);
-    let see_double = scenario
-        .add_spell_to_hand_from_oracle(P1, "See Double", true, "Copy target spell.")
-        .id();
+    let see_double = scenario.add_real_card(P1, "See Double", Zone::Hand, db);
     scenario.with_mana_pool(
         P0,
         [ManaType::Green, ManaType::Green, ManaType::Green]
@@ -2591,7 +2608,16 @@ fn copying_purelaced_face_down_spell_stays_colorless_on_stack() {
     );
     scenario.with_mana_pool(
         P1,
-        [ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])].into(),
+        [
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
     );
     let mut runner = scenario.build();
 
@@ -2629,11 +2655,21 @@ fn copying_purelaced_face_down_spell_stays_colorless_on_stack() {
         "reach guard: Purelace must make the face-down spell white on the stack"
     );
 
-    // P0 passes priority to P1; P1 casts See Double targeting the Purelaced face-down spell.
+    // P0 passes priority to P1; P1 casts printed See Double (CR 601.2b mode 0 + CR 601.2h {2}{U}{U})
+    // targeting the Purelaced face-down spell.
     let _ = runner
         .act(GameAction::PassPriority)
         .expect("P0 passes priority to P1 after Purelace");
-    let _ = runner.cast(see_double).target_object(ambusher).commit();
+    let _ = runner
+        .cast(see_double)
+        .modes(&[0])
+        .target_object(ambusher)
+        .commit();
+    assert_eq!(
+        runner.state().players[1].mana_pool.total(),
+        0,
+        "CR 601.2h: printed Purelace ({{W}}) + See Double ({{2}}{{U}}{{U}}) must spend all 5 mana"
+    );
     let _ = runner
         .act(GameAction::PassPriority)
         .expect("P1 passes priority over See Double");
