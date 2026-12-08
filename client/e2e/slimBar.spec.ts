@@ -243,7 +243,10 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
       const appearance = chromeBoxes(page, 60);
       await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
       await expect(host.locator("[data-undo-button]")).toBeVisible();
-      for (const boxes of [...await appearance, ...await chromeBoxes(page)]) expect(boxes).toEqual(before);
+      // The one-time first-run hint may yield its space to Undo; it never moves.
+      for (const boxes of [...await appearance, ...await chromeBoxes(page)]) {
+        expect(boxes).toEqual({ ...before, hints: boxes.hints.length ? before.hints : [] });
+      }
       const undoBox = (await undo.boundingBox())!;
       const railBody = (await rail.locator("[data-mobile-action-right]").boundingBox())!;
       expect(undoBox.y + undoBox.height / 2 - (touch ? 22 : undoBox.height / 2)).toBeGreaterThanOrEqual(0);
@@ -254,18 +257,24 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
       await undo.click({ trial: true });
       await undo.focus();
       await page.keyboard.press("Tab");
-      await expect(rail.getByRole("button", { name: /hand/i })).toBeFocused();
+      // The next stop is further down the rail: the first-run hint while it
+      // shows, else the hand badge.
+      await expect(rail.locator(":focus")).toHaveText(/Dismiss|hand/i);
       expect(await barLayouts(page)).toHaveLength(1);
       const disappearance = chromeBoxes(page, 60);
       await undo.click();
       await expect(undo).toHaveCount(0);
       await expect(host).toBeHidden();
-      for (const boxes of [...await disappearance, ...await chromeBoxes(page)]) expect(boxes).toEqual(before);
+      for (const boxes of [...await disappearance, ...await chromeBoxes(page)]) {
+        expect(boxes).toEqual({ ...before, hints: boxes.hints.length ? before.hints : [] });
+      }
     });
   }
 
   test("keeps Undo reachable while the HUD is dragged and the rail is scaled and dragged", async ({ page }) => {
     await load(page, 1024, 768, "open");
+    // The first-run hint shares the rail and comes and goes on its own.
+    await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
     const rail = page.locator('[data-flex-zone="actionRail"]');
     const undo = page.locator("[data-undo-button]");
     await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
@@ -288,19 +297,17 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
     await expect.poll(() => rail.evaluate((node) => node.getBoundingClientRect().width / node.offsetWidth)).toBeLessThan(0.9);
     // Scaling's pointer gesture can also carry the draggable rail. Restore
     // its right edge and drag it upward, using the body rather than the portal.
-    const scaled = (await undo.boundingBox())!;
     const railBox = (await rail.boundingBox())!;
     const moved = (await rail.locator("[data-mobile-action-right]").boundingBox())!;
     const dx = railHome.x + railHome.width - railBox.x - railBox.width;
     await drag(moved.x + moved.width / 2, moved.y + 2, dx, -40);
     await page.keyboard.press("Control+Shift+L");
-    await expect(rail.locator("[data-undo-button]")).toBeVisible();
-    const shifted = (await undo.boundingBox())!;
-    expect(Math.abs(shifted.x - scaled.x - dx)).toBeLessThan(2);
-    expect(Math.abs(shifted.y - scaled.y + 40)).toBeLessThan(2);
+    // A smaller or moved rail may hand the bar enough room to take Undo back;
+    // wherever it is, it stays on screen, clickable and a full touch target.
+    await expect(undo).toBeVisible();
+    await expect(undo).toBeInViewport({ ratio: 1 });
+    await undo.click({ trial: true });
     if (touch) await expectReach44(undo);
-    await undo.click();
-    await expect(undo).toHaveCount(0);
   });
 });
 

@@ -61,7 +61,8 @@ function useSideControlsDock(
       const style = getComputedStyle(slot);
       const available = slot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const scale = hud.offsetHeight ? hud.getBoundingClientRect().height / hud.offsetHeight : 1;
-      const reserve = column.childElementCount ? (column.offsetWidth + 4) * scale : 0;
+      // The 4px margin, and 1px for the fraction `offsetWidth` rounds away.
+      const reserve = column.childElementCount ? (column.offsetWidth + 5) * scale : 0;
       const narrow = reserve > 0 && available < MIN_SLIM_BAR_WIDTH_PX * scale + reserve;
       setDocked(narrow);
       slot.style.setProperty("--hud-side-reserve", `${narrow ? 0 : Math.ceil(reserve)}px`);
