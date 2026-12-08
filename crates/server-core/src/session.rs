@@ -4804,13 +4804,14 @@ mod tests {
         assert_eq!(session.state.stack.back().unwrap().source_id, ankh);
         assert!(!view(&session.state, P1).auto_pass_recommended);
         assert!(session.handle_interaction(&guest, queued).is_err());
+        // The guest's standing Auto-pass answers the host's Ankh trigger itself, so
+        // the window is the host's (Full control), never the guest's.
         assert_eq!(
             session.state.waiting_for,
-            WaitingFor::Priority { player: P1 }
+            WaitingFor::Priority { player: P0 }
         );
-        assert!(session.state.priority_passes.is_empty());
-        assert!(filter_state_for_player(&session.state, P1).priority_passing_interrupted(P1));
-        assert!(!filter_state_for_player(&session.state, P0).priority_passing_interrupted(P1));
+        assert!(session.state.priority_passes.contains(&P1));
+        assert!(session.state.priority_passing_interrupted.is_empty());
 
         session
             .handle_action(&host, GameAction::Concede { player_id: P0 })
