@@ -11,6 +11,7 @@ vi.mock("framer-motion", async (importOriginal) => ({
 import { TurnBanner } from "../TurnBanner";
 import { useUiStore } from "../../../stores/uiStore";
 import { useGameStore } from "../../../stores/gameStore";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import type { WaitingFor } from "../../../adapter/types";
 import { stubBannerTitleLayout, type TitleWidths } from "../../../test/helpers/bannerTitleLayout";
 
@@ -145,6 +146,31 @@ describe("TurnBanner", () => {
         data: { pending: [{ player: 2, count: 1 }], reason: { type: "TinyLeadersMultiCommander" } },
       },
     ];
+
+    it("leaves the viewer's companion reveal without a banner or backdrop", () => {
+      motionState.reduced = reduced;
+      const gameMode = useGameStore.getState().gameMode;
+      const activePlayerId = useMultiplayerStore.getState().activePlayerId;
+      try {
+        useGameStore.setState({ gameMode: "online" });
+        useMultiplayerStore.setState({ activePlayerId: 1 });
+        showBanner("YOUR TURN");
+        const { container } = render(<TurnBanner />);
+        expect(screen.queryByRole("status")).not.toBeNull();
+        act(() => useGameStore.setState({
+          waitingFor: { type: "CompanionReveal", data: { player: 1, eligible_companions: [] } },
+        }));
+        expect(screen.queryByRole("status")).toBeNull();
+        expect(container.childElementCount).toBe(0);
+        act(() => useGameStore.setState({
+          waitingFor: { type: "CompanionReveal", data: { player: 0, eligible_companions: [] } },
+        }));
+        expect(screen.queryByRole("status")).not.toBeNull();
+      } finally {
+        useGameStore.setState({ gameMode });
+        useMultiplayerStore.setState({ activePlayerId });
+      }
+    });
 
     it.each(prompts)("leaves $label unobscured even for another seat", ({ label: _label, ...waitingFor }) => {
       motionState.reduced = reduced;

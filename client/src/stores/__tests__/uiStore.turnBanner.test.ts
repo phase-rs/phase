@@ -68,6 +68,39 @@ describe("flashTurnBanner", () => {
     expect(useUiStore.getState().showTurnBanner).toBe(false);
   });
 
+  it("drops a deferred banner when a committed takeback replaces its turn", () => {
+    visibility("hidden");
+    let current = true;
+    const isCurrent = vi.fn(() => current);
+    useUiStore.getState().flashTurnBanner("YOUR TURN", 3, true, isCurrent);
+    current = false;
+    visibility("visible");
+    expect(useUiStore.getState().showTurnBanner).toBe(false);
+    expect(isCurrent).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    visibility("visible");
+    expect(isCurrent).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a still-current deferred turn for its full duration on return", () => {
+    visibility("hidden");
+    const isCurrent = vi.fn(() => true);
+    useUiStore.getState().flashTurnBanner("YOUR TURN", 3, true, isCurrent);
+    expect(isCurrent).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(TURN_BANNER_DURATION_MS * 10);
+    visibility("visible");
+    expect(isCurrent).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().showTurnBanner).toBe(true);
+    vi.advanceTimersByTime(TURN_BANNER_DURATION_MS - 1);
+    expect(useUiStore.getState().showTurnBanner).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(useUiStore.getState().showTurnBanner).toBe(false);
+    const notYetCommitted = vi.fn(() => false);
+    useUiStore.getState().flashTurnBanner("SEAT 2'S TURN", 4, false, notYetCommitted);
+    expect(notYetCommitted).not.toHaveBeenCalled();
+    expect(useUiStore.getState().showTurnBanner).toBe(true);
+  });
+
   it("retains only the latest hidden turn and consumes its visibility listener once", () => {
     visibility("hidden");
     useUiStore.getState().flashTurnBanner("SEAT 2'S TURN", 3, false);

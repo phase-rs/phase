@@ -203,8 +203,8 @@ function dealOpeningHand(waitingFor: WaitingFor, firstId = 100, count = 7) {
   }));
 }
 
-function finishDeal() {
-  act(() => { [...dealAnimations].forEach((complete) => complete()); });
+function finishDeal(start = 0, end = dealAnimations.size) {
+  act(() => { [...dealAnimations].slice(start, end).forEach((complete) => complete()); });
 }
 
 function openingCards() {
@@ -326,11 +326,12 @@ describe("GamePage opening turn position", () => {
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
       expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
 
-      const firstDeal = [...dealAnimations][0];
-      expect(firstDeal).toBeTypeOf("function");
-      act(() => { firstDeal(); });
+      expect(dealAnimations.size).toBe(7);
+      finishDeal(0, 6);
       expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
-      finishDeal();
+      expect(openingCards()[0].closest("[inert]")).not.toBeNull();
+      expect(dispatchMock).not.toHaveBeenCalled();
+      finishDeal(6, 7);
       const keep = screen.queryByRole("button", { name: "Keep Hand" });
       expect(keep).not.toBeNull();
       expect(openingCards()[0].closest("[inert]")).toBeNull();
@@ -362,7 +363,15 @@ describe("GamePage opening turn position", () => {
       fireEvent.pointerEnter(cards[0], { pointerType: "mouse" });
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
 
-      finishDeal();
+      expect(dealAnimations.size).toBe(7);
+      finishDeal(0, 6);
+      expect((openingCards()[0] as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(openingCards()[0]);
+      expect(useUiStore.getState().selectedCardIds).toEqual([]);
+      expect(confirm!.disabled).toBe(true);
+      fireEvent.click(confirm!);
+      expect(dispatchMock).not.toHaveBeenCalled();
+      finishDeal(6, 7);
       expect((openingCards()[0] as HTMLButtonElement).disabled).toBe(false);
       fireEvent.click(openingCards()[0]);
       expect(useUiStore.getState().selectedCardIds).toEqual([100]);
