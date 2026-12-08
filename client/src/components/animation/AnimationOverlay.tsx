@@ -27,7 +27,7 @@ import type {
   DeathClone,
   PendingDeath,
 } from "../../animation/presenters/types.ts";
-import { type StepLandings, stepLandings } from "../../animation/stepLandings.ts";
+import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -256,15 +256,11 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     latestPresentation.current = { context, classicPresenter };
   }, [context, classicPresenter]);
 
-  // The registry of the step last presented. A skip clears the store's step
-  // before anyone is told, so cancellation cannot look it up there.
-  const presentedLandingsRef = useRef<StepLandings | null>(null);
-
   // Explicit invalidation is independent of natural step promotion/drain.
   useLayoutEffect(() => {
     const cancel = () => {
-      presentedLandingsRef.current?.cancel();
-      presentedLandingsRef.current = null;
+      const step = useAnimationStore.getState().activeStep;
+      if (step) stepLandings(step.effects).cancel();
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
     };
@@ -280,10 +276,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     return () => {
       unsubscribeAnimation();
       unsubscribeGame();
-      // Unmounting ends this overlay's presentation, not the step's landing
-      // reports: a remounted overlay presents it again and the HUD keeps waiting.
-      presentationLifetimeRef.current?.abort();
-      presentationLifetimeRef.current = null;
+      cancel();
     };
   }, []);
 
@@ -309,18 +302,22 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     if (!activeStep) return;
     const { context, classicPresenter } = latestPresentation.current;
     presentationLifetimeRef.current ??= new AbortController();
+    const landings = stepLandings(activeStep.effects);
+    const cancelLandings = () => landings.cancel();
+    presentationLifetimeRef.current.signal.addEventListener("abort", cancelLandings, { once: true });
     const capturedContext = {
       ...context,
       presentationLifetime: presentationLifetimeRef.current.signal,
     };
 
-    presentedLandingsRef.current = stepLandings(activeStep.effects);
     for (const effect of activeStep.effects) {
       presentEffect(effect, capturedContext);
     }
     director.presented(activeStep);
 
     return () => {
+      presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);
+      landings.cancel();
       for (const stepTimeout of stepTimeoutsRef.current) clearTimeout(stepTimeout);
       stepTimeoutsRef.current = [];
       classicPresenter.clearVignette();
