@@ -238,15 +238,21 @@ export function lifeChangeImpactDelayMs(
   // A hit asks this too, for its own reduced-motion clock; it never waits for
   // damage to someone else.
   if (lifeEffect.event.type !== "LifeChanged") return 0;
-  return Math.max(0, ...effects.map((effect) => damageLandingMs(effect, causeState)));
+  return latestOf(effects, (effect) => damageLandingMs(effect, causeState));
+}
+
+/** The largest `ms` over a step's effects, or 0. A loop: a grouped step can hold
+ *  more effects than a call can take as arguments. */
+function latestOf(effects: readonly StepEffect[], ms: (effect: StepEffect) => number): number {
+  return effects.reduce((latest, effect) => Math.max(latest, ms(effect)), 0);
 }
 
 /** The last moment in a step at which one of its hits or life changes lands,
  *  before the speed multiplier. The step must not end ahead of it. */
 export function latestLandingMs(effects: readonly StepEffect[], causeState: GameState | null): number {
-  return Math.max(0, ...effects.map((effect) => effect.event.type === "LifeChanged"
+  return latestOf(effects, (effect) => effect.event.type === "LifeChanged"
     ? lifeChangeImpactDelayMs(effect, effects, effect.event.data.player_id, causeState)
-    : damageLandingMs(effect, causeState)));
+    : damageLandingMs(effect, causeState));
 }
 
 /** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
