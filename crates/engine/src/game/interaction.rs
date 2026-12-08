@@ -6538,13 +6538,17 @@ fn project_action_payload(
         // its own reducer's resolver (issue #6944, City of Brass).
         GameAction::TapLandForMana { payment_mode, .. } => {
             push_produced_mana_surfaces(surfaces, state, action);
-            // CR 605.3a + CR 602.2b: a costed land's Auto and Manual siblings
-            // are told apart by the mode, as an activation's are.
-            push_value_surface(
-                surfaces,
-                InteractionRoleCode::PaymentMode,
-                cast_payment_mode_code(*payment_mode),
-            );
+            // The mode surface exists only to tell a costed land's Auto and
+            // Manual siblings apart. A land tap with no mana in its cost (every
+            // basic land) gets no Manual sibling, so its lone choice carries no
+            // mode — the same predicate that withholds that sibling.
+            if !super::casting::activates_mana_ability_without_mana_payment(state, action) {
+                push_value_surface(
+                    surfaces,
+                    InteractionRoleCode::PaymentMode,
+                    cast_payment_mode_code(*payment_mode),
+                );
+            }
         }
         GameAction::ActivateManaSource { .. } => {
             push_produced_mana_surfaces(surfaces, state, action)

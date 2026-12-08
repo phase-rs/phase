@@ -1256,9 +1256,12 @@ fn a_manual_sibling_is_offered_for_a_costed_land_and_not_for_a_basic() {
         manual[0]
     );
 
+    let plains = offered_surfaces(&runner, &plains_tap);
+    assert_eq!(plains.len(), 1, "reach guard: the Plains' tap is offered");
     assert!(
-        !offered_surfaces(&runner, &plains_tap).is_empty(),
-        "reach guard: the Plains' tap is offered"
+        payment_modes(&plains[0]).is_empty(),
+        "a basic land's lone tap carries no payment mode: {:?}",
+        plains[0]
     );
     assert!(
         offered_surfaces(&runner, &stamped(&plains_tap, CastPaymentMode::Manual)).is_empty(),
