@@ -50,6 +50,7 @@ export function OpponentSeatPane({
     "--card-size-scale": "0.62",
     "--card-w": "clamp(30px, 2.7vw, 58px)",
     "--card-h": "clamp(42px, 3.8vw, 81px)",
+    "--game-seat-header-height": "3.5rem",
     "--game-seat-hand-peek": "calc(var(--card-h) * 0.56)",
     borderColor: isActiveTurn ? "rgba(253,164,175,0.7)" : `${seatColor}55`,
     boxShadow: isActiveTurn
@@ -79,12 +80,7 @@ export function OpponentSeatPane({
         className="pointer-events-none absolute inset-x-0 top-0 h-0.5 opacity-80 transition-opacity duration-200 group-hover/opponent-seat:opacity-100 group-focus-within/opponent-seat:opacity-100"
         style={laneAccentStyle}
       />
-      <div
-        className="game-scaled-chrome absolute inset-x-1 top-1 z-40"
-        style={{ "--game-seat-header-height": "var(--seat-header-base, 3.5rem)" } as CSSProperties}
-      >
-        {/* The header's zoom scales its own 3.5rem; the hand and piles outside
-            the zoomed subtree reserve that visual height once. */}
+      <div className="absolute inset-x-1 top-1 z-40">
         <OpponentSeatHeader
           playerId={playerId}
           compact={false}

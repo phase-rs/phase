@@ -525,12 +525,6 @@ select.select-dark option {
   zoom: var(--corner-scale);
 }
 
-.split-seat-band {
-  --seat-header-base: 3.5rem;
-  --game-seat-header-height: calc(var(--seat-header-base) * var(--screen-scale));
-  flex-basis: calc(60% + var(--game-seat-header-height) - var(--seat-header-base));
-}
-
 /* Touch tablets: a small control takes taps over at least 44x44. `touch-hit`
    grows only the hit area; `touch-size` grows the control, for the ones packed
    too closely to share space. A mouse sees no change.

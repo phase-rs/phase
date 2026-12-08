@@ -995,11 +995,11 @@ export const PermanentCard = memo(function PermanentCard({
   // strip / tap glyph) so it stays a corner affordance instead of covering
   // half of a small battlefield card.
   const attachmentBadgeSize = useArtCrop
-    ? "clamp(20px, calc(var(--art-crop-w) * 0.24), calc(26px * var(--screen-scale)))"
-    : "clamp(20px, calc(var(--card-w) * 0.22), calc(28px * var(--screen-scale)))";
+    ? "clamp(20px, calc(var(--art-crop-w) * 0.24), 26px)"
+    : "clamp(20px, calc(var(--card-w) * 0.22), 28px)";
   const attachmentBadgeFontSize = useArtCrop
-    ? "clamp(12px, calc(var(--art-crop-w) * 0.13), calc(14px * var(--screen-scale)))"
-    : "clamp(12px, calc(var(--card-w) * 0.12), calc(15px * var(--screen-scale)))";
+    ? "clamp(12px, calc(var(--art-crop-w) * 0.13), 14px)"
+    : "clamp(12px, calc(var(--card-w) * 0.12), 15px)";
 
   return (
     <motion.div
@@ -1067,7 +1067,7 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
-              transform: `translateX(calc(-100% + ${peekPx}px * var(--screen-scale, 1)))`,
+              transform: `translateX(calc(-100% + ${peekPx}px))`,
               zIndex: 5 - i,
             }}
           >
@@ -1084,8 +1084,7 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          style={{ zoom: "var(--screen-scale)" }}
-          className="touch-hit absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           title={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
           aria-label={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
           onPointerDown={(event) => event.stopPropagation()}
@@ -1402,7 +1401,7 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          className="touch-hit absolute -left-2.5 -top-2.5 z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="absolute -left-2.5 -top-2.5 z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           style={{
             width: attachmentBadgeSize,
             height: attachmentBadgeSize,

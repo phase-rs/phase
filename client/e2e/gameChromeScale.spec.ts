@@ -448,23 +448,6 @@ test("2 seats: action buttons and life plate grow with a 4K window", async ({ pa
   await expect.poll(async () => (await height(parts[1])) / before.hud).toBeCloseTo(2, 1);
 });
 
-for (const { pointer, hasTouch, side } of [
-  { pointer: "touch", hasTouch: true, side: 44 },
-  { pointer: "mouse", hasTouch: false, side: 36 },
-]) {
-  test.describe(`${pointer} at tablet size`, () => {
-    test.use({ hasTouch });
-
-    test(`${pointer}: the opponent bar's density toggle is ${side}px square`, async ({ page }) => {
-      await page.setViewportSize({ width: 1180, height: 820 });
-      await loadBoard(page, { seats: 4 });
-      const toggle = page.getByRole("button", { name: /opponent HUD\./ });
-      await expect.poll(async () => (await toggle.boundingBox())?.width ?? 0).toBeCloseTo(side, 0);
-      expect((await toggle.boundingBox())!.height).toBeCloseTo(side, 0);
-    });
-  });
-}
-
 for (const layout of ["focused", "split"] as const) {
   test(`${layout}: 4K bottom handle follows the live band while the default hand dock stays anchored`, async ({ page }) => {
     await page.setViewportSize({ width: 3840, height: 2160 });
@@ -739,9 +722,7 @@ for (const display of ["art_crop", "full_card"] as const) {
       // Install before Motion captures RAF/performance. Keep the real spring,
       // but advance its frames explicitly while the WASM command is in flight.
       await page.clock.install();
-      const viewport = { width: 3840, height: 2160 };
-      const screenScale = Math.max(1, Math.min(viewport.width / 1920, viewport.height / 1080));
-      await page.setViewportSize(viewport);
+      await page.setViewportSize({ width: 3840, height: 2160 });
       await loadBoard(page, {
         seats: 2, scene: "tap-animation", display, tapRotation, motion: "normal", auraCount,
         // All attachment cases retain the unchanged default saved bands.
@@ -776,19 +757,13 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect(aura).not.toHaveAttribute("data-tap-angle");
           await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
           await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+          expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
+            .toBeCloseTo(display === "art_crop" ? 22 : 26, 0);
           const hostBox = (await land.boundingBox())!;
           const auraBox = (await aura.boundingBox())!;
-          // permanentKeywordStrip clamps the width-based size, not just its cap.
-          // Undo only the row fit; --screen-scale already enlarges the cap.
-          const expectedBadgeSize = Math.max(display === "art_crop" ? 11 : 13, Math.min(
-            auraBox.width / paintedScale * (display === "art_crop" ? 0.22 : 0.2),
-            (display === "art_crop" ? 22 : 26) * screenScale,
-          ));
-          expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
-            .toBeCloseTo(expectedBadgeSize, 0);
           expect(auraBox.width).toBeCloseTo(hostBox.width, 0);
           expect(auraBox.height).toBeCloseTo(hostBox.height, 0);
-          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * screenScale * paintedScale, 0);
+          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * paintedScale, 0);
           expect(Math.abs(auraBox.y - hostBox.y)).toBeLessThan(0.6);
         }
       }
