@@ -196,23 +196,41 @@ test.describe("touch-tablet reach", () => {
   }
 });
 
-// Every touch screen size and seat count the rail's mode tiles were checked at,
-// now against the controls that replaced them. Mouse screens keep 28px chips.
-test.describe("the chips and menu take a finger", () => {
-  test.use({ hasTouch: true });
-  for (const [width, height] of [[744, 1133], [820, 1180], [1024, 1366], [1366, 1024], [1180, 820], [1024, 768]] as const) {
-    for (const seats of [2, 3, 4]) {
-      test(`at ${width}x${height} with ${seats} seats`, async ({ page }) => {
-        await page.setViewportSize({ width, height });
-        const chip = await loadControl(page, seats);
-        expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-        await expectReach44(chip);
-        await expectReach44(page.getByTestId("bar-manual").filter({ visible: true }));
-        await chip.click();
-        const rows = page.getByRole("menu", { name: "Priority control" }).getByRole("menuitemradio");
-        await expect(rows).toHaveCount(4);
-        await expectReach44(rows);
-      });
-    }
+// Every screen size, pointer and seat count the rail's mode tiles were checked
+// at, now against the controls that replaced them.
+for (const [width, height, touch] of [
+  [744, 1133, true], [820, 1180, true], [1024, 1366, true], [1366, 1024, true], [1180, 820, true], [1024, 768, true],
+  [1024, 1366, false], [1440, 900, false], [1920, 1080, false], [2560, 1440, false], [3840, 2160, false],
+] as const) test.describe(`the chips and menu take 44px at ${width}x${height} by ${touch ? "touch" : "mouse"}`, () => {
+  test.use({ hasTouch: touch });
+  for (const seats of [2, 3, 4]) {
+    test(`with ${seats} seats`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const chip = await loadControl(page, seats);
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
+      await expectReach44(chip);
+      await expectReach44(page.getByTestId("bar-manual").filter({ visible: true }));
+      await chip.click();
+      const rows = page.getByRole("menu", { name: "Priority control" }).getByRole("menuitemradio");
+      await expect(rows).toHaveCount(4);
+      await expectReach44(rows);
+    });
   }
 });
+
+// Main's desktop phase stops were 32px square; the 28px tiles keep that click.
+for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
+  test(`the phase stops take a 32px click at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadControl(page, 2);
+    const tiles = page.locator("[data-player-bar-layout]").getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
+    await expect(tiles.first()).toBeVisible();
+    const missed = await tiles.evaluateAll((buttons) => buttons.filter((button) => {
+      const box = button.getBoundingClientRect();
+      const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+      return [[cx - 15.5, cy], [cx + 15.5, cy], [cx, cy - 15.5], [cx, cy + 15.5]]
+        .some(([x, y]) => !button.contains(document.elementFromPoint(x, y)));
+    }).length);
+    expect(missed).toBe(0);
+  });
+}

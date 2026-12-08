@@ -492,7 +492,7 @@ export function PlayerBar({
             menuWidthPx={248}
             ownsActivationKeys
             focusWhenTriggerHidden={shownPhaseControl}
-            triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
+            triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white before:absolute before:-inset-[3px] before:content-[''] touch-tablet:before:-inset-[9px]"
           >
             {(close) => (
               <div
@@ -502,7 +502,7 @@ export function PlayerBar({
                 <span className="text-[11px] font-semibold text-slate-300">
                   {t("phaseStop.sheetTitle")}
                 </span>
-                <div data-testid="bar-phase-stops" className="flex flex-wrap gap-[3px]">
+                <div data-testid="bar-phase-stops" className="flex flex-wrap gap-1">
                   <PhaseBarTiles className="flex-wrap" />
                 </div>
               </div>
@@ -528,7 +528,7 @@ export function PlayerBar({
                 restoreWidestLayout();
               }
             }}
-            triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
+            triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white before:absolute before:-inset-[3px] before:content-[''] touch-tablet:before:-inset-[9px]"
           >
             {() => (
               <div className="flex flex-col gap-2 p-2">
@@ -545,7 +545,7 @@ export function PlayerBar({
                   {mana}
                   {trailing}
                 </div>
-                <div data-testid="bar-phase-stops" className="flex flex-wrap gap-[3px]">
+                <div data-testid="bar-phase-stops" className="flex flex-wrap gap-1">
                   <PhaseBarTiles className="flex-wrap" />
                 </div>
               </div>

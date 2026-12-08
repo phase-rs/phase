@@ -31,11 +31,10 @@ function navigateModes(event: KeyboardEvent<HTMLDivElement>): void {
   items[next]?.focus();
 }
 
-// Coarse targets are adjacent 44px boxes. Their 28px faces sit toward each
-// other, leaving a 4px visual gap without overlapping hit extensions. The
-// pair still reserves 88px; fine pointers keep the original 28px boxes + 2px.
-const CHIP = "group relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 pointer-coarse:h-11 pointer-coarse:w-11";
-const FACE = "pointer-events-none absolute inset-0 flex items-center justify-center rounded-[7px] border transition-colors pointer-coarse:inset-y-2";
+// Both pointers get adjacent 44px targets, as the rail's mode buttons had. The
+// 28px faces sit toward each other, leaving a 2px mouse / 4px touch gap.
+const CHIP = "group relative flex h-11 w-11 shrink-0 items-center justify-center rounded-[7px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300";
+const FACE = "pointer-events-none absolute inset-y-2 flex w-7 items-center justify-center rounded-[7px] border transition-colors";
 
 /** The local client's standing preference, using PriorityControl's existing
  * preference-sync authority (not the rendered/perspective seat). Manual mana
@@ -60,7 +59,7 @@ export function PriorityModeChip() {
   const label = `${t("priorityControl.label")}: ${current}`;
 
   return (
-    <div data-testid="priority-mode-chips" className="flex shrink-0 items-center gap-[2px] pointer-coarse:gap-0">
+    <div data-testid="priority-mode-chips" className="flex shrink-0 items-center">
       <PopoverMenu
         ariaLabel={t("priorityControl.label")}
         menuWidthPx={304}
@@ -89,7 +88,7 @@ export function PriorityModeChip() {
             }}
             className={CHIP}
           >
-            <span aria-hidden className={`${FACE} pointer-coarse:left-[14px] pointer-coarse:right-[2px] ${mode === "FullControl"
+            <span aria-hidden className={`${FACE} left-[15px] pointer-coarse:left-[14px] ${mode === "FullControl"
               ? "border-amber-300/55 bg-amber-950/85 text-amber-100"
               : "border-indigo-300/45 bg-indigo-900/70 text-white"}`}>
               <Icon className="h-4 w-4" />
@@ -156,7 +155,7 @@ export function PriorityModeChip() {
         onKeyDown={keepActivationKeys}
         className={CHIP}
       >
-        <span aria-hidden className={`${FACE} pointer-coarse:left-[2px] pointer-coarse:right-[14px] ${manual
+        <span aria-hidden className={`${FACE} left-px pointer-coarse:left-[2px] ${manual
           ? "border-cyan-300/55 bg-cyan-500/25 text-cyan-100"
           : "border-white/10 bg-slate-950/90 text-slate-400 group-hover:text-white"}`}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" className="h-4 w-4">
