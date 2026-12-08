@@ -85,6 +85,7 @@ export default defineConfig({
     __SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__: JSON.stringify("/scryfall-images.v2.{lng}.json"),
     __SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__: JSON.stringify("/scryfall-images.v2.{lng}.shard-{prefix}.json"),
     __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__: JSON.stringify(1),
+    __SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__: JSON.stringify(["de", "es", "fr", "it", "ja", "pt", "zh"]),
     __SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__: JSON.stringify("/scryfall-printings-shard-{prefix}.json"),
     __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: JSON.stringify(1),
     __CHANGELOG_URL__: JSON.stringify("/changelog.json"),

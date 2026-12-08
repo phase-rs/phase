@@ -198,6 +198,9 @@ it.each([
     const template = JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__ as string) as string;
     expect(template).toBe(`${dataBase}/scryfall-images.v2.{lng}.shard-{prefix}.json`);
     expect(JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__ as string)).toBe(width);
+    expect(JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__ as string)).toEqual([...locales].sort());
+    // The test build's own declaration (vitest.config.ts) lists the same locales.
+    expect(__SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__).toEqual([...locales].sort());
     // Reach guard: the env override reached this config (the whole-map template
     // honors it), and the shard template above ignored it.
     expect(JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__ as string)).toBe(WHOLE_MAP_TEMPLATE_OVERRIDE);

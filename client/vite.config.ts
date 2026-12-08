@@ -295,6 +295,12 @@ function dataFileDefines(
       `${base}/scryfall-images.v2.{lng}.shard-{prefix}.json`,
     ),
     __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__: JSON.stringify(localeArt.width),
+    // The locales those shard families are declared for (`localeArt.locales`).
+    // The client reads card art only for these. Every other language, English
+    // and a UI language whose art is not published (such as `pl`), keeps
+    // English art and reads nothing, so a host that answers a missing file
+    // with its index page is never asked for one.
+    __SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__: JSON.stringify(localeArt.locales),
     // Per-oracle printings shard URL template ({prefix} replaced at runtime by
     // the shard key of an oracle id) and the family's prefix width. The shards
     // are explicit data-files.json entries, so they share the manifest's
