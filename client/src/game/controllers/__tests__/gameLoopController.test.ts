@@ -52,7 +52,7 @@ vi.mock("../../../stores/preferencesStore", () => ({
       priorityPassingMode: fullControl ? "FullControl" : "Standard",
     }),
   },
-  holdsFullControl: (state: { priorityPassingMode: string }) => state.priorityPassingMode === "FullControl",
+  holdsFullControl: (mode: string) => mode === "FullControl",
 }));
 
 vi.mock("../aiController", () => ({
@@ -96,6 +96,27 @@ describe("gameLoopController auto-pass authorization", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([
+    ["holds the window on a saved Full Control", undefined, 0],
+    ["passes it while the engine holds Auto-pass over that saved Full Control", "AutoPass", 1],
+  ] as const)("%s", async (_label, engineMode, passes) => {
+    fullControl = true;
+    const waitingFor = priority(0);
+    const gameState = stateFor(waitingFor, 0);
+    storeState = {
+      waitingFor,
+      gameState: engineMode ? { ...gameState, priority_passing_modes: { 0: engineMode } } : gameState,
+      autoPassRecommended: true,
+    };
+
+    const controller = createGameLoopController({ mode: "local" });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(dispatchAction).toHaveBeenCalledTimes(passes);
+    controller.dispose();
   });
 
   it("auto-passes when the local player controls another player's turn", async () => {

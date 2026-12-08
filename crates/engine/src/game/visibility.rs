@@ -4164,6 +4164,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .priority_passing_modes
         .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
+    filtered
+        .priority_passing_returns
+        .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
     // The interruption latch is private to the actor it interrupted.
     filtered
         .priority_passing_interrupted
@@ -10150,6 +10153,11 @@ mod tests {
         state
             .priority_passing_modes
             .insert(PlayerId(1), PriorityPassingMode::SkipLowUseWindows);
+        for player in [PlayerId(0), PlayerId(1)] {
+            state
+                .priority_passing_returns
+                .insert(player, PriorityPassingMode::FullControl);
+        }
 
         let p0 = filter_state_for_viewer(&state, PlayerId(0));
         assert_eq!(p0.priority_passing_modes.len(), 1);
@@ -10161,6 +10169,14 @@ mod tests {
             p0.priority_passing_mode(PlayerId(1)),
             PriorityPassingMode::Standard
         );
+        assert_eq!(p0.priority_passing_returns.len(), 1);
+        assert_eq!(
+            p0.priority_passing_returns.get(&PlayerId(0)),
+            Some(&PriorityPassingMode::FullControl)
+        );
+        let spectator = filter_state_for_unseated_viewer(&state);
+        assert!(spectator.priority_passing_modes.is_empty());
+        assert!(spectator.priority_passing_returns.is_empty());
     }
 
     #[test]

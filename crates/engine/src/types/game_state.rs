@@ -31777,9 +31777,12 @@ pub enum AutoPassMode {
 /// window where an opponent just put a spell or ability onto the stack. Only a
 /// decision the game requires of the player (a target, mode, cost, ordering,
 /// mulligan: a `WaitingFor` other than `Priority`) or a pass that is not legal
-/// (CR 732.2c) hands the window back; the mode itself stays selected throughout.
+/// (CR 732.2c) hands the window back; handing a window back does not end the mode.
 /// A live stack-resolution session or a bounded Pass turn request does not hold a
 /// window this mode passes; the standing pass outranks both.
+/// The mode ends when its owner's next turn begins (under shared team turns the
+/// team's next turn, CR 805.4a), and the mode held before it comes back
+/// (`GameState::priority_passing_returns`).
 /// The legacy per-actor latch `GameState::priority_passing_interrupted` is no
 /// longer set by stack activity; it is only restored from older records.
 ///
@@ -34600,6 +34603,13 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub priority_passing_modes: HashMap<PlayerId, PriorityPassingMode>,
+
+    /// The mode each seat on [`PriorityPassingMode::AutoPass`] returns to when
+    /// that mode ends. Sparse: no entry means Standard. Private to its seat.
+    /// Lazily boxed (8 B inline, unallocated while empty): the map is empty for
+    /// every seat that is not on Auto-pass, and `game_state_size` bounds the frame.
+    #[serde(default, skip_serializing_if = "LazyBoxedMap::is_empty")]
+    pub priority_passing_returns: LazyBoxedMap<PlayerId, PriorityPassingMode>,
 
     /// Legacy latch: actors whose [`PriorityPassingMode::AutoPass`] window was
     /// interrupted by a new opposing stack object under the previous reading.
@@ -45974,6 +45984,59 @@ impl GameState {
             .unwrap_or_default()
     }
 
+    /// End `player`'s standing [`PriorityPassingMode::AutoPass`] and give back
+    /// the mode held before it. A no-op for every other mode.
+    /// `priority_passing_modes` stays sparse: a Standard return removes the
+    /// entry instead of storing it.
+    pub(crate) fn end_standing_auto_pass(&mut self, player: PlayerId) {
+        if self.priority_passing_mode(player) != PriorityPassingMode::AutoPass {
+            return;
+        }
+        match self
+            .priority_passing_returns
+            .remove(&player)
+            .unwrap_or_default()
+        {
+            // A return entry only ever holds a base mode; one that holds AutoPass
+            // (a hand-edited save) must not keep the seat on it.
+            PriorityPassingMode::Standard | PriorityPassingMode::AutoPass => {
+                self.priority_passing_modes.remove(&player)
+            }
+            mode => self.priority_passing_modes.insert(player, mode),
+        };
+        self.priority_passing_interrupted.remove(&player);
+    }
+
+    /// Choosing `AutoPass` is asking to be passed, kept windows included: drop the
+    /// Pass turn records `actor` installed only to keep one released window.
+    pub(crate) fn drop_released_pass_turn_windows(&mut self, actor: PlayerId) {
+        self.pass_turn_shortcuts
+            .retain(|_, record| record.released_window.is_none() || record.installer != actor);
+    }
+
+    /// A rewind (undo, checkpoint restore, takeback) installs an earlier state,
+    /// but a priority-passing preference belongs to its player and is not
+    /// rewound: every seat keeps the mode and return memory `replaced` holds.
+    pub fn carry_priority_preferences_from(&mut self, replaced: &GameState) {
+        self.priority_passing_modes = replaced.priority_passing_modes.clone();
+        self.priority_passing_returns = replaced.priority_passing_returns.clone();
+        // The legacy interruption latch belongs to the mode it interrupted: a
+        // checkpoint's latch must not come back over the live selection.
+        self.priority_passing_interrupted = replaced.priority_passing_interrupted.clone();
+        // A seat on the carried AutoPass asked, when it chose it, to be passed
+        // over kept windows too: a checkpoint's kept-window record must not
+        // bring that hold back.
+        let on_auto_pass: Vec<PlayerId> = self
+            .priority_passing_modes
+            .iter()
+            .filter(|&(_, &mode)| mode == PriorityPassingMode::AutoPass)
+            .map(|(&seat, _)| seat)
+            .collect();
+        for seat in on_auto_pass {
+            self.drop_released_pass_turn_windows(seat);
+        }
+    }
+
     /// Whether this actor carries a legacy interruption latch (see
     /// `priority_passing_interrupted`); never set by new stack activity.
     pub fn priority_passing_interrupted(&self, player: PlayerId) -> bool {
@@ -46491,6 +46554,7 @@ impl GameState {
             auto_pass: HashMap::new(),
             phase_stops: HashMap::new(),
             priority_passing_modes: HashMap::new(),
+            priority_passing_returns: LazyBoxedMap::default(),
             priority_passing_interrupted: BTreeSet::new(),
             pass_turn_shortcuts: BTreeMap::new(),
             lands_tapped_for_mana: HashMap::new(),
@@ -50783,6 +50847,7 @@ impl GameState {
             auto_pass: _,
             phase_stops: _,
             priority_passing_modes: _,
+            priority_passing_returns: _,
             priority_passing_interrupted: _,
             pass_turn_shortcuts: _,
             lands_tapped_for_mana: _,
@@ -52446,6 +52511,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         auto_pass: _,
         phase_stops: _,
         priority_passing_modes: _,
+        priority_passing_returns: _,
         priority_passing_interrupted: _,
         pass_turn_shortcuts: _,
         lands_tapped_for_mana: _,
@@ -53199,6 +53265,7 @@ impl PartialEq for GameState {
             && self.auto_pass == other.auto_pass
             && self.phase_stops == other.phase_stops
             && self.priority_passing_modes == other.priority_passing_modes
+            && self.priority_passing_returns == other.priority_passing_returns
             && self.priority_passing_interrupted == other.priority_passing_interrupted
             && self.pass_turn_shortcuts == other.pass_turn_shortcuts
             && self.lands_tapped_for_mana == other.lands_tapped_for_mana

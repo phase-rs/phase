@@ -54,6 +54,7 @@ import {
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
+import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
 import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
@@ -513,7 +514,7 @@ function passStillApplies(pass: PassBinding, actor: number, automated: boolean):
     (isAutomaticPassHeld() ||
       !store.autoPassRecommended ||
       actor !== getPlayerId() ||
-      holdsFullControl(usePreferencesStore.getState()))
+      holdsFullControl(effectivePriorityPassingMode()))
   ) {
     return false;
   }
@@ -537,6 +538,17 @@ function passTurnStillApplies(submission: InteractionSubmission): boolean {
   return live?.interactionId === submission.interactionId
     && live.response.type === "choose" && submission.response.type === "choose"
     && live.response.data.choiceId === submission.response.data.choiceId;
+}
+
+/**
+ * Whether an action whose send was lost to an engine failure is sent again on the
+ * board the recovery restored. A one-shot priority-mode pick never is: the player
+ * may have chosen again while the recovery ran, and an older Auto-pass the engine
+ * then holds would outrank the newer pick. The preference sync sends the current
+ * choice on the restored board, and the tile shows the mode the engine really holds.
+ */
+export function replaysAfterRecovery(action: DispatchCommand): boolean {
+  return action.type !== "PassTurnInteraction" && action.type !== "SetPriorityPassingMode";
 }
 
 function isStandingLocalAction(action: DispatchCommand): boolean {
@@ -831,7 +843,8 @@ async function runAction(
     if (localResult.kind === "notApplied" && localResult.disposition === "lost" && witness.sentClaim !== undefined) {
       const recovery = await attemptOwnedStateRehydrate(binding, abandonForRecovery, witness.sentClaim, "submitAction");
       const proof = recovery.kind === "installed" ? recovery.retryProof : undefined;
-      if (action.type !== "PassTurnInteraction" && recovery.kind === "installed" && trusted && selection && proof?.source === trusted
+      if (replaysAfterRecovery(action)
+        && recovery.kind === "installed" && trusted && selection && proof?.source === trusted
         && proof.oldPosition.installation === selection.position.installation
         && proof.oldPosition.position === selection.position.position
         && proof.oldPosition.gameNumber === proof.newPosition.gameNumber

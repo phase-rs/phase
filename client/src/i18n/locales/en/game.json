@@ -3194,8 +3194,8 @@
     "description": {
       "FullControl": "Stops every time you receive priority.",
       "Standard": "Stops when you can act and at your phase stops.",
-      "SkipLowUseWindows": "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
-      "AutoPass": "Passes every priority window, including responses to your opponents’ spells and abilities. It stops only for decisions the game requires of you, or until you switch it off."
+      "SkipLowUseWindows": "Skips empty upkeep, draw and end steps, even if you could act. Phase stops still apply.",
+      "AutoPass": "Passes until your next turn begins, then your previous mode returns."
     }
   },
   "playerBar": {

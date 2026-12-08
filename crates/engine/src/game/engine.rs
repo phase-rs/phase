@@ -3364,7 +3364,13 @@ fn settle_interruption_after_announcement(
         .players
         .iter()
         .any(|player| player.id == actor && player.is_eliminated);
-    if !completed && !departed {
+    // The interruption belongs to the Auto-pass it interrupted: an action that ended
+    // that Auto-pass (a turn it began expires it) leaves nothing to give back.
+    if !completed
+        && !departed
+        && state.priority_passing_mode(actor)
+            == crate::types::game_state::PriorityPassingMode::AutoPass
+    {
         state.priority_passing_interrupted.insert(actor);
     }
 }
@@ -14306,18 +14312,34 @@ fn apply_action(
     // be changed in any state and does not itself pass priority, advance the
     // game, emit events, clear yields, or disturb takeback/loop state.
     if let GameAction::SetPriorityPassingMode { mode } = &action {
+        use crate::types::game_state::PriorityPassingMode;
+
+        let previous = state.priority_passing_mode(actor);
         // Selecting a different mode ends any interrupted AutoPass window; only
         // an unchanged re-send (preference sync, reconnect) preserves it.
-        if state.priority_passing_mode(actor) != *mode {
+        if previous != *mode {
             state.priority_passing_interrupted.remove(&actor);
         }
-        // Choosing AutoPass is asking to be passed, kept windows included.
-        if *mode == crate::types::game_state::PriorityPassingMode::AutoPass {
-            state
-                .pass_turn_shortcuts
-                .retain(|_, record| record.released_window.is_none() || record.installer != actor);
+        // AutoPass ends when its owner's next turn begins, so keep the mode to
+        // give back then. A re-sent AutoPass keeps the one already recorded;
+        // Standard is the sparse default and is not recorded.
+        match (previous, *mode) {
+            (PriorityPassingMode::AutoPass, PriorityPassingMode::AutoPass) => {}
+            (
+                PriorityPassingMode::SkipLowUseWindows | PriorityPassingMode::FullControl,
+                PriorityPassingMode::AutoPass,
+            ) => {
+                state.priority_passing_returns.insert(actor, previous);
+            }
+            _ => {
+                state.priority_passing_returns.remove(&actor);
+            }
         }
-        if *mode == crate::types::game_state::PriorityPassingMode::Standard {
+        // Choosing AutoPass is asking to be passed, kept windows included.
+        if *mode == PriorityPassingMode::AutoPass {
+            state.drop_released_pass_turn_windows(actor);
+        }
+        if *mode == PriorityPassingMode::Standard {
             state.priority_passing_modes.remove(&actor);
         } else {
             state.priority_passing_modes.insert(actor, *mode);
@@ -24210,6 +24232,8 @@ pub fn start_game_with_starting_player(
         // No cards to mulligan with, skip straight to game
         super::stickers::select_pregame_sticker_sheets(state);
         crate::game::planechase::reveal_starting_plane(state);
+        // CR 103.8: turn 1 is set up here, not through the turn machine.
+        super::priority::expire_standing_auto_pass_for_turn(state);
         turns::auto_advance(state, &mut events)
     };
 
@@ -24251,6 +24275,8 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
 
     super::stickers::select_pregame_sticker_sheets(state);
     crate::game::planechase::reveal_starting_plane(state);
+    // CR 103.8: turn 1 is set up here, not through the turn machine.
+    super::priority::expire_standing_auto_pass_for_turn(state);
     let waiting_for = turns::auto_advance(state, &mut events);
     state.waiting_for = waiting_for.clone();
     bump_state_revision(state);

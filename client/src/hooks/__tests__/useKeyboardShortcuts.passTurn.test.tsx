@@ -103,8 +103,11 @@ afterEach(() => {
 
 describe("Enter sends the shared Pass-turn request", () => {
   it.each(["Standard", "FullControl", "AutoPass"] as PriorityPassingMode[])("%s sends the unchanged raw request", async (mode) => {
-    usePreferencesStore.setState({ priorityPassingMode: mode });
-    mountSeat(0, seatState(0));
+    // Auto-pass lives in the engine; the base mode saved under it must not decide.
+    usePreferencesStore.setState({
+      priorityPassingMode: mode === "AutoPass" ? "SkipLowUseWindows" : mode,
+    });
+    mountSeat(0, seatState(0, mode === "AutoPass" ? { priority_passing_modes: { 0: mode } } : {}));
 
     pressEnterOnBoard();
 

@@ -9,6 +9,7 @@ import type {
   MatchType,
   PhaseStop,
   PriorityPassingMode,
+  StandingPriorityMode,
 } from "../adapter/types";
 import { DEFAULT_CHALLENGE_DECK } from "../data/challengeDeckRegistry";
 import type { CommanderBracket } from "../types/bracket";
@@ -43,20 +44,28 @@ export type AiDeckSelection = typeof AI_DECK_RANDOM | string;
 export type AiArchetypeFilter = "Any" | DeckArchetype;
 export const DEFAULT_AI_COVERAGE_FLOOR = 90;
 
-/** Every standing priority-passing mode, in the order the Priority control shows
- *  them. The persisted preference is one of these; hydration rejects anything else. */
-export const PRIORITY_PASSING_MODES: readonly PriorityPassingMode[] = [
+/** The modes a player keeps as a preference; hydration rejects anything else. */
+const STANDING_PRIORITY_MODES: readonly StandingPriorityMode[] = [
   "FullControl",
   "Standard",
   "SkipLowUseWindows",
+];
+
+/** Every priority-passing mode, in the order the Priority control shows them. */
+export const PRIORITY_PASSING_MODES: readonly PriorityPassingMode[] = [
+  ...STANDING_PRIORITY_MODES,
   "AutoPass",
 ];
 
+function isStandingPriorityMode(value: unknown): value is StandingPriorityMode {
+  return (STANDING_PRIORITY_MODES as readonly unknown[]).includes(value);
+}
+
 /** CR 117.1: Full Control is the standing refusal to let any priority window
  *  pass, so the client's own auto-pass loop and attention cues stand down for it.
- *  The selected preference is the single source; there is no separate toggle. */
-export function holdsFullControl(state: { priorityPassingMode: PriorityPassingMode }): boolean {
-  return state.priorityPassingMode === "FullControl";
+ *  Pass the effective mode: a live Auto-pass outranks a saved Full Control. */
+export function holdsFullControl(mode: PriorityPassingMode): boolean {
+  return mode === "FullControl";
 }
 
 /** Per-seat AI preferences. Index 0 = first AI opponent. The `aiSeats` array
@@ -416,7 +425,7 @@ interface PreferencesState {
    *  and the matching multiplier scales its base duration. */
   pacingMultipliers: Record<PacingCategory, number>;
   phaseStops: PhaseStop[];
-  priorityPassingMode: PriorityPassingMode;
+  priorityPassingMode: StandingPriorityMode;
   /** Glow the turn-status pill and pass button (stronger once unanswered) when
    *  a meaningful priority window opens after you were waiting on someone else,
    *  and pulse the pill's border while the decision is yours (the border stays,
@@ -573,7 +582,7 @@ interface PreferencesActions {
    *  reconnect state, which is owned by `multiplayerStore`. */
   resetAllPreferences: () => void;
   setPhaseStops: (stops: PhaseStop[]) => void;
-  setPriorityPassingMode: (mode: PriorityPassingMode) => void;
+  setPriorityPassingMode: (mode: StandingPriorityMode) => void;
   setPriorityAlertVisual: (enabled: boolean) => void;
   setPriorityAlertSound: (enabled: boolean) => void;
   setPriorityAlertTitle: (enabled: boolean) => void;
@@ -1332,9 +1341,13 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",
-          priorityPassingMode: saved.priorityPassingMode !== undefined && PRIORITY_PASSING_MODES.includes(saved.priorityPassingMode)
-            ? saved.priorityPassingMode
-            : current.priorityPassingMode,
+          // Auto-pass used to be saved; it is now chosen per turn cycle, so a
+          // saved one loads as Normal.
+          priorityPassingMode: (saved.priorityPassingMode as unknown) === "AutoPass"
+            ? "Standard"
+            : isStandingPriorityMode(saved.priorityPassingMode)
+              ? saved.priorityPassingMode
+              : current.priorityPassingMode,
           humanPoolSelection: saved.humanPoolSelection === undefined
             ? current.humanPoolSelection
             : normalizePoolSelection(saved.humanPoolSelection),

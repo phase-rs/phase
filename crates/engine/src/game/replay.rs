@@ -18,8 +18,8 @@ use crate::types::actions::GameAction;
 use crate::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
 use crate::types::player::PlayerId;
 use crate::types::replay::{
-    RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, FULL_AUTO_PASS_FORMAT_VERSION,
+    RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
@@ -281,7 +281,7 @@ impl ReplayPlayer {
             None => return Err(ReplayError::MissingFormatVersion),
         };
         validate_resolve_all_boundaries(&log)?;
-        reject_pre_full_auto_pass_recording(&log, version)?;
+        reject_pre_auto_pass_expiry_recording(&log, version)?;
         let initial = reconstruct_initial_state_for_version(&log.header, db, combos, version)?;
         let mut checkpoints = BTreeMap::new();
         checkpoints.insert(0, initial);
@@ -527,11 +527,13 @@ fn admit_recorded_pass(
     Ok(())
 }
 
-/// CR 117.3d: before `FULL_AUTO_PASS_FORMAT_VERSION` an Auto-pass player kept the
-/// window over a new opposing stack object and recorded its own answer there. The
-/// current engine passes that window itself, so such a recording is rejected.
-fn reject_pre_full_auto_pass_recording(log: &ReplayLog, version: u32) -> Result<(), ReplayError> {
-    if version >= FULL_AUTO_PASS_FORMAT_VERSION {
+/// Before `AUTO_PASS_EXPIRY_FORMAT_VERSION` Auto-pass stayed selected past its
+/// owner's next turn start (a product rule, not a Comprehensive Rules rule; CR
+/// 117.3d is only the pass the mode makes), so the engine went on passing
+/// windows that the current engine hands to the player (and before version 8 it
+/// also stopped for new opposing stack objects). Such a recording is rejected.
+fn reject_pre_auto_pass_expiry_recording(log: &ReplayLog, version: u32) -> Result<(), ReplayError> {
+    if version >= AUTO_PASS_EXPIRY_FORMAT_VERSION {
         return Ok(());
     }
     let selects_auto_pass = log.actions.iter().find(|recorded| {
@@ -546,8 +548,8 @@ fn reject_pre_full_auto_pass_recording(log: &ReplayLog, version: u32) -> Result<
         Some(recorded) => Err(ReplayError::Desync {
             index: recorded.seq,
             message: format!(
-                "recording predates replay format version {FULL_AUTO_PASS_FORMAT_VERSION}: \
-                 Auto-pass stopped for new opposing stack objects when it was recorded"
+                "recording predates replay format version {AUTO_PASS_EXPIRY_FORMAT_VERSION}: \
+                 Auto-pass did not end at its owner's next turn when it was recorded"
             ),
         }),
         None => Ok(()),
@@ -1329,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_full_auto_pass_recording_that_selects_auto_pass_is_rejected() {
+    fn a_pre_auto_pass_expiry_recording_that_selects_auto_pass_is_rejected() {
         let log = |version: u32, mode: crate::types::game_state::PriorityPassingMode| {
             let mut log = ReplayLog::new(two_player_header(1));
             log.format_version = Some(version);
@@ -1342,12 +1344,15 @@ mod tests {
             ReplayPlayer::load(log, None, &ComboTable::default())
         };
         use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
-        let error = log(7, AutoPass).expect_err("the old Auto-pass rule cannot be replayed");
-        assert!(matches!(
-            error,
-            ReplayError::Desync { index: 0, message } if message.contains("Auto-pass")
-        ));
-        log(7, FullControl).expect("other modes keep replaying");
+        for version in [7, 8, 9] {
+            let error =
+                log(version, AutoPass).expect_err("the old Auto-pass rule cannot be replayed");
+            assert!(matches!(
+                error,
+                ReplayError::Desync { index: 0, message } if message.contains("Auto-pass")
+            ));
+        }
+        log(9, FullControl).expect("other modes keep replaying");
         log(REPLAY_FORMAT_VERSION, AutoPass).expect("a current recording loads");
     }
 

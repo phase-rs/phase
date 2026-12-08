@@ -28,13 +28,15 @@ use crate::game::deck_loading::DeckList;
 /// Version 9 records the seat named by an interaction or ordinary AI priority
 /// pass. Older untyped passes are rejected when they could replay with different
 /// attribution. Verified AI passes already carried their owner.
-pub const REPLAY_FORMAT_VERSION: u32 = 9;
+/// Version 10 ends Auto-pass when its owner's next turn begins. Versions 2–9 kept
+/// it, so `ReplayPlayer` rejects an older recording that selects Auto-pass.
+pub const REPLAY_FORMAT_VERSION: u32 = 10;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
 
-/// First format version recorded with Auto-pass as a full pass.
-pub const FULL_AUTO_PASS_FORMAT_VERSION: u32 = 8;
+/// First format version recorded with Auto-pass ending at its owner's next turn.
+pub const AUTO_PASS_EXPIRY_FORMAT_VERSION: u32 = 10;
 
 pub const STICKER_SELECTION_FORMAT_VERSION: u32 = 6;
 

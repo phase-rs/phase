@@ -273,8 +273,13 @@ describe("dispatchPassTurn on Fewer stops", () => {
 
 describe("dispatchPassTurn on every other mode", () => {
   it.each(["Standard", "FullControl", "AutoPass"] as const)("%s sends the unchanged raw request", async (mode) => {
-    usePreferencesStore.setState({ priorityPassingMode: mode });
-    const { interactions, actions } = seed();
+    // Auto-pass lives in the engine; the base mode saved under it must not decide.
+    usePreferencesStore.setState({
+      priorityPassingMode: mode === "AutoPass" ? "SkipLowUseWindows" : mode,
+    });
+    const { interactions, actions } = seed(
+      mode === "AutoPass" ? { ...clicked, priority_passing_modes: { 0: mode } } : clicked,
+    );
     await dispatchPassTurn();
     expect(actions).toEqual([{ type: "SetAutoPass", data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } }]);
     expect(interactions).toEqual([]);

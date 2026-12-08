@@ -3,13 +3,13 @@ import { useEffect } from "react";
 import type {
   EngineAdapter,
   PhaseStop,
-  PriorityPassingMode,
+  StandingPriorityMode,
 } from "../adapter/types";
 import { dispatchActionForGameSession } from "../game/dispatch";
-import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
 import { currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
 import { isAuthorityRemote, useGameStore } from "../stores/gameStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
+import { getPlayerId } from "./usePlayerId";
 
 type LastSent = {
   adapter: EngineAdapter;
@@ -25,7 +25,8 @@ type LastSent = {
    */
   rewind: number;
   stops?: readonly PhaseStop[];
-  mode?: PriorityPassingMode;
+  /** The base mode (the saved preference) last sent. */
+  mode?: StandingPriorityMode;
   /** Un-card actions opt-in last sent; absent means the engine default (off). */
   unCardActions?: boolean;
 };
@@ -65,6 +66,58 @@ function successfulSendFor(adapter: EngineAdapter, generation: number, claim: nu
   return { adapter, generation, claim, rewind };
 }
 
+/** Whether the engine takes a preference action from this client right now. */
+function preferencesCanBeSent(): boolean {
+  const game = useGameStore.getState();
+  const { adapter, gameState, gameMode, pendingUndoId, viewerInteraction } = game;
+  if (!adapter || !gameState || isEngineRecovering(game)) return false;
+  if (adapter.mutateLocal && !isAuthorityRemote(gameMode) && pendingUndoId !== null) return false;
+  // The engine refuses preference changes while a shortcut offer is open; the commit that
+  // closes it re-runs this sync.
+  return !viewerInteraction?.waitingForKind.preferencesFrozen;
+}
+
+function dropStalePriorityModeRequest(): void {
+  const { priorityModeRequest, gameSessionGeneration } = useGameStore.getState();
+  if (priorityModeRequest && priorityModeRequest.generation !== gameSessionGeneration) {
+    useGameStore.setState({ priorityModeRequest: null });
+  }
+}
+
+/**
+ * Send the player's one-shot priority pick, once. It is marked sent before the
+ * hand-off and dropped whatever the dispatch returns or throws: the engine may
+ * have applied it and already ended it, so it is never restored. A newer pick is
+ * another object, which survives for the next pass.
+ */
+async function sendPriorityModeRequest(adapter: EngineAdapter, generation: number): Promise<void> {
+  const request = useGameStore.getState().priorityModeRequest;
+  if (!request || request.sent || request.generation !== generation) return;
+  const handedOff = { ...request, sent: true };
+  const claim = currentEngineClaim();
+  const rewind = useGameStore.getState().rewindCount;
+  useGameStore.setState({ priorityModeRequest: handedOff });
+  try {
+    const applied = await dispatchActionForGameSession(
+      { type: "SetPriorityPassingMode", data: { mode: handedOff.mode } },
+      adapter,
+      generation,
+    );
+    // The engine now holds an acknowledged base mode, so the sync's record of
+    // what it holds must say so: a preference that moved back meanwhile (Reset
+    // All) is then sent again instead of looking already sent.
+    if (applied && handedOff.mode !== "AutoPass" && isCurrentSession(adapter, generation, claim, rewind)) {
+      lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode: handedOff.mode };
+    }
+  } catch {
+    // dispatchAction reports engine failures.
+  } finally {
+    if (useGameStore.getState().priorityModeRequest === handedOff) {
+      useGameStore.setState({ priorityModeRequest: null });
+    }
+  }
+}
+
 async function drainGameplayPreferenceSync(): Promise<void> {
   if (syncInFlight) return;
   syncInFlight = true;
@@ -72,6 +125,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
   try {
     while (syncRequested) {
       syncRequested = false;
+      dropStalePriorityModeRequest();
 
       const {
         adapter,
@@ -79,23 +133,15 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         // Read before anything is sent: a send a restore overtakes is then
         // recorded under the count from before that restore, and sent again.
         rewindCount: rewind,
-        gameState,
-        gameMode,
-        pendingUndoId,
-        viewerInteraction,
       } = useGameStore.getState();
-      if (!adapter || !gameState || isEngineRecovering(useGameStore.getState())) continue;
-      if (adapter.mutateLocal && !isAuthorityRemote(gameMode) && pendingUndoId !== null) continue;
-      // The engine refuses preference changes while a shortcut offer is open; the commit that
-      // closes it re-runs this sync.
-      if (viewerInteraction?.waitingForKind.preferencesFrozen) continue;
+      if (!adapter || !preferencesCanBeSent()) continue;
 
       // What this pass sends is recorded against the claim it began under: a
       // takeover while it awaits leaves the record unmatched, and the next
       // commit sends again.
       const claim = currentEngineClaim();
       const stops = usePreferencesStore.getState().phaseStops;
-      const mode = effectivePriorityPassingMode();
+      const mode = usePreferencesStore.getState().priorityPassingMode;
       const sent = successfulSendFor(adapter, generation, claim, rewind);
 
       if (!sent.stops || !phaseStopsEqual(sent.stops, stops)) {
@@ -139,14 +185,17 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         continue;
       }
 
-      const currentMode = effectivePriorityPassingMode();
-      if (currentMode !== mode) {
+      if (usePreferencesStore.getState().priorityPassingMode !== mode) {
         syncRequested = true;
         continue;
       }
 
+      // A live engine Auto-pass stays: send nothing and record nothing, so the
+      // first commit after it ends sends the preference of that moment.
+      const engineHoldsAutoPass =
+        useGameStore.getState().gameState?.priority_passing_modes?.[getPlayerId()] === "AutoPass";
       const modeSent = successfulSendFor(adapter, generation, claim, rewind);
-      if (modeSent.mode !== mode) {
+      if (!engineHoldsAutoPass && modeSent.mode !== mode) {
         let applied: boolean;
         try {
           applied = await dispatchActionForGameSession(
@@ -164,7 +213,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         // session even when the selection has moved on, then reconcile.
         if (isCurrentSession(adapter, generation, claim, rewind)) {
           lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode };
-          if (effectivePriorityPassingMode() !== mode) {
+          if (usePreferencesStore.getState().priorityPassingMode !== mode) {
             syncRequested = true;
             continue;
           }
@@ -173,6 +222,15 @@ async function drainGameplayPreferenceSync(): Promise<void> {
           continue;
         }
       }
+
+      // The base mode goes first, so the engine records the right mode to give
+      // back when the requested Auto-pass ends. A send above may have closed
+      // the gates or replaced the session; the request then waits.
+      if (!isCurrentSession(adapter, generation, claim, rewind)) {
+        syncRequested = true;
+        continue;
+      }
+      if (preferencesCanBeSent()) await sendPriorityModeRequest(adapter, generation);
 
       // Un-card actions (silver-border sets): the engine prompts and offers
       // nothing to a player who has not opted in, so the opt-in is engine state.
@@ -231,6 +289,7 @@ export function useGameplayPreferencesSync(): void {
         state.pendingUndoId,
         state.engineRecoverySession,
         state.engineRecoveryClaim,
+        state.priorityModeRequest,
       ] as const,
       sendGameplayPreferences,
       { fireImmediately: true },

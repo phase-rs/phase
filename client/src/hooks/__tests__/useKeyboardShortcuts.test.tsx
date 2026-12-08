@@ -523,25 +523,42 @@ describe("useKeyboardShortcuts F (priority mode)", () => {
 
   it("enters Full Control from every other selected mode", () => {
     render(<KeyboardHarness />);
-    act(() => usePreferencesStore.setState({ priorityPassingMode: "AutoPass" }));
-    pressKey({ key: "f" });
-    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
     act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
     pressKey({ key: "f" });
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it("ends a live engine Auto-pass for Full Control, though Full Control is already saved", () => {
+    const previousGameState = useGameStore.getState().gameState;
+    act(() => {
+      usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+      useGameStore.setState({
+        gameState: buildGameState({ priority_passing_modes: { 0: "AutoPass" } }),
+      });
+    });
+    render(<KeyboardHarness />);
+
+    pressKey({ key: "f" });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+    expect(useGameStore.getState().priorityModeRequest).toMatchObject({
+      mode: "FullControl",
+      sent: false,
+    });
+    act(() => useGameStore.setState({ gameState: previousGameState, priorityModeRequest: null }));
   });
 
   it.each([
     ["a spectate-mode game", () => useGameStore.setState({ gameMode: "spectate" })],
     ["a spectating seat", () => useMultiplayerStore.setState({ isSpectator: true })],
   ])("leaves the saved mode and browser storage alone in %s", (_label, becomeSpectator) => {
-    act(() => usePreferencesStore.setState({ priorityPassingMode: "AutoPass" }));
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
     const stored = localStorage.getItem("phase-preferences");
     act(() => becomeSpectator());
     render(<KeyboardHarness />);
     pressKey({ key: "f" });
     pressKey({ key: "F" });
-    expect(usePreferencesStore.getState().priorityPassingMode).toBe("AutoPass");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
     expect(localStorage.getItem("phase-preferences")).toBe(stored);
     act(() => {
       useGameStore.setState({ gameMode: null });

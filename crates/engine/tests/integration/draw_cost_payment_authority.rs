@@ -2149,6 +2149,54 @@ fn recovered_discard_checkpoint() -> (GameRunner, engine::types::identifiers::Ob
     (runner, drawn)
 }
 
+/// A priority-passing preference belongs to its player: a payment parked on a
+/// recovery checkpoint cut before the player chose Auto-pass (with Full Control
+/// as the mode to return to) settles without bringing the checkpoint's older
+/// modes back, and a rewind that carried the live choice onto an earlier state
+/// holding the same checkpoint keeps it through the second settlement too.
+#[test]
+fn a_recovered_payment_settles_without_undoing_the_priority_preference() {
+    use engine::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+    let (mut runner, drawn) = recovered_discard_checkpoint();
+    // The state a takeback would later reinstall: the discard prompt is open
+    // and the checkpoint holds the seat's default mode.
+    let earlier = runner.state().clone();
+    for mode in [FullControl, AutoPass] {
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::SetPriorityPassingMode { mode },
+        )
+        .expect("a seat may always set its own mode");
+    }
+    assert_eq!(runner.state().priority_passing_mode(P0), AutoPass);
+
+    // The rewind: the earlier state is installed, the live preferences carried.
+    let mut rewound = earlier;
+    rewound.carry_priority_preferences_from(runner.state());
+    assert_eq!(rewound.priority_passing_mode(P0), AutoPass);
+    assert_eq!(
+        rewound.priority_passing_returns.get(&P0),
+        Some(&FullControl)
+    );
+
+    for mut state in [runner.state().clone(), rewound] {
+        apply(
+            &mut state,
+            P0,
+            GameAction::SelectCards { cards: vec![drawn] },
+        )
+        .expect("the recovered discard is answered");
+        assert!(state.payment_transaction.is_none(), "the payment settled");
+        assert_eq!(state.priority_passing_mode(P0), AutoPass);
+        assert_eq!(
+            state.priority_passing_returns.get(&P0),
+            Some(&FullControl),
+            "the mode to return to survives the settlement"
+        );
+    }
+}
+
 /// Save `state` and load it back through the checked production restore.
 fn checked_round_trip(state: &GameState) -> Result<GameState, PersistedRestoreError> {
     let saved = serde_json::to_string(&PersistedGameState::Raw(Box::new(state.clone())))

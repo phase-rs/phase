@@ -3194,8 +3194,8 @@
     "description": {
       "FullControl": "Hält jedes Mal an, wenn du Priorität erhältst.",
       "Standard": "Hält an, wenn du handeln kannst, und an deinen gesetzten Stopps.",
-      "SkipLowUseWindows": "Passt zusätzlich bei leerem Stapel im Versorgungs-, Zieh- und Endsegment in jedem Zug, auch mit einem Spontanzauber oder einer Fähigkeit. Deine Stopps gelten weiterhin.",
-      "AutoPass": "Passt in jedem Zeitfenster mit Priorität, auch bei Sprüchen und Fähigkeiten deiner Gegner. Hält nur bei Entscheidungen an, die das Spiel von dir verlangt, oder bis du den Modus ausschaltest."
+      "SkipLowUseWindows": "Überspringt leere Versorgungs-, Zieh- und Endsegmente, auch wenn du handeln könntest. Deine Stopps gelten weiterhin.",
+      "AutoPass": "Passt, bis dein nächster Zug beginnt; danach gilt wieder dein vorheriger Modus."
     }
   },
   "playerBar": {

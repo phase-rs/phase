@@ -1016,6 +1016,10 @@ export interface PhaseStop {
 /** Standing engine preference for ordinary priority recommendations. */
 export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "AutoPass" | "FullControl";
 
+/** The modes a player keeps as a saved preference. Auto-pass is not one: the
+ *  engine ends it when its owner's next turn begins. */
+export type StandingPriorityMode = Exclude<PriorityPassingMode, "AutoPass">;
+
 /** CR 117.3d: which priority representatives a Resolve All request binds.
  *  `Own` is the player-facing button — it pre-commits only the requester and so
  *  can never be blocked by another seat. `Shared` opens the table-wide consent
@@ -5745,7 +5749,7 @@ export interface LocalRecoveryIntent {
 }
 
 export interface LocalResumePreferences {
-  priorityPassingMode: PriorityPassingMode;
+  priorityPassingMode: StandingPriorityMode;
   phaseStops: readonly PhaseStop[];
 }
 
@@ -5797,7 +5801,9 @@ function installLocalResumePreferences(
   const installed = unwrapClientGameState(snapshot.state);
   const mode = installed.priority_passing_modes?.[viewerId] ?? "Standard";
   const stops = installed.phase_stops?.[viewerId] ?? [];
-  const modeMatches = mode === preferences.priorityPassingMode;
+  // A live Auto-pass the save holds stays: the preference is only the base mode
+  // it gives way to, and an installed Auto-pass is never replaced on resume.
+  const modeMatches = mode === "AutoPass" || mode === preferences.priorityPassingMode;
   const stopsMatch = stops.length === preferences.phaseStops.length
     && stops.every(({ phase, scope }, index) =>
       phase === preferences.phaseStops[index].phase && scope === preferences.phaseStops[index].scope);

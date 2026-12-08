@@ -108,7 +108,7 @@ describe("PopoverMenu", () => {
         expect(event.defaultPrevented).toBe(false);
         expect(documentKeyDown).not.toHaveBeenCalled();
         expect(windowKeyDown).not.toHaveBeenCalled();
-        expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
+        expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
       } finally {
         document.removeEventListener("keydown", documentKeyDown);
         window.removeEventListener("keydown", windowKeyDown);
