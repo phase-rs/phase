@@ -139,6 +139,7 @@ afterEach(() => {
     handZoomOwner: null,
     handZoomGeneration: null,
     altHeld: false,
+    mobileHandGesture: null,
     inspectedObjectId: null,
     previewSource: null,
     isDragging: false,
@@ -325,6 +326,21 @@ describe("PlayerHand zoom source with the real preview", () => {
     await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
     hoverCard(container, 402);
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
+  });
+
+  it("leaves a live touch gesture alone when the game is replaced", () => {
+    setHand(2);
+    render(<GameCardPreview />);
+    const gesture = {
+      objectId: 402, phase: "preview", playable: true, castReady: false,
+      clientX: 450, clientY: 600, sourceOrigin: { bottom: 700, centerX: 450, rotation: 0, width: 100 },
+    } as unknown as NonNullable<ReturnType<typeof useUiStore.getState>["mobileHandGesture"]>;
+    act(() => useUiStore.setState({ inspectedObjectId: 402, previewSource: "playerHand", mobileHandGesture: gesture }));
+
+    act(() => useGameStore.setState({ gameSessionGeneration: session() + 1 }));
+
+    expect(useUiStore.getState().mobileHandGesture).toBe(gesture);
+    expect(useUiStore.getState().inspectedObjectId).toBe(402);
   });
 
   it("double-clicking the hovered card with several actions closes the zoom so the chooser ring shows", async () => {

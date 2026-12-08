@@ -36,14 +36,16 @@ export function GameCardPreview() {
   const shiftHeld = useUiStore((s) => s.shiftHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
   // A replaced game reuses object ids, so an open inspection would carry over to
-  // whatever now has the id. Close it; looking again is a new inspection.
+  // whatever now has the id. Close it; looking again is a new inspection. A live
+  // touch gesture is left alone: its release is decided by the hand, and closing
+  // here would hide the lifted card while the finger can still play it.
   const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const inspectedSessionRef = useRef(sessionGeneration);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   useEffect(() => {
     if (inspectedSessionRef.current === sessionGeneration) return;
     inspectedSessionRef.current = sessionGeneration;
-    dismissPreview();
+    if (useUiStore.getState().mobileHandGesture == null) dismissPreview();
   }, [sessionGeneration, dismissPreview]);
   const previewSource = useUiStore((s) => s.previewSource);
   // Card-preview behavior preference. In "shift" mode the preview only renders
