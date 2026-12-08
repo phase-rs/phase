@@ -1649,9 +1649,12 @@ mod tests {
     /// A parked `LifeLoss` saved before `damage_source` existed decodes with none.
     #[test]
     fn a_life_loss_record_decodes_with_and_without_a_damage_source() {
-        let decode = |value: serde_json::Value| match serde_json::from_value(value).unwrap() {
-            ProposedEvent::LifeLoss { damage_source, .. } => damage_source.0,
-            other => panic!("expected a LifeLoss, got {other:?}"),
+        let decode = |value: serde_json::Value| {
+            let loss: ProposedEvent = serde_json::from_value(value).unwrap();
+            match loss {
+                ProposedEvent::LifeLoss { damage_source, .. } => damage_source.0,
+                other => panic!("expected a LifeLoss, got {other:?}"),
+            }
         };
         let old = serde_json::json!({
             "LifeLoss": { "player_id": 0, "amount": 2, "applied": [] }
