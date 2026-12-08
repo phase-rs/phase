@@ -1,8 +1,11 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildCopyTargetChoiceWaitingFor,
@@ -10,12 +13,27 @@ import {
   buildPlayers,
 } from "../../../test/factories/gameStateFactory.ts";
 import { EnchantmentsBadge } from "../EnchantmentsBadge.tsx";
+import { OpponentHud } from "../OpponentHud.tsx";
+import { PlayerEnchantmentsDialog } from "../PlayerEnchantmentsDialog.tsx";
+
+vi.mock("../../../game/dispatch.ts", () => ({
+  dispatchAction: vi.fn(),
+  dispatchInteraction: vi.fn(),
+}));
+
+vi.mock("../../card/CardImage.tsx", () => ({
+  CardImage: ({ cardName }: { cardName: string }) => <img alt={cardName} />,
+}));
 
 const AURA_ID = 101;
+const initialPreferences = {
+  followActiveOpponent: usePreferencesStore.getState().followActiveOpponent,
+  opponentHudDensity: usePreferencesStore.getState().opponentHudDensity,
+};
 
-function seedControlledAuraChoice(seat: number, spectate = false) {
+function seedControlledAuraChoice(seat: number, spectate = false, validTargets = [AURA_ID]) {
   const waitingFor = buildCopyTargetChoiceWaitingFor({
-    data: { player: 1, source_id: 42, valid_targets: [AURA_ID] },
+    data: { player: 1, source_id: 42, valid_targets: validTargets },
   });
   // Curse of Opulence: "Enchant player. Whenever enchanted player is attacked,
   // create a Gold token. Each opponent attacking that player does the same."
@@ -54,12 +72,18 @@ describe("EnchantmentsBadge", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
+    useUiStore.setState({ enchantmentsDialogPlayer: null, focusedOpponent: 0, pendingAbilityChoice: null });
+    usePreferencesStore.setState({ followActiveOpponent: false, opponentHudDensity: "comfortable" });
+    vi.mocked(dispatchAction).mockReset();
+    vi.mocked(dispatchAction).mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     cleanup();
     useGameStore.getState().reset();
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
+    useUiStore.setState({ enchantmentsDialogPlayer: null, focusedOpponent: null, pendingAbilityChoice: null });
+    usePreferencesStore.setState(initialPreferences);
   });
 
   it("advertises a legal player Aura to the authorized turn controller", () => {
@@ -94,5 +118,72 @@ describe("EnchantmentsBadge", () => {
     const button = screen.queryByRole("button");
     expect(button).not.toBeNull();
     expect(button!.hasAttribute("data-actionable")).toBe(false);
+  });
+
+  it("opens the Aura dialog from the badge and submits the controller's legal Curse copy source", () => {
+    seedControlledAuraChoice(0);
+    render(<><EnchantmentsBadge playerId={0} /><PlayerEnchantmentsDialog /></>);
+
+    fireEvent.click(screen.getByRole("button"));
+    const dialog = screen.getByRole("dialog");
+    const curse = within(dialog).getByRole("img", { name: "Curse of Opulence" });
+    expect(curse.closest('[role="button"]')).not.toBeNull();
+    fireEvent.click(curse);
+
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
+      type: "ChooseTarget",
+      data: { target: { Object: AURA_ID } },
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    { viewer: "controlled seat", seat: 1, spectate: false },
+    { viewer: "spectator", seat: 0, spectate: true },
+  ])("opens the Aura dialog but cannot submit a copy source as the $viewer", ({ seat, spectate }) => {
+    seedControlledAuraChoice(seat, spectate);
+    render(<><EnchantmentsBadge playerId={0} /><PlayerEnchantmentsDialog /></>);
+
+    fireEvent.click(screen.getByRole("button"));
+    const dialog = screen.getByRole("dialog");
+    const curse = within(dialog).getByRole("img", { name: "Curse of Opulence" });
+    expect(curse.closest('[role="button"]')).toBeNull();
+    fireEvent.click(curse);
+    fireEvent.keyDown(curse.parentElement!, { key: "Enter" });
+
+    expect(dispatchAction).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+  });
+
+  it("does not cue or submit an Aura outside the engine's legal copy sources", () => {
+    seedControlledAuraChoice(0, false, []);
+    render(<><EnchantmentsBadge playerId={0} /><PlayerEnchantmentsDialog /></>);
+
+    const badge = screen.getByRole("button");
+    expect(badge.hasAttribute("data-actionable")).toBe(false);
+    fireEvent.click(badge);
+    const curse = within(screen.getByRole("dialog")).getByRole("img", { name: "Curse of Opulence" });
+    expect(curse.closest('[role="button"]')).toBeNull();
+    fireEvent.click(curse);
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
+  describe.each(["comfortable", "compact"] as const)("focused opponent tabs in %s density", (density) => {
+    it.each([
+      { viewer: "authorized controller", seat: 0, spectate: false, actionable: true },
+      { viewer: "controlled seat", seat: 1, spectate: false, actionable: false },
+      { viewer: "spectator", seat: 0, spectate: true, actionable: false },
+    ])("cues the legal Curse copy source only for the authorized viewer: $viewer", ({ seat, spectate, actionable }) => {
+      seedControlledAuraChoice(seat, spectate);
+      usePreferencesStore.setState({ opponentHudDensity: density });
+      render(<OpponentHud />);
+
+      const badge = screen.getByTestId("opponent-aura-badge-0");
+      expect(badge.closest('button[data-player-hud="0"]')).not.toBeNull();
+      expect(document.querySelectorAll("button[data-player-hud]").length).toBe(2);
+      expect(badge.getAttribute("data-actionable")).toBe(actionable ? "true" : null);
+      expect(badge.classList.contains("ring-lime-300")).toBe(actionable);
+      expect(badge.classList.contains("ring-violet-300/70")).toBe(!actionable);
+    });
   });
 });

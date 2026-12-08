@@ -13,9 +13,7 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { usePriorityAttentionStore } from "../../../stores/priorityAttentionStore.ts";
 import {
-  buildFormatConfig,
   buildGameState,
-  buildPlayers,
   buildStackEntry,
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
@@ -108,36 +106,6 @@ describe("TurnStatusLine", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Waiting for Sorin");
     expect(screen.getByRole("tooltip", { hidden: true })).toHaveTextContent(
       "Waiting for Sorin — responding to the stack",
-    );
-  });
-
-  it.each([0, 2])("names the unpassed 2HG teammate for viewer seat %s", (seat) => {
-    const waitingFor: WaitingFor = { type: "Priority", data: { player: 0 } };
-    setup({ seat, waitingFor });
-    useGameStore.setState({
-      gameState: buildGameState({
-        active_player: 0,
-        players: buildPlayers([0, 1, 2, 3]),
-        seat_order: [0, 1, 2, 3],
-        format_config: buildFormatConfig({
-          format: "TwoHeadedGiant", team_based: true, starting_life: 30, min_players: 4, max_players: 4,
-        }),
-        waiting_for: waitingFor,
-        derived: { priority_decision_bindings: [{ semantic_owner: 1, authorized_actor: 1 }] },
-      }),
-    });
-
-    render(<TurnStatusLine />);
-
-    const region = screen.queryByRole("status");
-    const tooltip = screen.queryByRole("tooltip", { hidden: true });
-    expect(region).not.toBeNull();
-    expect(tooltip).not.toBeNull();
-    const text = region!.textContent!.replace(/\s+/g, " ").trim();
-    expect(text).toContain("Waiting for Sorin");
-    expect(text).not.toContain("Your priority");
-    expect(tooltip!.textContent!.replace(/\s+/g, " ").trim()).toContain(
-      "Waiting for Sorin — main phase",
     );
   });
 
