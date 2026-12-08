@@ -11,7 +11,7 @@ import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
-import type { AnimationEvent, StepEffect } from "../../types.ts";
+import { CARD_SLAM_FLIGHT_MS, type AnimationEvent, type StepEffect } from "../../types.ts";
 import type { BatchTiming } from "../../batchTiming.ts";
 import { FLIGHT_BATCH_MAX } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
@@ -538,13 +538,11 @@ describe("DamageDealt under reduced motion", () => {
     });
     const effects = [slamAtPlayer, lifeEffect];
     seed(gameState(damageSource), gameState(damageSource));
-    const calls: string[] = [];
-    const delays: number[] = [];
+    const lifeAtHit = vi.fn();
     const classic: ClassicPresenter = {
-      ...recordingClassic(calls),
-      scheduleStepTimeout: (callback, delay) => {
-        delays.push(delay);
-        setTimeout(callback, delay);
+      ...recordingClassic([]),
+      landDamageHit: (_position, amount, isPlayerTarget) => {
+        lifeAtHit(amount, isPlayerTarget, useAnimationStore.getState().displayedLife?.totals.get(1));
       },
     };
     const context: ChoreographyContext = {
@@ -560,15 +558,12 @@ describe("DamageDealt under reduced motion", () => {
 
     for (const effect of effects) presentEffect(effect, context);
 
-    // The number, sound and vignette keep the hit's landing clock; the life
-    // total and its flash resolve the same delay, so the two cannot drift.
-    expect(delays).toHaveLength(2);
-    expect(new Set(delays).size).toBe(1);
-    expect(delays[0]).toBeGreaterThan(0);
+    vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS - 1);
+    expect(lifeAtHit).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().displayedLife?.totals.get(1)).toBeUndefined();
 
-    vi.runAllTimers();
-    expect(calls).toContain("landDamageHit:3:true");
-    expect(useAnimationStore.getState().displayedLife?.totals.get(1)).toBe(17);
+    vi.advanceTimersByTime(1);
+    expect(lifeAtHit).toHaveBeenCalledExactlyOnceWith(3, true, 17);
   });
 });
 

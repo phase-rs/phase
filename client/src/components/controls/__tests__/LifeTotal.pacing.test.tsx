@@ -7,12 +7,12 @@ import type { GameEvent, GameObject } from "../../../adapter/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
 import { director } from "../../../animation/director.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
-import { lifeChangeImpactDelayMs, type StepEffect } from "../../../animation/types.ts";
+import { GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS, lifeChangeImpactDelayMs, type StepEffect } from "../../../animation/types.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
 import { LifeTotal } from "../LifeTotal.tsx";
@@ -128,14 +128,16 @@ function playCombatBatch(
   events: GameEvent[],
   newLife: number,
   source: "rendered" | "missing" = "rendered",
+  { frameMs = 1, spectator = false } = {},
 ) {
-  // Exercise the real DOM slam at exact contact, independently of the host's
-  // frame cadence. Its frame loop, impact callback and floating number are real.
+  // Keep the DOM slam's frame clock separate from the step timeout clock.
   vi.spyOn(performance, "now").mockImplementation(() => Date.now());
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
-    window.setTimeout(() => callback(performance.now()), 1));
+    window.setTimeout(() => callback(performance.now()), frameMs));
   vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id));
-  const before = buildGameState({ objects: buildObjectMap(...objects) });
+  const before = gameStateFactory.withPlayers(
+    0, 1, ...(spectator ? [{ id: 2, life: 23 }] : []),
+  ).build({ objects: buildObjectMap(...objects) });
   const after = { ...before, players: before.players.map(
     (player) => player.id === 0 ? { ...player, life: newLife } : player,
   ) };
@@ -150,6 +152,7 @@ function playCombatBatch(
     )}
     <AnimationOverlay containerRef={{ current: null }} />
     <LifeTotal playerId={0} />
+    {spectator && <LifeTotal playerId={2} />}
   </>);
   let playback!: Promise<void>;
   act(() => { playback = director.play({ steps, snapshotSeq: 1, state: after }); });
@@ -157,7 +160,7 @@ function playCombatBatch(
   return { steps, playback };
 }
 
-function playCombatHit(source: "rendered" | "missing" = "missing") {
+function playCombatHit(source: "rendered" | "missing" = "missing", frameMs = 1) {
   // Phantom Monster is a 3/3 Illusion with printed text "Flying".
   const attacker = gameObjectFactory.withId(11).named("Phantom Monster")
     .creature(3, 3).ownedBy(1).params({
@@ -172,7 +175,7 @@ function playCombatHit(source: "rendered" | "missing" = "missing") {
     { type: "CombatDamageDealtToPlayer", data: { player_id: 0, source_amounts: [[11, 3]], total_damage: 3 } },
   ];
   return {
-    ...playCombatBatch([attacker], events, 17, source),
+    ...playCombatBatch([attacker], events, 17, source, { frameMs }),
     impactDelay: COMBAT_STRIKE_BANDS.medium.flightMs,
   };
 }
@@ -258,6 +261,44 @@ describe("LifeTotal effects pacing", () => {
       act(() => vi.advanceTimersByTime(duration - COMBAT_STRIKE_BANDS.light.flightMs));
       await playback;
     });
+
+    it("holds a three-seat toxic flurry's life loss until contact through Vorinclex's replacement", async () => {
+      // Secure the Wastes creates 1/1 Warrior tokens. Skulldweller hits last,
+      // with its Toxic 1 placement doubled by the attacker's Vorinclex.
+      const warriors = Array.from({ length: 11 }, (_, i) =>
+        gameObjectFactory.withId(i + 20).named("Warrior").creature(1, 1).ownedBy(1).build(),
+      );
+      const skulldweller = gameObjectFactory.withId(13).named("Bilious Skulldweller")
+        .creature(1, 1).ownedBy(1).build();
+      const vorinclex = gameObjectFactory.withId(14).named("Vorinclex, Monstrous Raider")
+        .creature(6, 6).ownedBy(1).build();
+      const attackers = [...warriors, skulldweller];
+      const events = attackers.flatMap((card, index): GameEvent[] => [
+        { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: 19 - index } },
+        ...(card === skulldweller ? [
+          { type: "ReplacementApplied", data: { source_id: vorinclex.id, event_type: "AddCounter" } },
+          { type: "PlayerCounterChanged", data: { player: 0, counter_kind: "Poison", delta: 2 } },
+        ] as const : []),
+        { type: "DamageDealt", data: { source_id: card.id, target: { Player: 0 }, amount: 1, is_combat: true } },
+      ]);
+      events.push({ type: "CombatDamageDealtToPlayer", data: {
+        player_id: 0, source_amounts: attackers.map(({ id }) => [id, 1]), total_damage: 12,
+      } });
+
+      const { playback } = playCombatBatch([...attackers, vorinclex], events, 8, "rendered", { spectator: true });
+      const impact = GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS;
+      act(() => vi.advanceTimersByTime(impact - 1));
+      expect(lifeTotal()).not.toHaveClass("bg-red-500/30");
+      expect(lifeTotal("23")).not.toHaveClass("bg-red-500/30");
+      expect(screen.queryByText("8")).toBeNull();
+      expect(screen.queryByText("-12")).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(lifeTotal("8")).toHaveClass("bg-red-500/30");
+      expect(lifeTotal("23")).not.toHaveClass("bg-red-500/30");
+      expect(screen.getByText("-12")).toBeInTheDocument();
+      await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      await playback;
+    });
   });
 
   describe("non-combat hit feedback", () => {
@@ -275,9 +316,13 @@ describe("LifeTotal effects pacing", () => {
         { type: "DamageDealt", data: { source_id: 15, target: { Player: 0 }, amount: 1, is_combat: false } },
       ];
       const { playback } = playCombatBatch([pyromancer], events, 19);
+      const damageSounds = () => playSfx.mock.calls.filter(([sound]) => sound === "DamageDealt");
+      expect(damageSounds()).toHaveLength(0);
+      act(() => vi.advanceTimersByTime(useAnimationStore.getState().activeStep!.duration));
+      expect(damageSounds()).toHaveLength(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       await playback;
-      expect(playSfx.mock.calls.filter(([sound]) => sound === "DamageDealt")).toHaveLength(1);
+      expect(damageSounds()).toHaveLength(1);
     });
   });
 
@@ -293,12 +338,15 @@ describe("LifeTotal effects pacing", () => {
         vfxQuality: quality,
         pacingMultipliers: { ...preferences.pacingMultipliers, effects: startsAtZero ? 0 : 1 },
       });
-      const { impactDelay, playback } = playCombatHit(source);
+      const renderedSlam = quality === "full" && source === "rendered";
+      const frameMs = renderedSlam ? 16 : 1;
+      const { impactDelay, playback } = playCombatHit(source, frameMs);
+      const contact = Math.ceil(impactDelay / frameMs) * frameMs;
       const duration = useAnimationStore.getState().activeStep!.duration;
       expect(screen.queryByText("-3")).toBeNull();
       expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
       act(() => vi.advanceTimersByTime(impactDelay / 2));
-      if (quality === "full" && source === "rendered") {
+      if (renderedSlam) {
         // Prove this is the real slam, not the no-element fallback fixture.
         expect(screen.getByTestId("strike-11").style.translate).not.toBe("");
       } else if (source === "rendered") {
@@ -314,6 +362,13 @@ describe("LifeTotal effects pacing", () => {
       expect(screen.queryByText("17")).toBeNull();
       expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
       act(() => vi.advanceTimersByTime(1));
+      if (renderedSlam) {
+        // Nominal deadline 360 ms falls between frames 352 and 368.
+        expect(screen.queryByText("-3")).toBeNull();
+        expect(screen.queryByText("17")).toBeNull();
+        expect(lifeTotal()).not.toHaveClass("bg-red-500/30");
+        act(() => vi.advanceTimersByTime(contact - impactDelay));
+      }
       expect(screen.queryByText("-3")).not.toBeNull();
       expect(screen.getByText("17").classList.contains("bg-red-500/30")).toBe(true);
       expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
@@ -322,7 +377,7 @@ describe("LifeTotal effects pacing", () => {
       expect(screen.getByText("17").classList.contains("bg-red-500/30")).toBe(true);
       act(() => vi.advanceTimersByTime(1));
       expect(screen.getByText("17").classList.contains("bg-transparent")).toBe(true);
-      act(() => vi.advanceTimersByTime(Math.max(0, duration - impactDelay - flashMs)));
+      act(() => vi.advanceTimersByTime(Math.max(0, duration - contact - flashMs)));
       await playback;
     });
   });
