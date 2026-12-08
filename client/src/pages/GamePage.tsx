@@ -86,7 +86,6 @@ import { CardReportDialog } from "../components/card/CardReportDialog.tsx";
 import { isFocusTargetAvailable } from "../components/ui/focusTarget.ts";
 import { ActionButton } from "../components/board/ActionButton.tsx";
 import { ActionRailStatusRow } from "../components/board/ActionRailStatusRow.tsx";
-import { PriorityControl } from "../components/controls/PriorityControl.tsx";
 import { CombatPhaseIndicator, PhaseTick } from "../components/controls/PhaseStopBar.tsx";
 import { MobilePhaseChip } from "../components/controls/MobilePhaseChip.tsx";
 import { MayTriggerAutoChoiceList } from "../components/board/MayTriggerAutoChoiceList.tsx";
@@ -1964,7 +1963,10 @@ function GamePageContent({
               <DraggableWidget
                 target={{ kind: "widget", key: "playerHud" }}
                 flexZone="playerHud"
-                className="pointer-events-auto w-fit min-w-0 max-w-full"
+                // Only the bar and its buttons take the pointer: the boxes
+                // around them would take it from a card showing past the
+                // bar's rounded corners.
+                className="pointer-events-none w-fit min-w-0 max-w-full [&_[data-hud-plate]]:pointer-events-auto"
               >
                 {playerHud}
               </DraggableWidget>
@@ -2005,7 +2007,9 @@ function GamePageContent({
         )}
         <div
           data-mobile-action-right
-          className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full"
+          // Beside the slim bar the column's width is fixed, since the bar is
+          // placed from it: a wider one-time tip overhangs to the left instead.
+          className={`flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-[21.5rem] [&>[data-rail-nudge]]:w-max" : ""} tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full`}
         >
           {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
@@ -2025,15 +2029,14 @@ function GamePageContent({
               <div className="hidden max-lg:portrait:block max-lg:portrait:w-full">
                 <TurnStatusLine />
               </div>
-              <div className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:w-full max-lg:portrait:items-stretch tight-rail:w-full tight-rail:min-w-0">
-                <ActionRailStatusRow playerHud={playerHudElement} />
-                {/* The control is as wide as the action panel under it, never wider:
-                    `w-0 min-w-full` keeps it out of the column's content width, so the
-                    panel sets that width and the control stretches to it. */}
-                <div className="flex min-w-[15rem] w-fit flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0">
-                  <PriorityControl className="w-0 min-w-full" />
-                  <ActionButton />
-                </div>
+              <ActionRailStatusRow playerHud={playerHudElement} />
+              <div
+                data-testid="action-column"
+                // Beside the slim bar the column is one width whatever the button
+                // says: the bar is placed from it.
+                className={`flex min-w-[15rem] ${slimBar ? "w-[21.5rem]" : "w-fit"} flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0`}
+              >
+                <ActionButton />
               </div>
             </>
           )}

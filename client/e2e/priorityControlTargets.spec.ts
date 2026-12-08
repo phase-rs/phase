@@ -76,6 +76,8 @@ async function loadControl(page: Page, seats = 2): Promise<Locator> {
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByTestId("priority-control")).toHaveCount(0);
+  await page.getByRole("button", { name: "Priority control", exact: true }).click();
   const control = page.getByTestId("priority-control");
   await expect(control).toBeVisible();
   return control;
@@ -148,39 +150,26 @@ for (const layout of LAYOUTS) {
     await expect(page.getByTestId("priority-control-info")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
+    if (!await control.isVisible()) {
+      await page.getByRole("button", { name: "Priority control", exact: true }).click();
+    }
     // Right of the badge, inside the viewport (on a narrow screen the badge sits near its edge).
     const rightX = Math.min(badgeBox.x + badgeBox.width + 8, layout.viewport.width - 2);
     expect(await helpAt(rightX, badgeBox.y + badgeBox.height / 2)).toBe("What the priority modes do");
 
-    // With the hand mounted, the Hand button may sit where the old upward target
-    // reached (28 px above and 28 px right of the badge). Wherever the two meet, a
-    // tap there opens the hand and leaves help closed.
-    const handButton = page.getByRole("button", { name: /full hand/i });
-    // At desktop width the status row, and so the Hand button, must be mounted next
-    // to the control, or this check is vacuous.
-    if (layout.columns === 4) await expect(handButton).toBeVisible();
-    const handBox = await handButton.isVisible() ? await handButton.boundingBox() : null;
-    const oldTarget = { left: badgeBox.x, right: badgeBox.x + badgeBox.width + 28, top: badgeBox.y - 28 };
-    const meets = handBox !== null
-      && handBox.x + handBox.width > oldTarget.left && handBox.x < oldTarget.right
-      && handBox.y + handBox.height > oldTarget.top && handBox.y < badgeBox.y;
-    if (layout.columns === 4) expect(meets, "the Hand button sits in the old badge target at desktop width").toBe(true);
-    // Below the desktop breakpoint the status row (and its Hand button) is not drawn
-    // above the control, so the only neighbours are the tiles; say so rather than skip.
-    if (layout.columns === 2) await expect(page.getByTestId("action-rail-status-row")).toBeHidden();
-    if (meets && handBox) {
-      // On the button's centre line, just inside its right end and inside the old target.
-      const y = handBox.y + handBox.height / 2;
-      const x = Math.max(oldTarget.left + 1, handBox.x + handBox.width - 3);
-      expect(y).toBeGreaterThanOrEqual(oldTarget.top);
-      expect(await helpAt(x, y)).toMatch(/full hand/i);
-      await page.mouse.move(10, 10);
-      await page.mouse.click(x, y);
-      await expect(page.getByRole("dialog")).toBeVisible();
-      await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
-      await page.keyboard.press("Escape");
-      await expect(page.getByRole("dialog")).toHaveCount(0);
-    }
+    // The mode control now lives in a menu, not beside Hand in the rail.
+    // Closing it must give the Hand button its real pointer target back.
+    await page.keyboard.press("Escape");
+    await expect(control).toBeHidden();
+    const handButton = page.getByRole("button", { name: /full hand/i }).filter({ visible: true });
+    await expect(handButton).toHaveCount(1);
+    await handButton.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByRole("button", { name: "Priority control", exact: true }).click();
+    await expect(control).toBeVisible();
 
     // Nothing above the badge is its target: the status row sits there.
     for (const dy of [4, 12, 24]) {

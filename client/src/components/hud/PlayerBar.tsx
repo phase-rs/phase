@@ -17,6 +17,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
+import { PriorityModeMenu } from "../controls/PriorityModeMenu.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
 import {
@@ -138,7 +139,7 @@ interface PlayerBarProps {
 }
 
 /**
- * The desktop local bar (mock-up `look: 'slim'`): one 50px row docked under
+ * The desktop local bar (mock-up `look: 'slim'`): one 54px row docked under
  * the hand — avatar, turn owner over the life total and life bar, the ten
  * phase tiles, then everything the old plate showed. The bar is content-sized
  * and never wider or taller than its content.
@@ -201,6 +202,19 @@ export function PlayerBar({
   }, []);
   const gameState = useGameStore((s) => s.gameState);
   const moreOpenRef = useRef(false);
+  // Set when the details popover closes with focus inside it: the re-measure
+  // that follows replaces its trigger, and the keyboard must not lose its place.
+  const refocusMoreRef = useRef(false);
+  // The control matching `focused` on the bar, else the current step's.
+  const shownPhaseControl = (focused?: Element) => {
+    const shown = Array.from(contentRef.current?.querySelectorAll<HTMLElement>("button[aria-pressed]") ?? [])
+      .filter((tile) => tile.getClientRects().length > 0);
+    const name = focused?.getAttribute("aria-label");
+    return shown.find((tile) => tile.getAttribute("aria-label") === name)
+      ?? shown.find((tile) => tile.dataset.phaseCurrent === "true")
+      ?? shown[0]
+      ?? null;
+  };
   const TargetCluster = onClick ? "button" : "div";
   const hasTile = step.phase != null && PHASE_TILE_ORDER.includes(step.phase);
   const activeChrome = active ? ` ${HUD_ACTIVE_TURN_CLASSES[tone]}` : "";
@@ -213,6 +227,8 @@ export function PlayerBar({
       title={step.step}
       className={`flex h-7 items-center rounded-[7px] border border-cyan-300/45 bg-cyan-950/82 px-2 text-[11px] font-bold text-white ${
         tight ? "min-w-0 max-w-full" : "shrink-0 whitespace-nowrap"
+      } ${
+        layout === "full" ? "w-[4.125rem] justify-center overflow-hidden" : "w-[6.5rem] justify-center"
       }`}
     >
       <span className={tight ? "min-w-0 truncate" : undefined}>{step.step}</span>
@@ -246,7 +262,17 @@ export function PlayerBar({
     const overflowing =
       rowOverflows(content) || (trailingNode !== null && rowOverflows(trailingNode));
     const next = nextBarLayout(layout, overflowing);
-    if (next === layout) return;
+    if (next === layout) {
+      if (refocusMoreRef.current) {
+        refocusMoreRef.current = false;
+        if (document.activeElement === document.body) {
+          const more = Array.from(content.querySelectorAll<HTMLElement>("button"))
+            .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"));
+          (more ?? shownPhaseControl())?.focus();
+        }
+      }
+      return;
+    }
     // Entering or leaving `collapsed` swaps the trailing row for the popover.
     // That DOM change reaches the mutation observer, which must not read it as
     // new content and reset the ladder — otherwise the two would oscillate.
@@ -343,8 +369,9 @@ export function PlayerBar({
         // The tone colours the border and text; the fill stays near-solid dark
         // on every turn, because hand cards run behind the bar and bright card
         // art shows through the mock-up's 90% glass, let alone a tinted 72%.
-        className={`relative flex h-[50px] min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] pr-[8px] transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
+        className={`relative flex h-[54px] min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] pr-[8px] transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
       >
+        <span className="pointer-events-none absolute -top-2 right-2 z-20 flex">{nextUp}</span>
         {underAttack && (
           <>
             <UnderAttackOverlay />
@@ -427,7 +454,7 @@ export function PlayerBar({
                 {step.turn}
               </span>
             </span>
-            {/* The mock-up's stack inside the 50px bar: 11px turn line, 25px
+            {/* The mock-up's stack inside the bar: 11px turn line, 25px
                 life, 3px gap, 4-5px bar. The shared life total carries its own
                 padding and line height, which would push past the bar. */}
             <div data-testid="bar-life" className="flex leading-none [&_span]:!py-0 [&_span]:!leading-[25px]">
@@ -438,6 +465,7 @@ export function PlayerBar({
             </div>
           </div>
         </TargetCluster>
+        <PriorityModeMenu />
         {!tight && <span aria-hidden className="h-[30px] w-px shrink-0 bg-white/14" />}
         {/* Wide: every step tile, in three groups. */}
         <div
@@ -466,16 +494,7 @@ export function PlayerBar({
             ariaLabel={t("phaseStop.chipAria", { phase: step.step })}
             menuWidthPx={248}
             ownsActivationKeys
-            // The same step's control on the bar, else the current step's.
-            focusWhenTriggerHidden={(focused) => {
-              const shown = Array.from(contentRef.current?.querySelectorAll<HTMLElement>("button[aria-pressed]") ?? [])
-                .filter((tile) => tile.getClientRects().length > 0);
-              const name = focused.getAttribute("aria-label");
-              return shown.find((tile) => tile.getAttribute("aria-label") === name)
-                ?? shown.find((tile) => tile.dataset.phaseCurrent === "true")
-                ?? shown[0]
-                ?? null;
-            }}
+            focusWhenTriggerHidden={shownPhaseControl}
             triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
           >
             {(close) => (
@@ -507,7 +526,10 @@ export function PlayerBar({
             // arrangement that now fits comes back.
             onOpenChange={(open) => {
               moreOpenRef.current = open;
-              if (!open) restoreWidestLayout();
+              if (!open) {
+                refocusMoreRef.current = document.activeElement !== document.body;
+                restoreWidestLayout();
+              }
             }}
             triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
           >
@@ -525,7 +547,6 @@ export function PlayerBar({
                 >
                   {mana}
                   {trailing}
-                  {nextUp}
                 </div>
                 <div data-testid="bar-phase-stops" className="flex flex-wrap gap-[3px]">
                   <PhaseBarTiles className="flex-wrap" />
@@ -542,7 +563,6 @@ export function PlayerBar({
           >
             {mana}
             {trailing}
-            {nextUp}
           </div>
         )}
         </div>

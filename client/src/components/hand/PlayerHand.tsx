@@ -79,6 +79,11 @@ const DROP_ARROW_PX = 28;
 // stays on the gap center for any fan tilt.
 const ARROW_TIP_FRAC = 20 / 24;
 
+// Over the slim bar the hand lies between the board and the bar, so a pointer on
+// its way there crosses the cards. A card lifts and previews only once the
+// pointer rests on it this long.
+const HOVER_INTENT_MS = 150;
+
 interface PlayerHandProps {
   interactionDisabled?: boolean;
   /** The desktop slim bar is docked under this hand: resting cards run on
@@ -522,8 +527,15 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     [consumeHandScrubClick, isMobile, setMobileHandOpen],
   );
 
+  const hoverTimerRef = useRef<number | null>(null);
+  const cancelHoverIntent = useCallback(() => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = null;
+  }, []);
+  useEffect(() => cancelHoverIntent, [cancelHoverIntent]);
   const handleDragStart = useCallback(
     (id: number) => {
+      cancelHoverIntent();
       setDraggingCardId(id);
       previewManaPayment(id);
       // Measure the rendered card geometry once per drag (stable while dragging)
@@ -547,7 +559,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         if (Number.isFinite(cardHeightPx)) cardHeightMV.set(cardHeightPx);
       }
     },
-    [gapPxMV, cardHeightMV, previewManaPayment],
+    [gapPxMV, cardHeightMV, previewManaPayment, cancelHoverIntent],
   );
   const handleDragStop = useCallback(() => {
     manaPaymentPreviewRequestId.current += 1;
@@ -559,11 +571,17 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     draggingIndexMV.set(-1);
   }, [arrowOpacity, arrowRotateRaw, insertionSlotMV, draggingIndexMV]);
   const handleMouseEnter = useCallback((id: number) => {
-    inspectObject(id, undefined, "hover", "cursor", "playerHand");
-  }, [inspectObject]);
+    cancelHoverIntent();
+    const preview = () => inspectObject(id, undefined, "hover", "cursor", "playerHand");
+    // The player's own preview delay counts toward the wait.
+    const wait = slimBar ? HOVER_INTENT_MS - usePreferencesStore.getState().cardPreviewHoverDelayMs : 0;
+    if (wait > 0) hoverTimerRef.current = window.setTimeout(preview, wait);
+    else preview();
+  }, [cancelHoverIntent, inspectObject, slimBar]);
   const handleMouseLeave = useCallback(() => {
+    cancelHoverIntent();
     inspectObject(null);
-  }, [inspectObject]);
+  }, [cancelHoverIntent, inspectObject]);
 
   if (!player || !objects) return null;
 
@@ -1058,6 +1076,7 @@ const HandCard = memo(function HandCard({
         y: slimBar ? -arcOffset - 36 : hoverY + arcOffset,
         scale: 1.08,
         zIndex: slimBar ? GAME_Z.handActive : 30,
+        ...(slimBar ? { transition: { delay: HOVER_INTENT_MS / 1000, duration: 0.2 } } : {}),
       }}
       whileDrag={{ scale: 1.05, zIndex: dragZ }}
       transition={{
@@ -1284,6 +1303,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         y: slimBar ? -arcOffset - 36 : hoverY + arcOffset,
         scale: 1.08,
         zIndex: slimBar ? GAME_Z.handActive : 30,
+        ...(slimBar ? { transition: { delay: HOVER_INTENT_MS / 1000, duration: 0.2 } } : {}),
       }}
       whileDrag={{ scale: 1.05, zIndex: dragZ }}
       transition={{ duration: 0.25, layout: { duration: 0.15, delay: 0 } }}
