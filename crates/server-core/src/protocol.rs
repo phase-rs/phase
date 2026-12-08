@@ -485,8 +485,7 @@ pub enum DraftCommandResult {
         player_token: String,
         seat_index: u8,
         view: draft_core::view::DraftPlayerView,
-        /// The server's readings, read with `view`; absent only on a result
-        /// answered from a receipt an earlier build saved.
+        /// The server's readings, read with `view`; every native seat's carrier holds them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         readings: Option<NativeDraftReadings>,
         /// The command stream generation this attachment was granted, on a
@@ -496,8 +495,7 @@ pub enum DraftCommandResult {
     },
     Reconnected {
         view: draft_core::view::DraftPlayerView,
-        /// The server's readings, read with `view`; absent only on a result
-        /// answered from a receipt an earlier build saved.
+        /// The server's readings, read with `view`; every native seat's carrier holds them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         readings: Option<NativeDraftReadings>,
         /// The command stream generation this attachment was granted, on a
@@ -1398,8 +1396,7 @@ pub enum ServerMessage {
     /// `DraftCommandAccepted` or `DraftCommandRefused`.
     DraftStateUpdate {
         view: draft_core::view::DraftPlayerView,
-        /// The server's readings, read with `view`; absent only on a result
-        /// answered from a receipt an earlier build saved.
+        /// The server's readings, read with `view`; every native seat's carrier holds them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         readings: Option<NativeDraftReadings>,
     },
