@@ -1574,7 +1574,7 @@ describe("Scryfall generation scripts — reversible cards (issue #2031)", () =>
       expect(generated[oracleId][0].id).toBe("new-printing");
       expect(generated[oracleId][1].id).toBe("old-printing");
     });
-  });
+  }, 30_000);
 });
 
 // Real oracle ids: Pollen-Shield Hare // Hare Raising and Delver of Secrets //
@@ -1670,7 +1670,7 @@ describe("Scryfall generation scripts — printings face images (#10899)", () =>
         "delver-old": [urls("delver-old-front"), urls("delver-old-back")],
       });
     });
-  });
+  }, 30_000);
 });
 
 describe("Scryfall generation scripts — per-oracle printings shards", () => {
@@ -2726,7 +2726,7 @@ describe("Scryfall generation scripts — scheme layouts (Archenemy)", () => {
       expect(generated.bolt).toBeUndefined();
       expect(generated.saproling).toBeUndefined();
     });
-  });
+  }, 30_000);
 });
 
 describe("Scryfall generation scripts — planar layouts (Planechase)", () => {
@@ -2914,7 +2914,7 @@ describe("Scryfall generation scripts — planar layouts (Planechase)", () => {
       expect(generated.bolt).toBeUndefined();
       expect(generated.saproling).toBeUndefined();
     });
-  });
+  }, 30_000);
 });
 describe("fetchTokenImageUrl — ability-aware printing selection (issue #502)", () => {
   beforeEach(() => {

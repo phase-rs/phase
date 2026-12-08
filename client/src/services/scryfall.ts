@@ -344,11 +344,10 @@ export function loadPrintingsData(): Promise<PrintingsDataMap | null> {
  *
  * So a user who has not selected a visual pack can play a whole game, with any
  * art preferences, and still have the printings map unloaded — and this stays
- * false for the life of the tab. That user is not exotic; `PackSelector` ships
- * a `curatedDefaultNote` written for exactly them. For them the drift badge
- * does not appear on mount, and becomes available only when something else
- * loads printings or when they select the curated option, which plans a
- * membership and loads both.
+ * false for the life of the tab. For them the drift badge does not appear on
+ * mount, and becomes available only when something else loads printings or
+ * when they select the curated option, which plans a membership and loads
+ * both.
  *
  * The conjunction is still the right test and must NOT be widened:
  * `planCuratedPack` needs both maps, so either one missing means measuring
