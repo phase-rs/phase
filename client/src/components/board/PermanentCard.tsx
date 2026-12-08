@@ -1,11 +1,11 @@
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { motion, useReducedMotion, type Easing, type Transition } from "framer-motion";
+import { animate as animateMotion, motion, useReducedMotion, type Easing, type Transition } from "framer-motion";
 import type React from "react";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameEvent, GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
+import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
@@ -100,13 +100,66 @@ interface SeenTap {
   rewindCount: number;
   tapped: boolean;
   visible: boolean;
-  events: GameEvent[];
 }
 
-// GroupedPermanent changes its subtree when a tapped member splits from a pile.
-// Keep the last painted state by object, not by that replaceable React instance.
+interface PublishedTap {
+  sequence: number;
+  incarnation: number | undefined;
+  tapped: boolean;
+  publishedAt: number;
+}
+
+// Painted state survives regrouping, including members represented by a pile.
+// Edges are captured before React runs: two surfaces must not consume each
+// other's transition, and a hidden pile member need not have mounted yet.
 const seenTaps = new Map<ObjectId, SeenTap>();
-let seenTapSession: number | undefined;
+const publishedTaps = new Map<ObjectId, PublishedTap>();
+let tapEdgeSequence = 0;
+const TAP_EDGE_MOUNT_WINDOW_MS = 100;
+const TAP_EDGE_FRESH_MS = 1000;
+
+// eslint-disable-next-line react-refresh/only-export-components -- Read-only test inspector.
+export function inspectTapEdgeRecordsForTests(objectId: ObjectId) {
+  return { seen: seenTaps.has(objectId), published: publishedTaps.has(objectId) };
+}
+const unsubscribeTapEdges = useGameStore.subscribe((state, previous) => {
+  if (state.gameSessionGeneration !== previous.gameSessionGeneration) {
+    seenTaps.clear();
+    publishedTaps.clear();
+    return;
+  }
+  if (state.gameState !== previous.gameState) {
+    const objects = state.gameState?.objects;
+    for (const id of seenTaps.keys()) {
+      if (!objects?.[id]) seenTaps.delete(id);
+    }
+    // A restored snapshot can precede its rewind notice and retain old events.
+    // Keep unpainted edges only while the published state still agrees.
+    for (const [id, edge] of publishedTaps) {
+      const object = objects?.[id];
+      if (!object || object.incarnation !== edge.incarnation || object.tapped !== edge.tapped) {
+        publishedTaps.delete(id);
+      }
+    }
+  }
+  if (state.rewindCount !== previous.rewindCount) {
+    publishedTaps.clear();
+    return;
+  }
+  if (state.events === previous.events) return;
+  const publishedAt = performance.now();
+  for (const event of state.events) {
+    if (event.type !== "PermanentTapped" && event.type !== "PermanentUntapped") continue;
+    const id = event.data.object_id;
+    const before = previous.gameState?.objects[id];
+    const after = state.gameState?.objects[id];
+    const tapped = event.type === "PermanentTapped";
+    if (!before || !after || before.incarnation !== after.incarnation
+      || before.tapped === after.tapped || after.tapped !== tapped) continue;
+    publishedTaps.set(id, { sequence: ++tapEdgeSequence, incarnation: after.incarnation, tapped, publishedAt });
+  }
+});
+if (import.meta.hot) import.meta.hot.dispose(unsubscribeTapEdges);
 
 /** Whether the committed update declares `id` attacking. */
 function declaredNow(id: ObjectId): boolean {
@@ -584,39 +637,66 @@ export const PermanentCard = memo(function PermanentCard({
   const incarnation = obj?.incarnation;
   const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
   const tapEvents = useGameStore((s) => s.events);
-  const tapSeenOnInstance = useRef(false);
-  const [tapEdge, setTapEdge] = useState<{ tapped: boolean; from: boolean | null } | null>(null);
+  // Capture pre-commit paint before either surface's layout effect updates it.
+  // Each surface consumes sequences independently; later batches do not erase
+  // another object's unpainted edge.
+  const tapSeenOnInstance = useRef({
+    objectId, painted: seenTaps.get(objectId), mounted: false, consumedSequence: 0,
+  });
+  const tapSeen = tapSeenOnInstance.current;
+  const tapRemounted = !tapSeen.mounted || tapSeen.objectId !== objectId;
+  let pendingTap: { edge: PublishedTap; member: boolean } | undefined;
+  const tapEdgeNow = performance.now();
+  for (const id of coveredIds ?? [objectId]) {
+    const member = gameObjects?.[id];
+    const previous = id === objectId ? tapSeen.painted : seenTaps.get(id);
+    const edge = publishedTaps.get(id);
+    if (!member || !previous || !edge || edge.sequence <= tapSeen.consumedSequence
+      || previous.tapped === tapped || !previous.visible
+      || previous.incarnation !== member.incarnation || edge.incarnation !== member.incarnation
+      || previous.sessionGeneration !== sessionGeneration || previous.rewindCount !== rewindCount
+      || member.tapped !== tapped || edge.tapped !== tapped
+      || tapEdgeNow - edge.publishedAt > (tapRemounted ? TAP_EDGE_MOUNT_WINDOW_MS : TAP_EDGE_FRESH_MS)) continue;
+    if (!pendingTap || edge.sequence > pendingTap.edge.sequence) {
+      pendingTap = { edge, member: id !== objectId };
+    }
+  }
+  const [tapEdge, setTapEdge] = useState<{ sequence: number; tapped: boolean; from: boolean | null } | null>(null);
 
   // Only a fresh engine-published tap/untap turns and flashes. Takeback state
   // arrives before its approval notice on P2P, with no transition events; the
   // notice-driven rewindCount alone cannot fence that render. Eventless views
   // (including reconnects) settle normally, never inventing a gameplay edge.
   useLayoutEffect(() => {
-    if (seenTapSession !== sessionGeneration) {
-      seenTaps.clear();
-      seenTapSession = sessionGeneration;
+    const seen = tapSeenOnInstance.current;
+    const previous = seen.objectId === objectId ? seen.painted : undefined;
+    const painted = {
+      incarnation, sessionGeneration, rewindCount, tapped, visible: tapVisible,
+    };
+    tapSeenOnInstance.current = {
+      objectId, painted, mounted: true,
+      consumedSequence: pendingTap?.edge.sequence ?? seen.consumedSequence,
+    };
+    if (gameObjects?.[objectId]) seenTaps.set(objectId, painted);
+    for (const id of coveredIds ?? []) {
+      const member = gameObjects?.[id];
+      if (id === objectId || !member) continue;
+      seenTaps.set(id, { ...painted, incarnation: member.incarnation, tapped: member.tapped });
     }
-    const previous = seenTaps.get(objectId);
-    const remounted = !tapSeenOnInstance.current;
-    tapSeenOnInstance.current = true;
-    seenTaps.set(objectId, {
-      incarnation, sessionGeneration, rewindCount, tapped, visible: tapVisible, events: tapEvents,
-    });
-    if (reduceMotion || !(effectPace > 0) || !tapVisible || !previous
+    if (reduceMotion || !(effectPace > 0) || !tapVisible || !previous || !previous.visible
       || previous.incarnation !== incarnation || previous.sessionGeneration !== sessionGeneration
       || previous.rewindCount !== rewindCount) {
       setTapEdge(null);
       return;
     }
-    if (previous.tapped !== tapped) {
-      const publishedEdge = previous.events !== tapEvents && tapEvents.some((event) =>
-        ((event.type === "PermanentTapped" && tapped) || (event.type === "PermanentUntapped" && !tapped))
-        && event.data.object_id === objectId);
-      setTapEdge(publishedEdge && previous.visible && document.visibilityState !== "hidden"
-        ? { tapped, from: remounted ? previous.tapped : null }
+    if (pendingTap) {
+      setTapEdge(document.visibilityState !== "hidden"
+        ? { sequence: pendingTap.edge.sequence, tapped, from: tapRemounted || pendingTap.member ? !tapped : null }
         : null);
+    } else if (previous.tapped !== tapped) {
+      setTapEdge(null);
     }
-  }, [objectId, incarnation, sessionGeneration, rewindCount, tapped, tapVisible, tapEvents, reduceMotion, effectPace]);
+  }, [objectId, incarnation, sessionGeneration, rewindCount, tapped, tapVisible, tapEvents, reduceMotion, effectPace, coveredIds, gameObjects, pendingTap, tapRemounted]);
 
   useEffect(() => {
     if (!tapEdge) return;
@@ -717,10 +797,13 @@ export const PermanentCard = memo(function PermanentCard({
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
   const tapEdgeActive = tapEdge?.tapped === tapped && !reduceMotion && effectPace > 0;
+  const tapTurnTransition = useMemo(() => ({
+    type: "tween" as const, duration: 0.22 * effectPace, times: [0, 0.7, 1], ease: "easeOut" as const,
+  }), [effectPace]);
   const cardTransition = useMemo<Transition>(() => {
     const spring = PERMANENT_SPRING;
     const rotate: Transition = tapEdgeActive
-      ? { type: "tween", duration: 0.22 * effectPace, times: [0, 0.7, 1], ease: "easeOut" }
+      ? tapTurnTransition
       : spring;
     if (!lunge) return { rotate, opacity: spring, y: spring, scale: spring };
     // The spring (or a tap edge's tween) stays on rotate/opacity (attackers
@@ -733,7 +816,17 @@ export const PermanentCard = memo(function PermanentCard({
       delay: -lunge.elapsedMs / 1000,
     };
     return { rotate, opacity: spring, y: keyframes, scale: keyframes };
-  }, [lunge, effectPace, tapEdgeActive]);
+  }, [lunge, effectPace, tapEdgeActive, tapTurnTransition]);
+  const tapTurnTarget = useMemo(() => tapEdgeActive && tapEdge
+    ? [tapEdge.from === null ? null : tapEdge.from ? tapAngle : 0, tapped ? tapAngle + permanentTapOvershoot(tapAngle) : -permanentTapOvershoot(tapAngle), tapped ? tapAngle : 0]
+    : tapped ? tapAngle : 0, [tapEdgeActive, tapEdge, tapAngle, tapped]);
+  useEffect(() => {
+    if (!tapEdgeActive || !cardRef.current) return;
+    // Motion deduplicates identical declarative keyframes. A newly consumed
+    // sequence must start its own turn even when the pile's direction is unchanged.
+    const turn = animateMotion(cardRef.current, { rotate: tapTurnTarget }, tapTurnTransition);
+    return () => turn.stop();
+  }, [tapEdgeActive, tapEdge?.sequence, tapTurnTarget, tapTurnTransition]);
 
   if (!obj) return null;
 
@@ -1090,9 +1183,7 @@ export const PermanentCard = memo(function PermanentCard({
             : undefined,
       }}
       animate={{
-        rotate: tapEdgeActive && tapEdge
-          ? [tapEdge.from === null ? null : tapEdge.from ? tapAngle : 0, tapped ? tapAngle + permanentTapOvershoot(tapAngle) : -permanentTapOvershoot(tapAngle), tapped ? tapAngle : 0]
-          : isRotatedFull ? tapAngle : 0,
+        rotate: tapTurnTarget,
         opacity: tapOpacity,
         y: lungeY ?? attackSlide,
         ...(lungeScale ? { scale: lungeScale } : {}),
@@ -1106,7 +1197,7 @@ export const PermanentCard = memo(function PermanentCard({
       {isAttacking && <AttackArrow upward={attacksUpward} />}
       {tapEdgeActive && (
         <motion.div
-          key={`tap-flash-${tapped}`}
+          key={`tap-flash-${tapEdge?.sequence}`}
           data-tap-flash
           aria-hidden
           className="pointer-events-none absolute inset-0 z-[70] rounded-lg bg-white"
