@@ -2709,7 +2709,8 @@ fn triton_tactics_with_no_targets_taps_nothing() {
 }
 
 /// CR 608.2c + CR 502.3 (#11869): "it doesn't untap" names each creature blocked
-/// by one of the targets, never the targets themselves. P0 casts Triton Tactics on
+/// by one of the targets, including a creature that was itself a target; a
+/// target is in the set only through its block history. P0 casts Triton Tactics on
 /// its own T and T2 (Alaborn Troopers, no vigilance), which then attack and are not
 /// blocked. At end of combat no creature was blocked by a target, so nothing is
 /// tapped and nothing is restricted: T and T2 untap in P0's next untap step.

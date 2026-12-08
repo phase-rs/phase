@@ -19884,8 +19884,9 @@ fn affected_objects_from_events(
         //
         // CR 701.26a/b + CR 608.2c: when nothing changed state, a single
         // tap/untap still names its declared target (it was already tapped or
-        // untapped). A mass tap/untap declares no object target: its referent
-        // is its selection, which `publish_tracked_set_with_damage_delivery`
+        // untapped). A mass tap/untap publishes the permanents its filter
+        // selects (CR 115.10a); a carried or declared target contributes only
+        // if it belongs to that selection, which `publish_tracked_set_with_damage_delivery`
         // unions in from `tap_untap::selection_before_resolution`. Object
         // targets the mass node merely carries — a delayed payload's
         // snapshotted referents (CR 603.7c) or targets inherited from an
@@ -45048,8 +45049,10 @@ mod tests {
     /// this turn's next end of combat, tap each creature that was blocked by
     /// one of those creatures this turn and it doesn't untap during its
     /// controller's next untap step."
-    /// CR 608.2c: "it" names the mass instruction's population, never the
-    /// object targets the delayed payload carries. With no tap/untap event a
+    /// CR 608.2c: "it" names the mass instruction's population: each creature
+    /// blocked by one of the spell's targets, including a creature that was
+    /// itself a target. A carried object target is not a member merely by
+    /// being carried. With no tap/untap event a
     /// scope-`All` node publishes nothing here (the publication site unions
     /// in the selection); a scope-`Single` node keeps naming its declared
     /// target (CR 701.26a: an already tapped target is still that target).
