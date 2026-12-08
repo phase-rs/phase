@@ -56,7 +56,7 @@ function seed(seats = 2, controlled = false) {
   const island = gameObjectFactory.land().onBattlefield().withId(7).ownedBy(owner).named("Island").params({ incarnation: 1 }).build();
   const bolt = gameObjectFactory.instant().inHand().withId(8).ownedBy(owner).named("Lightning Bolt").withCost(["Red"]).build();
   const commander = gameObjectFactory.commander().creature(2, 2).withId(9).ownedBy(owner).named("Isamaru, Hound of Konda").withCost(["White"]).build();
-  // Momir Vig, Simic Visionary Avatar: "{X}, Discard a card: Create a token that's a copy of a random creature card with mana value X. Activate only as a sorcery and only once each turn."
+  // The Momir Basic emblem (Momir Vig, Simic Visionary Avatar): "{X}, Discard a card: Create a token that's a copy of a creature card with mana value X chosen at random. Activate only as a sorcery and only once each turn."
   const emblem = gameObjectFactory.inCommandZone().withId(10).ownedBy(owner).named("Momir Vig, Simic Visionary Avatar").params({ is_emblem: true }).build();
   const waitingFor = buildPriorityWaitingFor({ data: { player: owner } });
   const gameState = buildGameState({
