@@ -1665,6 +1665,16 @@ select.select-dark option {
   }
 }
 
+/* useFitSeatZoom lays a seat out at another size behind a still copy of it. */
+[data-seat-held] {
+  opacity: 0;
+}
+
+[data-seat-held],
+[data-seat-held] * {
+  pointer-events: none !important;
+}
+
 /* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
 [data-seat-fit-probe] [data-permanent-card] {
   transform: none !important;

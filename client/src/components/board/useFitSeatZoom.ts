@@ -73,13 +73,17 @@ const layoutPreferences = () => {
 /** How long after a change the cards are looked at: the tap and layout springs have stopped by then. */
 const SETTLE_MS = 900;
 
+/** The data attributes styles select a seat's insides by; the still copy of a seat keeps these and no other. */
+const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose)/;
+
 /**
  * Shrink a seat that does not fit its pane (many seats on a small screen), and only then: a seat that fits keeps its size.
  * Takes the largest zoom at which it fits.
  *
- * Sizes are tried and measured within one task, so only the chosen one is ever drawn. A seat may grow again only when it can have
- * gained room: a permanent left it, a pile was regrouped or expanded, a fan closed, the pane or a layout preference changed. Every
- * other change (a tap, a card arriving, any other render) can only make a seat tighter, and then it only ever steps down.
+ * Trying full size again lays the seat out unzoomed for a few frames, behind a still copy of what was on screen, so the trial is
+ * never drawn. It happens only when the seat can have gained room: a permanent left it, a pile was regrouped or expanded, a fan
+ * closed, the pane or a layout preference changed. Every other change (a tap, a card arriving, any other render) can only make a
+ * seat tighter, and then it only ever steps down from where it is.
  */
 export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, enabled: boolean, seatIds: string): void {
   const relaxRef = useRef<() => void>(() => {});
@@ -113,6 +117,43 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         else high = mid;
       }
       setZoom(String(low));
+    };
+
+    // Keeps what is on screen while the seat is laid out at other sizes: a still copy lies over it. The seat itself still lays out
+    // and measures, unpainted and not taking pointers: what is under the finger is not what is shown.
+    let cover: HTMLElement | null = null;
+    const release = () => {
+      cover?.remove();
+      cover = null;
+      content.removeAttribute("data-seat-held");
+    };
+    const hold = () => {
+      const seat = content.parentElement;
+      if (cover || !seat) return;
+      const copy = content.cloneNode(true) as HTMLElement;
+      // The copy is a picture, not a second board: no lookup by attribute may find it.
+      for (const node of [copy, ...copy.querySelectorAll("*")]) {
+        for (const { name } of Array.from(node.attributes)) {
+          if (name === "id" || (name.startsWith("data-") && !PAINTED_DATA.test(name))) node.removeAttribute(name);
+        }
+      }
+      for (const image of copy.querySelectorAll("img")) image.loading = "eager";
+      const box = content.getBoundingClientRect();
+      const outer = seat.getBoundingClientRect();
+      cover = document.createElement("div");
+      cover.dataset.seatHold = "";
+      cover.setAttribute("aria-hidden", "true");
+      cover.setAttribute("inert", "");
+      cover.style.cssText = `position:absolute;display:flex;pointer-events:none;left:${box.left - outer.left - seat.clientLeft}px;`
+        + `top:${box.top - outer.top - seat.clientTop}px;width:${box.width}px;height:${box.height}px`;
+      cover.append(copy);
+      seat.append(cover);
+      // A clone starts at the top of every scroller.
+      const copies = copy.querySelectorAll("*");
+      content.querySelectorAll("*").forEach((node, i) => {
+        if (node.scrollLeft || node.scrollTop) copies[i].scrollTo(node.scrollLeft, node.scrollTop);
+      });
+      content.setAttribute("data-seat-held", "");
     };
 
     let frame = 0;
@@ -152,31 +193,40 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       }, SETTLE_MS);
     };
     const done = () => {
+      release();
       busy = false;
       if (wanted === "none") confirm();
       else schedule(wanted);
     };
-    // A zoom changes the room the rows wrap and size their cards in, so one look is not the last word: fit again from the sizes the
-    // rows solve at the chosen zoom, until it holds.
-    const fitFromScratch = (passes = 10) => {
-      busy = true;
-      const before = Number(content.style.zoom || 1);
+    // Fit from the rows as full size solved them, then once more from the rows as that zoom solved them.
+    const fitSettled = () => {
       fit();
-      const moved = Math.abs(Number(content.style.zoom || 1) - before) > 0.005;
       afterRowsResolve(() => {
-        if (moved && passes > 1) fitFromScratch(passes - 1);
-        else done();
+        if (content.style.zoom) fit();
+        done();
       });
     };
     const run = () => {
       const relaxing = wanted === "relax";
       wanted = "none";
       const zoomed = content.style.zoom;
-      if (relaxing) {
-        fitFromScratch();
+      if (relaxing && zoomed) {
+        // A zoomed seat gives its rows different room, so their card sizes are only true for the zoom they were solved at, and a
+        // seat that would fit at full size can look as if it did not. Try full size for real.
+        busy = true;
+        hold();
+        setZoom("");
+        afterRowsResolve(() => {
+          if (seatFits(content, true)) {
+            done();
+            return;
+          }
+          setZoom(zoomed);
+          afterRowsResolve(fitSettled);
+        });
         return;
       }
-      if (footprint() === fitted) return;
+      if (!relaxing && footprint() === fitted) return;
       if (seatFits(content)) {
         confirm();
         return;
@@ -184,17 +234,22 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       fit(zoomed);
       // The rows now have other room: measure once more from the sizes they solve for it.
       busy = true;
-      afterRowsResolve(() => fitFromScratch());
+      afterRowsResolve(() => {
+        if (content.style.zoom) fit();
+        done();
+      });
     };
     const schedule = (kind: "tighten" | "relax") => {
       if (wanted !== "relax") wanted = kind;
-      // A fit under way picks the request up when it ends.
+      // A fit under way picks the request up when it ends: cutting it off could leave the seat unzoomed.
       if (busy) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(run, SETTLE_MS);
     };
 
-    fitFromScratch();
+    busy = true;
+    setZoom("");
+    afterRowsResolve(fitSettled);
 
     // Expanding or regrouping a pile changes the footprint inside a pane that does not resize and renders nothing here. Cards
     // mounting, tapping or fanning out count: this hook's own zoom writes and hover decorations do not.
@@ -251,6 +306,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       window.clearTimeout(timer);
       cancelAnimationFrame(frame);
       cancelAnimationFrame(resizeFrame);
+      release();
       setZoom("");
     };
   }, [contentRef, enabled]);

@@ -1200,7 +1200,7 @@ test("768x1024 split: expanding and regrouping a pile refits the settled seat", 
   expect(await seatZoom(page, 1), "the regrouped seat stays fitted").toBeCloseTo(grouped, 1);
 });
 
-// A seat that may have gained room is measured again, and only a size it fits at is ever drawn: no frame at full size on the way.
+// A seat that may have gained room is measured again behind a still copy: no frame draws it at full size on the way.
 test("768x1024 split: resizing the window by a few pixels never draws a zoomed seat at full size", async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
   await loadBoard(page, { seats: 6, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
@@ -1208,17 +1208,38 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
   const before = await seatZoom(page, 1);
   expect(before, "the seat is zoomed to fit").toBeLessThan(0.95);
   await page.evaluate(() => {
-    const seen: number[] = [];
-    (window as unknown as { zooms: number[] }).zooms = seen;
+    const seen: { zoom: number; held: boolean; boxes: number[] }[] = [];
+    (window as unknown as { painted: typeof seen }).painted = seen;
+    const area = document.querySelector<HTMLElement>('[data-testid="player-area-1"]')!;
+    const content = area.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col")!;
     const look = () => {
-      seen.push(Number(document.querySelector<HTMLElement>('[data-testid="player-area-1"] > [style*=zoom]')?.style.zoom || 1));
+      // What is painted: the still copy while there is one (the seat under it is not), else the seat.
+      const copy = area.querySelector<HTMLElement>(":scope > [data-seat-hold] > *");
+      const root = copy ?? content;
+      seen.push({
+        zoom: copy && getComputedStyle(content).opacity !== "0" ? 99 : Number(root.style.zoom || 1),
+        held: copy !== null,
+        boxes: Array.from(root.querySelectorAll("img"), (image) => {
+          const box = image.getBoundingClientRect();
+          return [box.x, box.y, box.width, box.height];
+        }).flat(),
+      });
       requestAnimationFrame(look);
     };
     look();
   });
   await page.setViewportSize({ width: 772, height: 1024 });
   await page.waitForTimeout(5000);
-  expect(await page.evaluate(() => Math.max(...(window as unknown as { zooms: number[] }).zooms))).toBeLessThan(before + 0.05);
+  const painted = await page.evaluate(() => (window as unknown as { painted: { zoom: number; held: boolean; boxes: number[] }[] }).painted);
+  expect(Math.max(...painted.map((frame) => frame.zoom))).toBeLessThan(before + 0.05);
+  const first = painted.findIndex((frame) => frame.held);
+  const after = painted.findLastIndex((frame) => frame.held) + 1;
+  expect(first, "the seat was measured again").toBeGreaterThan(0);
+  const moved = (a: number[], b: number[]) => (a.length === b.length ? Math.max(0, ...a.map((value, i) => Math.abs(value - b[i]))) : Infinity);
+  const final = painted[painted.length - 1].boxes;
+  // The copy shows the seat as it was, and what is uncovered stays put.
+  expect(Math.max(...painted.slice(first, after).filter((frame) => frame.held).map((frame) => moved(frame.boxes, painted[first - 1].boxes)))).toBeLessThanOrEqual(0.5);
+  expect(Math.max(...painted.slice(after).map((frame) => moved(frame.boxes, final)))).toBeLessThanOrEqual(0.5);
 });
 
 test.describe("narrow split board", () => {
