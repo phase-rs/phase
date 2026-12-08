@@ -11,7 +11,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     CastingVariant, DepartedStackSpell, GameState, StackEntry, StackEntryKind, StagedSpellCopy,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
+use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -175,6 +175,7 @@ fn prepare_from_source(
     // entries are objects too, but this engine does not store GameObjects for
     // activated/triggered ability entries; clone a GameObject only when the
     // copied stack entry already has one.
+    let source_is_face_down = source_object.is_some_and(|obj| obj.face_down);
     let object = source_object.map(|source_obj| {
         // CR 722.3d: the clone intentionally keeps `prepared_copy_source`, so a
         // copy of a spell cast as a prepare spell is itself a prepare spell;
@@ -208,6 +209,53 @@ fn prepare_from_source(
         // cast-payment stamps so spend-color riders ("if {W}{W} was spent to
         // cast it", issue #5943) do not re-fire off the original's payment.
         copy_obj.clear_cast_payment_stamps();
+        // CR 702.168b + CR 707.2 + CR 707.10 + CR 707.10f + CR 708.2 + CR 708.5:
+        // A copy of a face-down spell is face UP with the original's face-down
+        // copiable characteristics (2/2 colorless nameless creature, plus ward {2}
+        // for disguise) and none of the hidden card's `back_face`, `card_id`, or
+        // non-copiable printed metadata. Strip BEFORE copy-exception modifications
+        // so exceptions such as "except its name is ..." or added abilities survive.
+        if copy_obj.face_down {
+            copy_obj.face_down = false;
+            copy_obj.face_down_cause = None;
+            copy_obj.back_face = None;
+            copy_obj.card_id = CardId(0);
+            copy_obj.name.clear();
+            copy_obj.base_name.clear();
+            copy_obj.printed_ref = None;
+            copy_obj.base_printed_ref = None;
+            copy_obj.printing = Default::default();
+            copy_obj.base_printing = Default::default();
+            copy_obj.base_trigger_printed_origins.clear();
+            copy_obj.is_horde_deck_token = false;
+            copy_obj.horde_library_rarity = None;
+            copy_obj.parse_warnings.clear();
+            copy_obj.unimplemented_mechanics.clear();
+            copy_obj.spellbook.clear();
+            copy_obj.source_related_token_ids.clear();
+            copy_obj.token_image_ref = None;
+            copy_obj.token_art = None;
+            copy_obj.token_rules_text = None;
+            copy_obj.attraction_lights.clear();
+            copy_obj.double_faced_token_alternative = None;
+            copy_obj.specialize_faces = None;
+            copy_obj.cleave_variant = None;
+            copy_obj.modal = None;
+            copy_obj.copied_room_halves = None;
+            copy_obj.copied_prepare_face = None;
+            copy_obj.prepared_copy_source = None;
+            copy_obj.secret_chosen_names.clear();
+            copy_obj.agenda_name_count = 0;
+            copy_obj.is_conspiracy = false;
+            copy_obj.perpetual_mods.clear();
+            copy_obj.additional_cost = None;
+            copy_obj.strive_cost = None;
+            copy_obj.casting_restrictions.clear();
+            copy_obj.casting_options.clear();
+            copy_obj.casting_permissions.clear();
+            copy_obj.cast_spell_keywords.clear();
+            copy_obj.display_source = crate::game::game_object::DisplaySource::Token;
+        }
         apply_spell_copy_modifications(
             &mut copy_obj,
             &additional_modifications,
@@ -235,9 +283,13 @@ fn prepare_from_source(
         let mut kind = top_entry.entry.kind.clone();
         match &mut kind {
             StackEntryKind::Spell {
+                card_id,
                 ability: Some(ref mut a),
                 ..
             } => {
+                if source_is_face_down {
+                    *card_id = CardId(0);
+                }
                 set_resolved_source_recursive(a, copy_id);
                 clear_cast_from_zone_recursive(a);
                 // CR 707.10: a copy of a spell isn't cast, so it must never
@@ -248,7 +300,15 @@ fn prepare_from_source(
                 a.context.graveyard_permission_authority = None;
                 a.context.graveyard_permission_latch = None;
             }
-            StackEntryKind::Spell { ability: None, .. } => {}
+            StackEntryKind::Spell {
+                card_id,
+                ability: None,
+                ..
+            } => {
+                if source_is_face_down {
+                    *card_id = CardId(0);
+                }
+            }
             StackEntryKind::ActivatedAbility { ability, .. } => {
                 preserve_ability_copy_source_recursive(ability);
                 // CR 610.3a + CR 707.10: the copy is put onto the stack now, so

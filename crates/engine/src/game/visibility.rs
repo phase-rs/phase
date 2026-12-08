@@ -1116,15 +1116,27 @@ pub(crate) fn identity_projection_for_viewer(
         let Some(source) = state.objects.get(&obj_id) else {
             continue;
         };
+        // CR 601.2a + CR 708.5: while a cross-owner cast (e.g., from face-down exile
+        // via Gonti) is announced on the stack and paused during payment before
+        // `finalize_cast`, `source.controller` is still the card's owner while the
+        // live `StackEntry.controller` is the caster. Resolve face-down spell
+        // visibility from the stack entry's controller so the opponent owner cannot
+        // read their exiled card and the caster keeps visibility of their own spell.
+        let controller = state
+            .stack
+            .iter()
+            .chain(state.resolving_stack_entry.iter())
+            .find(|entry| entry.id == obj_id)
+            .map_or(source.controller, |entry| entry.controller);
         // CR 708.5: the controller always sees their own face-down
-        // permanents. A non-controller viewer may additionally see this
+        // permanents and spells. A non-controller viewer may additionally see this
         // face-down permanent if they control an active "you may look at
         // face-down [filter] any time" static (CR 708.5 exception) whose
         // affected filter matches this permanent.
         // CR 708.9: at the end of each game, all face-down permanents,
         // components of merged permanents, and spells are revealed to all players.
         let viewer_may_look = matches!(state.waiting_for, WaitingFor::GameOver { .. })
-            || can_view_private_for_player(source.controller)
+            || can_view_private_for_player(controller)
             || viewer_may_look_at_face_down(state, obj_id, &can_view_private_for_player);
         projections.insert(
             obj_id,
@@ -2590,13 +2602,21 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .iter()
         .cloned()
         .map(|mut record| {
-            let face_down_non_graveyard_entry = face_down_observed_ids.contains(&record.object_id)
+            // CR 708.5 + CR 400.2 + CR 406.3: When an object is currently face down on the stack
+            // or battlefield (and hidden from this viewer), redact both its face-down transitions
+            // (other than public Graveyard returns such as Yedora) and any earlier same-turn
+            // hidden-origin transitions into Hand, Library, or Exile (such as a draw or Gonti's
+            // Library -> face-down Exile before the card is cast face down) so
+            // `zone_changes_this_turn` cannot retroactively reveal the face-down card's identity.
+            let face_down_hidden_transition = face_down_observed_ids.contains(&record.object_id)
                 && record.from_zone != Some(Zone::Graveyard)
-                && record
+                && (record
                     .trigger_source_context
                     .as_ref()
-                    .is_some_and(|ctx| ctx.face_down);
-            if hidden_zone_change_ids.contains(&record.object_id) || face_down_non_graveyard_entry {
+                    .is_some_and(|ctx| ctx.face_down)
+                    || (matches!(record.from_zone, Some(Zone::Library | Zone::Hand))
+                        && matches!(record.to_zone, Zone::Hand | Zone::Library | Zone::Exile)));
+            if hidden_zone_change_ids.contains(&record.object_id) || face_down_hidden_transition {
                 redact_zone_change_record(&mut record);
             } else {
                 redact_public_zone_change_record(&mut record, &hidden_zone_change_ids);
@@ -4114,14 +4134,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .outside_game_cards_brought_in
         .retain(|record| viewer.is_some_and(|viewer| record.player == viewer));
 
-    // CR 601.2 + CR 400.2: A spell being cast is on the stack and is public information —
-    // caster, targets, chosen X values, and pending mana payment are all visible to
-    // opponents. The old behavior of clearing `pending_cast` for non-casters was both
-    // rules-incorrect and inconsistent with the inline `pending_cast` fields embedded in
-    // `WaitingFor` variants (ChooseXValue, TargetSelection, etc.), which were already
-    // leaking through unfiltered. `PendingCast` itself carries only public data
-    // (object_id, card_id, ability, cost) — the card's identity is already visible via
-    // the stack object.
+    // CR 601.2 + CR 400.2 + CR 708.5: A spell being cast is on the stack and is public
+    // information — caster, targets, chosen X values, and pending mana payment are all
+    // visible to opponents. The old behavior of clearing `pending_cast` for non-casters
+    // was both rules-incorrect and inconsistent with the inline `pending_cast` fields
+    // embedded in `WaitingFor` variants (ChooseXValue, TargetSelection, etc.), which
+    // were already leaking through unfiltered. Paused face-down/hidden casts still mask
+    // `card_id` and `alternative_cost_keyword` in `redact_pending_cast_payment` below so
+    // an opponent or spectator cannot read the hidden card identity before completion.
 
     // CR 100.4: a sideboard is the group of additional cards a player may use to
     // modify their deck between games of a match, so the only moment a projection must
@@ -4335,8 +4355,16 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // after every `waiting_for` rebuild
     // above (`PayCost`, `CostTypeChoice`, ...), which re-clone the authoritative prompt and
     // would otherwise restore an unredacted ability.
-    redact_waiting_for_payment(&mut filtered.waiting_for, &hidden_zone_change_ids);
-    redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids);
+    redact_waiting_for_payment(
+        &mut filtered.waiting_for,
+        &hidden_zone_change_ids,
+        &held_entry_hidden_ids,
+    );
+    redact_paused_ability_payment(
+        &mut filtered,
+        &hidden_zone_change_ids,
+        &held_entry_hidden_ids,
+    );
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking
     // a hidden card's printed identity is not enough by itself: viewers keep
@@ -5252,18 +5280,18 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
             object_id,
             original_id,
         } => {
-            if !viewer.is_some_and(|viewer| {
-                viewer_has_private_access_to_player(state, viewer, *controller)
-            }) && (viewer
-                .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
-                || state
-                    .objects
-                    .get(object_id)
-                    .is_some_and(|object| object.face_down)
-                || state
-                    .objects
-                    .get(original_id)
-                    .is_some_and(|object| object.face_down))
+            if state
+                .objects
+                .get(original_id)
+                .is_some_and(|object| object.face_down)
+                || (!viewer.is_some_and(|viewer| {
+                    viewer_has_private_access_to_player(state, viewer, *controller)
+                }) && (viewer
+                    .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
+                    || state
+                        .objects
+                        .get(object_id)
+                        .is_some_and(|object| object.face_down)))
             {
                 *card_id = CardId(0);
             }
@@ -5544,14 +5572,21 @@ fn ability_payment_names_hidden_source(
 }
 
 /// A paused cast keeps its spell ability; blank only its hidden-source payment entries and
-/// hidden linked-exile members' mana values. Its commit finalization is server authority.
+/// hidden linked-exile members' mana values, and mask `card_id` / `alternative_cost_keyword`
+/// when the cast object's identity is hidden from this viewer (CR 708.5). Its commit
+/// finalization is server authority.
 fn redact_pending_cast_payment(
     pending: &mut crate::types::game_state::PendingCast,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
+    if hidden_identity_ids.contains(&pending.object_id) {
+        pending.card_id = CardId(0);
+        pending.alternative_cost_keyword = None;
+    }
 }
 
 /// A paused mana ability keeps the ability it pays for in its resume cursors. Its
@@ -5673,12 +5708,16 @@ fn redact_mana_choice_context_payment(
 /// `PendingManaAbility`, `ManaAbilityResume`, `CostResume`, `CollectEvidenceResume` or
 /// `ManaChoiceContext` must be listed here or in `pending_cast_mut`; the compiler does not
 /// enforce it.
-fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet<ObjectId>) {
+fn redact_waiting_for_payment(
+    waiting_for: &mut WaitingFor,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
+) {
     use crate::types::game_state::{CollectEvidenceResume, CostResume};
     // Every casting prompt that holds a `PendingCast` (including a `PayCost` spell resume
     // and a casting `CollectEvidenceChoice`); the match below covers only the rest.
     if let Some(pending) = waiting_for.pending_cast_mut() {
-        redact_pending_cast_payment(pending, hidden_ids);
+        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
     }
     match waiting_for {
         WaitingFor::UnlessPayment { pending_effect, .. }
@@ -5787,9 +5826,13 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
 /// CR 615.5). Only hidden-source payment entries are blanked and hidden linked-exile
 /// members' mana values zeroed, except that a `replacement_continuations` entry no shield
 /// names any more is blanked whole once it names a hidden object.
-fn redact_paused_ability_payment(state: &mut GameState, hidden_ids: &HashSet<ObjectId>) {
+fn redact_paused_ability_payment(
+    state: &mut GameState,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
+) {
     if let Some(pending) = state.pending_cast.as_deref_mut() {
-        redact_pending_cast_payment(pending, hidden_ids);
+        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
     }
     if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);
@@ -10129,6 +10172,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: false,
         })
     }
 

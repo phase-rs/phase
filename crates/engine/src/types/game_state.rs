@@ -13896,6 +13896,12 @@ pub struct PendingCast {
     /// pause until its mana is paid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_phyrexian_intent: Option<ActivationPhyrexianIntent>,
+    /// CR 406.3a + CR 702.168b + CR 733.1: Whether a `CastingVariant::FaceDown`
+    /// cast originated from an object that was already face down in its origin
+    /// zone (e.g., Gonti's face-down exile), so rolling back the cast restores
+    /// `face_down = true` instead of revealing it face up in exile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore_face_down_in_origin_zone: bool,
 }
 
 fn default_origin_zone() -> Zone {
@@ -15023,6 +15029,7 @@ impl PendingCast {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: false,
         }
     }
 
@@ -73851,6 +73858,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 alt_cost_grant_source: None,
                 activation_trigger_collection: None,
                 activation_phyrexian_intent: None,
+                restore_face_down_in_origin_zone: false,
             })
         }
 
@@ -74615,6 +74623,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: false,
         });
         let choose_x = WaitingFor::ChooseXValue {
             player: PlayerId(0),

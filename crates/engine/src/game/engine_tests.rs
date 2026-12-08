@@ -9451,6 +9451,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         alt_cost_grant_source: None,
         activation_trigger_collection: None,
         activation_phyrexian_intent: None,
+        restore_face_down_in_origin_zone: false,
     }));
     state.waiting_for = WaitingFor::ManaPayment {
         player: PlayerId(0),
@@ -9910,6 +9911,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         alt_cost_grant_source: None,
         activation_trigger_collection: None,
         activation_phyrexian_intent: None,
+        restore_face_down_in_origin_zone: false,
     }));
     state.waiting_for = WaitingFor::ManaPayment {
         player: PlayerId(0),
