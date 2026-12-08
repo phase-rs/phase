@@ -301,6 +301,30 @@ describe("LifeTotal effects pacing", () => {
     });
   });
 
+  describe("slam that ends without contact", () => {
+    it("lands the total and flash when the swing would end if its card unmounts mid-flight", async () => {
+      usePreferencesStore.setState({ vfxQuality: "full" });
+      const { impactDelay, playback } = playCombatHit("rendered", 16);
+      const swingEnd = impactDelay + COMBAT_STRIKE_BANDS.medium.returnMs;
+      const duration = useAnimationStore.getState().activeStep!.duration;
+      expect(swingEnd).toBeLessThan(duration);
+      act(() => vi.advanceTimersByTime(impactDelay / 2));
+      expect(screen.getByTestId("strike-11").style.translate).not.toBe("");
+      // The attacker's card leaves the page (a view switch) before contact.
+      const strike = screen.getByTestId("strike-11");
+      const row = strike.parentNode!;
+      act(() => strike.remove());
+      act(() => vi.advanceTimersByTime(swingEnd - impactDelay / 2 - 1));
+      expect(screen.queryByText("17")).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByText("17").classList.contains("bg-red-500/30")).toBe(true);
+      expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+      act(() => vi.advanceTimersByTime(duration));
+      await playback;
+      row.appendChild(strike); // React unmounts the node it rendered.
+    });
+  });
+
   describe("non-combat hit feedback", () => {
     it.each([0, 0.1])("keeps Prodigal Pyromancer's hit sound with Minimal VFX at combat pacing %s", async (combat) => {
       usePreferencesStore.setState({
