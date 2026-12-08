@@ -1,0 +1,69 @@
+/// <reference lib="dom" />
+// The starting-player roll-off (CR 103.1) is laid out over the board column,
+// not the whole window: with the game log docked beside the board, the roll's
+// caption centres on the board. Starts a real Momir AI match so the engine's
+// own StartingPlayerContest event opens the overlay.
+
+import { expect, test, type Page } from "@playwright/test";
+
+const SIZES = [
+  { width: 1920, height: 1080 },
+  { width: 2560, height: 1440 },
+  { width: 3840, height: 2160 },
+];
+
+// Momir supplies both decks, so the match only needs the five snow basics.
+const snowBasics = Object.fromEntries(["Plains", "Island", "Swamp", "Mountain", "Forest"].map((subtype) => {
+  const name = `Snow-Covered ${subtype}`;
+  return [name.toLowerCase(), {
+    name,
+    mana_cost: { type: "NoCost" },
+    card_type: { supertypes: ["Basic", "Snow"], core_types: ["Land"], subtypes: [subtype] },
+    keywords: [],
+    abilities: [],
+    triggers: [],
+    static_abilities: [],
+    replacements: [],
+  }];
+}));
+
+async function openContest(page: Page, log: "open" | "closed") {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: snowBasics }));
+  await page.addInitScript((logPanelLastChoice) => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: { language: "en", nativeEngineEnabled: false, boardBackground: "none", logPanelLastChoice },
+    }));
+  }, log);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/setup?format=Momir");
+  await page.getByRole("main").getByRole("button", { name: "Start Match", exact: true }).click();
+  await expect(page.getByText(/won the roll/i)).toBeVisible({ timeout: 60_000 });
+}
+
+const placement = (page: Page) => page.evaluate(() => {
+  const caption = [...document.querySelectorAll("[role=status] *")]
+    .find((element) => element.children.length === 0 && /won the roll/i.test(element.textContent ?? ""))!;
+  const text = caption.getBoundingClientRect();
+  const board = document.querySelector("[data-focus-fallback]")!.getBoundingClientRect();
+  return {
+    captionCentre: Math.round(text.left + text.width / 2),
+    boardCentre: Math.round(board.left + board.width / 2),
+    boardRight: Math.round(board.right),
+    viewport: window.innerWidth,
+  };
+});
+
+for (const { width, height } of SIZES) {
+  for (const log of ["open", "closed"] as const) {
+    test(`the starting-player roll centres on the board at ${width}x${height}, log ${log}`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height });
+      await openContest(page, log);
+      await page.screenshot({ path: info.outputPath(`dice-${width}x${height}-log-${log}.png`) });
+      const where = await placement(page);
+      // With the log docked open the board is narrower than the window.
+      expect(where.boardRight < where.viewport).toBe(log === "open");
+      expect(Math.abs(where.captionCentre - where.boardCentre)).toBeLessThanOrEqual(2);
+    });
+  }
+}
