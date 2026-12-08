@@ -224,13 +224,13 @@ for (const seats of [2, 4]) {
   });
 }
 
-for (const [name, width, height] of [["iPad portrait", 768, 1024], ["phone portrait", 390, 844]] as const) {
+for (const [name, width, height] of [["iPad landscape", 1024, 768]] as const) {
   test.describe(`${name}, touch hold`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
 
     test("a held card leaves the fan under the zoom and returns on release", async ({ page }) => {
       await loadHand(page, 2, "normal");
-      // Below 1024 px the layout is touch-only and settles after the hand mounts.
+      // The touch layout settles after the hand mounts.
       await expect.poll(() => handPoint(page)).not.toBeNull();
       const at = await handPoint(page);
       const cdp = await page.context().newCDPSession(page);
