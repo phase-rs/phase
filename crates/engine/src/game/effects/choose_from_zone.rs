@@ -1846,18 +1846,16 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
         return Ok(false);
     }
 
-    if matches!(
-        frame.ability.effect,
-        Effect::ChooseFromZone {
-            chooser: ZoneChoiceChooser::Each(_),
-            ..
-        }
-    ) {
+    let rebound_scope = if let Effect::ChooseFromZone {
+        chooser: ZoneChoiceChooser::Each(choice),
+        ..
+    } = frame.ability.effect
+    {
         let source_id = frame.ability.source_id;
         let cast_occurrence = frame.ability.cast_occurrence;
         // CR 109.5 + CR 800.4a: bind the recomputed pool to the object's
         // controller after control effects granted to departing players end.
-        super::rebind_parked_ability_to_live_controller(state, |state| {
+        let rebound = super::rebind_parked_ability_to_live_controller(state, |state| {
             Some(
                 state
                     .resolution_stack
@@ -1883,12 +1881,24 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
             (chain.source_id == source_id && chain.cast_occurrence == cast_occurrence)
                 .then_some(chain)
         });
-    }
+        rebound.map(|_| choice.scope())
+    } else {
+        None
+    };
     let pending = state
         .take_active_per_player_zone_choice()
         .expect("the active per-player frame was just read")
         .expect("the active per-player frame was just read");
-    let (ability, cursor) = PerPlayerCursor::of(pending);
+    let (ability, mut cursor) = PerPlayerCursor::of(pending);
+    if let Some(scope) = rebound_scope {
+        // CR 109.5 + CR 800.4a: eligibility for unstarted choices follows the
+        // live controller. Retaining slots preserves their order and leaves the
+        // current choice (including any substitute) and prior picks intact.
+        let population = per_player_iteration_population(state, &ability, scope, None);
+        cursor
+            .remaining
+            .retain(|player| population.contains(player));
+    }
     advance_per_player_iteration(state, &ability, cursor, events)
         .map_err(|e| PerPlayerDepartureRefusal::Advance(e.to_string()))?;
     if state.active_per_player_zone_choice().is_none() {

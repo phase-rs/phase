@@ -1707,6 +1707,7 @@ fn rejoin_returns_chosen_card_under_live_controller_after_commandeer_ends() {
     let mut scene = GameScenario::new_n_player(3, 11682);
     scene.at_phase(Phase::PreCombatMain);
     let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let unchosen_bear = scene.add_real_card(P0, "Runeclaw Bear", Zone::Graveyard, db);
     let thief_bear = scene.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
     let spell = scene.add_real_card(P0, "Rejoin the Fight", Zone::Hand, db);
     let commandeer = scene.add_real_card(P1, "Commandeer", Zone::Hand, db);
@@ -1761,13 +1762,18 @@ fn rejoin_returns_chosen_card_under_live_controller_after_commandeer_ends() {
     // CR 800.4a + CR 109.5: the spell returns to P0, so both the pool and
     // the return instruction's "under your control" refer to P0.
     assert_eq!(state.objects[&spell].controller, P0);
-    prompt(state, P2, vec![caster_bear]);
+    prompt(state, P2, vec![caster_bear, unchosen_bear]);
     pick(state, P2, &[caster_bear]);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "P2's pick should finish resolution, got {:?}",
+        state.waiting_for
+    );
     assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
     assert_eq!(state.objects[&caster_bear].controller, P0);
+    assert_eq!(state.objects[&unchosen_bear].zone, Zone::Graveyard);
     assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
     assert!(state.resolving_stack_entry.is_none());
     assert!(state.resolution_stack.is_empty());
     assert!(state.stack.is_empty());
-    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
