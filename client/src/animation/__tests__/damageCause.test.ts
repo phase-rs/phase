@@ -9,6 +9,7 @@ import {
   CARD_SLAM_FLIGHT_MS,
   DAMAGE_CAUSE_IMPACT_MS,
   impactDelayMsForAnimationEvent,
+  latestLandingMs,
   lifeChangeImpactDelayMs,
 } from "../types.ts";
 
@@ -101,5 +102,12 @@ describe("a gain beside a struck permanent", () => {
     const pre = state([shock.build(), pinger.build()], [castShock]);
     expect(lifeChangeImpactDelayMs(effects[1], effects, 0, pre)).toBe(DAMAGE_CAUSE_IMPACT_MS);
     expect(lifeChangeImpactDelayMs(effects[1], effects, 0)).toBe(CARD_SLAM_FLIGHT_MS);
+  });
+});
+
+describe("the latest landing in a step", () => {
+  it("is read from a step larger than a call's argument list can hold", () => {
+    const effects = Array.from({ length: 500_000 }, () => ({ event: damage(SPELL, { Object: PINGER }), duration: 800 }));
+    expect(latestLandingMs(effects, null)).toBe(CARD_SLAM_FLIGHT_MS);
   });
 });

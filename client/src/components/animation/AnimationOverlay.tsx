@@ -27,7 +27,8 @@ import type {
   DeathClone,
   PendingDeath,
 } from "../../animation/presenters/types.ts";
-import type { StepEffect } from "../../animation/types.ts";
+import { damageCauseState } from "./cardVfx/cardVfxSpecs.ts";
+import { latestLandingMs, type StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -307,7 +308,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     for (const effect of activeStep.effects) {
       presentEffect(effect, capturedContext);
     }
-    director.presented(activeStep);
+    director.presented(activeStep, latestLandingMs(activeStep.effects, damageCauseState()));
 
     return () => {
       for (const stepTimeout of stepTimeoutsRef.current) clearTimeout(stepTimeout);

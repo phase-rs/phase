@@ -35,7 +35,7 @@ export interface Director {
    */
   attachPresenter(): () => void;
   /** The presenter has scheduled `step`'s own cues: start the beat's clock now. */
-  presented(step: AnimationStep): void;
+  presented(step: AnimationStep, landingMs?: number): void;
   /** Session boundary: settle every in-flight `play()` and clear the presentation. */
   abandon(): void;
 }
@@ -136,10 +136,12 @@ function attachPresenter(): () => void {
  * end fires before the step advances, and a slow render cannot eat into the
  * beat.
  */
-function presented(step: AnimationStep): void {
+function presented(step: AnimationStep, landingMs = 0): void {
   const state = useAnimationStore.getState();
   if (state.activeStep !== step) return;
-  armStepTimer(step.duration * effectivePace(state));
+  // Pacing can shorten a beat below its hit; the step's end would cancel the
+  // number and total still waiting for it.
+  armStepTimer(Math.max(step.duration, landingMs) * effectivePace(state));
 }
 
 /** A hidden tab renders no frames and nobody hears it: settle the presentation at once. */

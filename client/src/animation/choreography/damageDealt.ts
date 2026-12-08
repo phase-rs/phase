@@ -6,6 +6,7 @@ import {
 import { damageCauseState } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
 import {
   CARD_SLAM_FLIGHT_MS,
+  damageLandingMs,
   impactDelayMsForAnimationEvent,
   lifeChangeImpactDelayMs,
   type StepEffect,
@@ -38,10 +39,16 @@ export const presentDamageDealt: Choreography = (effect, context) => {
    * vignette land on that frame instead of jumping ahead of them.
    */
   const landStillHit = () => {
+    // A struck permanent whose step also changes a life total lands on that
+    // change's clock (CR 120.3f: lifelink's gain).
+    const permanentDelayMs = () =>
+      stepEffects.some((e) => e.event.type === "LifeChanged")
+        ? damageLandingMs(effect, damageCauseState())
+        : impactDelayMsForAnimationEvent(event, damageCauseState(), effect.strikeBand);
     const delayMs =
       ("Player" in target
         ? lifeChangeImpactDelayMs(effect, stepEffects, target.Player, damageCauseState())
-        : impactDelayMsForAnimationEvent(event, damageCauseState(), effect.strikeBand)) * pace;
+        : permanentDelayMs()) * pace;
     const isPlayerTarget = "Player" in target;
     if (delayMs > 0) {
       classic.scheduleStepTimeout(
@@ -137,10 +144,13 @@ export const presentDamageDealt: Choreography = (effect, context) => {
         audioManager.playSfx("DamageDealt");
         classic.spawnFloat(pos, -amount, "#ef4444");
       };
-      // A combat pair is one exchange: its return lands when the slam does. With
-      // no slam to wait for, both numbers show at once.
-      if (pairedWith && effect.strikeBand && slammedHits.has(pairedWith)) {
-        classic.scheduleStepTimeout(showHit, effect.strikeBand.flightMs * pace);
+      // A pair is one exchange: its return lands when the slam does, as does a
+      // gain beside it. With no slam to wait for, both numbers show at once. A
+      // noncombat pair with no life change keeps its numbers at the start.
+      const waitsForSlam = effect.strikeBand
+        ?? (stepEffects.some((e) => e.event.type === "LifeChanged") ? { flightMs: CARD_SLAM_FLIGHT_MS } : null);
+      if (pairedWith && waitsForSlam && slammedHits.has(pairedWith)) {
+        classic.scheduleStepTimeout(showHit, waitsForSlam.flightMs * pace);
       } else {
         showHit();
       }

@@ -255,7 +255,8 @@ describe("settled P/T mounted one-shot ownership", () => {
     act(() => vi.advanceTimersByTime(150));
     expect(useAnimationStore.getState().activeStep).toBe(second);
     expect(handles).toHaveLength(4);
-    expect(presented).toHaveBeenNthCalledWith(2, second);
+    // A P/T change has no hit to land, so the step keeps its own length.
+    expect(presented).toHaveBeenNthCalledWith(2, second, 0);
     expect(handles.slice(0, 2).every(h => vi.mocked(h.animation.cancel).mock.calls.length === 0)).toBe(true);
     act(() => vi.advanceTimersByTime(150));
     expect(useAnimationStore.getState().activeStep).toBeNull();

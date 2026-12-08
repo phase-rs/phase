@@ -215,7 +215,8 @@ export function impactDelayMsForAnimationEvent(
  * impact event: a hit's own loss (`isLossOfHit`) takes that hit's delay, and any
  * other change waits for the seat's first hit in the step. A seat the step does
  * not hit waits for the last damage in it to land, whatever it hits: lifelink's
- * gain (CR 120.3f) belongs to a seat other than the one damaged. It is zero when
+ * gain (CR 120.3f) goes to the source's controller, which the step need not hit
+ * (and which may also be the seat damaged). It is zero when
  * the step has no damage (a drain, a paid cost). The displayed total, its
  * flash, and the impact VFX must land together, so every one of them resolves the
  * delay here rather than each picking its own impact event out of the step.
@@ -237,12 +238,26 @@ export function lifeChangeImpactDelayMs(
   // A hit asks this too, for its own reduced-motion clock; it never waits for
   // damage to someone else.
   if (lifeEffect.event.type !== "LifeChanged") return 0;
-  return Math.max(0, ...effects.map((effect) => damageLandingMs(effect, causeState)));
+  return latestOf(effects, (effect) => damageLandingMs(effect, causeState));
+}
+
+/** The largest `ms` over a step's effects, or 0. A loop: a grouped step can hold
+ *  more effects than a call can take as arguments. */
+function latestOf(effects: readonly StepEffect[], ms: (effect: StepEffect) => number): number {
+  return effects.reduce((latest, effect) => Math.max(latest, ms(effect)), 0);
+}
+
+/** The last moment in a step at which one of its hits or life changes lands,
+ *  before the speed multiplier. The step must not end ahead of it. */
+export function latestLandingMs(effects: readonly StepEffect[], causeState: GameState | null): number {
+  return latestOf(effects, (effect) => effect.event.type === "LifeChanged"
+    ? lifeChangeImpactDelayMs(effect, effects, effect.event.data.player_id, causeState)
+    : damageLandingMs(effect, causeState));
 }
 
 /** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
  *  A struck permanent takes as long to reach as a struck player. */
-function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
+export function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
   const { event, strikeBand } = effect;
   if (event.type === "DamageDealt" && !("Player" in event.data.target)) {
     return damageFlightMs(event, causeState, strikeBand);
