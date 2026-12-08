@@ -3708,6 +3708,9 @@ impl BlockDeclarationConstraints {
         }
         for (index, choices) in self.choices.iter().enumerate().skip(start) {
             for choice in choices.iter().filter(|choice| !choice.is_empty()) {
+                if *budget == 0 {
+                    return false;
+                }
                 let len = chosen.len();
                 chosen.extend_from_slice(choice);
                 if self.find_declaration(index + 1, remaining_blockers - 1, chosen, budget, accept)
