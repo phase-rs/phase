@@ -154,3 +154,22 @@ test("player choice buttons scale with the screen above 1080p", async ({ page })
   await expect.poll(async () => (await placement(page)).height / before).toBeCloseTo(2, 1);
   await expect.poll(() => placement(page)).toMatchObject(placed);
 });
+
+test("choices stay on screen when the plate is dragged to the top edge", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadTargetChoice(page);
+  await expect.poll(() => placement(page)).toMatchObject(placed);
+  await page.keyboard.press("Control+Shift+L");
+  const plate = (await page.locator(bottomHud).boundingBox())!;
+  await page.mouse.move(plate.x + 4, plate.y + plate.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(plate.x + 4, 4, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await page.locator(bottomHud).boundingBox())!.y).toBeLessThan(40);
+  await expect.poll(() => page.locator("[data-board-choice-actions] button").evaluateAll((buttons) =>
+    buttons.length > 0 && buttons.every((button) => {
+      const box = button.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= window.innerHeight;
+    }))).toBe(true);
+});

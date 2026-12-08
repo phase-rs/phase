@@ -303,3 +303,14 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await page.keyboard.press("Escape");
   await checkScaledDock();
 });
+
+test("768x1024: the turn status in the action rail still takes the pointer", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await loadBoard(page, 2, "full_card");
+  const status = page.locator("[data-flex-zone='actionRail']").getByTestId("turn-status-line").filter({ visible: true });
+  await expect(status).toBeVisible();
+  await expect.poll(() => status.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })).toBe(true);
+});

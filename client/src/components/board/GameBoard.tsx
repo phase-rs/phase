@@ -256,7 +256,10 @@ export const GameBoard = memo(function GameBoard({
             <div className="flex flex-1 items-center justify-center" />
           )
         ) : splitBoardActive ? (
-          <div className="flex min-h-0 basis-[60%] flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]">
+          <div
+            className="flex min-h-0 basis-[60%] flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
+            style={{ "--split-chrome-scale": opponents.length > 3 ? 1 : "var(--screen-scale)" } as React.CSSProperties}
+          >
             {opponents.length > 0 ? (
               <div
                 className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"

@@ -142,7 +142,10 @@ function useBoardChoiceAnchor(
       const hud = plate?.getBoundingClientRect();
       const nextLeft = board.width ? Math.round(board.left) : 0;
       const nextRight = board.width ? Math.round(window.innerWidth - board.right) : 0;
-      const nextClearance = hud?.height ? Math.ceil(window.innerHeight - hud.top) + 8 : 0;
+      // A plate dragged to the top edge must not push the choices off screen.
+      const nextClearance = hud?.height
+        ? Math.max(0, Math.min(Math.ceil(window.innerHeight - hud.top) + 8, window.innerHeight - actions.offsetHeight - 8))
+        : 0;
       if (nextLeft !== left) actions.style.left = `${nextLeft}px`;
       if (nextRight !== right) actions.style.right = `${nextRight}px`;
       if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);

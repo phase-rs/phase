@@ -9,6 +9,14 @@ const GAP_PX = 8;
 const RIGHT_DOCK_SHARE = 0.42;
 const MIN_ROWS_PX = 600;
 
+/** The scale the docked rail is drawn at. Fitting may only take back an
+ * enlargement: the rail is never drawn under its own size (or under a smaller
+ * saved scale), so no control gets smaller than the player left it. */
+export function fittedRailScale(requested: number, widest: number): number {
+  if (widest >= requested) return requested;
+  return Math.max(Math.min(1, requested), Math.floor(widest * 100) / 100);
+}
+
 /** Reserve horizontal room in the local lower rows for the docked controls
  * that reach up to them. Measure against the area's bottom, not the cards:
  * wrapping the rows in response must not change the reserve. */
@@ -48,10 +56,13 @@ export function useDockedRailClearance(layoutRef: RefObject<HTMLDivElement | nul
         const railBounds = rail.getBoundingClientRect();
         const rightLimit = Math.floor(Math.max(bounds.width * RIGHT_DOCK_SHARE, bounds.width - MIN_ROWS_PX));
 
+        // Held at its floor the rail cannot give up more width, so the rows
+        // reserve all of it.
+        let atFloor = false;
         if (split) {
-          // This rail already fills the board. Scaling from its center would
+          // This rail already fills the board. Enlarging from its center would
           // push the docked left and right controls past their viewport edges.
-          applyFit(1 / requestedScale);
+          applyFit(fittedRailScale(requestedScale, 1) / requestedScale);
         } else {
           const scale = requestedScale * fit;
           const room = rightLimit - (bounds.right - railBounds.right) - GAP_PX;
@@ -69,7 +80,8 @@ export function useDockedRailClearance(layoutRef: RefObject<HTMLDivElement | nul
             const staysBelow = (railBounds.bottom - bottom) / rise;
             maxScale = Math.min(maxScale, Math.max(fitsWidth, staysBelow));
           }
-          const fittedScale = maxScale < requestedScale ? Math.floor(maxScale * 100) / 100 : requestedScale;
+          const fittedScale = fittedRailScale(requestedScale, maxScale);
+          atFloor = fittedScale > maxScale;
           applyFit(fittedScale / requestedScale);
         }
 
@@ -83,7 +95,7 @@ export function useDockedRailClearance(layoutRef: RefObject<HTMLDivElement | nul
           if (!box.width || !box.height || box.top >= bottom) continue;
           insetRight = Math.max(insetRight, Math.ceil(bounds.right - box.left + GAP_PX));
         }
-        if (!split) insetRight = Math.min(insetRight, rightLimit);
+        if (!split && !atFloor) insetRight = Math.min(insetRight, rightLimit);
       } else {
         applyFit(1);
       }

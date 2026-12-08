@@ -2993,3 +2993,15 @@ test.describe("host header target hit ownership", () => {
     }, gameId)).toBe(true);
   });
 });
+
+test("eight-seat split at 1440p with the log open: each opponent hand stays inside its lane", async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  await loadBoard(page, { seats: 8, layout: "split", scene: "zone-counts" });
+  await expect.poll(() => page.locator("[data-testid^='opponent-seat-pane-']").evaluateAll((panes) =>
+    panes.length === 7 && panes.every((pane) => {
+      const lane = pane.getBoundingClientRect();
+      return Array.from(pane.querySelectorAll("[data-card-hover]"))
+        .map((card) => card.getBoundingClientRect())
+        .every((card) => card.left >= lane.left - 1 && card.right <= lane.right + 1);
+    }))).toBe(true);
+});

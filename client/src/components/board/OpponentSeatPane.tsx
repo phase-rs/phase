@@ -33,6 +33,12 @@ const zoneRailStyle = {
   "--pile-hit-width": "var(--card-w)",
 } as CSSProperties;
 
+// Dense lanes are too narrow for a screen-scaled fan.
+const handStyle = {
+  "--card-w": "calc(clamp(30px, 2.7vw, 58px) * var(--split-chrome-scale, var(--screen-scale)))",
+  "--card-h": "calc(clamp(42px, 3.8vw, 81px) * var(--split-chrome-scale, var(--screen-scale)))",
+} as CSSProperties;
+
 const pileSize = { width: "var(--card-w)", height: "var(--card-h)" };
 
 export function OpponentSeatPane({
@@ -116,7 +122,7 @@ export function OpponentSeatPane({
             </span>
           )}
         </div>
-        <div className="pointer-events-none">
+        <div className="pointer-events-none" style={handStyle}>
           <OpponentHand playerId={playerId} layout="split" />
         </div>
       </div>
