@@ -2613,6 +2613,11 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 .is_none_or(|&rep| rep != active_rep),
         },
     });
+    // No record survives the turn: a live one lost its request above, and a
+    // kept window has none.
+    state
+        .pass_turn_shortcuts
+        .retain(|pid, record| state.auto_pass.get(pid) == Some(&record.mode));
 
     events.push(GameEvent::TurnStarted {
         player_id: state.active_player,
@@ -5204,6 +5209,12 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     if step_skip(state, step).is_none() {
         state.steps_started_this_turn.record(step);
     }
+    // A stop that held in the previous step is a new stop in this one, and the
+    // engine takes a trigger seen in an earlier step as a new one.
+    for record in state.pass_turn_shortcuts.values_mut() {
+        record.consumed_step = None;
+        record.passed_triggers.clear();
+    }
 }
 
 /// CR 505.4 + CR 714.3c: As the precombat main phase begins, the active player puts a lore
@@ -6620,6 +6631,7 @@ mod tests {
             GameAction::SetAutoPass {
                 mode: crate::types::game_state::AutoPassRequest::UntilTurnBoundary {
                     until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: Default::default(),
                 },
             },
         )
