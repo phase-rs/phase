@@ -720,7 +720,7 @@ fn reno_and_rude_grant_does_not_reach_a_sacrificed_tokens_component() {
         !gem.casting_permissions
             .iter()
             .any(|p| matches!(p, CastingPermission::PlayFromExile { .. })),
-        "CR 730.3c + CR 608.2c: Gemrazer's member was sacrificed, not exiled, so the grant does not find it: {:?}",
+        "CR 730.3c + CR 608.2c + CR 614.6: Gemrazer's member was published by the sacrifice, not by the library exile the grant names, so the grant does not find it: {:?}",
         gem.casting_permissions
     );
 }

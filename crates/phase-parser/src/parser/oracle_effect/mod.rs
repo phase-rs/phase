@@ -20977,10 +20977,11 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
             invalidation: None,
         },
         // CR 608.2c + CR 701.17a + CR 701.21a: "the exiled card" names only
-        // what this ability's exile instruction exiled; a milled (put into
-        // the graveyard) or sacrificed member that shares the chain's tracked
-        // set is not exiled, so the reader is narrowed to Exiled-caused
-        // members (the CastFromZone sibling's binding).
+        // what this ability's exile instruction exiled; a member the chain's
+        // tracked set gained from a mill or sacrifice instruction was not
+        // produced by that exile, wherever a replacement sent it, so the
+        // reader is narrowed to Exiled-caused members (the CastFromZone
+        // sibling's binding).
         target: exiled_caused_tracked_set(),
         grantee: Default::default(),
     }))

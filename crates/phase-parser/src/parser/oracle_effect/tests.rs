@@ -33991,8 +33991,8 @@ fn parse_play_the_exiled_card_this_turn_targets_exiled_caused_tracked_set() {
     ));
 
     // CR 701.17c: the "that card" reader (Ark of Hunger: "Mill a card. You
-    // may play that card this turn.") names the card wherever it went, so it
-    // keeps the unfiltered tracked-set binding.
+    // may play that card this turn.") finds the milled card in the public
+    // zone it moved to, so it keeps the unfiltered tracked-set binding.
     let ark = parse_effect_chain(
         "Mill a card. You may play that card this turn.",
         AbilityKind::Spell,
