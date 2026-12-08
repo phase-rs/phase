@@ -14,7 +14,10 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::turn_control::{authorized_submitters, turn_decision_maker};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::{GameAction, ResolveAllScope};
-use engine::types::game_state::{AutoPassMode, GameState, PriorityPassingMode, WaitingFor};
+use engine::types::game_state::{
+    AutoPassMode, AutoPassRequest, FirstPass, GameState, PriorityPassingMode, TurnBoundary,
+    WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -160,6 +163,62 @@ fn full_control_owner_steps_own_run_two_seats() {
 #[test]
 fn full_control_owner_steps_own_run_three_seat_free_for_all() {
     assert_full_control_owner_steps_own_run(3);
+}
+
+/// CR 117.3d + CR 117.4: Pass turn replaces the requester's own run. The raw
+/// request is an explicit first pass even on Full Control; a reaction-aware
+/// request (including a captured press admitted after a mode write) keeps that
+/// window. Full Control retires either request, with no run or record revived.
+#[test]
+fn pass_turn_replaces_a_full_control_resolve_all_without_rearming() {
+    for first_pass in [FirstPass::Unconditional, FirstPass::UnlessResponse] {
+        let mut runner = scute_run_board(2, &[P0]);
+        apply(runner.state_mut(), P0, resolve_all()).expect("P0 begins its own run");
+        let (filtered, before) = viewer_snapshot(&runner, P0);
+        assert!(sees_own_run(&filtered, P0));
+        assert_eq!(before.stack_run_pause, Some(StackRunPause::FullControl));
+        assert_eq!(runner.state().stack.len(), SCUTE_COUNT);
+
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass,
+                },
+            },
+        )
+        .expect("Pass turn replaces the owner's run");
+        if first_pass == FirstPass::Unconditional {
+            // The run is gone, so the other seat's ordinary pass is no longer
+            // driven by it. Complete that round explicitly before inspecting
+            // the next Full Control window.
+            assert_eq!(priority_holder(runner.state()), P1);
+            assert!(runner.state().priority_passes.contains(&P0));
+            apply(runner.state_mut(), P1, GameAction::PassPriority)
+                .expect("P1 completes the ordinary pass round");
+        } else {
+            assert_eq!(priority_holder(runner.state()), P0);
+            assert!(runner.state().priority_passes.is_empty());
+        }
+
+        let passed = usize::from(first_pass == FirstPass::Unconditional);
+        assert_eq!(runner.state().stack.len(), SCUTE_COUNT - passed);
+        assert_eq!(priority_holder(runner.state()), P0);
+        assert!(runner.state().stack_resolution_session.is_none());
+        assert!(!runner.state().auto_pass.contains_key(&P0));
+        assert!(!runner.state().pass_turn_shortcuts.contains_key(&P0));
+        let (filtered, after) = viewer_snapshot(&runner, P0);
+        assert!(!sees_own_run(&filtered, P0));
+        assert_eq!(after.stack_run_pause, None);
+        assert_eq!(after.pass_destination, Some(PassDestination::Resolve));
+
+        set_mode(&mut runner, P0, PriorityPassingMode::SkipLowUseWindows);
+        assert!(!runner.state().auto_pass.contains_key(&P0));
+        assert!(!runner.state().pass_turn_shortcuts.contains_key(&P0));
+        assert_eq!(runner.state().stack.len(), SCUTE_COUNT - passed);
+    }
 }
 
 /// CR 117.4: without Full Control the run needs no pass from its owner, and
