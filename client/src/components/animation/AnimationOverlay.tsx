@@ -27,7 +27,7 @@ import type {
   DeathClone,
   PendingDeath,
 } from "../../animation/presenters/types.ts";
-import { stepLandings } from "../../animation/stepLandings.ts";
+import { type StepLandings, stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -256,11 +256,15 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     latestPresentation.current = { context, classicPresenter };
   }, [context, classicPresenter]);
 
+  // The registry of the step last presented. A skip clears the store's step
+  // before anyone is told, so cancellation cannot look it up there.
+  const presentedLandingsRef = useRef<StepLandings | null>(null);
+
   // Explicit invalidation is independent of natural step promotion/drain.
   useLayoutEffect(() => {
     const cancel = () => {
-      const step = useAnimationStore.getState().activeStep;
-      if (step) stepLandings(step.effects).cancel();
+      presentedLandingsRef.current?.cancel();
+      presentedLandingsRef.current = null;
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
     };
@@ -310,6 +314,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       presentationLifetime: presentationLifetimeRef.current.signal,
     };
 
+    presentedLandingsRef.current = stepLandings(activeStep.effects);
     for (const effect of activeStep.effects) {
       presentEffect(effect, capturedContext);
     }
