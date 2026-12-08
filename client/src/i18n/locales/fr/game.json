@@ -3193,7 +3193,7 @@
       "FullControl": "S’arrête chaque fois que vous recevez la priorité.",
       "Standard": "S’arrête quand vous pouvez agir et aux étapes que vous avez choisies.",
       "SkipLowUseWindows": "Passe aussi l'entretien, la pioche et la fin de tour avec une pile vide, à chaque tour, même avec un éphémère ou une capacité à utiliser. Vos arrêts s'appliquent toujours.",
-      "AutoPass": "Passe jusqu’à ce qu’un adversaire ajoute un sort ou une capacité à la pile, que vous deviez choisir ou que vous désactiviez ce mode."
+      "AutoPass": "Passe dans toutes les fenêtres de priorité, y compris en réponse aux sorts et capacités de vos adversaires. Ne s’arrête que pour les décisions que le jeu exige de vous, ou jusqu’à ce que vous désactiviez ce mode."
     }
   }
 }

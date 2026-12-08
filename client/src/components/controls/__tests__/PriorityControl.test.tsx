@@ -13,7 +13,7 @@ const APPROVED_DESCRIPTIONS: Record<(typeof PRIORITY_PASSING_MODES)[number], str
   SkipLowUseWindows:
     "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
   AutoPass:
-    "Passes until an opponent adds a spell or ability to the stack, you have a choice to make, or you switch it off.",
+    "Passes every priority window, including responses to your opponents’ spells and abilities. It stops only for decisions the game requires of you, or until you switch it off.",
 };
 
 function segments(): HTMLElement[] {
