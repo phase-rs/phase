@@ -5,7 +5,7 @@ export const KEEP_TAP_SIZE = { zoom: "calc(1 / var(--seat-zoom, 1))" } as const;
 
 /** Smallest zoom a seat shrinks to; below it the cards are not worth drawing smaller. */
 const MIN_SEAT_ZOOM = 0.35;
-/** Rows may not overlap at all; this is only the layout engine's sub-pixel rounding. */
+/** Rows may not overlap, nor cards leave the seat; this is only the layout engine's sub-pixel rounding. */
 const ROW_OVERLAP_PX = 0.25;
 /** The most a seat gives up to keep a tilted card's corner off another row's card. */
 const TILT_SHRINK_FLOOR = 0.85;
@@ -46,7 +46,7 @@ function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
     if (rowRect && (left < rowRect.left - 0.5 || right > rowRect.right + 0.5)) return false;
     // Inside an overflowing scrollport the card is reached by scrolling: the scrollport is what has to fit.
     const frame = scroller ? scroller.getBoundingClientRect() : rect;
-    if (frame.left < seat.left - 0.5 || frame.right > seat.right + 0.5 || frame.top < seat.top - 0.5 || frame.bottom > seat.bottom + 0.5) return false;
+    if (frame.left < seat.left - ROW_OVERLAP_PX || frame.right > seat.right + ROW_OVERLAP_PX || frame.top < seat.top - ROW_OVERLAP_PX || frame.bottom > seat.bottom + ROW_OVERLAP_PX) return false;
     // Only the visible part of a scrolled card can cover another row's card.
     const visible = scroller
       ? new DOMRect(rect.x, Math.max(rect.top, frame.top), rect.width, Math.max(0, Math.min(rect.bottom, frame.bottom) - Math.max(rect.top, frame.top)))
