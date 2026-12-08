@@ -22495,6 +22495,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         face.static_abilities = parsed.statics;
         face.replacements = parsed.replacements;
         face.keywords = parsed.extracted_keywords;
+        // allow-raw-authority: test fixture builds the face's keyword list, not a live object
         if barnyard && !face.keywords.contains(&Keyword::Storm) {
             face.keywords.push(Keyword::Storm);
         }
