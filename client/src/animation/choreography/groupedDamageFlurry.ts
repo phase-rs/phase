@@ -19,30 +19,15 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
     .filter((position): position is Point => position != null);
   const origins = fromPoints.length > 0 ? fromPoints : [to];
   const impactDelay = GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS * pace;
-  let landBlow = () => classic.particles.playerDamage(to.x, to.y, total_damage);
-
-  if (vfxQuality !== "minimal") {
-    classic.particles.damageFlurry(origins, to, hit_count, total_damage, impactDelay);
-    landBlow = cardVfx.presentBlow(
-      {
-        kind: "blow",
-        sourceId: null,
-        target: { Player: player_id },
-        amount: total_damage,
-        pace,
-        startMs: performance.now(),
-        impactDelayMs: impactDelay,
-      },
-      landBlow,
-    );
-  }
+  // The card layer draws its own burst; Classic's is drawn as the hit lands.
+  let drawnByLayer = false;
 
   const land = landings.registerHit(effect, () => {
     audioManager.playSfx("DamageDealt");
     if (!lifePopShows(stepEffects, player_id)) classic.spawnFloat(to, -total_damage, "#ef4444");
 
     if (vfxQuality !== "minimal") {
-      landBlow();
+      if (!drawnByLayer) classic.particles.playerDamage(to.x, to.y, total_damage);
       classic.showVignette(total_damage);
       classic.scheduleStepTimeout(() => classic.clearVignette(), 500 * pace);
     }
@@ -52,5 +37,30 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
       classic.screenShake(intensity);
     }
   });
-  classic.scheduleStepTimeout(land, impactDelay);
+  const landOnTimer = () => classic.scheduleStepTimeout(land, impactDelay);
+
+  if (vfxQuality === "minimal") {
+    landOnTimer();
+    return;
+  }
+  classic.particles.damageFlurry(origins, to, hit_count, total_damage, impactDelay);
+  // Whichever draws the impact reports it: the layer on its own frame, else
+  // the timer the Classic cue runs on.
+  drawnByLayer = true;
+  cardVfx.present(
+    {
+      kind: "blow",
+      sourceId: null,
+      target: { Player: player_id },
+      amount: total_damage,
+      pace,
+      startMs: performance.now(),
+      impactDelayMs: impactDelay,
+    },
+    () => {
+      drawnByLayer = false;
+      landOnTimer();
+    },
+    land,
+  );
 };

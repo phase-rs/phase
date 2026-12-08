@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
-import { DAMAGE_CAUSE_IMPACT_MS } from "../../../animation/types.ts";
+import { DAMAGE_CAUSE_IMPACT_MS, GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS } from "../../../animation/types.ts";
 import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -204,5 +204,55 @@ describe("a blocked combat exchange in Classic", () => {
     expect(painted("-4")).toEqual({ floats: 1, pops: 0 });
     expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
     expect(vi.mocked(applyScreenShake).mock.calls.map((call) => call[1])).toEqual(["medium"]);
+  });
+});
+
+describe("a damage flurry through the real card effect layer", () => {
+  // Twelve Warrior tokens attack seat 1 unblocked (CR 120.3a).
+  const events: GameEvent[] = [
+    ...Array.from({ length: 12 }, (_, i): GameEvent[] => [
+      { type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 19 - i }, damage_source: 20 + i } },
+      { type: "DamageDealt", data: { source_id: 20 + i, target: { Player: 1 }, amount: 1, is_combat: true } },
+    ]).flat(),
+    {
+      type: "CombatDamageDealtToPlayer",
+      data: { player_id: 1, source_amounts: Array.from({ length: 12 }, (_, i): [number, number] => [20 + i, 1]), total_damage: 12 },
+    },
+  ];
+
+  it("keeps 20 and the step until the layer's own impact frame, however late", async () => {
+    usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
+    useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
+    permanent(11, 100);
+    mountGame();
+    const hud = document.querySelector<HTMLElement>('[data-player-hud="1"]')!;
+    Object.defineProperty(hud, "offsetWidth", { configurable: true, value: 200 });
+    Object.defineProperty(hud, "offsetHeight", { configurable: true, value: 60 });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    enqueue([{ type: "CounterAdded", data: { object_id: 11, counter_type: "P1P1", count: 1 } }]);
+    fireEvent.load(document.querySelector('img[src="back.png"]')!);
+    await advance(2000);
+    expect(useAnimationStore.getState().cardVfxReady).toBe(true);
+
+    // Hold the layer's frames: its impact comes only when one is run.
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+    enqueue(events);
+    expect(frames.length).toBeGreaterThan(0);
+    await advance(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS + 2000);
+    expect(painted("-12")).toEqual({ floats: 0, pops: 0 });
+    expect(screen.getByText("20")).toBeInTheDocument();
+    expect(useAnimationStore.getState().activeStep).not.toBeNull();
+
+    await act(async () => {
+      for (const frame of frames.splice(0)) frame(performance.now());
+    });
+    const shown = painted("-12");
+    expect(shown.floats + shown.pops).toBe(1);
+    expect(screen.getByText("8")).toBeInTheDocument();
+    await advance(1);
+    expect(useAnimationStore.getState().activeStep).toBeNull();
   });
 });
