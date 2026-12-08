@@ -10,79 +10,10 @@ import {
   type RefObject,
 } from "react";
 import {
-  isEffectivelyDisabled,
   isFocusTargetAvailable,
-  isRendered,
+  tabbableElements,
   type FocusTarget,
 } from "./focusTarget";
-
-const TABBABLE_SELECTOR = [
-  "a[href]",
-  "area[href]",
-  "button",
-  'input:not([type="hidden"])',
-  "select",
-  "textarea",
-  "audio[controls]",
-  "video[controls]",
-  "summary",
-  '[contenteditable]:not([contenteditable="false"])',
-  "[tabindex]",
-].join(",");
-
-function isRadioGroupTabStop(
-  element: HTMLElement,
-  candidates: HTMLElement[],
-): boolean {
-  if (!(element instanceof HTMLInputElement) || element.type !== "radio" || !element.name) {
-    return true;
-  }
-
-  const group = candidates.filter(
-    (candidate): candidate is HTMLInputElement =>
-      candidate instanceof HTMLInputElement &&
-      candidate.type === "radio" &&
-      candidate.name === element.name &&
-      candidate.form === element.form,
-  );
-  return element === (group.find((radio) => radio.checked) ?? group[0]);
-}
-
-function isEmbeddedBrowsingContext(element: Element): boolean {
-  // Keyboard events from an embedded document cannot reach this React-owned
-  // containment authority, so admitting it would create a one-way Tab escape.
-  return element.matches("iframe, object, embed");
-}
-
-function tabbableElements(container: HTMLElement): HTMLElement[] {
-  const candidates = Array.from(
-    container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR),
-  ).filter(
-    (element) =>
-      element.tabIndex >= 0 &&
-      !isEmbeddedBrowsingContext(element) &&
-      !isEffectivelyDisabled(element) &&
-      isRendered(element, container),
-  );
-
-  return candidates
-    .filter((element) => isRadioGroupTabStop(element, candidates))
-    .map((element, documentOrder) => ({ element, documentOrder }))
-    .sort((left, right) => {
-      const leftTabIndex = left.element.tabIndex;
-      const rightTabIndex = right.element.tabIndex;
-      if (leftTabIndex > 0 || rightTabIndex > 0) {
-        if (leftTabIndex === rightTabIndex) {
-          return left.documentOrder - right.documentOrder;
-        }
-        if (leftTabIndex === 0) return 1;
-        if (rightTabIndex === 0) return -1;
-        return leftTabIndex - rightTabIndex;
-      }
-      return left.documentOrder - right.documentOrder;
-    })
-    .map(({ element }) => element);
-}
 
 type LayerId = symbol;
 type ScopeId = symbol;

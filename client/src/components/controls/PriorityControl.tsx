@@ -106,11 +106,12 @@ export function PriorityControl({ className }: { className?: string } = {}) {
             onClick={() => setMode(option)}
             className={`min-h-8 min-w-0 rounded-[7px] px-0.5 py-1 text-[10px] font-semibold leading-tight break-words transition-colors duration-150 lg:text-[11px] ${segmentHitArea(index)} ${segmentClass(option, option === mode)}`}
           >
-            {/* Text only in the one-row layout: wherever the segments wrap to two
-                rows (tablet portrait and narrower) the labels are too tight, so
-                each segment shows its glyph. */}
-            <span className="@max-[14rem]:hidden">{label}</span>
-            <Icon className="mx-auto hidden h-4 w-4 @max-[14rem]:block" />
+            {/* Below 14rem the segments wrap to two rows and show glyphs, with
+                any pointer. A touch screen in portrait also shows glyphs in the
+                one-row layout (the 1024-wide tablet keeps one row), so every
+                portrait tablet matches. The remaining one-row layouts show text. */}
+            <span className="@max-[14rem]:hidden portrait:pointer-coarse:hidden">{label}</span>
+            <Icon className="mx-auto hidden h-4 w-4 @max-[14rem]:block portrait:pointer-coarse:block" />
           </button>
           );
         })}
@@ -136,7 +137,7 @@ export function PriorityControl({ className }: { className?: string } = {}) {
           }}
           onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setHovered(true); }}
           onBlur={() => setHovered(false)}
-          className="touch-hit absolute -right-1.5 -top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full border border-white/30 bg-slate-950 font-serif text-[10px] font-bold italic leading-none text-slate-300 hover:bg-slate-800 hover:text-white after:absolute after:-right-7 after:top-0 after:bottom-0 after:left-0 after:content-[''] focus-visible:outline-2 focus-visible:outline-cyan-300"
+          className="touch-hit absolute -right-1.5 -top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full border border-white/30 bg-slate-950 font-serif text-[10px] font-bold italic leading-none text-slate-300 hover:bg-slate-800 hover:text-white before:absolute before:-right-7 before:top-0 before:bottom-0 before:left-0 before:content-[''] focus-visible:outline-2 focus-visible:outline-cyan-300"
         >
           i
         </button>

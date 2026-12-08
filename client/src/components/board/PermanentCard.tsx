@@ -1,5 +1,4 @@
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
-import { attackSlidePx } from "../../animation/attackSlide.ts";
 import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { motion, useReducedMotion, type Easing } from "framer-motion";
 import type React from "react";
@@ -836,7 +835,7 @@ export const PermanentCard = memo(function PermanentCard({
   // Attacker slide-forward: the perspective player's creatures slide up, every
   // other area's slide down; the card follows the area that renders it.
   // Reduced on compact-height where 30px would overflow the small creature row.
-  const attackSlideMagnitude = attackSlidePx(isCompactHeight);
+  const attackSlideMagnitude = isCompactHeight ? 12 : 30;
   const attacksUpward = obj.controller === perspectivePlayerId;
   const attackSlide = isAttacking ? (attacksUpward ? -attackSlideMagnitude : attackSlideMagnitude) : 0;
 

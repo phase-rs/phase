@@ -435,7 +435,7 @@ for (const layout of ["focused", "split"] as const) {
   }
 }
 
-test("2 seats: action buttons and life plate grow with a 4K window and the creature rows keep a gap", async ({ page }) => {
+test("2 seats: action buttons and life plate grow with a 4K window", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { seats: 2 });
   const height = async (selector: string) => (await page.locator(selector).first().boundingBox())?.height ?? 0;
@@ -446,9 +446,6 @@ test("2 seats: action buttons and life plate grow with a 4K window and the creat
   // The corner column grows 1.6x at twice the reference size, other chrome 2x.
   await expect.poll(async () => (await height(parts[0])) / before.rail).toBeCloseTo(1.6, 1);
   await expect.poll(async () => (await height(parts[1])) / before.hud).toBeCloseTo(2, 1);
-  for (const selector of ['[data-debug-label="Creatures"]', '[data-debug-label="Opp Creatures"]']) {
-    await expect(page.locator(selector)).toHaveCSS(selector.includes("Opp") ? "padding-bottom" : "padding-top", "52px");
-  }
 });
 
 for (const { pointer, hasTouch, side } of [

@@ -18893,6 +18893,9 @@ mod tests {
                 up_to: false,
                 unless_filter: None,
                 discard_frame: None,
+                occurrence_owner: Some(
+                    engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
             }
         });
         push("EffectZoneChoice", &|state| {
