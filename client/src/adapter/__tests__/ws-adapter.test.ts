@@ -2746,16 +2746,19 @@ describe("WebSocketAdapter", () => {
 
     it("cancels the ping interval a completed handshake scheduled when disposed", async () => {
       vi.useFakeTimers();
-      const { subject } = await liveReconnectFixture(SERVER_HELLO);
       try {
-        expect((subject as unknown as { pingInterval: unknown }).pingInterval).not.toBeNull();
-        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        const { subject } = await liveReconnectFixture(SERVER_HELLO);
+        try {
+          expect((subject as unknown as { pingInterval: unknown }).pingInterval).not.toBeNull();
+          expect(vi.getTimerCount()).toBeGreaterThan(0);
 
-        subject.dispose();
+          subject.dispose();
 
-        expect(vi.getTimerCount()).toBe(0);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          subject.dispose();
+        }
       } finally {
-        subject.dispose();
         vi.useRealTimers();
       }
     });
