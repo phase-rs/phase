@@ -118,6 +118,39 @@ export const TARGET_NOUN_SLUG: Record<TargetObjectCategory, TargetNounSlug> = {
   Object: "target",
 };
 
+/**
+ * Where the board-choice buttons go: this overlay is portaled over the whole
+ * window, but they belong over the board column (a docked log narrows it) and
+ * above the local player's plate, which grows with the screen.
+ */
+function useBoardChoiceAnchor(playerId: number, prompt: unknown) {
+  const [anchor, setAnchor] = useState({ left: 0, right: 0, clearance: 0 });
+  useLayoutEffect(() => {
+    const column = document.querySelector("[data-game-board-column]");
+    const plate = document.querySelector(`[data-player-hud="${playerId}"]`);
+    const measure = () => {
+      const board = column?.getBoundingClientRect();
+      const hud = plate?.getBoundingClientRect();
+      const next = {
+        left: board?.width ? Math.round(board.left) : 0,
+        right: board?.width ? Math.round(window.innerWidth - board.right) : 0,
+        clearance: hud?.height ? Math.ceil(window.innerHeight - hud.top) + 8 : 0,
+      };
+      setAnchor((previous) => previous.left === next.left && previous.right === next.right
+        && previous.clearance === next.clearance ? previous : next);
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    for (const element of [column, plate]) if (element) observer?.observe(element);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [playerId, prompt]);
+  return anchor;
+}
+
 export function TargetingOverlay() {
   const { t } = useTranslation(["game", "common"]);
   const canActForWaitingState = useCanActForWaitingState();
@@ -281,6 +314,7 @@ export function TargetingOverlay() {
   const enginePrompt = triggerDescription ?? spellTargetDescription;
   const descriptionLineRef = useRef<HTMLDivElement>(null);
   const [descriptionOverflows, setDescriptionOverflows] = useState(false);
+  const choiceAnchor = useBoardChoiceAnchor(usePlayerId(), waitingFor);
   // Offer the disclosure only when the collapsed caption actually clips. This
   // keeps short engine descriptions from presenting a control with no visible
   // effect, while measuring the live line preserves the existing truncation
@@ -738,8 +772,14 @@ export function TargetingOverlay() {
             number or rotation of cards in hand. */}
         <div
           data-board-choice-actions
-          className="absolute left-0 right-0 flex flex-wrap justify-center gap-4 px-2"
-          style={{ bottom: "var(--game-board-choice-bottom)" }}
+          className="absolute flex flex-wrap justify-center gap-4 px-2"
+          style={{
+            left: choiceAnchor.left,
+            right: choiceAnchor.right,
+            bottom: choiceAnchor.clearance
+              ? `max(var(--game-board-choice-bottom), ${choiceAnchor.clearance}px)`
+              : "var(--game-board-choice-bottom)",
+          }}
         >
           {legalPlayerTargets.map((targetPlayerId) => {
             const seatColor = getSeatColor(targetPlayerId, seatOrder);
@@ -748,7 +788,7 @@ export function TargetingOverlay() {
                 key={targetPlayerId}
                 onClick={() => handlePlayerTarget(targetPlayerId)}
                 style={{ borderColor: seatColor, color: seatColor }}
-                className="pointer-events-auto rounded-lg border bg-gray-900/90 px-6 py-2 font-semibold shadow-lg transition hover:bg-gray-800"
+                className="game-scaled-chrome pointer-events-auto rounded-lg border bg-gray-900/90 px-6 py-2 font-semibold shadow-lg transition hover:bg-gray-800"
               >
                 {t("targeting.choosePlayerTarget", {
                   name: targetPlayerId === localPlayerId
