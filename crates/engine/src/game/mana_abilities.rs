@@ -4499,6 +4499,11 @@ fn finish_mana_ability_cost_payment(
     }
     if chosen_player_mana_production(&ability_def).is_some() {
         debug_assert!(!resolves_automatically && parent.is_none());
+        // A new tap for a recipient choice cannot inherit an undo from an
+        // earlier activation of this source.
+        if mana_sources::has_tap_component(&ability_def.cost) {
+            mana_sources::revoke_undoable_mana_tap(state, pending.player, pending.source_id);
+        }
         // CR 608.2d + CR 605.3b: Keep the choice on the paid activation, even
         // when that activation interrupted payment for another spell or ability.
         let object = state

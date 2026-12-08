@@ -27959,7 +27959,7 @@ fn is_costed_tap_mana_selection(state: &GameState, selection: &ManaSourceSelecti
         })
 }
 
-/// Applies one exact Priority mana action on a clone, then follows only the
+/// Applies one exact mana action on a clone, then follows only the
 /// mana-ability prompts that have a finite engine-authored answer set.
 ///
 /// CR 605.3a + CR 605.3b: Mana abilities resolve inline. The witness therefore uses the
@@ -27970,6 +27970,17 @@ fn exact_mana_ability_successors(
     player: PlayerId,
     selection: &ManaSourceSelection,
 ) -> Vec<GameState> {
+    // CR 601.2g: When the cast's target answer is still being reduced, prove
+    // the activation in the upcoming payment window on the scratch state.
+    if let WaitingFor::TargetSelection { pending_cast, .. } = &state.waiting_for {
+        if state.pending_cast.is_none() {
+            state.pending_cast = Some(pending_cast.clone());
+        }
+        state.waiting_for = WaitingFor::ManaPayment {
+            player,
+            convoke_mode: None,
+        };
+    }
     let action = match super::mana_sources::priority_mana_route(&state, selection) {
         Some(super::mana_sources::PriorityManaRoute::LandTap) => GameAction::TapLandForMana {
             selection: selection.clone(),
@@ -27992,7 +28003,7 @@ fn exact_mana_ability_successors(
 }
 
 /// Continue a bounded mana-ability reducer walk. Any prompt outside this exact
-/// payment/color-choice subset fails closed: its choice could affect resources
+/// payment and mana-choice subset fails closed: its choice could affect resources
 /// or legality in a way this castability witness does not model.
 fn settle_exact_mana_ability_prompts(
     state: GameState,
@@ -28006,6 +28017,10 @@ fn settle_exact_mana_ability_prompts(
     let actions = match &state.waiting_for {
         WaitingFor::Priority {
             player: waiting_player,
+        }
+        | WaitingFor::ManaPayment {
+            player: waiting_player,
+            ..
         } if *waiting_player == player => return vec![state],
         WaitingFor::PayManaAbilityMana {
             player: waiting_player,
@@ -28039,6 +28054,21 @@ fn settle_exact_mana_ability_prompts(
                 .collect(),
             ManaChoicePrompt::AnyCombination { .. } => Vec::new(),
         },
+        // CR 601.2g + CR 106.4: The feasibility witness may choose to fund
+        // the payer's own pool when the mana ability offers that recipient.
+        WaitingFor::NamedChoice {
+            player: waiting_player,
+            options,
+            source: Some(source),
+            ..
+        } if *waiting_player == player && source.pending_mana_ability.is_some() => {
+            let choice = player.0.to_string();
+            options
+                .contains(&choice)
+                .then_some(GameAction::ChooseOption { choice })
+                .into_iter()
+                .collect()
+        }
         _ => Vec::new(),
     };
 

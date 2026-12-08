@@ -1,6 +1,13 @@
-use engine::game::scenario::GameScenario;
+use engine::ai_support::legal_actions;
+use engine::game::mana_sources::{
+    activatable_land_mana_options, activatable_mana_source_selections,
+};
+use engine::game::scenario::{GameRunner, GameScenario};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::card_type::CoreType;
+use engine::types::game_state::{CastPaymentMode, ManaChoice, WaitingFor};
+use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -8,6 +15,285 @@ use engine::types::zones::Zone;
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
+
+fn add_chimes(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_artifact_from_oracle(
+            P0,
+            "Victory Chimes",
+            "Untap this artifact during each other player's untap step.\n{T}: A player of your choice adds {C}.",
+        )
+        .id()
+}
+
+fn activate_chimes(runner: &mut GameRunner, chimes: ObjectId, recipient: PlayerId) {
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == chimes)
+        .expect("Chimes has an explicit mana source selection");
+    runner
+        .act(GameAction::ActivateManaSource { selection })
+        .unwrap();
+    choose_mana_recipient(runner, recipient);
+}
+
+fn choose_mana_recipient(runner: &mut GameRunner, recipient: PlayerId) {
+    let WaitingFor::NamedChoice {
+        player, options, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected recipient choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(options, &["0".to_owned(), "1".to_owned()]);
+    runner
+        .act(GameAction::ChooseOption {
+            choice: recipient.0.to_string(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn victory_chimes_gift_cannot_undo_an_earlier_self_deposit() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let chimes = add_chimes(&mut scenario);
+    let key = scenario
+        .add_artifact_from_oracle(P0, "Voltaic Key", "{1}, {T}: Untap target artifact.")
+        .id();
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+
+    activate_chimes(&mut runner, chimes, P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: key,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .unwrap();
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(chimes)],
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == forest)
+        .expect("the Forest can pay for Voltaic Key");
+    runner
+        .act(GameAction::TapLandForMana { selection })
+        .unwrap();
+    let pip_id = runner.state().players[0]
+        .mana_pool
+        .units()
+        .find(|unit| unit.source_id == forest)
+        .expect("the Forest produced mana")
+        .pip_id;
+    runner.act(GameAction::SpendPoolMana { pip_id }).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.advance_until_stack_empty();
+    assert!(!runner.state().objects[&chimes].tapped);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+
+    activate_chimes(&mut runner, chimes, P1);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    let pools = |runner: &GameRunner| {
+        runner
+            .state()
+            .players
+            .iter()
+            .map(|player| {
+                player
+                    .mana_pool
+                    .units()
+                    .map(|unit| (unit.pip_id, unit))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = pools(&runner);
+    for pool in &before {
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool[0].1.source_id, chimes);
+        assert_eq!(pool[0].1.color, ManaType::Colorless);
+    }
+    assert!(runner
+        .act(GameAction::UntapLandForMana { object_id: chimes })
+        .is_err());
+    assert!(runner.state().objects[&chimes].tapped);
+    assert_eq!(pools(&runner), before);
+}
+
+#[test]
+fn victory_chimes_funds_shimmering_grotto_to_cast_lightning_bolt() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let chimes = add_chimes(&mut scenario);
+    let grotto = scenario
+        .add_land_from_oracle(
+            P0,
+            "Shimmering Grotto",
+            "{T}: Add {C}.\n{1}, {T}: Add one mana of any color.",
+        )
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let mut runner = scenario.build();
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    let cast = legal_actions(runner.state())
+        .into_iter()
+        .find(|action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bolt))
+        .expect("the Chimes-to-Grotto route makes Bolt castable");
+    runner.act(cast).unwrap();
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    activate_chimes(&mut runner, chimes, P0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| {
+            selection.source.object_id == grotto && selection.ability_index == Some(1)
+        })
+        .expect("the Chimes mana funds Grotto's filter ability");
+    runner
+        .act(GameAction::ActivateManaSource { selection })
+        .unwrap();
+    if let WaitingFor::PayManaAbilityMana { options, .. } = &runner.state().waiting_for {
+        let payment = vec![ManaType::Colorless];
+        assert!(options.contains(&payment));
+        runner
+            .act(GameAction::PayManaAbilityMana { payment })
+            .unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseManaColor { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let pool = &runner.state().players[0].mana_pool;
+    assert_eq!(
+        pool.units()
+            .map(|unit| (unit.source_id, unit.color))
+            .collect::<Vec<_>>(),
+        [(grotto, ManaType::Red)]
+    );
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Stack);
+    let life = runner.state().players[1].life;
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[1].life, life - 3);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn ashaya_land_valleymaker_offers_its_printed_recipient_choice() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(
+        P0,
+        "Ashaya, Soul of the Wild",
+        0,
+        0,
+        "Ashaya's power and toughness are each equal to the number of lands you control.\nNontoken creatures you control are Forest lands in addition to their other types. (They're still affected by summoning sickness.)",
+    );
+    let valleymaker = scenario.add_creature_from_oracle(
+        P0,
+        "Valleymaker",
+        5,
+        5,
+        "{T}, Sacrifice a Mountain: This creature deals 3 damage to target creature.\n{T}, Sacrifice a Forest: Choose a player. That player adds {G}{G}{G}.",
+    ).id();
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert!(runner.state().objects[&valleymaker]
+        .card_types
+        .core_types
+        .contains(&CoreType::Land));
+    let tap_rows = activatable_land_mana_options(runner.state(), valleymaker, P0);
+    assert!(tap_rows.iter().any(|row| row.mana_type == ManaType::Green));
+    assert!(tap_rows.iter().all(|row| row.ability_index != Some(1)));
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| {
+            selection.source.object_id == valleymaker && selection.ability_index == Some(1)
+        })
+        .expect("the printed ability has an explicit selection even on a land");
+    runner
+        .act(GameAction::ActivateManaSource { selection })
+        .unwrap();
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::PayCost { player: P0, choices, .. } if choices.contains(&forest))
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+    assert!(runner.state().objects[&valleymaker].tapped);
+    choose_mana_recipient(&mut runner, P1);
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    assert_eq!(
+        runner.state().players[1]
+            .mana_pool
+            .units()
+            .map(|unit| (unit.source_id, unit.color))
+            .collect::<Vec<_>>(),
+        [(valleymaker, ManaType::Green); 3]
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+}
 
 #[test]
 fn mycosynth_lattice_lets_opponent_pay_colored_spell_and_activation_costs() {

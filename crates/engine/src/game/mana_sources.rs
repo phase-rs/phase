@@ -87,6 +87,7 @@ pub struct LiveManaOutputUnit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PriorityManaRoute {
     LandTap,
+    // Uses ActivateManaSource, including land abilities that need an explicit choice.
     NonlandActivation,
 }
 
@@ -110,7 +111,7 @@ impl PriorityLandManaAnnouncement {
     }
 }
 
-/// An engine-authored nonland-mana announcement for the Priority preflight.
+/// An engine-authored explicit mana activation for the Priority preflight.
 /// Its frozen selection can cross into the reducer facade only through the
 /// engine-only conversion capability.
 pub(in crate::game) struct PriorityNonlandManaAnnouncement {
@@ -169,14 +170,25 @@ impl PriorityManaAnnouncements {
     }
 }
 
-/// Classifies a source using its current characteristics, matching the
-/// reducer's Priority mana-action partition.
+/// Classifies a selection using the source's current characteristics and
+/// the selected ability, matching the reducer's mana-action partition.
 pub(crate) fn priority_mana_route(
     state: &GameState,
     selection: &ManaSourceSelection,
 ) -> Option<PriorityManaRoute> {
     let object = state.objects.get(&selection.source.object_id)?;
-    if object.card_types.core_types.contains(&CoreType::Land) {
+    // CR 305.7: A permanent can gain land types while retaining its
+    // printed abilities. Recipient choices and deferred colors require the
+    // explicit activation path. Land taps validate against concrete rows.
+    let chooses_recipient = selection
+        .ability_index
+        .and_then(|index| object.abilities.get(index))
+        .and_then(crate::types::ability::chosen_player_mana_production)
+        .is_some();
+    if object.card_types.core_types.contains(&CoreType::Land)
+        && !chooses_recipient
+        && matches!(selection.output, ManaSourceOutput::Concrete(_))
+    {
         Some(PriorityManaRoute::LandTap)
     } else {
         Some(PriorityManaRoute::NonlandActivation)
@@ -2091,7 +2103,11 @@ pub(crate) fn mana_ability_penalty(ability: &AbilityDefinition) -> ManaSourcePen
     if let Some(fixed_amount) = chain_harms_controller_amount(ability) {
         return ManaSourcePenalty::DealsDamageOnResolution { fixed_amount };
     }
-    if chain_has_non_mana_effect(ability) {
+    // CR 106.4: A recipient choice can deposit mana in another player's
+    // pool, which the activator's single-pool undo cannot refund.
+    if chain_has_non_mana_effect(ability)
+        || crate::types::ability::chosen_player_mana_production(ability).is_some()
+    {
         return ManaSourcePenalty::HasIrreversibleContinuation;
     }
     ManaSourcePenalty::None
