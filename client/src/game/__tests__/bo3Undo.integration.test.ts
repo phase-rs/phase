@@ -1515,7 +1515,8 @@ it("a Standard write queued ahead of a captured Fewer stops press cannot downgra
     const standard = await dispatchActionWithOutcome(
       { type: "SetPriorityPassingMode", data: { mode: "Standard" } }, 0);
     expect(reachedEngine(standard)).toBe(true);
-    expect(priorityPassingModeInEngine(0)).toBe("Standard");
+    // Standard is the default, which the engine stores as no entry.
+    expect(priorityPassingModeInEngine(0) ?? "Standard").toBe("Standard");
     release.resolve();
     await pressed;
 
