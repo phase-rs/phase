@@ -218,7 +218,11 @@ describe("a blocked combat exchange in Classic", () => {
       permanent(12, 400);
       mountGame();
       enqueue([...hits]);
-      for (let elapsed = 0; elapsed < 2000 && painted("-4").floats === 0; elapsed += 16) await advance(16);
+      for (let elapsed = 0; elapsed < 2000 && painted("-4").floats === 0; elapsed += 16) {
+        // Nothing shakes before contact.
+        expect(applyScreenShake).not.toHaveBeenCalled();
+        await advance(16);
+      }
       expect(painted("-4")).toEqual({ floats: 1, pops: 0 });
       expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
       expect(vi.mocked(applyScreenShake).mock.calls.map((call) => call[1])).toEqual(["medium"]);
