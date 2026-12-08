@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dispatchAction } from "../../../game/dispatch.ts";
@@ -135,6 +136,45 @@ describe("EnchantmentsBadge", () => {
       data: { target: { Object: AURA_ID } },
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    { label: "Enter", key: "Enter", input: "{Enter}" },
+    { label: "Space", key: " ", input: " " },
+  ])("keeps the hover preview passive and submits the controller's legal Curse from the dialog with $label", async ({ key, input }) => {
+    const user = userEvent.setup();
+    seedControlledAuraChoice(0);
+    render(<><EnchantmentsBadge playerId={0} /><PlayerEnchantmentsDialog /><button>After preview</button></>);
+
+    const badge = screen.getByRole("button", { name: "1 enchantment on this player" });
+    fireEvent.mouseEnter(badge);
+    const previewImage = screen.getByAltText("Curse of Opulence");
+    const previewCard = previewImage.parentElement!;
+    expect(previewCard.getAttribute("tabindex")).to.equal(null);
+    expect(previewCard.closest("[inert]")).not.to.equal(null);
+    fireEvent.keyDown(previewCard, { key });
+    expect(vi.mocked(dispatchAction).mock.calls).to.deep.equal([]);
+
+    await user.tab();
+    expect(document.activeElement).to.equal(badge);
+    await user.tab();
+    expect(document.activeElement).to.equal(screen.getByRole("button", { name: "After preview" }));
+    expect(vi.mocked(dispatchAction).mock.calls).to.deep.equal([]);
+
+    fireEvent.click(badge);
+    const dialog = screen.getByRole("dialog");
+    const curse = within(dialog).getByRole("img", { name: "Curse of Opulence" });
+    const dialogCard = curse.closest<HTMLElement>('[role="button"]');
+    expect(dialogCard).not.to.equal(null);
+    expect(dialogCard!.tabIndex).to.equal(0);
+    dialogCard!.focus();
+    await user.keyboard(input);
+
+    expect(vi.mocked(dispatchAction).mock.calls).to.deep.equal([[{
+      type: "ChooseTarget",
+      data: { target: { Object: AURA_ID } },
+    }]]);
+    expect(screen.queryByRole("dialog")).to.equal(null);
   });
 
   it.each([
