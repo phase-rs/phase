@@ -7256,12 +7256,54 @@ pub struct PendingChooseOneOf {
 /// `current` is `None`; a pending card choice records the iterated player.
 /// Once all players are processed, the parked continuation reads the
 /// accumulated tracked set.
+/// CR 800.4g: outstanding departed seats of a per-player choice, each with the
+/// substitute elected to choose for it (`None` until an election is answered).
+/// Kept in insertion order so the serialized form is deterministic.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(crate) struct DeferredSubstitutes(Vec<(PlayerId, Option<PlayerId>)>);
+
+impl DeferredSubstitutes {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn contains_key(&self, seat: &PlayerId) -> bool {
+        self.0.iter().any(|(entry, _)| entry == seat)
+    }
+
+    /// Records `seat`'s designation, replacing an earlier one for that seat.
+    pub(crate) fn insert(&mut self, seat: PlayerId, nominee: Option<PlayerId>) {
+        match self.0.iter_mut().find(|(entry, _)| *entry == seat) {
+            Some(entry) => entry.1 = nominee,
+            None => self.0.push((seat, nominee)),
+        }
+    }
+
+    pub(crate) fn remove(&mut self, seat: &PlayerId) -> Option<Option<PlayerId>> {
+        let index = self.0.iter().position(|(entry, _)| entry == seat)?;
+        Some(self.0.remove(index).1)
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&PlayerId, &Option<PlayerId>) -> bool) {
+        self.0.retain(|(seat, nominee)| keep(seat, nominee));
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&PlayerId, &Option<PlayerId>)> {
+        self.0.iter().map(|(seat, nominee)| (seat, nominee))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingPerPlayerZoneChoice {
     /// Seats whose slots were answered. A substitute's public answer names
     /// its actual chooser, while this list records the seat chosen for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) completed_players: Vec<PlayerId>,
+    /// CR 800.4g: outstanding departed seats in `remaining_players`. Each
+    /// stores its elected substitute, or awaits an election when the slot opens.
+    #[serde(default, skip_serializing_if = "DeferredSubstitutes::is_empty")]
+    pub(crate) deferred_substitutes: DeferredSubstitutes,
     #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
     pub prior_choices: PublicZoneChoices,
     /// The `Effect::ChooseFromZone` ability whose per-player body repeats. Its
@@ -80292,6 +80334,7 @@ mod restored_exact_attack_authority_tests {
                 }),
                 2 => ResolutionFrame::PerPlayerZoneChoice(PendingPerPlayerZoneChoice {
                     completed_players: Vec::new(),
+                    deferred_substitutes: Default::default(),
                     prior_choices: Default::default(),
                     ability: node.clone(),
                     remaining_players: vec![P1],

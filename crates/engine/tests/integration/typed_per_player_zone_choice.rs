@@ -1530,11 +1530,23 @@ fn sadistic_recursively_replaces_a_departed_substitute() {
 }
 
 fn cast_with_commandeer(
-    mut scene: GameScenario,
+    scene: GameScenario,
     thief: PlayerId,
     spell_name: &str,
     spell_mana: usize,
 ) -> (GameRunner, ObjectId) {
+    let (mut runner, spell, commandeer) =
+        prepare_commandeered_cast(scene, thief, spell_name, spell_mana);
+    cast_prepared_commandeered_spell(&mut runner, thief, spell, commandeer);
+    (runner, spell)
+}
+
+fn prepare_commandeered_cast(
+    mut scene: GameScenario,
+    thief: PlayerId,
+    spell_name: &str,
+    spell_mana: usize,
+) -> (GameRunner, ObjectId, ObjectId) {
     let db = crate::support::shared_card_db().expect("printed card fixture");
     scene.at_phase(Phase::PreCombatMain);
     let spell = scene.add_real_card(P0, spell_name, Zone::Hand, db);
@@ -1550,7 +1562,15 @@ fn cast_with_commandeer(
                 .collect(),
         );
     }
-    let mut runner = scene.build();
+    (scene.build(), spell, commandeer)
+}
+
+fn cast_prepared_commandeered_spell(
+    runner: &mut GameRunner,
+    thief: PlayerId,
+    spell: ObjectId,
+    commandeer: ObjectId,
+) {
     runner.cast(spell).commit();
     for _ in 0..runner.state().players.len() {
         if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == thief)
@@ -1583,7 +1603,6 @@ fn cast_with_commandeer(
         }
         runner.act(GameAction::PassPriority).unwrap();
     }
-    (runner, spell)
 }
 
 #[test]
@@ -1964,14 +1983,14 @@ fn sadistic_rebuilds_an_unanswered_substitute_election_after_control_returns() {
     apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
 
     assert_eq!(state.objects[&spell].controller, P0);
-    substitute_election(state, P0, &[P3]);
-    elect(state, P0, P3);
-    substitute_prompt(state, P3, &[survivor]);
-    pick(state, P3, &[survivor]);
     for actor in [P3, P0] {
         prompt(state, actor, vec![survivor]);
         pick(state, actor, &[survivor]);
     }
+    substitute_election(state, P0, &[P3]);
+    elect(state, P0, P3);
+    substitute_prompt(state, P3, &[survivor]);
+    pick(state, P3, &[survivor]);
     assert_commandeered_resolution_drained(state, spell);
     assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
 }
@@ -1993,13 +2012,103 @@ fn sadistic_keeps_a_living_nominee_and_refreshes_the_pool_after_control_returns(
     apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
 
     assert_eq!(state.objects[&spell].controller, P0);
-    substitute_prompt(state, P0, &[survivor]);
-    pick(state, P0, &[survivor]);
     for actor in [P3, P0] {
         prompt(state, actor, vec![survivor]);
         pick(state, actor, &[survivor]);
     }
+    substitute_prompt(state, P0, &[survivor]);
+    pick(state, P0, &[survivor]);
     assert_commandeered_resolution_drained(state, spell);
     assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
     assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+}
+
+#[test]
+fn sadistic_reorders_a_departed_seat_and_preserves_its_nominee() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let instigator = scene.add_real_card(P3, "Goblin Instigator", Zone::Hand, db);
+    scene.with_mana_pool(
+        P3,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 2],
+    );
+    let (mut runner, spell, commandeer) =
+        prepare_commandeered_cast(scene, P1, "Sadistic Shell Game", 5);
+
+    // Set up P3's preceding main phase, then begin the witness on P0's turn.
+    {
+        let state = runner.state_mut();
+        state.active_player = P3;
+        state.priority_player = P3;
+        state.waiting_for = WaitingFor::Priority { player: P3 };
+    }
+    runner.cast(instigator).resolve();
+    assert!(runner.state().stack.is_empty());
+    let state = runner.state_mut();
+    assert_eq!(state.objects[&instigator].zone, Zone::Battlefield);
+    let mut tokens = state.objects.values().filter(|object| {
+        object.is_token
+            && object.zone == Zone::Battlefield
+            && object.controller == P3
+            && object.name == "Goblin"
+    });
+    let token = tokens.next().expect("Goblin Instigator's token").id;
+    assert!(tokens.next().is_none());
+    state.active_player = P0;
+    state.priority_player = P0;
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+    cast_prepared_commandeered_spell(&mut runner, P1, spell, commandeer);
+
+    let state = runner.state_mut();
+    let pool = [instigator, token];
+    prompt(state, P2, pool.to_vec());
+    assert_public_history(state, &[]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    substitute_election(state, P1, &[P0, P3]);
+    assert_public_history(state, &[]);
+    elect(state, P1, P0);
+    substitute_prompt(state, P0, &pool);
+    assert_public_history(state, &[]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+    assert_eq!(state.objects[&spell].controller, P0);
+    // CR 101.4b: P3 starts the rebuilt order with no previous creature pick.
+    prompt(state, P3, pool.to_vec());
+    assert_public_history(state, &[]);
+    let mut broken = state.clone();
+    let frame = broken
+        .take_active_per_player_zone_choice()
+        .unwrap()
+        .unwrap();
+    let mut wire = json!(frame);
+    wire["deferred_substitutes"] = json!([[P3, P0]]);
+    broken.push_per_player_zone_choice(serde_json::from_value(wire).unwrap());
+    assert!(matches!(
+        persisted(broken).prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated),
+        Err(PersistedRestoreError::InvalidPerPlayerChoice(reason)) if reason.contains("deferred substitutes")
+    ));
+    *state = restored(state);
+    prompt(state, P3, pool.to_vec());
+    assert_public_history(state, &[]);
+    pick(state, P3, &[instigator]);
+
+    prompt(state, P0, pool.to_vec());
+    let mut history = vec![answer(P3, instigator, Some("Goblin Instigator"))];
+    assert_public_history(state, &history);
+    pick(state, P0, &[instigator]);
+    history.push(answer(P0, instigator, Some("Goblin Instigator")));
+
+    // CR 800.4g: P0's earlier designation applies to P2's slot.
+    substitute_prompt(state, P0, &pool);
+    assert_public_history(state, &history);
+    assert_eq!(state.objects[&instigator].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&token].zone, Zone::Battlefield);
+    let result = apply(state, P0, GameAction::SelectCards { cards: vec![token] }).unwrap();
+
+    assert_commandeered_resolution_drained(state, spell);
+    assert_batch(&result.events, Zone::Battlefield, Zone::Graveyard, &pool);
+    // CR 701.8a + CR 111.7: destruction sends both creatures to the
+    // graveyard, where the token ceases to exist.
+    assert_eq!(state.objects[&instigator].zone, Zone::Graveyard);
+    assert!(!state.objects.contains_key(&token));
 }

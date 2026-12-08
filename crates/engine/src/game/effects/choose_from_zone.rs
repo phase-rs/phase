@@ -13,8 +13,8 @@ use crate::types::ability::{
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    GameState, PendingPerPlayerZoneChoice, ResolvingTriggerContext, StackEntryKind, WaitingFor,
-    ZoneOpponentChooserPurpose,
+    DeferredSubstitutes, GameState, PendingPerPlayerZoneChoice, ResolvingTriggerContext,
+    StackEntryKind, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::player::PlayerId;
@@ -174,7 +174,14 @@ pub fn resolve(
         let mut cursor = PerPlayerCursor {
             prior_choices: Default::default(),
             completed_players: Vec::new(),
-            remaining: per_player_iteration_population(state, ability, scope, anchor),
+            deferred_substitutes: Default::default(),
+            remaining: per_player_iteration_population(
+                state,
+                ability,
+                scope,
+                anchor,
+                topology::SeatAdmission::Living,
+            ),
             current: None,
             nominee: None,
             accumulated: false,
@@ -904,7 +911,13 @@ pub(crate) fn resolve_random_in_chain(
         // pick) fails closed before any draw: every pool counts as empty, the
         // same outcome as this branch's all-pools-empty case.
         if let Ok(spec) = PerPlayerSpec::of(ability) {
-            for player in per_player_iteration_population(state, ability, scope, None) {
+            for player in per_player_iteration_population(
+                state,
+                ability,
+                scope,
+                None,
+                topology::SeatAdmission::Living,
+            ) {
                 let pool = spec.pool(state, ability, player, None);
                 let clamped = count.min(pool.len());
                 picked.extend(
@@ -1025,6 +1038,12 @@ impl PerPlayerSpec {
                 self.zone_owner,
                 ZoneOwner::Controller | ZoneOwner::AllOwners
             )
+    }
+
+    /// CR 800.4g: a pending shared-pool choice still belongs to its departed
+    /// seat when the instruction starts with the next opponent.
+    fn retains_departed_slot(&self, ability: &ResolvedAbility) -> bool {
+        self.shares_pool() && ability.starting_with == Some(TurnOrderAnchor::NEXT_OPPONENT)
     }
 
     /// CR 608.2d: an instruction requiring distinct picks excludes all objects
@@ -1151,6 +1170,7 @@ fn next_pool(
     ability: &ResolvedAbility,
     spec: &PerPlayerSpec,
     remaining: &[PlayerId],
+    deferred_substitutes: &DeferredSubstitutes,
     tracked_pool: Option<TrackedSetId>,
     prior_choices: &PublicZoneChoices,
 ) -> NextPool {
@@ -1158,7 +1178,7 @@ fn next_pool(
         .iter()
         .copied()
         .filter(|&player| {
-            players::is_alive(state, player)
+            (players::is_alive(state, player) || deferred_substitutes.contains_key(&player))
                 && !spec
                     .reduced_pool(state, ability, player, tracked_pool, prior_choices)
                     .is_empty()
@@ -1167,6 +1187,10 @@ fn next_pool(
     let Some(&first) = eligible.first() else {
         return NextPool::Complete;
     };
+    // CR 800.4g: a deferred seat gets its own substitute flow at its slot.
+    if deferred_substitutes.contains_key(&first) {
+        return NextPool::Choose(first);
+    }
     let maker = if matches!(spec.chooser, ZoneChoiceChooser::Each(_)) {
         // CR 805.6: the first unfinished side orders its own eligible members.
         // Its representative may already have made their personal choice.
@@ -1174,7 +1198,7 @@ fn next_pool(
             return NextPool::Choose(first);
         }
         let members = topology::team_members(state, first);
-        eligible.retain(|id| members.contains(id));
+        eligible.retain(|id| members.contains(id) && !deferred_substitutes.contains_key(id));
         topology::normalize_shared_turn_recipient(state, first)
     } else if let Some(maker) = per_player_order_chooser(ability, spec.chooser) {
         // CR 800.4h: replace a departed maker of the rule-required order choice.
@@ -1229,6 +1253,7 @@ fn admit_per_player_park(state: &GameState, ability: &ResolvedAbility) -> Result
 struct PerPlayerCursor {
     prior_choices: PublicZoneChoices,
     completed_players: Vec<PlayerId>,
+    deferred_substitutes: DeferredSubstitutes,
     /// Players not yet chosen for (never including `current`).
     remaining: Vec<PlayerId>,
     /// The player whose pool choice is pending; `None` while the order is.
@@ -1245,6 +1270,7 @@ impl PerPlayerCursor {
         let PendingPerPlayerZoneChoice {
             prior_choices,
             mut completed_players,
+            deferred_substitutes,
             ability,
             remaining_players,
             accumulated,
@@ -1269,6 +1295,7 @@ impl PerPlayerCursor {
             Self {
                 prior_choices,
                 completed_players,
+                deferred_substitutes,
                 remaining: remaining_players,
                 current,
                 nominee,
@@ -1317,6 +1344,7 @@ impl PerPlayerCursor {
         PendingPerPlayerZoneChoice {
             prior_choices: self.prior_choices,
             completed_players: self.completed_players,
+            deferred_substitutes: self.deferred_substitutes,
             ability: Box::new(ability.clone()),
             remaining_players: self.remaining,
             accumulated: self.accumulated,
@@ -1330,20 +1358,19 @@ impl PerPlayerCursor {
 /// CR 101.4 + CR 101.4c + CR 608.2c + CR 800.4g + CR 800.4h: Advance a
 /// `ChooseFromZone { zone_owner: Each(_) }` iteration to its next choice.
 ///
-/// * A pending pool choice (`current`) resumes if its owner is still in the
-///   game and their pool is non-empty; otherwise it is skipped (CR 608.2d —
-///   nothing to choose), together with any nominee bound to it.
-/// * With no pending pool, only live players with a non-empty pool are
-///   eligible. When one player makes every choice and two or more are
+/// * A pending pool choice (`current`) resumes with a non-empty pool if
+///   its owner is still in the game or their slot requires a substitute.
+///   An empty pool skips the choice and any nominee bound to it (CR 608.2d).
+/// * With no pending pool, living seats and deferred substitute slots with an
+///   eligible pool can act. When one player makes every choice and two or more are
 ///   eligible, that player chooses whose selection to make next (CR 101.4c).
 ///   The order is a rule-required choice: if its maker has left, the next
 ///   player in turn order makes it (CR 800.4h). For distributed choices, the
 ///   earliest eligible side acts next. Its representative orders multiple
 ///   eligible teammates under CR 805.6. A sole eligible member proceeds directly.
-/// * Each pool pick is a choice the object requires. If its maker has left,
-///   the next player in turn order after the object's controller elects
-///   another player to make THAT choice (CR 800.4g + CR 800.4h); the nominee
-///   is bound to that one choice and expires with it.
+/// * For a required substitute, the object's controller (or the next player
+///   when that controller has left) elects a player for that choice
+///   (CR 800.4g + CR 800.4h). The designation expires with the choice.
 /// * With no eligible player left the iteration is disposed and the parked
 ///   `pending_continuation` then runs.
 fn advance_per_player_iteration(
@@ -1360,18 +1387,20 @@ fn advance_per_player_iteration(
     let PerPlayerCursor {
         prior_choices,
         completed_players,
+        mut deferred_substitutes,
         mut remaining,
         mut current,
         mut nominee,
         accumulated,
         tracked_pool,
     } = cursor;
-    // CR 800.4a: a player who has left the game is no longer iterated.
-    remaining.retain(|&player| players::is_alive(state, player));
+    // CR 800.4a + CR 800.4g: skip departed seats unless their outstanding
+    // choice was deferred when the order was rebuilt.
+    remaining.retain(|&player| {
+        players::is_alive(state, player) || deferred_substitutes.contains_key(&player)
+    });
     if let Some(owner) = current {
-        if (!players::is_alive(state, owner)
-            && !(spec.shares_pool()
-                && ability.starting_with == Some(TurnOrderAnchor::NEXT_OPPONENT)))
+        if (!players::is_alive(state, owner) && !spec.retains_departed_slot(ability))
             || spec
                 .reduced_pool(state, ability, owner, tracked_pool, &prior_choices)
                 .is_empty()
@@ -1383,21 +1412,23 @@ fn advance_per_player_iteration(
     let owner = match current {
         Some(owner) => owner,
         None => {
-            nominee = None;
-            match next_pool(
+            let next = next_pool(
                 state,
                 ability,
                 &spec,
                 &remaining,
+                &deferred_substitutes,
                 tracked_pool,
                 &prior_choices,
-            ) {
+            );
+            match next {
                 NextPool::Complete => {
                     finish_per_player_iteration(state, ability, accumulated, events);
                     return Ok(());
                 }
                 NextPool::Choose(first) => {
                     remaining.retain(|&player| player != first);
+                    nominee = deferred_substitutes.remove(&first).flatten();
                     first
                 }
                 NextPool::Elect { maker, candidates } => {
@@ -1413,6 +1444,7 @@ fn advance_per_player_iteration(
                         PerPlayerCursor {
                             prior_choices,
                             completed_players,
+                            deferred_substitutes,
                             remaining,
                             current: None,
                             nominee: None,
@@ -1462,6 +1494,7 @@ fn advance_per_player_iteration(
     let cursor = PerPlayerCursor {
         prior_choices,
         completed_players,
+        deferred_substitutes,
         remaining,
         current: Some(owner),
         nominee: maker.and(nominee),
@@ -1611,6 +1644,7 @@ pub(crate) fn answer_per_player_order(
             &frame.ability,
             &spec,
             &frame.remaining_players,
+            &frame.deferred_substitutes,
             frame.tracked_pool,
             &frame.prior_choices,
         );
@@ -1921,22 +1955,33 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
         // CR 109.5 + CR 800.4a + CR 608.2d: use the live controller for
         // both the choice population and its relative starting seat.
         let anchor = distributed_choice_anchor(state, &ability);
-        let mut population = per_player_iteration_population(state, &ability, scope, anchor);
-        // CR 101.4b: reorder every unanswered living chooser so each sees
-        // the answers that precede their choice in the recomputed order.
-        // CR 800.4g: preserve a departed chooser's slot and substitute flow
-        // while the object still requires a choice from that seat.
-        if cursor.current.is_some_and(|current| {
-            players::is_alive(state, current)
-                || !player_in_iteration_scope(state, &ability, scope, current)
-        }) {
-            cursor.current = None;
-            cursor.nominee = None;
+        let spec = PerPlayerSpec::of(&ability)
+            .map_err(|error| PerPlayerDepartureRefusal::Advance(error.to_string()))?;
+        // CR 800.4g: keep an outstanding departed seat's designation with
+        // that seat, including when its election is still unanswered.
+        let nominee = cursor.nominee.take();
+        if let Some(seat) = cursor.current.take() {
+            if !players::is_alive(state, seat) && spec.retains_departed_slot(&ability) {
+                cursor.deferred_substitutes.insert(seat, nominee);
+            }
         }
-        population.retain(|player| {
-            cursor.current != Some(*player) && !cursor.completed_players.contains(player)
+        cursor
+            .deferred_substitutes
+            .retain(|&seat, _| player_in_iteration_scope(state, &ability, scope, seat));
+        // CR 101.4b: every unanswered seat acts in the order anchored on
+        // the live controller, including seats whose substitute is pending.
+        cursor.remaining = per_player_iteration_population(
+            state,
+            &ability,
+            scope,
+            anchor,
+            topology::SeatAdmission::IncludingDeparted,
+        );
+        cursor.remaining.retain(|seat| {
+            !cursor.completed_players.contains(seat)
+                && (players::is_alive(state, *seat)
+                    || cursor.deferred_substitutes.contains_key(seat))
         });
-        cursor.remaining = population;
         cursor
             .select_personal_anchor(state, &ability, anchor)
             .map_err(|error| PerPlayerDepartureRefusal::Advance(error.to_string()))?;
@@ -1970,27 +2015,6 @@ pub(crate) fn settle_finished_per_player_iteration(
     };
     state.waiting_for = WaitingFor::Priority { player };
     crate::game::engine::resume_pending_continuation_if_priority(state, events)
-}
-
-/// The scope relation of a per-player population, evaluated WITHOUT a liveness
-/// filter, in static APNAP order (seat order from the active player). Used
-/// only to establish the provenance of a legacy (v97) parked pool prompt.
-fn static_per_player_population(
-    state: &GameState,
-    ability: &ResolvedAbility,
-    scope: PerPlayerScope,
-) -> Vec<PlayerId> {
-    // CR 101.4 + CR 103.1 + CR 805.6: the same direction- and team-aware APNAP walk
-    // the producer used, admitting players who have since left the game.
-    let apnap = topology::apnap_order_admitting(
-        state,
-        state.active_player,
-        topology::SeatAdmission::IncludingDeparted,
-    )
-    .into_iter();
-    apnap
-        .filter(|&player| player_in_iteration_scope(state, ability, scope, player))
-        .collect()
 }
 
 /// Validate the active per-player frame and migrate a legacy (v97) pool
@@ -2030,6 +2054,25 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
                 .into(),
         );
     }
+    if !frame.deferred_substitutes.is_empty() {
+        let spec = PerPlayerSpec::of(&frame.ability).map_err(|error| error.to_string())?;
+        let ZoneChoiceChooser::Each(choice) = spec.chooser else {
+            return Err("deferred substitutes require a distributed per-player choice".into());
+        };
+        if !spec.retains_departed_slot(&frame.ability)
+            || frame.deferred_substitutes.iter().any(|(&seat, nominee)| {
+                frame.current == Some(seat)
+                    || !frame.remaining_players.contains(&seat)
+                    || !state.seat_order.contains(&seat)
+                    || players::is_alive(state, seat)
+                    || !player_in_iteration_scope(state, &frame.ability, choice.scope(), seat)
+                    || nominee
+                        .is_some_and(|player| player == seat || !state.seat_order.contains(&player))
+            })
+        {
+            return Err("deferred substitutes are inconsistent with the pending seats".into());
+        }
+    }
     if frame.current.is_some() {
         return Ok(());
     }
@@ -2047,7 +2090,13 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         } => *scope,
         _ => return Err(UNESTABLISHED.to_string()),
     };
-    let population = static_per_player_population(state, &frame.ability, scope);
+    let population = per_player_iteration_population(
+        state,
+        &frame.ability,
+        scope,
+        None,
+        topology::SeatAdmission::IncludingDeparted,
+    );
     let suffix_start = population.len().checked_sub(frame.remaining_players.len());
     let owner = match suffix_start {
         Some(start) if population[start..] == frame.remaining_players[..] && start > 0 => {
@@ -2590,9 +2639,10 @@ fn per_player_iteration_population(
     ability: &ResolvedAbility,
     scope: PerPlayerScope,
     anchor: Option<players::ResolvedTurnOrderAnchor>,
+    admission: topology::SeatAdmission,
 ) -> Vec<PlayerId> {
     let start_seat = anchor.map(players::ResolvedTurnOrderAnchor::start_seat);
-    topology::apnap_order_from(state, start_seat.unwrap_or(state.active_player))
+    topology::apnap_order_admitting(state, start_seat.unwrap_or(state.active_player), admission)
         .into_iter()
         .filter(|&player| player_in_iteration_scope(state, ability, scope, player))
         .collect()
@@ -4966,7 +5016,7 @@ mod tests {
     ) -> (
         Option<TrackedSetId>,
         u64,
-        std::collections::BTreeMap<TrackedSetId, Vec<ObjectId>>,
+        std::collections::HashMap<TrackedSetId, Vec<ObjectId>>,
     ) {
         (
             state.chain_tracked_set_id,
@@ -6483,6 +6533,7 @@ mod tests {
         state.push_per_player_zone_choice(crate::types::game_state::PendingPerPlayerZoneChoice {
             prior_choices: Default::default(),
             completed_players: Vec::new(),
+            deferred_substitutes: Default::default(),
             ability: Box::new(ability),
             remaining_players: vec![],
             accumulated: false,

@@ -13315,6 +13315,7 @@ mod tests {
             per_player,
             PendingPerPlayerZoneChoice {
                 completed_players: Vec::new(),
+                deferred_substitutes: Default::default(),
                 prior_choices: Default::default(),
                 ability: Box::new(choose_from_zone),
                 remaining_players: Vec::new(),
