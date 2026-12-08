@@ -263,19 +263,29 @@ for (const count of [7, 13]) {
 }
 
 test("resizing refits the cards without a ResizeObserver loop error, with classic scrollbars", async ({ playwright, baseURL }) => {
-  // Headless Chromium hides scrollbars by default; the loop needs one that takes width.
+  // Headless Chromium hides scrollbars by default; the loop needs one that takes
+  // width. Keep the config's service-worker block, which `page.route` depends on.
   const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
   try {
-    const page = await browser.newPage({ baseURL, viewport: { width: 640, height: 360 } });
+    const page = await browser.newPage({ baseURL, serviceWorkers: "block", viewport: { width: 640, height: 360 } });
     await page.addInitScript(() => {
       const messages: string[] = [];
       Object.assign(window, { resizeErrors: messages });
       window.addEventListener("error", (event) => messages.push(event.message));
     });
     const tiles = await loadDiscard(page, 7);
-    for (const [width, height, fitted] of [[1366, 768, 147], [1024, 360, 102], [1366, 768, 147]]) {
+    const scrollbarWidth = () => tiles.first().evaluate((tile) => {
+      const scroller = tile.closest(".overflow-y-auto") as HTMLElement;
+      return scroller.offsetWidth - scroller.clientWidth;
+    });
+    // Too short for the set: the grid scrolls, behind a scrollbar that takes width.
+    await expect.poll(scrollbarWidth).toBeGreaterThan(0);
+    for (const [width, height, fitted] of [[1366, 768, 147], [1440, 900, 170], [1366, 768, 147], [1024, 360, 102]]) {
       await page.setViewportSize({ width, height });
       await expect.poll(async () => Math.abs(await tileWidth(tiles)() - fitted)).toBeLessThanOrEqual(6);
+      // The fit removes the scrollbar, and any follow-up delivery has run.
+      await expect.poll(scrollbarWidth).toBe(0);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
     expect(await page.evaluate(() => (window as unknown as { resizeErrors: string[] }).resizeErrors)).toEqual([]);
   } finally {
