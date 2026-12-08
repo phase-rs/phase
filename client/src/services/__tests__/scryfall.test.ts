@@ -1733,6 +1733,29 @@ describe("Scryfall generation scripts — per-oracle printings shards", () => {
     ];
   }
 
+  // The repo supports stock macOS bash 3.2 (see scripts/check-prelowered-ratchet.sh),
+  // so the printings generator must not use bash-4-only constructs.
+  it("keeps the printings generator free of bash-4-only constructs", () => {
+    const source = readFileSync(path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh"), "utf8");
+    const code = source
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n");
+    const bash4Only: Array<[string, RegExp]> = [
+      ["mapfile", /\bmapfile\b/],
+      ["readarray", /\breadarray\b/],
+      ["associative array", /\b(?:declare|typeset|local)\s+-[a-zA-Z]*A/],
+      ["nameref", /\b(?:declare|typeset|local)\s+-[a-zA-Z]*n/],
+      ["case modification", /\$\{[^}]*(?:,,|\^\^)[^}]*\}/],
+      ["negative array subscript", /\$\{[A-Za-z_]\w*\[-\d+\]\}/],
+      ["|&", /\|&/],
+      ["&>>", /&>>/],
+      ["coproc", /\bcoproc\b/],
+    ];
+    const hits = bash4Only.filter(([, pattern]) => pattern.test(code)).map(([name]) => name);
+    expect(hits).toEqual([]);
+  });
+
   function generate(dir: string, bulk: string, env: Record<string, string> = {}, cwd = REPO_ROOT) {
     const result = spawnSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
       cwd,

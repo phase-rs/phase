@@ -33,7 +33,9 @@ PRINTINGS_SHARD_FAMILY_JQ='
     end
 '
 SHARD_PREFIXES_JSON=$(jq -c "$PRINTINGS_SHARD_FAMILY_JQ" "$MANIFEST" | tr -d '\r')
-mapfile -t SHARD_PREFIXES < <(jq -r '.[]' <<<"$SHARD_PREFIXES_JSON" | tr -d '\r')
+SHARD_PREFIXES=()
+while IFS= read -r prefix; do SHARD_PREFIXES+=("$prefix"); done < <(jq -r '.[]' <<<"$SHARD_PREFIXES_JSON" | tr -d '\r')
+[ "${#SHARD_PREFIXES[@]}" -gt 0 ] || { echo "error: no printings shard prefixes derived from data-files.json" >&2; exit 1; }
 SHARD_WIDTH=${#SHARD_PREFIXES[0]}
 
 shard_path() { printf '%s-shard-%s.json' "${OUTPUT%.json}" "$1"; }
@@ -264,7 +266,7 @@ if [ "$refresh_shards" = 1 ]; then
     chmod a+r "${shard_candidates[$i]}"
     mv -f -- "${shard_candidates[$i]}" "$(shard_path "${SHARD_PREFIXES[$i]}")"
   done
-  echo "Generated ${#SHARD_PREFIXES[@]} printings shards (${SHARD_PREFIXES[0]}..${SHARD_PREFIXES[-1]})"
+  echo "Generated ${#SHARD_PREFIXES[@]} printings shards (${SHARD_PREFIXES[0]}..${SHARD_PREFIXES[${#SHARD_PREFIXES[@]}-1]})"
 fi
 
 if [ "$refresh_printings" = 1 ]; then
