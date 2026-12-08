@@ -24,6 +24,7 @@ import {
   printingsFixtureResponse,
   printingsFixtureWidth,
 } from "./printingsFixture.ts";
+import { WITNESS_ORACLE, WITNESS_ROWS } from "./realPrintingsFixtures.ts";
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -2261,6 +2262,151 @@ describe("per-oracle printings shard loader", () => {
       "declare const __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: number;",
       "return __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__;",
     ]);
+  });
+});
+
+describe("printings shard warm-up", () => {
+  const FAMILY = Array.from({ length: 16 }, (_, i) => i.toString(16));
+  const witnessCatalog = { [WITNESS_ORACLE]: WITNESS_ROWS };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const calledUrls = (fetchMock: { mock: { calls: unknown[][] } }) =>
+    fetchMock.mock.calls.map(([url]) => String(url));
+
+  /**
+   * Wraps each served response so a test can see how it was consumed: the body
+   * is a stream that records its URL once read to the end, and `json`, `text`,
+   * `arrayBuffer` and `blob` record the call and throw.
+   */
+  function drainRecorder() {
+    const drained: string[] = [];
+    const parsed: string[] = [];
+    function wrap(url: string, response: Response): Response {
+      const reader = response.body!.getReader();
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const { done, value } = await reader.read();
+          if (done) {
+            drained.push(url);
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        },
+      });
+      const wrapped = new Response(stream, { status: response.status });
+      for (const method of ["json", "text", "arrayBuffer", "blob"] as const) {
+        Object.defineProperty(wrapped, method, {
+          value: () => {
+            parsed.push(`${method} ${url}`);
+            throw new Error(`parsed ${url}`);
+          },
+        });
+      }
+      return wrapped;
+    }
+    return { drained, parsed, wrap };
+  }
+
+  /** A fresh module whose fetch answers each family shard with `statusOf(key)`
+   *  (200 serves the shard's fixture body) and anything else with 404. */
+  async function loadWithShardStatuses(statusOf: (shardKey: string) => number) {
+    const scryfall = await loadScryfallModule();
+    const shardKeyOfUrl = new Map(FAMILY.map((key) => [scryfall.printingsShardUrl(key), key]));
+    const fetchMock = vi.fn(async (url: string) => {
+      const key = shardKeyOfUrl.get(url);
+      const status = key === undefined ? 404 : statusOf(key);
+      return status === 200 ? printingsFixtureResponse(witnessCatalog, url)! : new Response(null, { status });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { ...scryfall, fetchMock };
+  }
+
+  it("reads every shard of the family to the end, parses and retains nothing, and runs once per tab", async () => {
+    const recorder = drainRecorder();
+    const fetchMock = vi.fn(async (url: string) => recorder.wrap(url, printingsFixtureResponse(witnessCatalog, url)!));
+    vi.stubGlobal("fetch", fetchMock);
+    const { hasAlternatePrintingsSync, isCardDataResident, printingsShardUrl, warmPrintingsShards } =
+      await loadScryfallModule();
+    const familyUrls = FAMILY.map(printingsShardUrl);
+
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(calledUrls(fetchMock).sort()).toEqual(familyUrls);
+    expect(calledUrls(fetchMock)).not.toContain(__SCRYFALL_PRINTINGS_URL__);
+    expect([...recorder.drained].sort()).toEqual(familyUrls);
+    expect(recorder.parsed).toEqual([]);
+    expect(hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(false);
+    expect(isCardDataResident()).toBe(false);
+
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+  });
+
+  it("reports a transient shard failure as failed and retries the family on the next call", async () => {
+    let unavailable: string | null = null;
+    const fetchMock = vi.fn(async (url: string) =>
+      url === unavailable ? new Response(null, { status: 503 }) : printingsFixtureResponse(witnessCatalog, url)!);
+    vi.stubGlobal("fetch", fetchMock);
+    const { printingsShardUrl, warmPrintingsShards } = await loadScryfallModule();
+    unavailable = printingsShardUrl("a");
+
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    unavailable = null;
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+
+    const rejecting = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    vi.stubGlobal("fetch", rejecting);
+    const offline = await loadScryfallModule();
+    await expect(offline.warmPrintingsShards()).resolves.toBe("failed");
+    expect(rejecting).toHaveBeenCalledTimes(16);
+  });
+
+  it.each([404, 410, 403])("reports a family whose every shard answers %i as not served, and keeps that answer", async (status) => {
+    const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses(() => status);
+
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+  });
+
+  it.each([503, 500, 408, 429])("reports a family whose every shard answers %i as failed, and retries it", async (status) => {
+    const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses(() => status);
+
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+  });
+
+  it("reports a family with unserved shards beside ok ones as not served, and keeps that answer", async () => {
+    const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses((key) => (key === "a" || key === "b" ? 404 : 200));
+
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+  });
+
+  it("lets a transient failure outrank an unserved shard, and settles once it clears", async () => {
+    let shardBStatus = 503;
+    const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses((key) =>
+      key === "a" ? 404 : key === "b" ? shardBStatus : 200);
+
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    shardBStatus = 200;
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
   });
 });
 

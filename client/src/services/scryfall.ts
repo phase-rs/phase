@@ -1,7 +1,7 @@
 import type { GameFormat, TokenImageRef } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
 import type { CardImageSource, ImageRungs } from "./visualPacks/types.ts";
-import { printingsShardKey } from "./printingsShard.ts";
+import { printingsShardKey, printingsShardPrefixWidth } from "./printingsShard.ts";
 
 export { printingsShardKey };
 
@@ -350,8 +350,11 @@ export function loadPrintingsData(): Promise<PrintingsDataMap | null> {
  *
  * The conjunction is still the right test and must NOT be widened:
  * `planCuratedPack` needs both maps, so either one missing means measuring
- * would fetch. Its failure direction is the safe one — it declines to measure
- * rather than declining to protect.
+ * would fetch. Pack planning also awaits `warmPrintingsShards`, which the
+ * first plan in a tab starts; a measurement in a tab where that warm-up last
+ * failed transiently retries it, and one where the family is not served does
+ * not (the answer is kept for the tab). Its failure direction is the safe
+ * one — it declines to measure rather than declining to protect.
  *
  * Same shape as `isLocaleArtReady`: a synchronous predicate over this module's
  * own resolved state, doubling as the caller's "do I need to load?" gate.
@@ -567,6 +570,81 @@ export async function loadOraclePrintings(oracleId: string): Promise<PrintingEnt
   const printings = Object.hasOwn(shard, oracleId) ? shard[oracleId] : [];
   oraclePrintingsResolved.set(oracleId, printings);
   return printings;
+}
+
+/** Every prefix of the per-oracle printings shard family: the `16 ** width`
+ *  lowercase hex strings of the build's declared width, which data-files.json
+ *  lists exactly (vite.config.ts fails the build otherwise). */
+function printingsShardFamily(): string[] {
+  const width = printingsShardPrefixWidth();
+  return Array.from({ length: 16 ** width }, (_, index) => index.toString(16).padStart(width, "0"));
+}
+
+/**
+ * How a shard-family warm-up ended, for one shard or for the whole family.
+ * - `"warmed"`: every shard answered ok and its body was read to the end.
+ * - `"not-served"`: no shard failed transiently, and at least one answered a
+ *   status a retry will not change (404, 410, any other 4xx but 408 and 429).
+ *   The server does not serve it; online reads `[]` for its oracles too.
+ * - `"failed"`: a fetch rejected, a body read threw, or the answer was 5xx,
+ *   408 or 429. Whether the shard is served is unknown, so retry.
+ */
+export type PrintingsWarmOutcome = "warmed" | "not-served" | "failed";
+
+/** Which outcome a family reports when its shards disagree: a transient
+ *  failure over a shard the server does not serve over a shard that arrived. */
+const WARM_OUTCOME_SEVERITY = { warmed: 0, "not-served": 1, failed: 2 } as const satisfies Record<PrintingsWarmOutcome, number>;
+
+function warmOutcomeForStatus(status: number): "not-served" | "failed" {
+  return status === 408 || status === 429 || status >= 500 ? "failed" : "not-served";
+}
+
+/** Fetches one shard and reads its body to the end, discarding each chunk. */
+async function warmPrintingsShard(shardKey: string): Promise<PrintingsWarmOutcome> {
+  try {
+    const response = await fetch(printingsShardUrl(shardKey));
+    if (!response.ok) return warmOutcomeForStatus(response.status);
+    const reader = response.body?.getReader();
+    if (reader) while (!(await reader.read()).done) { /* discard */ }
+    return "warmed";
+  } catch {
+    return "failed";
+  }
+}
+
+let printingsShardWarmPromise: Promise<PrintingsWarmOutcome> | null = null;
+
+/**
+ * Fetches every printings shard in full so the service worker's runtime cache
+ * for the family holds all of them, for sessions that later run offline.
+ * Nothing is parsed or retained here: each body is drained chunk by chunk.
+ * The service worker stores its own copy of the response, so draining only
+ * makes this settle after every byte has arrived.
+ *
+ * Offline, `getCardPrintings` can read only shards that cache holds. Pack
+ * planning calls this beside `loadPrintingsData`, because planning is where
+ * the full catalog used to reach the cache for a user with installed art.
+ * Where the server does not serve a shard, online reads `[]` for its oracles
+ * too, so `"not-served"` is not a planning failure; only `"failed"` is.
+ *
+ * Single-flight per tab, like `loadPrintingsData`. `"warmed"` and
+ * `"not-served"` are kept for the tab (a data host that later gains the family
+ * is warmed after a reload); a `"failed"` attempt is dropped so the
+ * next call retries the family. The family's outcome is its worst shard's.
+ */
+export function warmPrintingsShards(): Promise<PrintingsWarmOutcome> {
+  if (!printingsShardWarmPromise) {
+    const pending = Promise.all(printingsShardFamily().map(warmPrintingsShard)).then((outcomes) =>
+      outcomes.reduce<PrintingsWarmOutcome>(
+        (worst, outcome) => (WARM_OUTCOME_SEVERITY[outcome] > WARM_OUTCOME_SEVERITY[worst] ? outcome : worst),
+        "warmed",
+      ));
+    printingsShardWarmPromise = pending;
+    void pending.then((outcome) => {
+      if (outcome === "failed" && printingsShardWarmPromise === pending) printingsShardWarmPromise = null;
+    });
+  }
+  return printingsShardWarmPromise;
 }
 
 let singletonPrintingsPromise: Promise<Record<string, unknown> | null> | undefined;
