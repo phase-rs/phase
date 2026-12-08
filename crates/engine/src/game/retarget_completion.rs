@@ -380,6 +380,7 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }

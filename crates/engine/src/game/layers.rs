@@ -336,6 +336,51 @@ fn subtype_set_of(subtype: &str) -> SubtypeSet {
     noncreature_subtype_set(subtype).unwrap_or(SubtypeSet::Creature)
 }
 
+/// CR 205.3d + CR 205.3m: Creature and Kindred own the creature subtype set.
+pub(super) fn can_have_creature_subtypes(card_types: &CardType) -> bool {
+    card_types
+        .core_types
+        .iter()
+        .any(|core_type| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature))
+}
+
+/// CR 702.73a: The self-defining static behind Changeling or an equivalent CDA.
+pub(super) fn has_creature_subtype_cda(obj: &GameObject) -> bool {
+    obj.static_definitions.iter_all().any(|def| {
+        def.characteristic_defining
+            && matches!(def.affected, Some(TargetFilter::SelfRef))
+            && def
+                .modifications
+                .contains(&ContinuousModification::AddAllCreatureTypes)
+            && super::functioning_abilities::static_functions_in_zone(obj, def)
+    })
+}
+
+/// CR 613.3 + CR 205.3d: The CDA applies first in layer 4. A later type
+/// change can animate its recipient or set a different subtype. Keep the
+/// ordered subtype values through those effects, then remove creature types
+/// from recipients that still lack a corresponding card type.
+pub(super) fn finish_creature_subtype_cda(obj: &mut GameObject, all_creature_types: &[String]) {
+    if !can_have_creature_subtypes(&obj.card_types) && has_creature_subtype_cda(obj) {
+        remove_subtype_set(
+            &mut obj.card_types.subtypes,
+            SubtypeSet::Creature,
+            all_creature_types,
+        );
+    }
+}
+
+fn finish_type_layer_creature_subtypes(
+    state: &mut GameState,
+    ids: impl IntoIterator<Item = ObjectId>,
+) {
+    for id in ids {
+        if let Some(obj) = state.objects.get_mut(&id) {
+            finish_creature_subtype_cda(obj, &state.all_creature_types);
+        }
+    }
+}
+
 /// CR 702.73a + CR 613.3: A Changeling CDA has already applied in layer 4.
 /// Expand keyword-only grants, but don't undo a type replacement after a CDA.
 fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<Item = ObjectId>) {
@@ -347,15 +392,8 @@ fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<
         let needs_fixup = state.objects.get(&id).is_some_and(|obj| {
             // CR 205.3d + CR 205.3m: The derived types must still own the creature set.
             obj.has_keyword(&Keyword::Changeling)
-                && obj.card_types.core_types.iter().any(|core_type| {
-                    core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
-                })
-                && !obj.static_definitions.iter_all().any(|def| {
-                    def.characteristic_defining
-                        && def
-                            .modifications
-                            .contains(&ContinuousModification::AddAllCreatureTypes)
-                })
+                && can_have_creature_subtypes(&obj.card_types)
+                && !has_creature_subtype_cda(obj)
         });
         if needs_fixup {
             let obj = state.objects.get_mut(&id).expect("Changeling still exists");
@@ -3725,6 +3763,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
             &obj.base_replacement_definitions,
         );
     obj.static_definitions = Arc::clone(&obj.base_static_definitions).into();
+    obj.static_grant_timestamps.clear();
     obj.color = obj.base_color.clone();
     // Reset the display-identity pointer to its baseline; the Copy layer
     // re-applies the copied source's `printed_ref` below for objects
@@ -4265,6 +4304,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
 
         if *layer == Layer::Type {
             // A pass step before layer 6; `LateGrantPassSteps` counts its writes.
+            finish_type_layer_creature_subtypes(state, bf_ids.iter().copied());
             apply_prototype_characteristics(state, bf_ids.iter().copied());
             apply_intrinsic_basic_land_mana_abilities(state, &bf_ids);
         }
@@ -4771,6 +4811,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | PlayerFilter::PerformedActionThisWay { .. }
             | PlayerFilter::OwnersOfCardsExiledBySource
             | PlayerFilter::TriggeringPlayer
+            | PlayerFilter::TriggeringSourceController
             | PlayerFilter::OpponentOtherThanTriggering
             | PlayerFilter::OpponentOfTriggeringPlayer
             | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -5332,7 +5373,11 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         }
 
         // Boxed single-`TargetFilter` variants (deref coercion → &TargetFilter).
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
             target_filter_reads_life_total(filter)
         }
@@ -5512,6 +5557,7 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -5571,6 +5617,7 @@ fn filter_prop_reads_life(prop: &FilterProp) -> bool {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -7951,6 +7998,7 @@ fn apply_layers_incremental(
         }
         if *layer == Layer::Type {
             // A pass step before layer 6; `LateGrantPassSteps` counts its writes.
+            finish_type_layer_creature_subtypes(state, recipient_ids.iter().copied());
             apply_prototype_characteristics(state, recipient_ids.iter().copied());
             apply_intrinsic_basic_land_mana_abilities(state, &recipient_vec);
         }
@@ -13552,8 +13600,7 @@ fn apply_continuous_effect_filtered(
                 // ability (CR 113.10) is an ability and is removed.
                 obj.replacement_definitions
                     .retain(|d| d.is_resolution_installed());
-                obj.static_definitions
-                    .retain(|d| d.is_resolution_installed());
+                obj.retain_resolution_static_definitions();
                 obj.clear_keywords();
                 abilities_suppressed.insert(id);
             }
@@ -13744,9 +13791,12 @@ fn apply_continuous_effect_filtered(
                 if effect.transient_id.is_none() {
                     granted.origin = DefinitionOrigin::Characteristic;
                 }
-                if !obj.static_definitions.iter_all().any(|sd| sd == &granted) {
-                    obj.static_definitions.push(granted);
-                }
+                // CR 613.7a: derive from this exact applied grant, not a later
+                // rescan of lookalike sources. No serialized timestamp field is
+                // needed; every layer pass rebuilds the runtime cache.
+                // Continuous inner effects already use max(host, recipient)
+                // in expand_granted_static_effects; this covers mode-only statics.
+                obj.install_granted_static_definition(granted, effect.timestamp);
             }
             // CR 614.1a + CR 614.6 + CR 613.1f: Grant an object-hosted replacement
             // to the recipient. Mirror of `GrantStaticAbility` — push the cloned
@@ -13826,9 +13876,9 @@ fn apply_continuous_effect_filtered(
                 if effect.transient_id.is_some() {
                     def.origin = DefinitionOrigin::Resolution;
                 }
-                if !obj.static_definitions.iter_all().any(|sd| sd == &def) {
-                    obj.static_definitions.push(def);
-                }
+                // CR 613.7a + CR 613.7b: the transient sibling uses the TCE's
+                // creation timestamp, even if its source has since left play.
+                obj.install_granted_static_definition(def, effect.timestamp);
             }
             // CR 613.4d: Switch power and toughness values.
             ContinuousModification::SwitchPowerToughness => {
@@ -14178,6 +14228,7 @@ fn set_land_subtype_replacing(obj: &mut crate::game::game_object::GameObject, su
     obj.replacement_definitions
         .retain(|d| d.is_resolution_installed());
     obj.static_definitions.clear();
+    obj.static_grant_timestamps.clear();
     obj.clear_keywords();
 }
 
@@ -20731,6 +20782,7 @@ mod tests {
                         lhs: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Recipient,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                         comparator: crate::types::ability::Comparator::LE,

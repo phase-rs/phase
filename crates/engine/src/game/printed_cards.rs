@@ -178,6 +178,7 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
         );
     obj.abilities = Arc::new(abilities.clone());
     obj.static_definitions = card_face.static_abilities.clone().into();
+    obj.static_grant_timestamps.clear();
     // CR 702.148a-b: Carry the cleave-cost ability set onto the object so the
     // casting flow can swap it in when the spell is cast for its cleave cost.
     obj.cleave_variant = card_face.cleave_variant.clone();
@@ -351,6 +352,7 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     obj.replace_keywords(back_face.keywords.clone());
     obj.abilities = Arc::new(back_face.abilities.clone());
     obj.static_definitions = back_face.static_definitions.clone();
+    obj.static_grant_timestamps.clear();
     obj.color = back_face.color.clone();
     obj.base_power = back_face.power;
     obj.base_toughness = back_face.toughness;
@@ -980,6 +982,7 @@ pub fn apply_copiable_values(
             &values.replacement_definitions,
         );
     obj.static_definitions = Arc::clone(&values.static_definitions).into();
+    obj.static_grant_timestamps.clear();
     // CR 709.5b + CR 707.2: carry the copied Room half data. Layer-derived —
     // the Step-1 seed clears it, so it expires with this copy effect.
     obj.copied_room_halves = values.room_halves.clone();
@@ -1012,6 +1015,7 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.abilities = Arc::clone(&values.abilities);
     obj.replacement_definitions = Arc::clone(&values.replacement_definitions).into();
     obj.static_definitions = Arc::clone(&values.static_definitions).into();
+    obj.static_grant_timestamps.clear();
 
     obj.base_name = values.name.clone();
     obj.base_mana_cost = values.mana_cost.clone();

@@ -1,0 +1,1196 @@
+---
+source: crates/phase-parser/src/parser/oracle_tests.rs
+expression: parsed
+---
+{
+  "Fear of Burning Alive": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "ChangesZone",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "DamageEachPlayer",
+            "amount": {
+              "type": "Fixed",
+              "value": 4
+            },
+            "player_filter": {
+              "type": "Opponent"
+            }
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "valid_card": {
+          "type": "SelfRef"
+        },
+        "origin": null,
+        "destination": "Battlefield",
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "Any",
+        "secondary": false,
+        "valid_target": null,
+        "valid_source": null,
+        "description": "When ~ enters, it deals 4 damage to each opponent.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      },
+      {
+        "mode": "DamageDone",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "DealDamage",
+            "amount": {
+              "type": "Ref",
+              "qty": {
+                "type": "EventContextAmount"
+              }
+            },
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Creature"
+              ],
+              "controller": "TriggeringPlayer",
+              "properties": []
+            }
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "valid_card": null,
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "NoncombatOnly",
+        "secondary": false,
+        "valid_target": {
+          "type": "Typed",
+          "type_filters": [],
+          "controller": "Opponent",
+          "properties": []
+        },
+        "valid_source": {
+          "type": "Typed",
+          "type_filters": [],
+          "controller": "You",
+          "properties": []
+        },
+        "description": "Whenever a source you control deals noncombat damage to an opponent, if there are four or more card types among cards in your graveyard, ~ deals that amount of damage to target creature that player controls.",
+        "constraint": null,
+        "condition": {
+          "type": "QuantityComparison",
+          "lhs": {
+            "type": "Ref",
+            "qty": {
+              "type": "DistinctCardTypes",
+              "source": {
+                "type": "Zone",
+                "zone": "Graveyard",
+                "scope": "Controller"
+              }
+            }
+          },
+          "comparator": "GE",
+          "rhs": {
+            "type": "Fixed",
+            "value": 4
+          }
+        },
+        "batched": false
+      }
+    ],
+    "statics": [],
+    "replacements": [],
+    "extractedKeywords": []
+  },
+  "Grenzo, Havoc Raiser": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "DamageDone",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "GenericEffect",
+            "static_abilities": [],
+            "duration": null,
+            "target": null
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "modal": {
+            "min_choices": 1,
+            "max_choices": 1,
+            "mode_count": 2,
+            "mode_descriptions": [
+              "Goad target creature that player controls.",
+              "Exile the top card of that player's library. Until end of turn, you may cast that card and you may spend mana as though it were mana of any color to cast that spell."
+            ],
+            "allow_repeat_modes": false,
+            "chooser": {
+              "type": "Controller"
+            }
+          },
+          "mode_abilities": [
+            {
+              "kind": "Spell",
+              "effect": {
+                "type": "Goad",
+                "target": {
+                  "type": "Typed",
+                  "type_filters": [
+                    "Creature"
+                  ],
+                  "controller": "TriggeringPlayer",
+                  "properties": []
+                }
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            },
+            {
+              "kind": "Spell",
+              "effect": {
+                "type": "ExileTop",
+                "player": {
+                  "type": "TriggeringPlayer"
+                },
+                "count": {
+                  "type": "Fixed",
+                  "value": 1
+                },
+                "position": {
+                  "type": "Top"
+                }
+              },
+              "cost": null,
+              "sub_ability": {
+                "kind": "Spell",
+                "effect": {
+                  "type": "GrantCastingPermission",
+                  "permission": {
+                    "type": "PlayFromExile",
+                    "duration": "UntilEndOfTurn",
+                    "granted_to": 0,
+                    "mode": "Cast",
+                    "mana_spend_permission": "AnyColor"
+                  },
+                  "target": {
+                    "type": "TrackedSet",
+                    "id": 0
+                  }
+                },
+                "cost": null,
+                "sub_ability": null,
+                "duration": "UntilEndOfTurn",
+                "description": null,
+                "target_prompt": null,
+                "condition": null,
+                "optional_targeting": false,
+                "optional": false,
+                "forward_result": false,
+                "sub_link": "SequentialSibling"
+              },
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            }
+          ],
+          "forward_result": false
+        },
+        "valid_card": null,
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "CombatOnly",
+        "secondary": false,
+        "valid_target": {
+          "type": "Player"
+        },
+        "valid_source": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature"
+          ],
+          "controller": "You",
+          "properties": []
+        },
+        "description": "Whenever a creature you control deals combat damage to a player",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "statics": [],
+    "replacements": [],
+    "extractedKeywords": []
+  },
+  "Havoc Eater": {
+    "abilities": [
+      {
+        "kind": "Spell",
+        "effect": {
+          "type": "Unimplemented",
+          "name": "unknown",
+          "description": "Flying"
+        },
+        "cost": null,
+        "sub_ability": null,
+        "duration": null,
+        "description": "Flying",
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      }
+    ],
+    "triggers": [
+      {
+        "mode": "ChangesZone",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "Goad",
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Creature"
+              ],
+              "controller": null,
+              "properties": []
+            }
+          },
+          "cost": null,
+          "sub_ability": {
+            "kind": "Spell",
+            "effect": {
+              "type": "Unimplemented",
+              "name": "where_x_binding",
+              "description": "where X is the total power of creatures goaded this way"
+            },
+            "cost": null,
+            "sub_ability": null,
+            "duration": null,
+            "description": null,
+            "target_prompt": null,
+            "condition": null,
+            "optional_targeting": false,
+            "optional": false,
+            "forward_result": false,
+            "sub_link": "SequentialSibling"
+          },
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "multi_target": {
+            "min": 0,
+            "max": {
+              "type": "Fixed",
+              "value": 1
+            }
+          },
+          "repeat_for": {
+            "type": "Ref",
+            "qty": {
+              "type": "PlayerCount",
+              "filter": {
+                "type": "Opponent"
+              }
+            }
+          },
+          "repeat_timing": "SimultaneousInstances",
+          "forward_result": false
+        },
+        "valid_card": {
+          "type": "SelfRef"
+        },
+        "origin": null,
+        "destination": "Battlefield",
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "Any",
+        "secondary": false,
+        "valid_target": null,
+        "valid_source": null,
+        "description": "When ~ enters, for each opponent, goad up to one target creature that opponent controls. Put X +1/+1 counters on ~, where X is the total power of creatures goaded this way.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "statics": [],
+    "replacements": [],
+    "extractedKeywords": []
+  },
+  "Karmic Justice": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": {
+          "Unknown": "Whenever a spell or ability an opponent controls destroys a noncreature permanent you control"
+        },
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "Destroy",
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Permanent"
+              ],
+              "controller": null,
+              "properties": []
+            },
+            "cant_regenerate": false
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": true,
+          "forward_result": false
+        },
+        "valid_card": null,
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": true,
+        "damage_kind": "Any",
+        "secondary": false,
+        "valid_target": null,
+        "valid_source": null,
+        "description": "Whenever a spell or ability an opponent controls destroys a noncreature permanent you control, you may destroy target permanent that opponent controls.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "statics": [],
+    "replacements": [],
+    "extractedKeywords": []
+  },
+  "Nature's Will": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "DamageDoneOnceByController",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "SetTapState",
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Land"
+              ],
+              "controller": "TargetPlayer",
+              "properties": []
+            },
+            "scope": {
+              "type": "All"
+            },
+            "state": {
+              "type": "Tap"
+            }
+          },
+          "cost": null,
+          "sub_ability": {
+            "kind": "Spell",
+            "effect": {
+              "type": "SetTapState",
+              "target": {
+                "type": "Typed",
+                "type_filters": [
+                  "Land"
+                ],
+                "controller": "You",
+                "properties": []
+              },
+              "scope": {
+                "type": "All"
+              },
+              "state": {
+                "type": "Untap"
+              }
+            },
+            "cost": null,
+            "sub_ability": null,
+            "duration": null,
+            "description": null,
+            "target_prompt": null,
+            "condition": null,
+            "optional_targeting": false,
+            "optional": false,
+            "forward_result": false
+          },
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "valid_card": null,
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "CombatOnly",
+        "secondary": false,
+        "valid_target": {
+          "type": "Player"
+        },
+        "valid_source": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature"
+          ],
+          "controller": "You",
+          "properties": []
+        },
+        "description": "Whenever one or more creatures you control deal combat damage to a player, tap all lands that player controls and untap all lands you control.",
+        "constraint": null,
+        "condition": null,
+        "batched": true
+      }
+    ],
+    "statics": [],
+    "replacements": [],
+    "extractedKeywords": []
+  },
+  "Omega, Heartless Evolution": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "ChangesZone",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "SetTapState",
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Permanent",
+                {
+                  "Non": "Land"
+                }
+              ],
+              "controller": null,
+              "properties": []
+            },
+            "scope": {
+              "type": "Single"
+            },
+            "state": {
+              "type": "Tap"
+            }
+          },
+          "cost": null,
+          "sub_ability": {
+            "kind": "Spell",
+            "effect": {
+              "type": "PutCounterAll",
+              "counter_type": "stun",
+              "count": {
+                "type": "Ref",
+                "qty": {
+                  "type": "ObjectCount",
+                  "filter": {
+                    "type": "Typed",
+                    "type_filters": [
+                      "Land"
+                    ],
+                    "controller": "You",
+                    "properties": [
+                      {
+                        "type": "NotSupertype",
+                        "value": "Basic"
+                      }
+                    ]
+                  }
+                }
+              },
+              "target": {
+                "type": "TrackedSet",
+                "id": 0
+              }
+            },
+            "cost": null,
+            "sub_ability": {
+              "kind": "Spell",
+              "effect": {
+                "type": "GainLife",
+                "amount": {
+                  "type": "Ref",
+                  "qty": {
+                    "type": "ObjectCount",
+                    "filter": {
+                      "type": "Typed",
+                      "type_filters": [
+                        "Land"
+                      ],
+                      "controller": "You",
+                      "properties": [
+                        {
+                          "type": "NotSupertype",
+                          "value": "Basic"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            },
+            "duration": null,
+            "description": null,
+            "target_prompt": null,
+            "condition": null,
+            "optional_targeting": false,
+            "optional": false,
+            "forward_result": false,
+            "sub_link": "SequentialSibling"
+          },
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "multi_target": {
+            "min": 0,
+            "max": {
+              "type": "Fixed",
+              "value": 1
+            }
+          },
+          "repeat_for": {
+            "type": "Ref",
+            "qty": {
+              "type": "PlayerCount",
+              "filter": {
+                "type": "Opponent"
+              }
+            }
+          },
+          "repeat_timing": "SimultaneousInstances",
+          "forward_result": false
+        },
+        "valid_card": {
+          "type": "SelfRef"
+        },
+        "origin": null,
+        "destination": "Battlefield",
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "Any",
+        "secondary": false,
+        "valid_target": null,
+        "valid_source": null,
+        "description": "When ~ enters, for each opponent, tap up to one target nonland permanent that opponent controls. Put X stun counters on each of those permanents and you gain X life, where X is the number of nonbasic lands you control.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "statics": [],
+    "replacements": [],
+    "extractedKeywords": []
+  },
+  "Ood Sphere": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "ChaosEnsues",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "Goad",
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Creature"
+              ],
+              "controller": null,
+              "properties": []
+            }
+          },
+          "cost": null,
+          "sub_ability": {
+            "kind": "Spell",
+            "effect": {
+              "type": "GenericEffect",
+              "static_abilities": [
+                {
+                  "mode": "Continuous",
+                  "affected": {
+                    "type": "ParentTarget"
+                  },
+                  "modifications": [
+                    {
+                      "type": "GrantStaticAbility",
+                      "definition": {
+                        "mode": "CantTap",
+                        "affected": {
+                          "type": "SelfRef"
+                        },
+                        "modifications": [],
+                        "condition": null,
+                        "affected_zone": null,
+                        "effect_zone": null,
+                        "active_zones": [],
+                        "characteristic_defining": false,
+                        "description": null,
+                        "origin": "Resolution"
+                      }
+                    }
+                  ],
+                  "condition": null,
+                  "affected_zone": null,
+                  "effect_zone": null,
+                  "active_zones": [],
+                  "characteristic_defining": false,
+                  "description": null
+                }
+              ],
+              "duration": {
+                "UntilNextTurnOf": {
+                  "player": {
+                    "type": "Controller"
+                  }
+                }
+              },
+              "target": {
+                "type": "ParentTarget"
+              }
+            },
+            "cost": null,
+            "sub_ability": null,
+            "duration": {
+              "UntilNextTurnOf": {
+                "player": {
+                  "type": "Controller"
+                }
+              }
+            },
+            "description": null,
+            "target_prompt": null,
+            "condition": null,
+            "optional_targeting": false,
+            "optional": false,
+            "forward_result": false,
+            "sub_link": "SequentialSibling"
+          },
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "multi_target": {
+            "min": 0,
+            "max": {
+              "type": "Fixed",
+              "value": 1
+            }
+          },
+          "repeat_for": {
+            "type": "Ref",
+            "qty": {
+              "type": "PlayerCount",
+              "filter": {
+                "type": "Opponent"
+              }
+            }
+          },
+          "repeat_timing": "SimultaneousInstances",
+          "forward_result": false
+        },
+        "valid_card": {
+          "type": "SelfRef"
+        },
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "Any",
+        "secondary": false,
+        "valid_target": null,
+        "valid_source": null,
+        "description": "Whenever chaos ensues, for each opponent, goad up to one target creature that opponent controls. Until your next turn, those creatures can't become tapped unless they're being declared as attackers.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "statics": [
+      {
+        "mode": {
+          "CastWithKeyword": {
+            "keyword": "Convoke"
+          }
+        },
+        "affected": {
+          "type": "Typed",
+          "type_filters": [
+            {
+              "Non": "Creature"
+            }
+          ],
+          "controller": null,
+          "properties": []
+        },
+        "modifications": [],
+        "condition": null,
+        "affected_zone": null,
+        "effect_zone": null,
+        "active_zones": [
+          "Battlefield"
+        ],
+        "characteristic_defining": false,
+        "description": "Song of the ~ — Noncreature spells have convoke."
+      }
+    ],
+    "replacements": [],
+    "extractedKeywords": []
+  },
+  "Skulking Killer": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "ChangesZone",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "Pump",
+            "power": {
+              "type": "Fixed",
+              "value": -2
+            },
+            "toughness": {
+              "type": "Fixed",
+              "value": -2
+            },
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Creature"
+              ],
+              "controller": "Opponent",
+              "properties": []
+            }
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": "UntilEndOfTurn",
+          "description": null,
+          "target_prompt": null,
+          "condition": {
+            "type": "QuantityCheck",
+            "lhs": {
+              "type": "Ref",
+              "qty": {
+                "type": "ObjectCount",
+                "filter": {
+                  "type": "Typed",
+                  "type_filters": [
+                    "Creature"
+                  ],
+                  "controller": "ParentTargetController",
+                  "properties": [
+                    {
+                      "type": "DistinctFrom",
+                      "reference": {
+                        "type": "ParentTarget"
+                      }
+                    },
+                    {
+                      "type": "InZone",
+                      "zone": "Battlefield"
+                    }
+                  ]
+                }
+              }
+            },
+            "comparator": "EQ",
+            "rhs": {
+              "type": "Fixed",
+              "value": 0
+            }
+          },
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "valid_card": {
+          "type": "SelfRef"
+        },
+        "origin": null,
+        "destination": "Battlefield",
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "Any",
+        "secondary": false,
+        "valid_target": null,
+        "valid_source": null,
+        "description": "When ~ enters, target creature an opponent controls gets -2/-2 until end of turn if that opponent controls no other creatures.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "statics": [],
+    "replacements": [],
+    "extractedKeywords": []
+  },
+  "The Doctor's Childhood Barn": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "ChaosEnsues",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "TargetOnly",
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Permanent",
+                {
+                  "Non": "Land"
+                }
+              ],
+              "controller": null,
+              "properties": []
+            }
+          },
+          "declares_chosen_group": 0,
+          "cost": null,
+          "sub_ability": {
+            "kind": "Spell",
+            "effect": {
+              "type": "SetTapState",
+              "target": {
+                "type": "TrackedSet",
+                "id": 0
+              },
+              "scope": {
+                "type": "Single"
+              },
+              "state": {
+                "type": "Untap"
+              }
+            },
+            "cost": null,
+            "sub_ability": {
+              "kind": "Spell",
+              "effect": {
+                "type": "PhaseOut",
+                "target": {
+                  "type": "ParentTarget"
+                }
+              },
+              "cost": null,
+              "sub_ability": {
+                "kind": "Spell",
+                "effect": {
+                  "type": "GenericEffect",
+                  "static_abilities": [
+                    {
+                      "mode": "CantPhaseIn",
+                      "affected": {
+                        "type": "ParentTarget"
+                      },
+                      "modifications": [
+                        {
+                          "type": "AddStaticMode",
+                          "mode": "CantPhaseIn"
+                        }
+                      ],
+                      "condition": null,
+                      "affected_zone": null,
+                      "effect_zone": null,
+                      "active_zones": [],
+                      "characteristic_defining": false,
+                      "description": "can't phase in"
+                    }
+                  ],
+                  "duration": {
+                    "ForAsLongAs": {
+                      "condition": {
+                        "type": "SourceIsFaceUp"
+                      }
+                    }
+                  },
+                  "target": null
+                },
+                "cost": null,
+                "sub_ability": {
+                  "kind": "Spell",
+                  "effect": {
+                    "type": "CreateDelayedTrigger",
+                    "condition": {
+                      "type": "WhenNextEvent",
+                      "trigger": {
+                        "mode": {
+                          "Planeswalked": {
+                            "role": "Any"
+                          }
+                        },
+                        "execute": null,
+                        "valid_card": null,
+                        "origin": null,
+                        "destination": null,
+                        "trigger_zones": [],
+                        "phase": null,
+                        "optional": false,
+                        "damage_kind": "Any",
+                        "secondary": false,
+                        "valid_target": null,
+                        "valid_source": null,
+                        "description": null,
+                        "constraint": null,
+                        "condition": null,
+                        "batched": false
+                      },
+                      "or_trigger": null,
+                      "lifetime": "Persistent"
+                    },
+                    "effect": {
+                      "kind": "Spell",
+                      "effect": {
+                        "type": "PhaseIn",
+                        "target": {
+                          "type": "ParentTarget"
+                        }
+                      },
+                      "cost": null,
+                      "sub_ability": null,
+                      "duration": null,
+                      "description": null,
+                      "target_prompt": null,
+                      "condition": null,
+                      "optional_targeting": false,
+                      "optional": false,
+                      "forward_result": false
+                    },
+                    "uses_tracked_set": false
+                  },
+                  "cost": null,
+                  "sub_ability": null,
+                  "duration": null,
+                  "description": null,
+                  "target_prompt": null,
+                  "condition": null,
+                  "optional_targeting": false,
+                  "optional": false,
+                  "forward_result": false,
+                  "sub_link": "SequentialSibling"
+                },
+                "duration": {
+                  "ForAsLongAs": {
+                    "condition": {
+                      "type": "SourceIsFaceUp"
+                    }
+                  }
+                },
+                "description": null,
+                "target_prompt": null,
+                "condition": null,
+                "optional_targeting": false,
+                "optional": false,
+                "forward_result": false,
+                "sub_link": "SequentialSibling"
+              },
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false,
+              "sub_link": "SequentialSibling"
+            },
+            "duration": null,
+            "description": null,
+            "target_prompt": null,
+            "condition": null,
+            "optional_targeting": false,
+            "optional": false,
+            "forward_result": false,
+            "sub_link": "SequentialSibling"
+          },
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "multi_target": {
+            "min": 0,
+            "max": {
+              "type": "Fixed",
+              "value": 1
+            }
+          },
+          "repeat_for": {
+            "type": "Ref",
+            "qty": {
+              "type": "PlayerCount",
+              "filter": {
+                "type": "Opponent"
+              }
+            }
+          },
+          "repeat_timing": "SimultaneousInstances",
+          "forward_result": false
+        },
+        "valid_card": {
+          "type": "SelfRef"
+        },
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "Any",
+        "secondary": false,
+        "valid_target": null,
+        "valid_source": null,
+        "description": "Whenever chaos ensues, for each opponent, choose up to one target nonland permanent that opponent controls. Untap those permanents. They phase out. They can't phase in for as long as ~ remains face up. When a player planeswalks, those permanents phase in.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "statics": [],
+    "replacements": [
+      {
+        "event": "ChangeZone",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "SetTapState",
+            "target": {
+              "type": "SelfRef"
+            },
+            "scope": {
+              "type": "Single"
+            },
+            "state": {
+              "type": "Tap"
+            }
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "mode": {
+          "type": "Mandatory"
+        },
+        "valid_card": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature"
+          ],
+          "controller": null,
+          "properties": []
+        },
+        "description": "Creatures enter tapped.",
+        "condition": null,
+        "destination_zone": "Battlefield"
+      }
+    ],
+    "extractedKeywords": []
+  }
+}

@@ -69,6 +69,12 @@ const NON_VISUAL_EVENTS = new Set([
   "ShortcutRepetition",
   // Placement adds a game-log entry after the mode choice.
   "FaceDilemmaPlaced",
+  // A phase boundary is drawn by nothing: no choreography, overlay or sound reads
+  // it, and the game log is built from the engine's log entries, not from steps.
+  // A pass crossing phases would otherwise queue an empty 200 ms step per phase.
+  // TurnStarted stays a step: its banner is flashed by dispatch, its beat is kept.
+  "PhaseChanged",
+  "PhaseChangedFor",
 ]);
 
 /** Whether an event produces no visual output. CR 605.3b: a mana ability's
@@ -930,6 +936,11 @@ export function normalizeEvents(
     if (band) strikeBands.set(event, band);
   }
   const steps: AnimationStep[] = [];
+  // Steps before this count lie behind a phase boundary that has no step of its own. A later
+  // event never joins them: the boundary used to be the last step, and that kept a hit and a
+  // later loss (an end-step life loss after combat damage) apart.
+  let boundary = 0;
+  const openStep = () => (steps.length > boundary ? steps[steps.length - 1] : undefined);
   let destructionTail: { step: AnimationStep; until: number } | null = null;
   const { replacements: aggregateReplacements, fallbackBlockedIndices } = findAggregateReplacements(events, pacingMultipliers);
   const replacementByAggregateIndex = new Map(
@@ -966,7 +977,10 @@ export function normalizeEvents(
 
     const event = events[index];
     const isAnnouncement = event.type === "StackPushed" && announcements.has(event.data.object_id);
-    if (isNonVisualEvent(event) && !isAnnouncement) continue;
+    if (isNonVisualEvent(event) && !isAnnouncement) {
+      if (event.type === "PhaseChanged" || event.type === "PhaseChangedFor") boundary = steps.length;
+      continue;
+    }
 
     const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
 
@@ -985,7 +999,7 @@ export function normalizeEvents(
     const destruction = destructionOfMove(events, index);
     if (destruction) {
       // It joins a run of the same destructions, or starts its own.
-      const lastStep = steps[steps.length - 1];
+      const lastStep = openStep();
       const run = lastStep?.effects.some(({ event: other }) => other.type === destruction.type)
         && lastStep.effects.every(({ event: other }) => other.type === destruction.type || leavesBattlefield(other) || libraryShuffle(other));
       if (lastStep && run) {
@@ -998,11 +1012,12 @@ export function normalizeEvents(
       continue;
     }
 
-    if (MERGE_TYPES.has(event.type) && steps.length > 0
-        && !(leavesBattlefield(event) && steps[steps.length - 1].effects.every(
+    const openLast = openStep();
+    if (MERGE_TYPES.has(event.type) && openLast
+        && !(leavesBattlefield(event) && openLast.effects.every(
           ({ event: previous }) => previous.type === "PowerToughnessChanged",
         ))) {
-      const lastStep = steps[steps.length - 1];
+      const lastStep = openLast;
       lastStep.effects.push(effect);
       lastStep.duration = stepDuration(lastStep.effects);
       continue;
@@ -1023,8 +1038,8 @@ export function normalizeEvents(
     }
 
     const grouping = GROUPING_STRATEGIES.get(event.type);
-    if (grouping && steps.length > 0 && grouping(effect, steps[steps.length - 1])) {
-      const lastStep = steps[steps.length - 1];
+    if (grouping && openLast && grouping(effect, openLast)) {
+      const lastStep = openLast;
       lastStep.effects.push(effect);
       // The step was already the longest of its effects, so one more only needs comparing with it.
       lastStep.duration = Math.max(lastStep.duration, effect.duration);

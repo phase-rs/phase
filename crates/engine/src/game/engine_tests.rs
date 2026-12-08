@@ -351,6 +351,7 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -368,6 +369,7 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
             description: None,
             source_name: "Pinger".to_string(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -517,6 +519,7 @@ fn terminal_reconcile_does_not_run_sbas_for_cant_lose_player() {
         up_to: false,
         unless_filter: None,
         discard_frame: None,
+        occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
     };
     let original_waiting_for = state.waiting_for.clone();
     let mut result = ActionResult::applied(Vec::new(), original_waiting_for.clone());
@@ -542,6 +545,7 @@ fn terminal_reconcile_runs_player_loss_sba_for_unprotected_player() {
         up_to: false,
         unless_filter: None,
         discard_frame: None,
+        occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
     };
     let mut result = ActionResult::applied(Vec::new(), state.waiting_for.clone());
 
@@ -4047,6 +4051,7 @@ fn push_token_trigger(
             description: None,
             source_name: "Token".to_string(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -14261,6 +14266,7 @@ fn instruction_only_pass_completion_selects_the_after_final_part_pipeline() {
         &PendingDiscardBatchCompletion::DiscardChoice {
             chosen: vec![selected],
         },
+        source_id,
         discard_frame,
         &events,
     );

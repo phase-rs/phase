@@ -5,9 +5,12 @@ import {
   isAuthorityRemote,
   useGameStore,
 } from "../stores/gameStore";
+import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
-import { dispatchAction, undoLastAction } from "../game/dispatch";
+import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
+import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
+import { isSpectatorModeNow } from "./useSpectatorMode";
 import { useAltToggle } from "./useAltToggle";
 import { useShiftHeld } from "./useShiftHeld";
 import {
@@ -85,6 +88,8 @@ export function useKeyboardShortcuts({
     // not fall through to the game shortcuts. Cleared only by that key's
     // keyup or by window blur.
     const suppressedKeys = new Set<string>();
+    let mounted = true;
+    let tapping = false;
 
     const handler = (e: KeyboardEvent) => {
       // Don't fire shortcuts when typing in input fields
@@ -101,11 +106,12 @@ export function useKeyboardShortcuts({
       // Capture already cancelled any native activation of a held key.
       if (suppressedKeys.has(e.code || e.key)) return;
 
-      // Nested dialog/stack controls must not also invoke global game shortcuts.
+      // Nested dialog/stack controls must not also invoke global game shortcuts. A stack
+      // ability's callout is portaled to <body>, outside its entry, so it is named too.
       if (
         isActivationKey(e.key) &&
         target instanceof Element &&
-        target.closest("[role=dialog], [data-stack-entry]") !== null
+        target.closest("[role=dialog], [data-stack-entry], [data-stack-callout]") !== null
       ) {
         return;
       }
@@ -117,6 +123,8 @@ export function useKeyboardShortcuts({
         gameMode,
         manaPaymentShortcutActions,
         adapter,
+        gameSessionGeneration,
+        pendingUndoId,
       } = useGameStore.getState();
       const uiState = useUiStore.getState();
 
@@ -170,8 +178,10 @@ export function useKeyboardShortcuts({
 
         case " ":
           if (waitingFor?.type === "Priority" && getCanActForWaitingState()) {
+            // Space stays claimed so it cannot activate a focused button instead.
             e.preventDefault();
-            dispatchAction({ type: "PassPriority" });
+            // Same one answer as the pass buttons: nothing is sent while the pass is withheld.
+            if (!isPassWithheld(useGameStore.getState())) dispatchAction({ type: "PassPriority" });
           }
           break;
 
@@ -184,7 +194,9 @@ export function useKeyboardShortcuts({
           const currentAutoPass = gameState?.auto_pass?.[getPlayerId()];
           if (currentAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else {
+          } else if (!gameState?.derived?.auto_pass_refusal) {
+            // The same engine answer as the Pass turn button, not the manual-pass one: a seat that already passed may
+            // still arm its own auto-pass.
             dispatchAction({
               type: "SetAutoPass",
               data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
@@ -195,8 +207,15 @@ export function useKeyboardShortcuts({
 
         case "f":
         case "F":
+          // The mode is saved per player: a spectator has no priority, no
+          // control on screen, and no business rewriting the one they play with.
+          if (isSpectatorModeNow()) break;
           e.preventDefault();
-          uiState.toggleFullControl();
+          // The selected priority mode is the single source: F flips between
+          // Full Control and Standard (the engine is told through the sync).
+          usePreferencesStore.getState().setPriorityPassingMode(
+            holdsFullControl(usePreferencesStore.getState()) ? "Standard" : "FullControl",
+          );
           break;
 
         case "z":
@@ -215,11 +234,24 @@ export function useKeyboardShortcuts({
         case "T":
           if (waitingFor?.type === "ManaPayment") {
             e.preventDefault();
+            // One run at a time, and never while an undo is pending: a held key
+            // must not queue a second pass over the same offered payments.
+            if (tapping || pendingUndoId != null) break;
+            tapping = true;
             void (async () => {
               for (const action of manaPaymentShortcutActions) {
-                await dispatch(action);
+                // Each step re-reads the live offer. A session, prompt or cast
+                // that moved on during the previous await ends the run, and only
+                // an action the engine still offers is submitted.
+                const live = useGameStore.getState();
+                if (!mounted || live.gameSessionGeneration !== gameSessionGeneration
+                  || live.pendingUndoId !== pendingUndoId || live.waitingFor?.type !== "ManaPayment"
+                  || live.waitingFor.data.player !== waitingFor.data.player
+                  || live.gameState?.pending_cast?.object_id !== gameState?.pending_cast?.object_id) break;
+                const offered = live.manaPaymentShortcutActions.find(candidate => actionsEqual(candidate, action));
+                if (offered) await dispatch(offered);
               }
-            })();
+            })().catch(error => reportActionError(error)).finally(() => { tapping = false; });
           }
           break;
 
@@ -356,6 +388,7 @@ export function useKeyboardShortcuts({
     window.addEventListener("blur", blurHandler);
     window.addEventListener("keydown", handler);
     return () => {
+      mounted = false;
       window.removeEventListener("keydown", captureHeldKeyHandler, true);
       window.removeEventListener("keydown", handler);
       window.removeEventListener("keyup", keyupHandler, true);

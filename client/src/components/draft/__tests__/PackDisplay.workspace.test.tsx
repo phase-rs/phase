@@ -34,7 +34,8 @@ vi.mock("../../../hooks/useCardImage", () => ({
     isRotated: false,
   }),
 }));
-vi.mock("../../../services/scryfall", () => ({
+vi.mock("../../../services/scryfall", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/scryfall")>(),
   resolveAlternateCardFaceSync: (cardName: string) => (
     Object.prototype.hasOwnProperty.call(alternateFaceState.values, cardName)
       ? alternateFaceState.values[cardName]

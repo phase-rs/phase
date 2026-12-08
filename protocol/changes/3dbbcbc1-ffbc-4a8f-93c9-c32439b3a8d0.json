@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "full"
+  ],
+  "reason": "Server-hosted Draft and Sealed accept an authenticated deck submission that names the exact physical copies, and the pairing launch loads them. A Full server from before this change refuses that submission, so Full peers need the same version."
+}

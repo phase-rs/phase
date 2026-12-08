@@ -2459,7 +2459,8 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. } => {
             target_filter_uses_filter_prop(filter, pred)
         }
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power { target_slot: crate::types::ability::PowerTargetSlot::Announces(filter), .. }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
             target_filter_uses_filter_prop(filter, pred)
         }
@@ -2654,6 +2655,7 @@ fn player_filter_uses_filter_prop(
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -6099,6 +6101,7 @@ fn ltb_return_of_exiled_by_source(effect: &Effect) -> Option<Effect> {
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     })
 }
 

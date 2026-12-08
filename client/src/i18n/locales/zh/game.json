@@ -23,7 +23,7 @@
     "confirmAttackers": "确认攻击者（{{count}}）",
     "confirmBlockers": "确认阻挡者（{{count}}）",
     "endContinuousEffect": "结束{{source}}的效应 ——",
-    "pass": "让过",
+    "pass": "让过本回合",
     "passToEndTooltip": "自动让过直到结束步骤，除非被选择、停止点或完全操控中断。快捷键：Enter。",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
     "resetBlocks": "重置阻挡",
@@ -37,7 +37,7 @@
   "advance": {
     "passPriority": "让过优先权",
     "resolve": "结算",
-    "toPhase": "前往{{phase}}"
+    "toNextTurn": "下一回合"
   },
   "adventureCast": {
     "adventureFallback": "历险",
@@ -1420,6 +1420,7 @@
     "simulate": "模拟（进入战场效应、触发式异能 + 状态动作）"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "此检查点不属于当前对局。",
     "aiDecisionUnavailable": "本局游戏无法使用 AI 决策诊断。",
     "aiDecisionVisibility": "显示 AI 决策"
   },
@@ -1530,12 +1531,6 @@
     "subtitlePlay": "选择要使用的地，或要施放的咒语，无需支付其法术力费用（剩余{{remaining}}）。剩余总法术力费用：{{budget}}。",
     "title": "免费施放一个咒语",
     "titlePlay": "免费使用牌"
-  },
-  "fullControl": {
-    "label": "控制",
-    "off": "完全控制已关闭",
-    "on": "完全控制已开启",
-    "tooltip": "在无操作的时机保留优先权窗口，而不是自动让过。快捷键：F。"
   },
   "gamePage": {
     "abilityChoice": {
@@ -1796,7 +1791,8 @@
     "toasts": {
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",
       "eliminatedSpectating": "你已被淘汰。现在进入观战。",
-      "retainedTerminalUnreadable": "无法读取已保留的终局投递"
+      "retainedTerminalUnreadable": "无法读取已保留的终局投递",
+      "localSaveFailed": "无法保存当前对局。"
     }
   },
   "gameSetup": {
@@ -2285,10 +2281,6 @@
     "fromCompanion": "来自伙伴",
     "fromSideboard": "来自备牌"
   },
-  "passButton": {
-    "done": "完成",
-    "resolve": "结算"
-  },
   "permanent": {
     "attackingCount": "攻击{{count}}",
     "blockedBy": "被{{names}}阻挡",
@@ -2582,6 +2574,7 @@
     "cost": {
       "card": "牌",
       "cards": "牌",
+      "countAnyNumber": "任意",
       "discard": "弃{{count}}张{{cards}}",
       "exile": "从{{zone}}放逐{{count}}张{{cards}}",
       "filteredCard": "{{types}}牌",
@@ -2726,6 +2719,8 @@
     "readAbility": "Read ability and printed card text",
     "activated": "起动式",
     "casting": "正在施放…",
+    "hideAbilityText": "隐藏异能文字",
+    "showAbilityText": "显示异能文字",
     "collapsePanel": "折叠堆叠面板",
     "dockLeft": "将堆叠停靠在左侧",
     "dockRight": "将堆叠停靠在右侧",
@@ -2742,6 +2737,7 @@
     "paidKicked": "已增幅",
     "paidKickedTimes": "增幅 ×{{count}}",
     "paidManaSpent": "{{amount}}点法术力",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidXValue": "X={{value}}",
     "revealedCards": "已展示：{{cards}}",
     "selectedModes": "已选模式",
@@ -3185,5 +3181,19 @@
   },
   "triggerTag": {
     "more": "另有{{n}}个"
+  },
+  "priorityControl": {
+    "info": "各优先权模式的说明",
+    "label": "优先权设置",
+    "FullControl": "完全控制",
+    "Standard": "普通",
+    "SkipLowUseWindows": "减少停顿",
+    "AutoPass": "自动让过",
+    "description": {
+      "FullControl": "每次获得优先权时都停下。",
+      "Standard": "当你可以行动时或在指定的停顿点停下。",
+      "SkipLowUseWindows": "堆叠为空时，每个回合都会在维持、抓牌和结束步骤让过，即使你有可用的瞬间或异能。你的停顿点仍然有效。",
+      "AutoPass": "在每个获得优先权的时机都让过，包括对对手的咒语和异能的应对。仅在游戏要求你作出决定时停下，直到你关闭此模式。"
+    }
   }
 }

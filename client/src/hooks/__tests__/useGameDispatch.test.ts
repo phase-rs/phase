@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameEvent } from "../../adapter/types";
 import { normalizeEvents } from "../../animation/eventNormalizer";
 import { useAnimationStore } from "../../stores/animationStore";
+import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
@@ -179,6 +180,21 @@ describe("useGameDispatch", () => {
 
     expect(useGameStore.getState().eventHistory).toEqual(mockEvents);
     expect(useGameStore.getState().events).toEqual(mockEvents);
+  });
+
+  it("shares in-flight deduplication with outcome dispatch while retaining its void contract", async () => {
+    const { result } = renderHook(() => useGameDispatch());
+    const action = { type: "PassPriority" as const };
+    await act(async () => {
+      const first = result.current(action);
+      await expect(dispatchActionWithOutcome(action, 0))
+        .resolves.toEqual({ status: "superseded", cause: "duplicate" });
+      await expect(result.current(action)).resolves.toBeUndefined();
+      expect(mockAdapter.submitAction).toHaveBeenCalledTimes(1);
+      await vi.runAllTimersAsync();
+      await expect(first).resolves.toBeUndefined();
+    });
+    expect(useGameStore.getState().gameState).toBe(mockState);
   });
 
   it("does not play immediate scheduled SFX for grouped flurry or displayOnly life effects", async () => {

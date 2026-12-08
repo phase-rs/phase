@@ -111,6 +111,12 @@ export class GameObjectFactory extends Factory<GameObject> {
     return this.params({ mana_cost: { type: "Cost", shards, generic } });
   }
 
+  /** CR 702.143a: Foretell with the given foretell cost, current and printed. */
+  foretell(shards: string[], generic = 0) {
+    const keyword = { Foretell: { type: "Cost", shards, generic } };
+    return this.params({ keywords: [keyword], base_keywords: [keyword] });
+  }
+
   commander() {
     return this.inCommandZone().legendary().creature(3, 3).params({
       is_commander: true,

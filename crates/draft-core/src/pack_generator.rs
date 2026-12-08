@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use engine::types::card_printing::CardPrinting;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
@@ -244,18 +245,19 @@ impl PackGenerator {
 
     /// Largest non-foil, non-empty sheet referenced by `variant` — the sheet to
     /// pull a replacement card from when another slot's sheet came up short.
-    fn backfill_sheet<'a>(
-        &self,
+    /// The last reference wins when eligible sheets have the same row count.
+    pub fn backfill_sheet<'a>(
         pool: &'a LimitedSetPool,
         variant: &PackVariant,
-    ) -> Option<&'a SheetDefinition> {
+    ) -> Option<(&'a str, &'a SheetDefinition)> {
         variant
             .contents
             .iter()
             .flat_map(|slot| slot.choices.iter())
-            .filter_map(|choice| pool.sheets.get(&choice.sheet))
-            .filter(|sheet| !sheet.foil && !sheet.cards.is_empty())
-            .max_by_key(|sheet| sheet.cards.len())
+            .filter_map(|choice| pool.sheets.get_key_value(&choice.sheet))
+            .filter(|(_, sheet)| !sheet.foil && !sheet.cards.is_empty())
+            .max_by_key(|(_, sheet)| sheet.cards.len())
+            .map(|(name, sheet)| (name.as_str(), sheet))
     }
 }
 
@@ -273,14 +275,14 @@ impl PackSource for PackGenerator {
         // exhaust its pack on the same pick).
         let target_size: usize = variant.contents.iter().map(|s| s.count as usize).sum();
 
-        let mut picks: Vec<&SheetCard> = Vec::with_capacity(target_size);
+        let mut picks: Vec<(&SheetCard, &SheetDefinition)> = Vec::with_capacity(target_size);
         for slot in &variant.contents {
             let sheet_name = self.resolve_sheet_name(rng, &slot.choices);
             let Some(sheet) = pool.sheets.get(sheet_name) else {
                 continue;
             };
             for idx in select_sheet_cards(rng, sheet, slot.count as usize) {
-                picks.push(&sheet.cards[idx]);
+                picks.push((&sheet.cards[idx], sheet));
             }
         }
 
@@ -290,17 +292,17 @@ impl PackSource for PackGenerator {
             // (every variant has a `common` slot whose printings live in the
             // set's own file). If it ever happened, the pack would stay short;
             // the `draft-wasm` empty-pack `continue` is the bot-side backstop.
-            if let Some(sheet) = self.backfill_sheet(pool, variant) {
+            if let Some((_, sheet)) = Self::backfill_sheet(pool, variant) {
                 let shortfall = target_size - picks.len();
                 let extra = {
                     let used: HashSet<(&str, &str)> = picks
                         .iter()
-                        .map(|c| (c.set_code.as_str(), c.collector_number.as_str()))
+                        .map(|(card, _)| (card.set_code.as_str(), card.collector_number.as_str()))
                         .collect();
                     weighted_select_n_excluding(rng, sheet, shortfall, &used)
                 };
                 for idx in extra {
-                    picks.push(&sheet.cards[idx]);
+                    picks.push((&sheet.cards[idx], sheet));
                 }
             }
         }
@@ -308,11 +310,22 @@ impl PackSource for PackGenerator {
         let cards = picks
             .into_iter()
             .enumerate()
-            .map(|(card_index, card)| DraftCardInstance {
+            .map(|(card_index, (card, sheet))| DraftCardInstance {
                 instance_id: format!("{}-{}-{}-{}", pool.code, seat, pack_number, card_index),
                 name: card.name.clone(),
                 set_code: card.set_code.clone(),
                 collector_number: card.collector_number.clone(),
+                printing: match (sheet.foil, card.foil_finish) {
+                    (true, None) => None,
+                    (true, Some(finish)) => Some(CardPrinting {
+                        finish: Some(serde_json::json!(finish)),
+                        ..CardPrinting::owner(card.set_code.clone(), card.collector_number.clone())
+                    }),
+                    (false, _) => Some(CardPrinting::owner(
+                        card.set_code.clone(),
+                        card.collector_number.clone(),
+                    )),
+                },
                 rarity: format!("{:?}", card.rarity).to_lowercase(),
                 colors: card.colors.clone(),
                 cmc: card.cmc,
@@ -454,6 +467,7 @@ mod tests {
                 collector_number: format!("{}", i + 1),
                 rarity,
                 weight,
+                foil_finish: None,
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
@@ -1065,6 +1079,7 @@ mod tests {
                     collector_number: "1".to_string(),
                     rarity: Rarity::Common,
                     weight: 2,
+                    foil_finish: None,
                     colors: vec![],
                     cmc: 0,
                     type_line: String::new(),
@@ -1076,6 +1091,7 @@ mod tests {
                     collector_number: "2".to_string(),
                     rarity: Rarity::Common,
                     weight: 1,
+                    foil_finish: None,
                     colors: vec![],
                     cmc: 0,
                     type_line: String::new(),
@@ -1100,6 +1116,7 @@ mod tests {
                 collector_number: "1".to_string(),
                 rarity: Rarity::Common,
                 weight: 1,
+                foil_finish: None,
                 colors: vec![],
                 cmc: 0,
                 type_line: String::new(),
@@ -1122,6 +1139,7 @@ mod tests {
             collector_number: name.to_string(),
             rarity,
             weight: 1,
+            foil_finish: None,
             colors: vec![],
             cmc: 0,
             type_line: String::new(),

@@ -237,7 +237,7 @@
     "resolveAll": "Alles auflösen",
     "resolveAllTooltip": "Gib die Priorität weiter ab, während sich der Stapel auflöst. Eine erforderliche Wahl oder ein Stopp kann es unterbrechen.",
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
-    "pass": "Abgeben",
+    "pass": "Zug abgeben",
     "passToEndTooltip": "Bis zum Endschritt automatisch abgeben, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht. Tastenkürzel: Eingabe.",
     "autoPassing": "Automatisch bis zum Endschritt abgeben...",
     "resolvingStack": "Stapel wird aufgelöst..."
@@ -456,16 +456,6 @@
     "targetTotal_many": "{{count}} Angreifer · {{damage}} Schaden",
     "targetTotal_one": "{{count}} Angreifer · {{damage}} Schaden",
     "targetTotal_other": "{{count}} Angreifer · {{damage}} Schaden"
-  },
-  "fullControl": {
-    "label": "Kontrolle",
-    "on": "Volle Kontrolle An",
-    "off": "Volle Kontrolle Aus",
-    "tooltip": "Prioritätsfenster halten, anstatt ruhige Stellen automatisch abgeben zu lassen. Tastenkürzel: F."
-  },
-  "passButton": {
-    "resolve": "Auflösen",
-    "done": "Fertig"
   },
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
@@ -890,6 +880,8 @@
     "dockLeft": "Stapel links andocken",
     "dockRight": "Stapel rechts andocken",
     "casting": "Wird gewirkt…",
+    "hideAbilityText": "Fähigkeitstext ausblenden",
+    "showAbilityText": "Fähigkeitstext anzeigen",
     "selectedModes": "Ausgewählte Modi",
     "next": "Weiter",
     "activated": "Aktiviert",
@@ -902,6 +894,7 @@
     "revealedCards": "Aufgedeckt: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} Mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} Farben",
     "paidKicked": "verstärkt",
     "paidKickedTimes": "verstärkt ×{{count}}",
@@ -1421,7 +1414,8 @@
     "toasts": {
       "connectionFailed": "Verbindung fehlgeschlagen. Versuche es erneut oder ändere den Server in den Einstellungen.",
       "eliminatedSpectating": "Du bist ausgeschieden. Du schaust jetzt zu.",
-      "retainedTerminalUnreadable": "Die gespeicherte Zustellung des Endergebnisses konnte nicht gelesen werden"
+      "retainedTerminalUnreadable": "Die gespeicherte Zustellung des Endergebnisses konnte nicht gelesen werden",
+      "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
     "resumeReset": {
       "appUpdated": "Die App wurde aktualisiert und dein gespeichertes Spiel ist mit der neuen Version inkompatibel.",
@@ -2595,6 +2589,7 @@
     "cost": {
       "card": "Karte",
       "cards": "Karten",
+      "countAnyNumber": "eine beliebige Anzahl",
       "filteredCard": "{{types}}-Karte",
       "filteredCards": "{{types}}-Karten",
       "nonType": "Nicht-{{type}}",
@@ -2773,7 +2768,7 @@
   "advance": {
     "resolve": "Auflösen",
     "passPriority": "Priorität abgeben",
-    "toPhase": "Zu {{phase}}"
+    "toNextTurn": "Nächster Zug"
   },
   "outsideGame": {
     "fromExile": "Aus dem Exil",
@@ -2907,6 +2902,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.",
     "aiDecisionVisibility": "KI-Entscheidungen anzeigen",
     "aiDecisionUnavailable": "KI-Entscheidungsdiagnosen sind für dieses Spiel nicht verfügbar."
   },
@@ -3185,5 +3181,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} weitere"
+  },
+  "priorityControl": {
+    "info": "Was die Prioritätsmodi tun",
+    "label": "Prioritätssteuerung",
+    "FullControl": "Volle Kontrolle",
+    "Standard": "Normal",
+    "SkipLowUseWindows": "Weniger Stopps",
+    "AutoPass": "Auto-Passen",
+    "description": {
+      "FullControl": "Hält jedes Mal an, wenn du Priorität erhältst.",
+      "Standard": "Hält an, wenn du handeln kannst, und an deinen gesetzten Stopps.",
+      "SkipLowUseWindows": "Passt zusätzlich bei leerem Stapel im Versorgungs-, Zieh- und Endsegment in jedem Zug, auch mit einem Spontanzauber oder einer Fähigkeit. Deine Stopps gelten weiterhin.",
+      "AutoPass": "Passt in jedem Zeitfenster mit Priorität, auch bei Sprüchen und Fähigkeiten deiner Gegner. Hält nur bei Entscheidungen an, die das Spiel von dir verlangt, oder bis du den Modus ausschaltest."
+    }
   }
 }

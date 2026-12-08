@@ -55,6 +55,7 @@ fn fleshgorger_ward_prompts_for_its_power_at_resolution_and_charges_the_opponent
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    ..
                 },
             },
         }

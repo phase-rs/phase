@@ -267,6 +267,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     });
     const unsubscribeGame = useGameStore.subscribe((next, previous) => {
       if (next.pendingUndoId !== previous.pendingUndoId
+          || next.rewindCount !== previous.rewindCount
           || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
     });
     return () => {

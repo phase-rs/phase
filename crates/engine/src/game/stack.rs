@@ -425,6 +425,10 @@ fn journal_stack_push(
         trigger_firing,
         origin,
         resulting_position,
+        // CR 117.3d: a push no longer interrupts a standing `AutoPass`, so it
+        // latches nobody. The field stays so a record written under the
+        // previous reading (which latched opposing actors) replays unchanged.
+        interrupted_actors: Vec::new(),
         spell_announcement,
         cause,
     };
@@ -485,6 +489,9 @@ pub fn apply_resolved_stack_push(
         ));
     }
 
+    state
+        .priority_passing_interrupted
+        .extend(command.interrupted_actors.iter().copied());
     state.stack.push_back(command.entry.as_ref().clone());
     if let Some(firing) = command.trigger_firing {
         state.stack_trigger_firings.insert(command.entry.id, firing);
@@ -591,6 +598,7 @@ pub(crate) fn finalize_completed_cycle(
             expected_old_cast_occurrence: None,
             resulting_cast_occurrence: None,
             resulting_cycling_occurrence: Some(occurrence),
+            interrupted_actors: Vec::new(),
             cause,
         })
         .expect("cycling finalization must have a live journal cause");
@@ -677,6 +685,10 @@ pub fn apply_resolved_stack_entry_finalize(
         .get_mut(command.entry_position)
         .expect("the entry was just read at this position")
         .kind = command.resulting_kind.as_ref().clone();
+    // CR 117.3d + CR 601.2i: the interruption the cast finalization latched.
+    state
+        .priority_passing_interrupted
+        .extend(command.interrupted_actors.iter().copied());
     if let Some(paid) = command.resulting_paid_facts.as_deref() {
         state.stack_paid_facts.insert(command.object, paid.clone());
         state
@@ -1328,7 +1340,7 @@ fn deliver_resolved_spell_off_stack(
 /// CR 400.7 + CR 712.11a + CR 715.3d + CR 720.3d: the bookkeeping a spell's
 /// stack exit owes by how it was cast: a face-swapped spell reverts to its
 /// front face unless it resolved onto the battlefield, an Adventure exiled
-/// this way may be cast as its creature, and an Omen's owner shuffles.
+/// this way may be played from exile, and an Omen's owner shuffles.
 fn finish_spell_stack_exit(
     state: &mut GameState,
     spell_id: ObjectId,
@@ -1344,8 +1356,10 @@ fn finish_spell_stack_exit(
         restore_alternative_spell_normal_face(state, spell_id, casting_variant);
     }
 
-    // CR 715.3d: When an Adventure spell resolves to exile, grant
-    // AdventureCreature permission so it can be cast from exile.
+    // CR 715.3d: When an Adventure spell resolves to exile, grant the
+    // AdventureCreature permission: the player who exiled it may play the card
+    // from exile (the engine grants the owner; see the variant doc) — cast its
+    // permanent face, or play a land face as a land (CR 116.2a).
     if casting_variant == CastingVariant::Adventure {
         if let Some(obj) = state.objects.get_mut(&spell_id) {
             obj.casting_permissions
@@ -1405,26 +1419,36 @@ pub(super) fn top_pending_trigger_has_no_legal_required_targets(
     state: &mut GameState,
     pending_id: ObjectId,
 ) -> bool {
-    let Some((ability, trigger_event, trigger_events, subject_match_count)) = state
+    let Some((ability, trigger_event, trigger_events, subject_match_count, damage_total)) = state
         .stack
         .back()
         .filter(|entry| entry.id == pending_id)
         .and_then(|entry| {
             let ability = entry.ability()?.clone();
-            let (trigger_event, subject_match_count) = match &entry.kind {
+            let (trigger_event, subject_match_count, damage_total) = match &entry.kind {
                 StackEntryKind::TriggeredAbility {
                     trigger_event,
                     subject_match_count,
+                    damage_total,
                     ..
-                } => (trigger_event.clone(), *subject_match_count),
-                _ => (None, None),
+                } => (trigger_event.clone(), *subject_match_count, *damage_total),
+                StackEntryKind::Spell { .. }
+                | StackEntryKind::ActivatedAbility { .. }
+                | StackEntryKind::KeywordAction { .. }
+                | StackEntryKind::CombatDamage { .. } => (None, None, None),
             };
             let trigger_events = state
                 .stack_trigger_event_batches
                 .get(&entry.id)
                 .cloned()
                 .unwrap_or_else(|| trigger_event.iter().cloned().collect());
-            Some((ability, trigger_event, trigger_events, subject_match_count))
+            Some((
+                ability,
+                trigger_event,
+                trigger_events,
+                subject_match_count,
+                damage_total,
+            ))
         })
     else {
         return false;
@@ -1440,6 +1464,7 @@ pub(super) fn top_pending_trigger_has_no_legal_required_targets(
         trigger_event.as_ref(),
         &trigger_events,
         subject_match_count,
+        damage_total,
     );
     let missing_required_targets = has_no_legal_required_stack_targets(state, &ability);
     super::triggers::restore_trigger_event_context(state, context_snapshot);
@@ -1787,6 +1812,7 @@ pub(crate) fn bind_resolution_scope(
             condition,
             trigger_event,
             subject_match_count,
+            damage_total,
             die_result,
             ..
         } => {
@@ -1835,6 +1861,7 @@ pub(crate) fn bind_resolution_scope(
                     .and_then(|ability| ability.trigger_definition_ref.as_ref()),
                 trigger_event: pinned_event.as_ref().or(trigger_event.as_ref()),
                 subject_match_count: *subject_match_count,
+                damage_total: *damage_total,
                 die_result: *die_result,
             })
         }
@@ -1864,6 +1891,7 @@ pub(crate) struct TriggeredResolutionScope<'a> {
     pub trigger_definition: Option<&'a TriggerDefinitionRef>,
     pub trigger_event: Option<&'a GameEvent>,
     pub subject_match_count: Option<u32>,
+    pub damage_total: Option<u32>,
     pub die_result: Option<i32>,
 }
 
@@ -1919,6 +1947,7 @@ pub(crate) fn bind_triggered_resolution_scope(
     // `current_trigger_event` and cleared at every reset site below.
     if let Some(scope) = &triggered {
         state.current_trigger_match_count = scope.subject_match_count;
+        state.current_trigger_damage_total = scope.damage_total;
         // CR 706.2 + CR 706.4 + CR 603.12: re-stamp the carried die-roll result
         // into resolution scope so a reflexive "When you do … the result"
         // sub-ability resolving on its own stack entry (a later apply(), after
@@ -2918,6 +2947,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         state.current_trigger_event = None;
         state.current_trigger_events.clear();
         state.current_trigger_match_count = None;
+        state.current_trigger_damage_total = None;
         state.die_result_this_resolution = None;
         finish_resolving_stack_entry(
             state,
@@ -3032,6 +3062,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
+                state.current_trigger_damage_total = None;
                 state.die_result_this_resolution = None;
                 return 1;
             }
@@ -3146,6 +3177,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
+                state.current_trigger_damage_total = None;
                 // CR 706.2 + CR 706.4: clear the carried die-roll result at the
                 // same cross-resolution boundary as the batched subject count.
                 state.die_result_this_resolution = None;
@@ -3192,6 +3224,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         state.current_trigger_event = None;
         state.current_trigger_events.clear();
         state.current_trigger_match_count = None;
+        state.current_trigger_damage_total = None;
         state.die_result_this_resolution = None;
         return 1;
     }
@@ -3234,6 +3267,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         state.current_trigger_event = None;
         state.current_trigger_events.clear();
         state.current_trigger_match_count = None;
+        state.current_trigger_damage_total = None;
         state.die_result_this_resolution = None;
         return 1;
     }
@@ -3335,6 +3369,7 @@ fn finish_stack_resolution(
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
+                state.current_trigger_damage_total = None;
                 state.die_result_this_resolution = None;
                 return;
             }
@@ -3696,6 +3731,7 @@ fn finish_stack_resolution(
                                     state.current_trigger_event = None;
                                     state.current_trigger_events.clear();
                                     state.current_trigger_match_count = None;
+                                    state.current_trigger_damage_total = None;
                                     state.die_result_this_resolution = None;
                                     return;
                                 }
@@ -3829,6 +3865,7 @@ fn finish_stack_resolution(
                             state.current_trigger_event = None;
                             state.current_trigger_events.clear();
                             state.current_trigger_match_count = None;
+                            state.current_trigger_damage_total = None;
                             state.die_result_this_resolution = None;
                             return;
                         }
@@ -3873,6 +3910,7 @@ fn finish_stack_resolution(
                     state.current_trigger_event = None;
                     state.current_trigger_events.clear();
                     state.current_trigger_match_count = None;
+                    state.current_trigger_damage_total = None;
                     // CR 706.2 + CR 706.4: clear the carried die-roll result at
                     // the same cross-resolution boundary as the batched subject
                     // count.
@@ -3919,6 +3957,7 @@ fn finish_stack_resolution(
                         state.current_trigger_event = None;
                         state.current_trigger_events.clear();
                         state.current_trigger_match_count = None;
+                        state.current_trigger_damage_total = None;
                         state.die_result_this_resolution = None;
                         return;
                     }
@@ -4320,6 +4359,7 @@ fn finish_stack_resolution(
     state.current_trigger_event = None;
     state.current_trigger_events.clear();
     state.current_trigger_match_count = None;
+    state.current_trigger_damage_total = None;
     // CR 706.2 + CR 706.4: clear the carried die-roll result at the same
     // cross-resolution boundary as the batched subject count.
     state.die_result_this_resolution = None;
@@ -5394,6 +5434,7 @@ pub(crate) fn priority_checkpoint_is_settled(state: &GameState) -> bool {
         && state.current_trigger_event.is_none()
         && state.current_trigger_events.is_empty()
         && state.current_trigger_match_count.is_none()
+        && state.current_trigger_damage_total.is_none()
         && state.die_result_this_resolution.is_none()
         && state.resolution_stack.is_empty()
         && state.resolving_stack_entry.is_none()
@@ -5451,6 +5492,7 @@ fn self_counter_run_key<'a>(
         description,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -5724,6 +5766,7 @@ fn fixed_controller_gain_life_run_key<'a>(
         description: _,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -5972,6 +6015,7 @@ fn fixed_opponent_effect_run_key<'a>(
         description: _,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -6203,8 +6247,13 @@ fn ability_has_no_legal_resolution_targets(
     }
 
     let trigger_events = trigger_event.iter().cloned().cloned().collect::<Vec<_>>();
-    let context_snapshot =
-        super::triggers::push_trigger_event_context(state, trigger_event, &trigger_events, None);
+    let context_snapshot = super::triggers::push_trigger_event_context(
+        state,
+        trigger_event,
+        &trigger_events,
+        None,
+        None,
+    );
     let empty = build_target_slots(state, ability).is_ok_and(|slots| {
         // CR 115.1: only effects that DECLARE a target surface a chooseable slot.
         // `extract_target_filter_from_effect` is the single authority the slot
@@ -6702,6 +6751,8 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
 ///   (would never break a run the other fields kept together). Each member
 ///   still resolves its own entry through `resolve_top`, whose
 ///   `bind_resolution_scope` lifts that entry's count into resolution scope.
+/// - `damage_total` — carried by each member, re-bound by `resolve_top`.
+///   The bulk proof compares the results after each member restores its total.
 /// - `die_result` — EXCLUDED for the same reason as `subject_match_count`: it
 ///   is CR 706.2 resolution data (the carried die-roll result that
 ///   `bind_resolution_scope` re-stamps from each member's own entry), not run
@@ -6716,6 +6767,7 @@ fn batch_run_key<'a>(state: &'a GameState, entry: &'a StackEntry) -> Option<Batc
         description,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -7445,6 +7497,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7544,6 +7597,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7622,6 +7676,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -8924,6 +8979,7 @@ mod tests {
                 description: Some(description.clone()),
                 source_name: "Trygon Predator".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -8948,6 +9004,7 @@ mod tests {
             description: Some(description),
             may_trigger_origin: Some(MayTriggerOrigin::Printed { trigger_index: 0 }),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }));
@@ -9350,6 +9407,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -10454,6 +10512,7 @@ mod tests {
                     description: Some("landfall copy trigger".to_string()),
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10508,6 +10567,7 @@ mod tests {
                     description: Some("Storm".to_string()),
                     source_name: "Grapeshot".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: Some(SyntheticTriggerProvenance::Storm { copy_count }),
                 },
@@ -10568,6 +10628,7 @@ mod tests {
                     description: Some("put a +1/+1 counter on this creature".to_string()),
                     source_name: "Honored Dreyleader".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10619,6 +10680,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -10681,6 +10743,7 @@ mod tests {
                     ),
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10734,6 +10797,7 @@ mod tests {
                 description: Some("target player loses 1 life".to_string()),
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -10925,6 +10989,7 @@ mod tests {
                     description: Some("then target player loses 1 life".to_string()),
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11399,6 +11464,7 @@ mod tests {
                     description: Some("you may untap Battered Golem".to_string()),
                     source_name: "Battered Golem".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11729,6 +11795,7 @@ mod tests {
                         description: Some("Landfall".to_string()),
                         source_name: "Scute Swarm".to_string(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -11807,6 +11874,7 @@ mod tests {
                     description: Some("put a +1/+1 counter on this creature".to_string()),
                     source_name: state.objects[&source].name.clone(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11849,6 +11917,7 @@ mod tests {
                     ),
                     source_name: state.objects[&source].name.clone(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11895,6 +11964,7 @@ mod tests {
                     ),
                     source_name: state.objects[&source].name.clone(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11937,6 +12007,7 @@ mod tests {
                     ),
                     source_name: state.objects[&source].name.clone(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -12979,6 +13050,7 @@ mod tests {
                         ),
                         source_name: state.objects[&source].name.clone(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -13558,6 +13630,7 @@ mod tests {
                         description: None,
                         source_name: String::new(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -13868,6 +13941,7 @@ mod tests {
                         description: Some("Landfall".to_string()),
                         source_name: "Scute Swarm".to_string(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -18128,6 +18202,7 @@ mod tests {
                 description: None,
                 source_name: "Ancient Bronze Dragon".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: Some(11),
                 provenance: None,
             },
@@ -18387,6 +18462,7 @@ mod tests {
                     description: None,
                     source_name: "Conditional Trigger".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -18552,6 +18628,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: Some(4),
+                    damage_total: None,
                     die_result: Some(6),
                 }),
                 None,
@@ -18578,6 +18655,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                 }),
                 Some(vec![event_a.clone(), event_b.clone()]),
@@ -18605,6 +18683,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: None,
                     subject_match_count: Some(2),
+                    damage_total: None,
                     die_result: None,
                 }),
                 Some(vec![event_b.clone(), event_a.clone()]),
@@ -18655,6 +18734,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: Some(4),
+                    damage_total: None,
                     die_result: Some(6),
                 }),
                 Some(vec![event_a.clone(), event_b.clone()]),
@@ -18686,6 +18766,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: Some(4),
+                    damage_total: None,
                     die_result: Some(6),
                 }),
                 None,
@@ -18715,6 +18796,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: Some(3),
+                    damage_total: None,
                     die_result: Some(20),
                     provenance: None,
                 },
@@ -18735,6 +18817,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: Some(3),
+                    damage_total: None,
                     die_result: Some(20),
                 }),
                 Some(vec![event_a.clone(), event_b.clone()]),
@@ -18797,6 +18880,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -19167,6 +19251,7 @@ mod stack_bound_reveal_release_tests {
                 description: None,
                 source_name: "Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

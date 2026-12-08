@@ -4727,6 +4727,153 @@ mod tests {
         );
     }
 
+    #[test]
+    fn hosted_guest_cannot_spend_a_superseded_pass_and_keeps_only_the_mode_in_game_two() {
+        use engine::types::game_state::PriorityPassingMode;
+        use engine::types::interaction::{
+            InteractionActionCode, InteractionOpportunityResponse, InteractionPresentationSurface,
+        };
+        use engine::types::match_config::{DeckCardCount, MatchType};
+
+        let (mgr, code, host, guest) = setup_two_player_game();
+        let mut session = mgr.try_session(&code).unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let island = scenario.add_land_to_hand(P1, "Island").id();
+        let ankh = scenario
+            .add_artifact_from_oracle(
+                P0,
+                "Ankh of Mishra",
+                "Whenever a land enters, this artifact deals 2 damage to that land's controller.",
+            )
+            .id();
+        session.state = scenario.build().state().clone();
+        seed_deck_pools(&mut session);
+        session.state.match_config.match_type = MatchType::Bo3;
+        session.state.active_player = P1;
+        session.state.priority_player = P1;
+        session.state.waiting_for = WaitingFor::Priority { player: P1 };
+        bind_fresh_interaction_session(&mut session.state, &code);
+        for (token, mode) in [
+            (&host, PriorityPassingMode::FullControl),
+            (&guest, PriorityPassingMode::AutoPass),
+        ] {
+            session
+                .handle_action(token, GameAction::SetPriorityPassingMode { mode })
+                .unwrap();
+        }
+        let view = |state: &GameState, seat| {
+            derive_viewer_interaction(state, &filter_state_for_player(state, seat), seat)
+        };
+        let before = view(&session.state, P1);
+        assert!(before.auto_pass_recommended);
+        let opportunity = &before.opportunities[0];
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("priority has exact choices");
+        };
+        let pass = choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|s| {
+                    matches!(
+                        s,
+                        InteractionPresentationSurface::Action {
+                            code: InteractionActionCode::PassPriority,
+                            ..
+                        }
+                    )
+                })
+            })
+            .expect("the guest can pass");
+        let queued = InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: pass.id.clone(),
+            },
+        };
+        let card_id = session.state.objects[&island].card_id;
+        session
+            .handle_action(
+                &guest,
+                GameAction::PlayLand {
+                    object_id: island,
+                    card_id,
+                },
+            )
+            .unwrap();
+        assert_eq!(session.state.stack.back().unwrap().source_id, ankh);
+        assert!(!view(&session.state, P1).auto_pass_recommended);
+        assert!(session.handle_interaction(&guest, queued).is_err());
+        // The guest's standing Auto-pass answers the host's Ankh trigger itself, so
+        // the window is the host's (Full control), never the guest's.
+        assert_eq!(
+            session.state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        assert!(session.state.priority_passes.contains(&P1));
+        assert!(session.state.priority_passing_interrupted.is_empty());
+
+        session
+            .handle_action(&host, GameAction::Concede { player_id: P0 })
+            .unwrap();
+        for token in [&host, &guest] {
+            session
+                .handle_action(
+                    token,
+                    GameAction::SubmitSideboard {
+                        main: vec![DeckCardCount {
+                            name: "Forest".into(),
+                            count: 10,
+                        }],
+                        sideboard: vec![],
+                    },
+                )
+                .unwrap();
+        }
+        session
+            .handle_action(&host, GameAction::ChoosePlayDraw { play_first: true })
+            .unwrap();
+        assert_eq!(session.state.game_number, 2);
+        assert_eq!(
+            session.state.priority_passing_mode(P0),
+            PriorityPassingMode::FullControl
+        );
+        assert_eq!(
+            session.state.priority_passing_mode(P1),
+            PriorityPassingMode::AutoPass
+        );
+        assert!(session.state.priority_passing_interrupted.is_empty());
+        assert!(
+            session.state.auto_pass.is_empty() && session.state.stack_resolution_session.is_none()
+        );
+        for token in [&host, &guest] {
+            session
+                .handle_action(
+                    token,
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Keep,
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            session.state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        let before_phase = session.state.phase;
+        session
+            .handle_action(&host, GameAction::PassPriority)
+            .unwrap();
+        assert_ne!(
+            session.state.phase, before_phase,
+            "the guest's standing pass closed the window"
+        );
+        assert_eq!(
+            session.state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+    }
+
     /// Manual payment remains accepted and reaches the engine unchanged.
     #[test]
     fn engine_apply_accepts_manual_payment_mode_casts() {

@@ -50,6 +50,7 @@ import {
   projectWorkspaceLandCounts,
   projectWorkspaceMainDeck,
   projectWorkspacePartition,
+  projectWorkspaceSubmission,
   removeVirtualBasic,
   type DraftWorkspacePartition,
 } from "../components/draft/workspace/workspaceProjection";
@@ -2418,10 +2419,11 @@ function installDraftOwner(
       break;
     case "native":
       // The participant's role keeps the held-session predicates true for a
-      // native seat. Workspace publication stays P2P-only (its owner's `role`
-      // never equals this one), while starts, picks, shared-stack decisions,
-      // deck submission and match play reach the native adapter through each
-      // action's native arm (`installedNative`).
+      // native seat. Native commands select the adapter by its installed
+      // owner's role (`installedNative`), never by this one: starts, picks,
+      // shared-stack decisions, deck submission and match play reach the
+      // native adapter through each action's native arm, while workspace
+      // publication stays P2P-only.
       replaceDraftSession(set, {
         role: owner.participant,
         transport: "native",
@@ -3589,33 +3591,39 @@ export const useMultiplayerDraftStore = create<
     const { role, view, workspaceState } = get();
     if (!view || !workspaceState) return;
     const workspace = reconcileWorkspaceState(workspaceState, view.pool);
-    const partition = projectWorkspacePartition(workspace, view.pool);
 
     const native = installedNative();
     if (native) {
+      if (!view.deck_submission_open) return;
+      const { mainCopySelection, ...partition } = projectWorkspaceSubmission(workspace, view.pool);
+      // Exact copies bind only without a commander designation; a Commander
+      // deck is submitted by name, as a names-only submission always was.
+      const copySelection = view.commanders_required > 0 ? undefined : mainCopySelection;
+      const capturedCommanders = [...commanders];
+      let nextView: DraftPlayerView;
       try {
-        if (companion) {
-          await native.adapter.submitDeck(partition.mainDeck, commanders, companion);
-        } else {
-          await native.adapter.submitDeck(partition.mainDeck, commanders);
-        }
+        nextView = await native.adapter.submitDeck(
+          partition.mainDeck, capturedCommanders, companion ?? undefined, copySelection,
+        );
       } catch (error) {
         if (isCurrentNativeOwner(native)) set({ error: error instanceof Error ? error.message : String(error) });
         installSettledNativeView(native);
         return;
       }
       if (!isCurrentNativeOwner(native)) return;
+      // A pod update can already have installed a newer view in the meantime.
+      if (get().view === view) installNativeDraftView(nextView);
       recordAcceptedSubmission({
         view,
         mainDeck: partition.mainDeck,
         partition,
         workspace,
-        commanders,
+        commanders: capturedCommanders,
         companion,
       });
-      installSettledNativeView(native);
       return;
     }
+    const partition = projectWorkspacePartition(workspace, view.pool);
 
     const host = installedHost();
     const guest = installedGuest();
@@ -5337,10 +5345,11 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
 }
 
 /**
- * A native owner's adapter events. A view installs through
- * `installNativeDraftView`; a match's announcement and its game updates drive
- * the native match record. Picks, decisions and deck submission settle in
- * their own actions, so their events write nothing here.
+ * A native owner's adapter events. Pod updates carry the view to every
+ * participant through `installNativeDraftView`; a match's announcement and
+ * its game updates drive the native match record. Picks, decisions and deck
+ * submission settle in their own actions, and deck submission is recorded by
+ * its awaiting caller, so their events write nothing here.
  */
 function handleNativeEvent(event: ServerDraftAdapterEvent, set: SetFn, owner: InstalledNativeOwner): void {
   switch (event.type) {

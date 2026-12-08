@@ -1565,6 +1565,84 @@ fn academy_manufactor_batches_follow_a_tapped_creation() {
 }
 
 // ---------------------------------------------------------------------------
+// Chatterfang + Peregrin Took: the affected player orders the two appenders
+// ---------------------------------------------------------------------------
+
+const CHATTERFANG_NAME: &str = "Chatterfang, Squirrel General";
+const PEREGRIN_NAME: &str = "Peregrin Took";
+
+/// P0 controls Chatterfang and Peregrin Took (real card data) and casts
+/// `spell` from hand, up to its first decision.
+fn chatterfang_peregrin_cast(spell: &str) -> GameRunner {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in [CHATTERFANG_NAME, PEREGRIN_NAME] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let spell = scenario.add_real_card(P0, spell, Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Red, ManaType::White, ManaType::White]
+            .into_iter()
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    runner
+}
+
+/// CR 616.1 + CR 616.1e + CR 616.1f: both replacements modify the one
+/// creation event, so P0 is asked which applies first, and the other then
+/// applies to the modified event. CR 614.1a + CR 614.5: Peregrin Took adds
+/// one Food to that event however many tokens it creates. Chatterfang adds a
+/// Squirrel for each token the event creates when it applies — the Food too
+/// when Peregrin Took went first.
+fn assert_chatterfang_peregrin_order(
+    spell: &str,
+    (created, count): (&str, usize),
+    first: &'static str,
+    squirrels: usize,
+) {
+    let mut runner = chatterfang_peregrin_cast(spell);
+    settle(&mut runner, &[order(2, first)], Until::StackEmpty);
+    assert_eq!(
+        tokens(&runner, created).len(),
+        count,
+        "{first} first: {created}"
+    );
+    assert_eq!(
+        tokens(&runner, "Squirrel").len(),
+        squirrels,
+        "{first} first: Squirrels"
+    );
+    assert_eq!(
+        tokens(&runner, "Food").len(),
+        1,
+        "{first} first: one Food for the one creation event"
+    );
+}
+
+/// Issue #10915: Strike It Rich makes one Treasure. Chatterfang first gives
+/// 1 Treasure, 1 Squirrel, 1 Food; Peregrin Took first gives 1 Treasure,
+/// 2 Squirrels, 1 Food.
+#[test]
+fn chatterfang_and_peregrin_order_one_treasure() {
+    assert_chatterfang_peregrin_order("Strike It Rich", ("Treasure", 1), CHATTERFANG_NAME, 1);
+    assert_chatterfang_peregrin_order("Strike It Rich", ("Treasure", 1), PEREGRIN_NAME, 2);
+}
+
+/// Issue #9684: Raise the Alarm makes two Soldiers in one event, so Peregrin
+/// Took still adds one Food. Chatterfang first gives 2 Soldiers, 2 Squirrels,
+/// 1 Food; Peregrin Took first gives 2 Soldiers, 3 Squirrels, 1 Food.
+#[test]
+fn chatterfang_and_peregrin_order_two_soldiers() {
+    assert_chatterfang_peregrin_order("Raise the Alarm", ("Soldier", 2), CHATTERFANG_NAME, 2);
+    assert_chatterfang_peregrin_order("Raise the Alarm", ("Soldier", 2), PEREGRIN_NAME, 3);
+}
+
+// ---------------------------------------------------------------------------
 // Released-shape compound parks (save-compat)
 // ---------------------------------------------------------------------------
 

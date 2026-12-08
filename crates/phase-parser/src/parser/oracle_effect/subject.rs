@@ -48,8 +48,9 @@ use super::super::oracle_static::{
     cant_block_object_mode, classify_block_exception, parse_additive_type_clause_modifications,
     parse_block_object_filter, parse_cant_attack_defended_scope_nom,
     parse_cant_be_activated_exemption_in_text, parse_chosen_qualifier_subject,
-    parse_continuous_modifications, parse_continuous_subject_filter, parse_static_line,
-    parse_static_line_multi, parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
+    parse_continuous_modifications, parse_continuous_subject_filter,
+    parse_replacement_type_with_quoted_ability, parse_static_line, parse_static_line_multi,
+    parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
 };
 use super::super::oracle_target::{
     bare_pronoun_names_ability_source, parse_block_filter_phrase, parse_target,
@@ -581,7 +582,7 @@ fn try_parse_subject_additive_type_clause(text: &str, ctx: &mut ParseContext) ->
     if let Some(clause) = try_parse_contracted_subject_additive_type_clause(text, ctx) {
         return Some(clause);
     }
-    if let Some(clause) = try_parse_plural_arrival_additive_type_clause(text, ctx) {
+    if let Some(clause) = try_parse_plural_arrival_type_clause(text, ctx) {
         return Some(clause);
     }
 
@@ -616,10 +617,7 @@ fn try_parse_subject_additive_type_clause(text: &str, ctx: &mut ParseContext) ->
     })
 }
 
-fn try_parse_plural_arrival_additive_type_clause(
-    text: &str,
-    ctx: &ParseContext,
-) -> Option<ClauseAst> {
+fn try_parse_plural_arrival_type_clause(text: &str, ctx: &ParseContext) -> Option<ClauseAst> {
     let affected = ctx.prior_battlefield_arrivals.clone()?;
     let lower = text.to_lowercase();
     let (_, descriptor) = nom_on_lower(text, &lower, |input| {
@@ -627,15 +625,25 @@ fn try_parse_plural_arrival_additive_type_clause(
             (),
             (
                 tag("they"),
-                nom_condition::parse_apostrophe,
-                tag("re "),
+                alt((
+                    tag(" are "),
+                    preceded(nom_condition::parse_apostrophe, tag("re ")),
+                )),
                 not(alt((tag("a "), tag("an ")))),
             ),
         )
         .parse(input)
     })?;
     let application = subject_filter_application(affected, false)?;
-    let clause = build_additive_type_continuous_clause(&application, &format!("are {descriptor}"))?;
+    let predicate = format!("are {descriptor}");
+    let clause = build_additive_type_continuous_clause(&application, &predicate).or_else(|| {
+        let modifications = parse_replacement_type_with_quoted_ability(descriptor)?;
+        Some(build_permanent_subject_clause(
+            &application,
+            &predicate,
+            modifications,
+        ))
+    })?;
 
     Some(ClauseAst::SubjectPredicate {
         subject: Box::new(subject_phrase_ast(Some(application))),
@@ -643,7 +651,7 @@ fn try_parse_plural_arrival_additive_type_clause(
             effect: clause.effect,
             duration: clause.duration,
             sub_ability: clause.sub_ability,
-            // CR 611.2e: the contraction expresses the characteristic with entry.
+            // CR 400.7j + CR 611.2e: the copula describes only the arrivals, with entry.
             onset: ContinuousEffectOnset::WithEntry,
         }),
     })
@@ -1012,6 +1020,7 @@ fn build_conditional_protection_grant_clause(
         .collect();
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -1076,10 +1085,25 @@ fn build_additive_type_continuous_clause(
         return None;
     }
     let modifications = parse_additive_type_clause_modifications(predicate)?;
+    Some(build_permanent_subject_clause(
+        application,
+        predicate,
+        modifications,
+    ))
+}
+
+/// CR 611.2a + CR 611.2c: an unstated duration lasts indefinitely for the
+/// objects bound when the effect begins.
+fn build_permanent_subject_clause(
+    application: &SubjectApplication,
+    predicate: &str,
+    modifications: Vec<ContinuousModification>,
+) -> ParsedEffectClause {
     let affected = static_affected_for_application(application);
 
-    Some(ParsedEffectClause {
+    ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -1101,7 +1125,7 @@ fn build_additive_type_continuous_clause(
         optional: false,
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    }
 }
 
 /// CR 611.3 + CR 105.2 + CR 305.7: "all `<X>` become `<P>` and all `<Y>` become
@@ -1168,6 +1192,7 @@ fn try_parse_compound_all_subjects_become_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -1917,6 +1942,7 @@ fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> 
     }
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -2199,6 +2225,7 @@ fn try_parse_target_and_same_name_pump_clause(
     };
     let mass_clause = ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -2354,6 +2381,7 @@ fn try_parse_subject_restriction_clause(
         let affected = static_affected_for_application(&application);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -2413,6 +2441,7 @@ fn try_parse_subject_restriction_clause(
                 .collect();
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                damage_source_subject: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -2451,6 +2480,7 @@ fn try_parse_subject_restriction_clause(
             let affected = static_affected_for_application(&application);
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                damage_source_subject: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -2519,6 +2549,7 @@ fn try_parse_subject_restriction_clause(
             if let Some(application) = broadcast {
                 return Some(ParsedEffectClause {
                     history: Vec::new(),
+                    damage_source_subject: None,
                     head_text: None,
                     optional_targeting: false,
                     unlowered_guard: None,
@@ -2566,6 +2597,7 @@ fn try_parse_subject_restriction_clause(
                 ) {
                     return Some(ParsedEffectClause {
                         history: Vec::new(),
+                        damage_source_subject: None,
                         head_text: None,
                         optional_targeting: false,
                         unlowered_guard: None,
@@ -2603,6 +2635,7 @@ fn try_parse_subject_restriction_clause(
             let affected = static_affected_for_application(&application);
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                damage_source_subject: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -2674,6 +2707,7 @@ fn try_parse_subject_restriction_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -2725,6 +2759,7 @@ fn try_parse_subject_restriction_clause(
         let mode = StaticMode::CantBeRegenerated;
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -2764,6 +2799,7 @@ fn try_parse_subject_restriction_clause(
         let affected = static_affected_for_application(&application);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -2902,6 +2938,7 @@ fn try_parse_can_attack_with_defender(
     }
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -2954,6 +2991,7 @@ fn try_parse_targeting_bypass_clause(text: &str) -> Option<ParsedEffectClause> {
     }
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -3016,6 +3054,7 @@ fn try_parse_can_block_additional(
     let affected = static_affected_for_application(&application);
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -6039,6 +6078,7 @@ fn try_split_pump_compound(
     };
     Some(ParsedEffectClause {
         history,
+        damage_source_subject: None,
         head_text: Some(pump_part.to_string()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -6288,6 +6328,7 @@ fn build_keyword_choice_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -6495,6 +6536,7 @@ fn build_pt_choice_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -6545,6 +6587,7 @@ fn build_continuous_clause(
         let effect = build_pump_effect(&application, power, toughness);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -6605,6 +6648,7 @@ fn build_continuous_clause(
     {
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -6726,6 +6770,7 @@ fn build_continuous_clause(
         let effect = build_pump_effect(&application, power, toughness);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -6767,6 +6812,7 @@ fn build_continuous_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7118,6 +7164,7 @@ fn build_become_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7153,6 +7200,7 @@ fn build_become_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7214,6 +7262,7 @@ fn build_become_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7354,6 +7403,7 @@ fn build_become_clause(
         let recipient = copy_recipient_for_application(&application, &target);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7398,6 +7448,7 @@ fn build_become_clause(
         let recipient = copy_recipient_for_application(&application, &target);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7445,6 +7496,7 @@ fn build_become_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7509,6 +7561,7 @@ fn build_become_clause(
     let affected = static_affected_for_application(&application);
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7651,6 +7704,7 @@ fn try_parse_become_and_attack_if_able(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7763,6 +7817,7 @@ fn try_parse_set_life_total(
         .unwrap_or_else(|| application.affected.clone());
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8043,6 +8098,7 @@ fn try_parse_become_choice(
 
     let clause = ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8125,6 +8181,7 @@ fn build_life_lock_clause(scope_filter: TargetFilter) -> ParsedEffectClause {
     };
     ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8211,6 +8268,7 @@ fn build_restriction_clause(
             .description(predicate.to_string());
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -8425,6 +8483,7 @@ fn build_restriction_clause(
                 .description(predicate.to_string());
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                damage_source_subject: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -8560,6 +8619,7 @@ fn build_restriction_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -9350,6 +9410,7 @@ fn try_parse_copula_goaded_clause(
     };
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -9402,6 +9463,7 @@ fn build_goaded_restriction_clause(
     }
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -9568,6 +9630,7 @@ pub(super) fn try_parse_each_deals_damage_equal_to_power(text: &str) -> Option<P
     // `ability.targets` vector, never `extra_source`.
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         multi_target: Some(multi_target),
         ..super::parsed_clause(Effect::EachDealsDamageEqualToPower {
@@ -10360,6 +10423,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plural_arrival_replacement_type_grants_ability_with_entry() {
+        let text =
+            r#"They are Food artifacts with "{2}, {T}, Sacrifice this artifact: You gain 3 life.""#;
+        let unbound = ParseContext::default();
+        assert!(try_parse_plural_arrival_type_clause(text, &unbound).is_none());
+        let ctx = ParseContext {
+            prior_battlefield_arrivals: Some(TargetFilter::ParentTarget),
+            ..ParseContext::default()
+        };
+        let Some(ClauseAst::SubjectPredicate { subject, predicate }) =
+            try_parse_plural_arrival_type_clause(text, &ctx)
+        else {
+            panic!("expected a bound arrival predicate");
+        };
+        assert_eq!(subject.affected, Some(TargetFilter::ParentTarget));
+        let PredicateAst::Continuous {
+            effect: Effect::GenericEffect {
+                static_abilities, ..
+            },
+            duration: Some(Duration::Permanent),
+            onset: ContinuousEffectOnset::WithEntry,
+            ..
+        } = predicate.as_ref()
+        else {
+            panic!("expected an indefinite with-entry effect: {predicate:?}");
+        };
+        assert!(matches!(
+            static_abilities[0].modifications.as_slice(),
+            [
+                ContinuousModification::SetCardTypes { .. },
+                ContinuousModification::RemoveAllSubtypes { .. },
+                ContinuousModification::AddSubtype { subtype },
+                ContinuousModification::GrantAbility { .. }
+            ] if subtype == "Food"
+        ));
+        assert!(try_parse_plural_arrival_type_clause(&format!("{text} extra"), &ctx).is_none());
+    }
+
+    #[test]
     fn r2_owner_anaphor_requires_prior_object_declaration() {
         let app = parse_subject_application("its owner", &mut ParseContext::default())
             .expect("owner subject");
@@ -10613,6 +10715,7 @@ mod tests {
                 MultiTargetSpec::up_to(QuantityExpr::Ref {
                     qty: crate::types::ability::QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
             ] {
@@ -11694,7 +11797,7 @@ mod tests {
                 effect,
                 Effect::EachSourceDealsDamage {
                     amount: QuantityExpr::Ref {
-                        qty: QuantityRef::Power { scope: ObjectScope::BatchSource }
+                        qty: QuantityRef::Power { scope: ObjectScope::BatchSource, .. }
                     },
                     ..
                 }
@@ -11733,7 +11836,8 @@ mod tests {
                 amount,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::BatchSource
+                        scope: ObjectScope::BatchSource,
+                        ..
                     }
                 }
             ),
@@ -11785,7 +11889,8 @@ mod tests {
                 amount,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::BatchSource
+                        scope: ObjectScope::BatchSource,
+                        ..
                     }
                 }
             ),
@@ -11815,7 +11920,8 @@ mod tests {
                 amount,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::BatchSource
+                        scope: ObjectScope::BatchSource,
+                        ..
                     }
                 }
             ),
@@ -11856,7 +11962,8 @@ mod tests {
                 exprs: vec![
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::BatchSource
+                            scope: ObjectScope::BatchSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     },
                     QuantityExpr::Ref {
@@ -11905,7 +12012,7 @@ mod tests {
                 positive,
                 Effect::EachSourceDealsDamage {
                     amount: QuantityExpr::Ref {
-                        qty: QuantityRef::Power { scope: ObjectScope::BatchSource }
+                        qty: QuantityRef::Power { scope: ObjectScope::BatchSource, .. }
                     },
                     ..
                 }
@@ -11952,7 +12059,8 @@ mod tests {
             amount,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::BatchSource
+                    scope: ObjectScope::BatchSource,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             },
             "Moonlight Hunt amount must be Ref(Power{{BatchSource}}), got {amount:?}"
@@ -12000,7 +12108,8 @@ mod tests {
             amount,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::BatchSource
+                    scope: ObjectScope::BatchSource,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             },
             "Nissa's Judgment amount must be Ref(Power{{BatchSource}}), got {amount:?}"
@@ -12062,7 +12171,8 @@ mod tests {
             amount,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::BatchSource
+                    scope: ObjectScope::BatchSource,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             }
         );
@@ -13429,7 +13539,8 @@ mod tests {
             Effect::GainLife {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Target
+                        scope: crate::types::ability::ObjectScope::Target,
+                        ..
                     }
                 },
                 player: TargetFilter::ParentTargetOwner
@@ -13468,7 +13579,8 @@ mod tests {
             Effect::GainLife {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Target
+                        scope: crate::types::ability::ObjectScope::Target,
+                        ..
                     }
                 },
                 player: TargetFilter::ParentTargetController
@@ -14884,7 +14996,8 @@ mod tests {
                 ContinuousModification::SetPowerDynamic {
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Source
+                            scope: crate::types::ability::ObjectScope::Source,
+                            ..
                         }
                     }
                 }
@@ -14945,6 +15058,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],

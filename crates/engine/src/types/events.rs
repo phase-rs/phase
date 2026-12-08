@@ -962,6 +962,7 @@ impl EventObjectSnapshot {
             // follow-up (option a): snapshot prepared onto EventObjectSnapshot.
             | FilterProp::Prepared
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             // CR 108.2 + CR 108.2b: event snapshots retain token status but not whether
             // a nontoken object is a copy, so card representation cannot be reconstructed.
@@ -1806,9 +1807,11 @@ pub enum GameEvent {
         /// happened *to*, frozen at the instruction that caused it.
         ///
         /// `None` for ordinary completions, whose observers do not interrogate a subject.
-        /// `Some` for Connive (CR 701.50a), where the conniver may leave the battlefield —
-        /// or return as a new incarnation at the same `source_id` — before the completion
-        /// event's triggers are matched. Boxed to keep `GameEvent`'s size down.
+        /// `Some` for Connive (CR 701.50a), Attach, RevealUntil and GiveControl. For Connive
+        /// the conniver may leave the battlefield — or return as a new incarnation at the
+        /// same `source_id` — before the completion event's triggers are matched.
+        /// `targeting::extract_source_from_event` treats the subject as the event's named
+        /// object (CR 608.2k). Boxed to keep `GameEvent`'s size down.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<Box<EventObjectSnapshot>>,
     },
@@ -1850,6 +1853,11 @@ pub enum GameEvent {
     },
     BlockersDeclared {
         assignments: Vec<(ObjectId, ObjectId)>,
+        /// CR 400.7 + CR 509.3a: the exact blocker incarnation for each
+        /// assignment, parallel to `assignments`. Legacy and synthetic events
+        /// may leave this empty; those callers retain the bare-id fallback.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocker_incarnations: Vec<Option<u64>>,
     },
     /// CR 509.3c + CR 509.3e: An attacker-side becomes-blocked occurrence whose
     /// referent is the ATTACKER. Raw form: an effect or an entering blocker
@@ -2938,6 +2946,33 @@ mod tests {
             json["data"].get("activation_cost").is_none(),
             "an event with no bound cost omits the key"
         );
+    }
+
+    #[test]
+    fn ability_activated_fixed_count_exile_cost_round_trips() {
+        // A production-shaped activation event carrying a fixed-count exile
+        // cost (Psychatog's "Exile two cards from your graveyard") round-trips
+        // through serde_json. serde_json decodes the count via `visit_u64`; the
+        // WASM `visit_i64` arm is covered by phase-ast's
+        // `exile_cost_count_accepts_wasm_integer_dispatch`.
+        let original = GameEvent::AbilityActivated {
+            player_id: PlayerId(1),
+            source_id: ObjectId(9),
+            kind: ActivatedAbilityKind::Mana,
+            departed_source_lki: None,
+            trigger_state: ActivationTriggerState::Pending,
+            stack_entry: None,
+            activation_cost: BoundActivationCost::Cost(Box::new(AbilityCost::Exile {
+                count: 2,
+                zone: Some(Zone::Graveyard),
+                filter: None,
+            })),
+            loyalty_counters_removed: None,
+        };
+        let json = serde_json::to_value(&original).unwrap();
+        assert_eq!(json["data"]["activation_cost"]["Cost"]["count"], 2);
+        let back: GameEvent = serde_json::from_value(json).unwrap();
+        assert_eq!(back, original);
     }
 
     #[test]

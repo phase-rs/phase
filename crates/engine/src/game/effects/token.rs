@@ -1642,8 +1642,11 @@ fn drive_token_event_delivery(
     // (`deliver_with_held_copy_owner`). The window closes before the owner is re-parked,
     // at whichever exit the delivery took, so the re-park reads the frame and the order
     // of the re-park is unchanged.
-    let (delivery, owed) = deliver_with_held_copy_owner(state, held_frame.as_ref(), |state| {
-        deliver_token_event_positions(state, cursor, pause_event, events)
+    // Keep the remaining positions of a resumed event in the same pre-entry board segment.
+    let (delivery, owed) = crate::game::pre_entry_view::with_copy_batch_board(state, |state| {
+        deliver_with_held_copy_owner(state, held_frame.as_ref(), |state| {
+            deliver_token_event_positions(state, cursor, pause_event, events)
+        })
     });
     // CR 608.2c: a paused exit hands over what it owes now and settles the
     // offered batch; a completed one hands over the event's ids.
@@ -2668,8 +2671,10 @@ pub(crate) fn materialize_token_copy_body(
     let mut values = copy.values.clone();
     let cda_pruning = super::copy_exception::prune_copy_exception_overridden_cdas(
         &values.static_definitions,
+        &mut values.keywords,
         &copy.additional_modifications,
     );
+    cda_pruning.restore_mana_cost_colors(&mut values.color, &values.mana_cost);
     values.static_definitions = Arc::new(cda_pruning.definitions);
     apply_copiable_values_to_liminal_object(object, &values, &copy.display);
 
@@ -3394,8 +3399,17 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
         // No as-enters host choice runs for a forced entry (the raw command
         // contract), so nothing is decided.
         TokenEntryMode::Forced => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
+        // CR 303.4f + CR 614.12: the tokens of the same batch (the copy-token
+        // resolution's and this batch's earlier ones) are entering at the same
+        // time, so they are never hosts. Read here rather than through
+        // `entering_token_co_entrants`: the liminal entry was removed above.
         TokenEntryMode::Standard if entry.attach_to.is_none() => {
-            crate::game::zone_pipeline::entering_aura_hosts(state, entry_ref)
+            let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
+                state,
+                entry_ref,
+                &entry.created_ids,
+            );
+            crate::game::zone_pipeline::entering_aura_hosts(state, entry_ref, &co_entrants)
         }
         TokenEntryMode::Standard => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
     };
@@ -9987,8 +10001,11 @@ mod tests {
         );
 
         events.clear();
-        assert!(crate::game::turns::execute_cleanup(&mut state, &mut events).is_none());
-        crate::game::sba::check_state_based_actions(&mut state, &mut events);
+        // CR 514.3a: the Aura SBA opens priority even with no trigger on the stack.
+        assert!(matches!(
+            crate::game::turns::execute_cleanup(&mut state, &mut events),
+            Some(crate::types::game_state::WaitingFor::Priority { .. })
+        ));
 
         assert!(
             !state.objects[&foundry]
@@ -13373,6 +13390,7 @@ mod tests {
         let its_power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Recipient,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let (state, ability, _) = entry_counter_fixture(its_power.clone());

@@ -733,6 +733,7 @@ mod tests {
                 description: None,
                 source_name: "Declined Trigger".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1414,6 +1415,9 @@ mod tests {
                     up_to: false,
                     unless_filter: None,
                     discard_frame: None,
+                    occurrence_owner: Some(
+                        engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                    ),
                 },
             ),
         ];

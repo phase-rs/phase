@@ -214,6 +214,8 @@ pub(crate) enum ControllerTense {
 pub(crate) enum PlayerAnaphor {
     /// "that player".
     ThatPlayer,
+    /// "that opponent", with no context-free controller seed.
+    ThatOpponent,
     /// "they".
     They,
     /// "its controller" / "their controller".
@@ -274,6 +276,20 @@ fn controller_verb_plural(input: &str) -> OracleResult<'_, ControllerTense> {
     .parse(input)
 }
 
+fn demonstrative_controller_subject(input: &str) -> OracleResult<'_, ControllerSubject> {
+    map(
+        preceded(
+            tag("that "),
+            alt((
+                value(PlayerAnaphor::ThatPlayer, tag("player")),
+                value(PlayerAnaphor::ThatOpponent, tag("opponent")),
+            )),
+        ),
+        ControllerSubject::Anaphoric,
+    )
+    .parse(input)
+}
+
 fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubject> {
     alt((
         value(
@@ -327,10 +343,7 @@ fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubjec
                 ),
             )),
         ),
-        value(
-            ControllerSubject::Anaphoric(PlayerAnaphor::ThatPlayer),
-            tag("that player"),
-        ),
+        demonstrative_controller_subject,
         value(
             ControllerSubject::Anaphoric(PlayerAnaphor::ItsController),
             terminated(alt((tag("its"), tag("their"))), tag(" controller")),
@@ -379,13 +392,13 @@ pub(crate) fn parse_controller_phrase(input: &str) -> OracleResult<'_, Controlle
                 },
                 tag("you don't control"),
             ),
-            value(
-                ControllerPhrase {
-                    subject: ControllerSubject::Anaphoric(PlayerAnaphor::ThatPlayer),
+            map(
+                preceded(tag("controlled by "), demonstrative_controller_subject),
+                |subject| ControllerPhrase {
+                    subject,
                     form: ControllerForm::Passive,
                     tense: ControllerTense::Present,
                 },
-                preceded(tag("controlled by "), tag("that player")),
             ),
             map(
                 (plural_controller_subject, controller_verb_plural),

@@ -332,6 +332,7 @@ fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoiceP
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         let reader = match action {
             LocalAction::Destroy => {

@@ -2,6 +2,7 @@ use std::collections::{HashSet, VecDeque};
 
 use crate::analysis::resource::ResourceAxis;
 use crate::game::filter::{matches_target_filter_including_phased_out, FilterContext};
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     ControlWindow, DelayedTriggerCondition, Duration, EffectKind, GameRestriction,
@@ -12,8 +13,9 @@ use crate::types::events::GameEvent;
 use crate::types::format::GameFormat;
 use crate::types::game_state::{
     AutoPassMode, EmptyPoolLifeLossCause, ExtraPhase, ExtraTurn, GameState, InsertedPhaseResume,
-    LoopCollapseAxis, PayableResource, PendingCounterAddition, PendingEffectResolved,
-    PendingEmptyPoolLifeLoss, StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
+    LoopCollapseAxis, PayableResource, PendingBatchZoneChangeCause, PendingCleanupDiscards,
+    PendingCounterAddition, PendingEffectResolved, PendingEmptyPoolLifeLoss, StagedMemberOperation,
+    StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
@@ -24,6 +26,7 @@ use crate::types::statics::{HandSizeModification, StaticMode, StaticModeKind};
 use super::combat;
 use super::combat_damage;
 use super::day_night;
+use super::derived_views::PassDestination;
 use super::functioning_abilities::static_kind_present;
 use super::priority;
 use super::turn_control;
@@ -229,6 +232,129 @@ impl ScheduledSuccessor {
     }
 }
 
+/// CR 510.4: after first-strike damage the next damage step is still owed.
+pub(super) fn regular_damage_pending(state: &GameState) -> bool {
+    matches!(state.phase, Phase::CombatDamage)
+        && state
+            .combat
+            .as_ref()
+            .is_some_and(|c| !c.regular_damage_done)
+}
+
+/// CR 117.4: classify the next scheduled boundary, without performing a choice.
+pub(super) fn projected_pass_step(state: &GameState) -> PassDestination {
+    if regular_damage_pending(state) || state.phase == Phase::Cleanup {
+        // CR 514.3a: priority in cleanup is followed by another cleanup.
+        return PassDestination::Step(state.phase);
+    }
+    let mut leaving = state.phase;
+    loop {
+        let successor = ScheduledSuccessor::plan(state, leaving);
+        if successor.ends_turn() {
+            return PassDestination::NextTurn;
+        }
+        let (next, added) = match successor {
+            ScheduledSuccessor::Insert { index, .. } => {
+                (state.extra_phases[index].segment.first_step(), true)
+            }
+            ScheduledSuccessor::Natural { next, unwound } => {
+                (next, unwound < state.extra_phase_resume.len())
+            }
+        };
+        if leaving == Phase::EndCombat && state.combat.is_some() && (added || next.is_combat()) {
+            // The next combat unit observes the board *after* this one ends.
+            return projected_replaced_step(state);
+        }
+        let combat_skip = combat_step_skipped(state, next);
+        if !combat_skip && replacement::begin_phase_has_replacement(state, next) {
+            return projected_replaced_step(state);
+        }
+        if combat_skip
+            || step_skip_in_unit(state, next, added).is_some()
+            || (next == Phase::Draw && super::horde::is_horde_turn(state))
+        {
+            // An inserted or interrupted unit can change the resume stack.
+            // Only that exceptional case needs to consume the schedule.
+            if !state.extra_phases.is_empty() || !state.extra_phase_resume.is_empty() {
+                return projected_replaced_step(state);
+            }
+            leaving = next;
+            continue;
+        }
+        if next == Phase::Cleanup {
+            if added || !state.extra_phases.is_empty() || !state.extra_phase_resume.is_empty() {
+                return projected_replaced_step(state);
+            }
+            return cleanup_pass_destination(state);
+        }
+        return PassDestination::Step(next);
+    }
+}
+
+fn cleanup_pass_destination(state: &GameState) -> PassDestination {
+    if cleanup_discard_requirements(state).next().is_some() {
+        return PassDestination::Step(Phase::Cleanup);
+    }
+    // CR 514.3a: ending continuous effects can cause an SBA or trigger;
+    // a pending or delayed trigger may also require priority in cleanup.
+    // CR 500.5 + CR 106.4: unspent mana empties as the end step ends, unless
+    // an effect lets its player keep it (CR 101.1, e.g. Omnath, Locus of
+    // Mana). A player losing unspent mana can cause triggers that cleanup
+    // must put on the stack (Yurlok of Scorch Thrash with Exquisite Blood).
+    // Neither retention nor those observers is read here, so any unspent
+    // mana leaves the destination unknown.
+    if !state.transient_continuous_effects.is_empty()
+        || !state.delayed_triggers.is_empty()
+        || !state.deferred_triggers.is_empty()
+        || state
+            .players
+            .iter()
+            .any(|player| player.mana_pool.total() > 0)
+    {
+        PassDestination::Unknown
+    } else {
+        PassDestination::NextTurn
+    }
+}
+
+/// A replaced step can consume a one-shot skip or unwind a nested inserted
+/// phase. Walk those transitions with the real replacement and schedule state
+/// on an isolated copy. Never execute a step, draw a card or start a turn.
+fn projected_replaced_step(state: &GameState) -> PassDestination {
+    let mut cursor = state.clone();
+    let mut events = Vec::new();
+    loop {
+        let successor = ScheduledSuccessor::plan(&cursor, cursor.phase);
+        if successor.ends_turn() {
+            return PassDestination::NextTurn;
+        }
+        let (_, next) = leave_scheduled_step(&mut cursor, successor);
+        match propose_step_begin(&mut cursor, next, &mut events) {
+            ReplacementResult::Prevented => {
+                skip_past_prevented_step(&mut cursor, next);
+                continue;
+            }
+            ReplacementResult::NeedsChoice(_) => return PassDestination::Unknown,
+            ReplacementResult::Execute(_) => {}
+        }
+        cursor.phase = next;
+        if should_skip_step_now(&mut cursor, next)
+            || (next == Phase::Draw && super::horde::is_horde_turn(&cursor))
+        {
+            continue;
+        }
+        if next != Phase::Cleanup || in_added_unit(&cursor) {
+            return PassDestination::Step(next);
+        }
+        let cleanup = cleanup_pass_destination(&cursor);
+        if cleanup != PassDestination::NextTurn {
+            return cleanup;
+        }
+        // Natural cleanup normally names the turn boundary. An inserted unit
+        // after it still belongs to this turn; follow the scheduler to it.
+    }
+}
+
 /// CR 500.5: Advance through phase/step successors until one phase entry has
 /// been committed.
 pub fn advance_phase(state: &mut GameState, events: &mut Vec<GameEvent>) {
@@ -331,15 +457,7 @@ fn advance_phase_hop(state: &mut GameState, events: &mut Vec<GameEvent>) -> Phas
     // phase will occur first" per CR 500.8). Successor selection, including
     // CR 500.8 + CR 500.9 + CR 500.10 continuation after every inserted unit, is
     // `take_scheduled_successor`.
-    let (removed, next) = take_scheduled_successor(state, successor);
-
-    // CR 511.3: End Combat teardown happens when the step ends, after its
-    // priority window, not when the step begins. CR 614.10a: a skipped combat
-    // phase never began, so what waits for the end of a combat (Trench Behemoth's
-    // "next combat phase") waits past it.
-    if leaving == Phase::EndCombat && state.combat.is_some() {
-        complete_end_combat_teardown(state);
-    }
+    let (removed, next) = leave_scheduled_step(state, successor);
 
     // CR 500.5 + CR 101.4: the empty-pool events this transition raises belong
     // to the ENDING phase of the outgoing turn, and replacement-choice ordering
@@ -375,6 +493,19 @@ fn advance_phase_hop(state: &mut GameState, events: &mut Vec<GameEvent>) -> Phas
         events,
         apnap_anchor,
     )))
+}
+
+/// CR 511.3: the outgoing combat ends before replacements see the proposed
+/// new step. Use the same outgoing board for a projected and a committed hop.
+fn leave_scheduled_step(
+    state: &mut GameState,
+    successor: ScheduledSuccessor,
+) -> (Option<ExtraPhase>, Phase) {
+    let next = take_scheduled_successor(state, successor);
+    if state.phase == Phase::EndCombat && state.combat.is_some() {
+        complete_end_combat_teardown(state);
+    }
+    next
 }
 
 /// CR 614.1b + CR 614.10 + CR 500.11: Route phase/step starts through the
@@ -810,6 +941,7 @@ fn enter_phase(
     apnap_anchor: Option<PlayerId>,
 ) -> PhaseEntryOutcome {
     use std::collections::VecDeque;
+    let transition_start = events.len();
 
     // CR 500.4 + CR 510.2: a combat-damage batch parked on a CR 616.1 life-gain
     // ordering choice belongs to the combat-damage step's turn-based action. The
@@ -906,6 +1038,13 @@ fn enter_phase(
             scheduled_begin: None,
         });
     drain_pending_phase_transition_progress(state, events);
+    // CR 106.4 + CR 514.3a: mana-loss observers belong to cleanup's waiting batch,
+    // even though their events precede PhaseChanged. Park this segment before a
+    // replacement pause returns; deferred_triggers, not an action-local index,
+    // preserves it across the next action and checked save/restore.
+    if entering_cleanup {
+        defer_cleanup_observers(state, events, transition_start);
+    }
     match state.pending_phase_transition_progress.clone() {
         Some(progress) => PhaseEntryOutcome::Paused {
             successor: next,
@@ -914,6 +1053,11 @@ fn enter_phase(
         },
         None => PhaseEntryOutcome::Entered { successor: next },
     }
+}
+
+/// CR 514.3a + CR 500.5: a repeated cleanup is a new step, including mana settlement.
+pub(super) fn begin_repeated_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) {
+    enter_phase(state, Phase::Cleanup, events, None);
 }
 
 /// CR 732.2a: the APNAP-first player (turn order) who still holds a non-empty deferred
@@ -1182,6 +1326,23 @@ pub(super) fn drain_pending_phase_transition_progress(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) {
+    let drain_start = events.len();
+    drain_pending_phase_transition_segment(state, events);
+    // CR 106.4 + CR 514.3a + CR 603.3b: a drain entering cleanup may pause once per
+    // player, and each answer is its own action whose buffer nothing else scans.
+    // Whatever this call appended before pausing belongs to cleanup's waiting
+    // batch, so park it here, at the one place every pause leaves through.
+    // Claims keep this idempotent with the callers' own deferral of a larger range.
+    if state
+        .pending_phase_transition_progress
+        .as_ref()
+        .is_some_and(|progress| progress.entering_cleanup)
+    {
+        defer_cleanup_observers(state, events, drain_start);
+    }
+}
+
+fn drain_pending_phase_transition_segment(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // The typed phase cursor is parked while an interactive substitute owns
     // resolution. A cursor's mere presence is not authority to drain it.
     if state
@@ -1470,6 +1631,14 @@ pub(crate) fn resume_deferred_step_triggers(
     }
     let owed = state.deferred_step_trigger_resume.take().is_some();
     (owed && matches!(state.waiting_for, WaitingFor::Priority { .. })).then(|| {
+        // CR 514.3a + CR 603.3b: the final resumed segment joins the observers
+        // retained before the pause, before cleanup's actions and SBA settlement.
+        // Earlier answers were collected by the ordinary post-action pipeline;
+        // this answer still owns its complete step-entry buffer.
+        if state.phase == Phase::Cleanup {
+            let (_, entry_events) = step_entry_events(state, events);
+            defer_cleanup_observers(state, &entry_events, 0);
+        }
         // CR 502.3 + CR 500.8: the entered step can be an added untap step whose leave ends
         // the turn while a resolution is live, so the interpreter stops with the untap done
         // and the window from before the run standing. CR 502.4: that is no window to hand
@@ -3639,17 +3808,458 @@ fn clear_cleanup_damage(state: &mut GameState, events: &mut Vec<GameEvent>) {
     }
 }
 
-/// Execute the cleanup step. Returns `Some(WaitingFor)` if the player must
-/// choose which cards to discard down to maximum hand size, or `None` if
-/// cleanup completes immediately.
-///
-/// CR 514.3a: a `Some` return also means that triggered abilities were put on
-/// the stack at the end of the step and the active player must receive priority
-/// before another cleanup step begins. Those abilities are the ones the control
-/// reversion triggered (collected as it is published), the delayed abilities
-/// waiting for this cleanup step (collected with them), and any batch parked
-/// before cleanup, settled together at the tail of this function.
+/// CR 514.1 + CR 805.6: every living active hand has its own maximum.
+fn cleanup_discard_requirements(state: &GameState) -> impl Iterator<Item = (PlayerId, usize)> + '_ {
+    super::players::turn_players(state)
+        .into_iter()
+        .filter_map(move |id| {
+            let hand = &state.players.iter().find(|p| p.id == id)?.hand;
+            let excess = hand.len().saturating_sub(maximum_hand_size(state, id)?);
+            (excess != 0).then_some((id, excess))
+        })
+}
+
+/// CR 514.1 + CR 402.3: an external discard answer names a complete active hand.
+fn validate_cleanup_offer(
+    state: &GameState,
+    player: PlayerId,
+    count: usize,
+    cards: &[ObjectId],
+) -> Result<(), String> {
+    if state.phase != Phase::Cleanup
+        || count == 0
+        || !super::players::turn_players(state).contains(&player)
+        || !state
+            .players
+            .iter()
+            .any(|p| p.id == player && count <= p.hand.len() && p.hand_matches(cards))
+    {
+        return Err("invalid cleanup hand offer".into());
+    }
+    Ok(())
+}
+
+/// Preserve only the representative's historical offered count; reconstruct
+/// teammates from the saved board, never the historical chooser's maximum.
+pub(crate) fn restore_legacy_cleanup_choices(state: &mut GameState) -> Result<(), String> {
+    let WaitingFor::DiscardToHandSize {
+        player,
+        count,
+        ref cards,
+    } = state.waiting_for
+    else {
+        return Ok(());
+    };
+    if state.pending_cleanup_discards.is_some() {
+        return Ok(());
+    }
+    validate_cleanup_offer(state, player, count, cards)?;
+    if player != state.active_player {
+        return Err("legacy cleanup offer does not name the active representative".into());
+    }
+    // CR 514.1 + CR 613.7a: the old build saved one prompt for the team's
+    // representative, after "until end of turn" effects had ended and before the
+    // layers are rebuilt. A teammate's maximum recomputed here can therefore be
+    // wrong (control that had not yet ended, grants whose timestamps are not yet
+    // rebuilt) and force a discard the player never owed. Their discard cannot
+    // be recovered, so refuse the save rather than invent it.
+    if cleanup_discard_requirements(state).any(|(seat, _)| seat != player) {
+        return Err(
+            "old save: a teammate's cleanup discard cannot be recovered from the saved board"
+                .into(),
+        );
+    }
+    let choices: VecDeque<_> = VecDeque::from([(player, count)]);
+    state.pending_cleanup_discards = Some(Box::new(PendingCleanupDiscards {
+        requirements: choices.iter().copied().collect(),
+        choices,
+        selected: VecDeque::new(),
+        legacy_offered: Some((player, count)),
+    }));
+    Ok(())
+}
+
+pub(crate) fn validate_cleanup_prompt(state: &GameState) -> Result<(), String> {
+    let WaitingFor::DiscardToHandSize {
+        player,
+        count,
+        ref cards,
+    } = state.waiting_for
+    else {
+        return Ok(());
+    };
+    validate_cleanup_offer(state, player, count, cards)?;
+    if let Some(batch) = &state.pending_cleanup_discards {
+        validate_cleanup_selection(state, batch)
+    } else {
+        Err("cleanup offer has no frozen collection requirements".into())
+    }
+}
+
+/// CR 514.1: a cleanup discard's delivery is staged in a batch.
+fn staged_cleanup_delivery(state: &GameState) -> bool {
+    state.resolution_stack.staged_batch_owners().any(|owner| {
+        owner.staged.as_ref().is_some_and(|batch| {
+            batch.members.iter().any(|member| {
+                matches!(
+                    member.request.cause,
+                    PendingBatchZoneChangeCause::Discard { source: None, .. }
+                )
+            })
+        })
+    })
+}
+
+/// CR 514.1 + CR 514.2 + CR 104.3b: whether the cleanup step's discard is being
+/// chosen or delivered, before any state-based action of the step.
+pub(crate) fn cleanup_discard_in_progress(state: &GameState) -> bool {
+    matches!(state.phase, Phase::Cleanup)
+        && (state.pending_cleanup_discards.is_some()
+            || matches!(state.waiting_for, WaitingFor::DiscardToHandSize { .. })
+            || staged_cleanup_delivery(state))
+}
+
+pub(crate) fn validate_cleanup_ownership(state: &GameState) -> Result<(), String> {
+    let staged = staged_cleanup_delivery(state);
+    if let Some(batch) = &state.pending_cleanup_discards {
+        validate_cleanup_selection(state, batch)?;
+        if staged
+            && (!batch.requirements.is_empty()
+                || !batch.choices.is_empty()
+                || !batch.selected.is_empty()
+                || batch.legacy_offered.is_some())
+        {
+            return Err("cleanup collection coexists with staged delivery".into());
+        }
+        return Ok(());
+    }
+    if state.game_end.is_some()
+        || state.match_phase != crate::types::match_config::MatchPhase::InGame
+        || matches!(state.waiting_for, WaitingFor::GameOver { .. })
+    {
+        return Ok(());
+    }
+    if staged {
+        return Err("staged cleanup delivery has no settlement carrier".into());
+    }
+    if state.phase == Phase::Cleanup
+        && matches!(state.waiting_for, WaitingFor::NamedChoice { .. })
+        && state.resolving_stack_entry.is_none()
+        && state.pending_replacement.is_none()
+        && state.pending_trigger.is_none()
+        && state.stack.is_empty()
+    {
+        let first = cleanup_discard_requirements(state)
+            .next()
+            .map_or(state.active_player, |(seat, _)| seat);
+        if state.waiting_for
+            == team_order_prompt(
+                state,
+                first,
+                cleanup_discard_requirements(state).map(|(seat, _)| seat),
+            )
+        {
+            return Err("cleanup team ordering has no collection carrier".into());
+        }
+    }
+    Ok(())
+}
+
+/// Validate both outstanding hands and pinned, still-unmoved selections.
+pub(super) fn validate_cleanup_selection(
+    state: &GameState,
+    batch: &PendingCleanupDiscards,
+) -> Result<(), String> {
+    if state.phase != Phase::Cleanup {
+        return Err("cleanup carrier outside cleanup".into());
+    }
+    if batch.choices.is_empty() {
+        // CR 514.1 + CR 701.9a: the empty carrier owes settlement of the root
+        // cleanup cohort, not a child batch that happens to contain a discard.
+        // Owners iterate bottom first; replacement-created children sit above it.
+        let owns_discards = state
+            .resolution_stack
+            .staged_batch_owners()
+            .next()
+            .is_some_and(|owner| {
+                owner.staged.as_ref().is_some_and(|staged| {
+                    // CR 800.4a + CR 400.7: departure/preemption abandons delivery,
+                    // but keeps the original request and frozen slot. Validate
+                    // those too, without requiring the old object to remain present.
+                    !staged.members.is_empty()
+                        && staged.members.iter().all(|member| {
+                            matches!(
+                                member.request.cause,
+                                PendingBatchZoneChangeCause::Discard { source: None, .. }
+                            ) && member.operation == StagedMemberOperation::ZoneMove
+                                && member.expected_origin == Some(crate::types::zones::Zone::Hand)
+                                && member.request.destination
+                                    == crate::types::zones::Zone::Graveyard
+                        })
+                })
+            });
+        return if batch.requirements.is_empty()
+            && batch.selected.is_empty()
+            && batch.legacy_offered.is_none()
+            && owns_discards
+        {
+            Ok(())
+        } else {
+            Err("cleanup delivery does not own a simultaneous discard batch".into())
+        };
+    }
+    // CR 514.1 + CR 800.4a: a departure can remove a maximum-changing source
+    // after collection began. Validate against the frozen requirements, not
+    // the surviving board's newly computed maxima.
+    let active = super::players::turn_players(state);
+    let mut remaining = std::collections::BTreeMap::new();
+    for &(seat, count) in &batch.requirements {
+        if count == 0
+            || !active.contains(&seat)
+            || !state
+                .players
+                .iter()
+                .any(|p| p.id == seat && count <= p.hand.len())
+            || remaining.insert(seat, count).is_some()
+        {
+            return Err("invalid or repeated frozen cleanup requirement".into());
+        }
+    }
+    if let Some((seat, count)) = batch.legacy_offered {
+        if count == 0 || remaining.get(&seat) != Some(&count) {
+            return Err("invalid legacy cleanup authority".into());
+        }
+        let outstanding = batch.choices.iter().filter(|(id, _)| *id == seat).count();
+        let selected = batch.selected.iter().filter(|(id, _)| *id == seat).count();
+        if !((outstanding == 1 && selected == 0 && batch.choices.contains(&(seat, count)))
+            || (outstanding == 0 && selected == count))
+        {
+            return Err("orphaned or inconsistent legacy cleanup authority".into());
+        }
+    }
+    for (seat, count) in &batch.choices {
+        if remaining.remove(seat) != Some(*count) {
+            return Err("invalid or repeated outstanding cleanup hand".into());
+        }
+    }
+    let mut cards = HashSet::new();
+    for (seat, card) in &batch.selected {
+        let count = remaining
+            .get_mut(seat)
+            .ok_or("invalid selected cleanup hand")?;
+        if *count == 0
+            || !cards.insert(card.object_id)
+            || !card.is_current(state)
+            || !state
+                .players
+                .iter()
+                .any(|p| p.id == *seat && p.hand.contains(&card.object_id))
+            || !state
+                .objects
+                .get(&card.object_id)
+                .is_some_and(|o| o.owner == *seat && o.zone == crate::types::zones::Zone::Hand)
+        {
+            return Err("invalid selected cleanup occurrence".into());
+        }
+        *count -= 1;
+    }
+    if remaining.values().any(|count| *count != 0) {
+        return Err("incomplete selected cleanup hand".into());
+    }
+    let &(seat, count) = batch.choices.front().expect("nonempty");
+    let matches = match &state.waiting_for {
+        WaitingFor::DiscardToHandSize {
+            player,
+            count: offered,
+            cards,
+        } => {
+            validate_cleanup_offer(state, *player, *offered, cards)?;
+            *player == seat && *offered == count
+        }
+        WaitingFor::NamedChoice { .. } => {
+            next_cleanup_prompt(state, &batch.choices) == state.waiting_for
+        }
+        _ => false,
+    };
+    if !matches {
+        return Err("cleanup prompt does not name the outstanding choice".into());
+    }
+    Ok(())
+}
+
+fn cleanup_prompt(state: &GameState, player: PlayerId, count: usize) -> WaitingFor {
+    let seat = state
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .expect("turn player");
+    WaitingFor::DiscardToHandSize {
+        player,
+        count,
+        cards: seat.hand.iter().copied().collect(),
+    }
+}
+
+/// CR 805.6: expose only eligible player IDs, never previous private picks.
+pub(super) fn next_cleanup_prompt(
+    state: &GameState,
+    choices: &VecDeque<(PlayerId, usize)>,
+) -> WaitingFor {
+    let &(player, count) = choices.front().expect("required discard");
+    if choices.len() == 1 {
+        cleanup_prompt(state, player, count)
+    } else {
+        team_order_prompt(state, player, choices.iter().map(|(seat, _)| *seat))
+    }
+}
+
+/// CR 805.6: the first unfinished APNAP group orders its eligible members.
+pub(super) fn apnap_team_order_prompt(
+    state: &GameState,
+    eligible: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = eligible.first()?;
+    if !super::topology::side_takes_shared_turn(state, first) {
+        return None;
+    }
+    let members = super::topology::team_members(state, first);
+    let candidates: Vec<_> = eligible
+        .iter()
+        .copied()
+        .filter(|seat| members.contains(seat))
+        .collect();
+    (candidates.len() > 1).then(|| team_order_prompt(state, first, candidates.into_iter()))
+}
+
+pub(super) fn team_order_prompt(
+    state: &GameState,
+    member: PlayerId,
+    choices: impl Iterator<Item = PlayerId>,
+) -> WaitingFor {
+    WaitingFor::NamedChoice {
+        player: super::topology::normalize_shared_turn_recipient(state, member),
+        choice_type: crate::types::ability::ChoiceType::player(),
+        options: choices.map(|seat| seat.0.to_string()).collect(),
+        source: None,
+        persist_player: None,
+        free_entry: None,
+        decision_subject_id: None,
+    }
+}
+
+pub(super) fn choose_cleanup_discarder(
+    state: &mut GameState,
+    seat: PlayerId,
+) -> Option<WaitingFor> {
+    let batch = state.pending_cleanup_discards.as_mut()?;
+    let index = batch.choices.iter().position(|(owed, _)| *owed == seat)?;
+    let pick = batch.choices.remove(index)?;
+    batch.choices.push_front(pick);
+    Some(cleanup_prompt(state, seat, pick.1))
+}
+
+/// CR 800.4a + CR 805.6: prune departed heads and reassign team ordering,
+/// even when its departing chooser had no discard requirement.
+pub(super) fn reconcile_cleanup_order(state: &mut GameState) {
+    if !matches!(
+        state.waiting_for,
+        WaitingFor::NamedChoice { .. } | WaitingFor::DiscardToHandSize { .. }
+    ) || !state
+        .pending_cleanup_discards
+        .as_ref()
+        .is_some_and(|batch| {
+            !batch.choices.is_empty()
+                && (matches!(state.waiting_for, WaitingFor::NamedChoice { player, .. }
+                    if !super::players::is_alive(state, player))
+                    || batch
+                        .choices
+                        .iter()
+                        .any(|(seat, _)| !super::players::is_alive(state, *seat))
+                    || batch
+                        .selected
+                        .iter()
+                        .any(|(seat, _)| !super::players::is_alive(state, *seat)))
+        })
+    {
+        return;
+    }
+    let mut batch = state
+        .pending_cleanup_discards
+        .take()
+        .expect("outstanding choices");
+    let departed = batch.choices[0].0;
+    batch
+        .requirements
+        .retain(|(seat, _)| super::players::is_alive(state, *seat));
+    batch
+        .selected
+        .retain(|(seat, _)| super::players::is_alive(state, *seat));
+    batch
+        .choices
+        .retain(|(seat, _)| super::players::is_alive(state, *seat));
+    if batch
+        .legacy_offered
+        .is_some_and(|(seat, _)| !super::players::is_alive(state, seat))
+    {
+        batch.legacy_offered = None;
+    }
+    if batch.choices.is_empty() {
+        // Synchronously consumed by the departure hook, never published or restored.
+        state.waiting_for = WaitingFor::DiscardToHandSize {
+            player: departed,
+            count: 0,
+            cards: Vec::new(),
+        };
+    } else if !matches!(state.waiting_for, WaitingFor::DiscardToHandSize { player, .. } if super::players::is_alive(state, player))
+    {
+        state.waiting_for = next_cleanup_prompt(state, &batch.choices);
+    }
+    state.pending_cleanup_discards = Some(batch);
+}
+
+/// CR 514.1 + CR 514.3a: collect discards before expiry. `Some` retains a choice,
+/// terminal wait, or exceptional priority after an SBA or waiting trigger,
+/// including when no trigger can be placed on the stack.
 pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<WaitingFor> {
+    // CR 514.3a: this step's already-latched beginning triggers share cleanup's
+    // first priority boundary, including an intervening SBA-owned choice.
+    for context in &mut state.deferred_triggers {
+        if context.batch_origin == super::triggers::DeferredTriggerBatchOrigin::TurnBasedAction {
+            context.batch_origin = super::triggers::DeferredTriggerBatchOrigin::PriorityBoundary;
+        }
+    }
+    if let Some(start) = events.iter().rposition(|event| {
+        matches!(
+            event,
+            GameEvent::PhaseChanged {
+                phase: Phase::Cleanup
+            }
+        )
+    }) {
+        defer_cleanup_observers(state, events, start);
+    }
+    let first = {
+        let mut owed = cleanup_discard_requirements(state);
+        owed.next()
+            .map(|first| (first, owed.collect::<VecDeque<_>>()))
+    };
+    if let Some(((player, count), mut rest)) = first {
+        rest.push_front((player, count));
+        let prompt = next_cleanup_prompt(state, &rest);
+        state.pending_cleanup_discards = Some(Box::new(PendingCleanupDiscards {
+            requirements: rest.iter().copied().collect(),
+            choices: rest,
+            selected: VecDeque::new(),
+            legacy_offered: None,
+        }));
+        return Some(prompt);
+    }
+    finish_cleanup_actions(state, events);
+    settle_cleanup(state, events)
+}
+
+/// CR 514.2: expire effects and remove damage once, after discard delivery.
+fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // Snapshot this turn's attacks so "attacked you during their last
     // turn" (Avenge / O-Kagachi / Weathered Sentinels) can query each player's
     // most recent completed turn. CR 508.6 supplies the SEMANTICS — a player has
@@ -3814,41 +4424,8 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
         // gain-side abilities come from the reverted board. The delayed "when you
         // lose control ... this turn" abilities still exist here, because the
         // CR 514.2 "this turn" prune below has not run yet. CR 514.3a + CR 603.3b:
-        // they are put on the stack only "at this point", after the rest of
-        // CR 514.2 and the CR 514.1 discard, as one batch: by the deferred drain
-        // at the tail of this function, or, when cleanup pauses for the discard,
-        // by the pipeline that settles the discard answer.
-        super::triggers::collect_unclaimed_triggers_into_deferred(
-            state,
-            events,
-            reversion_start,
-            None,
-        );
-        // CR 603.7 + CR 514.3a: a delayed ability waiting to be put on the
-        // stack "at the beginning of the next cleanup step" triggers on THIS
-        // step's own `PhaseChanged { Cleanup }` event, which precedes the
-        // reversion's published events above. The reversion block is where a
-        // cleanup step without a pipeline settles these abilities, so scan the
-        // whole action buffer for delayed abilities here. CR 603.2c: each
-        // matched occurrence is claimed for every collector, so the pipeline's
-        // later scans cannot collect it a second time.
-        let consumed = state.consumed_before_priority_trigger_events.clone();
-        let unclaimed_delayed = super::triggers::unclaimed_trigger_events_from(
-            events,
-            0,
-            super::triggers::TriggerCollectionRequester::Delayed,
-            &consumed,
-        );
-        super::triggers::collect_unclaimed_delayed_triggers_into_deferred(
-            state,
-            events,
-            &unclaimed_delayed,
-        );
-        // CR 603.2c: an ability triggers only once per occurrence. The
-        // post-action pipeline scans this action's whole buffer, so claim
-        // the collected occurrences from its ordinary collector (delayed
-        // occurrences were claimed by the collector above).
-        super::triggers::claim_events_for_ordinary_collection(state, events, reversion_start);
+        // they join the preceding discard observers after all cleanup actions.
+        defer_cleanup_observers(state, events, reversion_start);
     }
     // CR 514.2 + CR 611.2a: Expire casting permissions that end with this turn.
     super::layers::prune_end_of_turn_casting_permissions(state);
@@ -3931,116 +4508,43 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
         );
     }
 
-    let active = state.active_player;
-
-    // CR 514.1 + CR 402.2: Only the *active* player discards down to maximum hand size.
-    // Non-active players keep their cards regardless of hand size until their own cleanup.
-    if let Some(max_hand_size) = maximum_hand_size(state, active) {
-        let player = state
-            .players
-            .iter()
-            .find(|p| p.id == active)
-            .expect("active player exists");
-
-        let hand_size = player.hand.len();
-        if hand_size > max_hand_size {
-            let count = hand_size - max_hand_size;
-            let cards = player.hand.iter().copied().collect();
-            return Some(WaitingFor::DiscardToHandSize {
-                player: active,
-                count,
-                cards,
-            });
-        }
-    }
-
     // CR 514.2: Remove cleanup damage, preserving any permanent protected by a
     // "Damage isn't removed during cleanup steps" static (shared with the
     // deferred discard path so the protection holds regardless of discard).
     clear_cleanup_damage(state, events);
 
     clear_saddled_designations(state);
+}
 
-    // CR 514.3a: "At this point, the game checks to see if any state-based
-    // actions would be performed and/or ANY TRIGGERED ABILITIES ARE WAITING TO
-    // BE PUT ONTO THE STACK (including those that trigger 'at the beginning of
-    // the next cleanup step'). If so, those state-based actions are performed,
-    // THEN those triggered abilities are put on the stack, then the active
-    // player gets priority. ... Once the stack is empty and all players pass in
-    // succession, another cleanup step begins."
-    //
-    // SCOPE — this block implements ONLY the triggered-ability half of CR 514.3a.
-    // The rule orders an SBA pass FIRST ("those state-based actions are
-    // performed, then those triggered abilities are put on the stack"); this
-    // block performs no SBA pass. SBAs are instead performed at the priority
-    // boundary this block routes to, by `sba::check_state_based_actions` inside
-    // `engine_priority::run_post_action_pipeline_from_with_policy` (reached from
-    // `engine_priority::run_post_action_pipeline` via
-    // `run_post_action_pipeline_from`), i.e. AFTER the
-    // abilities are stacked rather than before. Whether cleanup
-    // should perform a full CR 704 pass at CR 514.3a's exact instant is a
-    // separate question, deliberately not answered here.
-    //
-    // REACHABILITY — this is the live settlement for the abilities the control
-    // reversion above triggers (CR 514.2 + CR 603.2) and for the delayed
-    // abilities waiting for this cleanup step that the same block collects.
-    // They wait in `deferred_triggers` from the moment of the reversion until
-    // here. A batch parked before cleanup joins them, as CR 603.3b requires.
-    // When cleanup instead pauses for discard to maximum hand size, the resume
-    // runs `finish_cleanup_discard` and then the pipeline, which settles the
-    // same queue in this step.
-    //
-    // A parked `deferred_triggers` batch IS "a triggered ability waiting to be
-    // put onto the stack", so it must settle HERE, during cleanup — not survive
-    // `advance_phase_once`'s Cleanup -> Untap wrap (which runs `start_next_turn`)
-    // and land on the next turn's upkeep. CR 514.3 (the parent rule) says no
-    // player normally receives priority during cleanup and then states that this
-    // is the exception; returning `Some(Priority { .. })` is that exception, not
-    // a violation of it.
-    //
-    // POPULATION — this checks `deferred_triggers` only, unlike the CR 603.3b +
-    // issue #1350 guard in `auto_advance_once`'s `Phase::CombatDamage` arm
-    // (grep `issue #1350` in this file), which checks
-    // `!deferred_triggers.is_empty() || pending_trigger.is_some()`. The
-    // `pending_trigger` disjunct is deliberately excluded, not overlooked: a live
-    // `pending_trigger` means a trigger is mid-construction and owns the open
-    // prompt, so `current_trigger_prompt` still echoes for it (that disjunct is
-    // retained by the CR 603.3d narrowing) and the game would be sitting at that
-    // trigger's own target/mode choice rather than passing priority into cleanup.
-    // If that assumption is ever falsified, the fix is to widen this condition to
-    // match that `Phase::CombatDamage` guard, not to add a second block.
-    //
-    // The second half of CR 514.3a — "another cleanup step begins" — is ALREADY
-    // implemented: `priority.rs:79-90` re-enters `auto_advance` when all players
-    // pass with an empty stack at `Phase::Cleanup`, which re-runs this function.
-    // On that repeat the queue is empty, `can_drain_deferred_triggers` refuses,
-    // the stack does not grow, and cleanup advances normally.
-    //
-    // TERMINATION, in two parts. (1) No in-process loop is possible: this block
-    // returns only `Some(..)` — which the `Phase::Cleanup` arm converts to
-    // `AutoAdvanceStep::Waiting`, exiting `auto_advance`'s UNBOUNDED loop (no
-    // iteration cap) — or `None`, which advances the phase. It can never yield
-    // `Continue`, so it cannot spin that loop. Part (1) is what carries
-    // termination; it is sufficient on its own. (2) An unbounded REPEAT would
-    // still not be a freeze: each repeat cleanup step costs a real
-    // `PassPriority` from every living seat before `priority.rs:79-90` re-enters,
-    // so the game remains answerable throughout and any seat may act instead of
-    // passing. No CR draw rule is claimed for that case — CR 104.4b's draw is
-    // for loops of MANDATORY actions and expressly excludes loops containing an
-    // optional action, so it is not the authority here.
-    // NOTE: the control-reversion population cannot repeat on its own. Its
-    // until-end-of-turn effects are pruned in the first cleanup step, so a
-    // repeated step publishes no new reversion. Only a newly created
-    // until-end-of-turn control effect starts another.
-    //
-    // `drain_deferred_trigger_queue` (gate
-    // `can_drain_deferred_triggers(state, AdmitsAnnouncedCasts)`) is the right
-    // authority: cleanup is reached only after the end step's stack
-    // emptied (CR 500.2), so the guard passes on every normal entry, and a
-    // refusal is inert — the stack does not grow, this returns `None`, and
-    // cleanup advances exactly as it does today.
-    let stack_before = state.stack.len();
-    // CR 603.2c: the drain's windows run on the action buffer; claim them.
+fn settle_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<WaitingFor> {
+    // CR 514.2 + CR 514.3a: callers finish damage removal and expiry before this check.
+    let priority = active_player_priority(state);
+    super::public_state::sync_waiting_for(state, &priority);
+    // CR 514.3a + CR 603.3b: every trigger waiting at cleanup's first check
+    // belongs to this boundary, including inline-collected discard observers.
+    super::triggers::stamp_deferred_triggers_from(
+        state,
+        0,
+        super::triggers::DeferredTriggerBatchOrigin::PriorityBoundary,
+    );
+    let start = events.len();
+    let (departure_queued, performed) = super::sba::perform_cleanup_sbas(state, events);
+    if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+        return Some(state.waiting_for.clone());
+    }
+    let first_queued = state
+        .deferred_triggers
+        .len()
+        .saturating_sub(departure_queued);
+    defer_cleanup_observers(state, events, start);
+    if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        // CR 704.3 + CR 603.3b: retain this boundary's batch until the SBA answer.
+        let origin = super::engine_priority::parked_batch_origin(&state.waiting_for);
+        super::triggers::stamp_deferred_triggers_from(state, first_queued, origin);
+        super::triggers::stamp_priority_boundary_batch(state, origin);
+        return Some(state.waiting_for.clone());
+    }
+    let waiting = !state.deferred_triggers.is_empty();
     if let Some(prompt) = super::triggers::drain_on_action_buffer(
         state,
         events,
@@ -4048,13 +4552,7 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
     ) {
         return Some(prompt);
     }
-    if state.stack.len() > stack_before {
-        return Some(WaitingFor::Priority {
-            player: state.active_player,
-        });
-    }
-
-    None
+    (performed || waiting || !state.stack.is_empty()).then(|| active_player_priority(state))
 }
 
 /// Removes, from every object's live `replacement_definitions` and from its
@@ -4105,116 +4603,413 @@ fn clear_saddled_designations(state: &mut GameState) {
     );
 }
 
-/// CR 402.2 + CR 514.1: `player`'s maximum hand size, or `None` when they have no maximum hand
-/// size.
-pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<usize> {
-    let has_no_max = super::static_abilities::check_static_ability(
-        state,
-        StaticMode::NoMaximumHandSize,
-        &super::static_abilities::StaticCheckContext {
-            player_id: Some(player),
-            ..Default::default()
-        },
-    );
-    (!has_no_max).then(|| compute_maximum_hand_size(state, player))
+#[derive(Clone, Copy)]
+enum HandSizeSetter<'a> {
+    Unlimited,
+    SetTo(u32),
+    EqualTo(&'a crate::types::ability::QuantityExpr),
 }
 
-/// CR 402.2 + CR 514.1: Compute the effective maximum hand size for a player.
-///
-/// Starts from the default of 7 (CR 402.2), then applies all `MaximumHandSize`
-/// statics from battlefield and command zone that affect the given player.
-/// SetTo overrides replace the base; AdjustedBy modifiers are accumulated additively.
-/// The result is clamped to a minimum of 0.
-fn compute_maximum_hand_size(state: &GameState, player: PlayerId) -> usize {
+#[derive(Clone, Copy)]
+enum HandSizeEffect<'a> {
+    Setter(HandSizeSetter<'a>),
+    Adjustment(i32),
+}
+
+// CR 402.2: classify each hand-size definition once, before composition.
+fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
+    match mode {
+        StaticMode::NoMaximumHandSize => Some(HandSizeEffect::Setter(HandSizeSetter::Unlimited)),
+        StaticMode::MaximumHandSize { modification } => Some(match modification {
+            HandSizeModification::SetTo(n) => HandSizeEffect::Setter(HandSizeSetter::SetTo(*n)),
+            HandSizeModification::EqualTo(expr) => {
+                HandSizeEffect::Setter(HandSizeSetter::EqualTo(expr))
+            }
+            HandSizeModification::AdjustedBy(n) => HandSizeEffect::Adjustment(*n),
+        }),
+        StaticMode::Continuous
+        | StaticMode::DamageNotRemovedDuringCleanup
+        | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::CantAttack
+        | StaticMode::CantBlock
+        | StaticMode::CantAttackOrBlock
+        | StaticMode::AttackOnlyNeighbor
+        | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
+        | StaticMode::MaxAttackersEachCombat { .. }
+        | StaticMode::MaxBlockersEachCombat { .. }
+        | StaticMode::CantBeTargeted { .. }
+        | StaticMode::CantBeCast { .. }
+        | StaticMode::CantBeActivated { .. }
+        | StaticMode::CantSearchLibrary { .. }
+        | StaticMode::RestrictLibrarySearchToTop { .. }
+        | StaticMode::ControlPlayersDuringOwnLibrarySearch { .. }
+        | StaticMode::CantCauseSacrificeOrExile { .. }
+        | StaticMode::CantCauseForcedAction { .. }
+        | StaticMode::CastWithFlash
+        | StaticMode::GrantsExtraVote
+        | StaticMode::GrantsExtraVillainousChoice
+        | StaticMode::CastWithKeyword { .. }
+        | StaticMode::CastWithAlternativeCost { .. }
+        | StaticMode::AlternativeKeywordCost { .. }
+        | StaticMode::ModifyCost { .. }
+        | StaticMode::ImposeAdditionalCost { .. }
+        | StaticMode::ReduceAbilityCost { .. }
+        | StaticMode::ReduceActionCost { .. }
+        | StaticMode::ModifyActivationLimit { .. }
+        | StaticMode::ActivateAsInstant { .. }
+        | StaticMode::CantPayCost { .. }
+        | StaticMode::CantSacrifice { .. }
+        | StaticMode::CantGainLife
+        | StaticMode::CantLoseLife
+        | StaticMode::PlayerProtection(_)
+        | StaticMode::MustAttack
+        | StaticMode::MustAttackDefender { .. }
+        | StaticMode::MustBlock
+        | StaticMode::MustBlockAttacker { .. }
+        | StaticMode::CantDraw { .. }
+        | StaticMode::DrawFromBottom { .. }
+        | StaticMode::DoubleTriggers { .. }
+        | StaticMode::IgnoreHexproof
+        | StaticMode::ExtraBlockers { .. }
+        | StaticMode::RevealTopOfLibrary { .. }
+        | StaticMode::RevealHand { .. }
+        | StaticMode::GraveyardCastPermission { .. }
+        | StaticMode::TopOfLibraryCastPermission { .. }
+        | StaticMode::TopOfLibraryHasPlot
+        | StaticMode::TopOfLibraryPlotPermission
+        | StaticMode::CastFromHandFree { .. }
+        | StaticMode::ExileCastPermission { .. }
+        | StaticMode::LinkedCollectionCounterPlayPermission
+        | StaticMode::CountersPersistAcrossZones { .. }
+        | StaticMode::CantBeCountered
+        | StaticMode::CantBeCopied
+        | StaticMode::CantEnterBattlefieldFrom
+        | StaticMode::CantCastFrom { .. }
+        | StaticMode::CantCastDuring { .. }
+        | StaticMode::CantActivateDuring { .. }
+        | StaticMode::PerTurnCastLimit { .. }
+        | StaticMode::PerTurnDrawLimit { .. }
+        | StaticMode::SuppressTriggers { .. }
+        | StaticMode::CantBeBlocked
+        | StaticMode::CantBeBlockedExceptBy { .. }
+        | StaticMode::CantBeBlockedBy { .. }
+        | StaticMode::CantBeBlockedByMoreThan { .. }
+        | StaticMode::CantBeBlockedUnlessAllBlock
+        | StaticMode::AttachmentRestriction { .. }
+        | StaticMode::Protection
+        | StaticMode::Indestructible
+        | StaticMode::CantBeDestroyed
+        | StaticMode::CantBeRegenerated
+        | StaticMode::CantSetSchemeInMotion
+        | StaticMode::FlashBack
+        | StaticMode::Shroud
+        | StaticMode::Hexproof
+        | StaticMode::Vigilance
+        | StaticMode::Menace
+        | StaticMode::Reach
+        | StaticMode::Flying
+        | StaticMode::Trample
+        | StaticMode::Deathtouch
+        | StaticMode::Lifelink
+        | StaticMode::CantTap
+        | StaticMode::CantUntap
+        | StaticMode::MustBeBlocked { .. }
+        | StaticMode::MustBeBlockedByAll { .. }
+        | StaticMode::Goaded
+        | StaticMode::MustAttackAwayFromSource
+        | StaticMode::CombatAlone { .. }
+        | StaticMode::CantCrew
+        | StaticMode::CantPhaseIn
+        | StaticMode::CrewContribution { .. }
+        | StaticMode::MayLookAtTopOfLibrary { .. }
+        | StaticMode::MayLookAtFaceDown
+        | StaticMode::CantBeTurnedFaceUp
+        | StaticMode::MayChooseNotToUntap
+        | StaticMode::AdditionalLandDrop { .. }
+        | StaticMode::EmblemStatic
+        | StaticMode::BlockRestriction { .. }
+        | StaticMode::MayPlayAdditionalLand
+        | StaticMode::CantHaveKeyword { .. }
+        | StaticMode::CantWinTheGame
+        | StaticMode::CantLoseTheGame
+        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::SpeedCanIncreaseBeyondFour
+        | StaticMode::DefilerCostReduction { .. }
+        | StaticMode::SkipStep { .. }
+        | StaticMode::SpendManaAsAnyColor { .. }
+        | StaticMode::PayLifeAsColoredMana { .. }
+        | StaticMode::StepEndUnspentMana { .. }
+        | StaticMode::UnspentManaLossCausesLifeLoss
+        | StaticMode::WinFirstCoinFlipSetEachTurn
+        | StaticMode::CanAttackWithDefender
+        | StaticMode::IgnoreLandwalkForBlocking { .. }
+        | StaticMode::CanActivateAbilitiesAsThoughHaste
+        | StaticMode::CanBlockShadow
+        | StaticMode::AssignNoCombatDamage
+        | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
+        | StaticMode::MaxUntapPerType { .. }
+        | StaticMode::EntersWithAdditionalCounters { .. }
+        | StaticMode::CountersCantBeRemoved { .. }
+        | StaticMode::CountsAsNamed { .. }
+        | StaticMode::Other(_) => None,
+    }
+}
+
+/// One functioning hand-size definition that applies to a player, with its
+/// composition key (timestamp, source id, written index). CR 613.11 orders by
+/// timestamp; the source id and written index are engine tie-breaks.
+type HandSizeDefinition<'a> = (
+    (u64, u64, usize),
+    &'a crate::game::game_object::GameObject,
+    HandSizeEffect<'a>,
+);
+
+/// CR 402.2 + CR 613.7a: every functioning hand-size static that applies to
+/// `player`, keyed for composition. The single walk shared by
+/// `maximum_hand_size` and the legacy-save validator.
+fn hand_size_definitions(
+    state: &GameState,
+    player: PlayerId,
+) -> smallvec::SmallVec<[HandSizeDefinition<'_>; 4]> {
     let context = super::static_abilities::StaticCheckContext {
         player_id: Some(player),
         ..Default::default()
     };
+    state
+        .battlefield
+        .iter()
+        .chain(state.command_zone.iter())
+        .filter_map(|id| state.objects.get(id))
+        .flat_map(|obj| {
+            let context = &context;
+            super::functioning_abilities::active_static_definitions_indexed(state, obj, None)
+                .filter_map(move |(index, def)| {
+                    let effect = hand_size_effect(&def.mode)?;
+                    super::static_abilities::static_ability_match_applies(
+                        state, &def.mode, context, obj, def,
+                    )
+                    .then(|| {
+                        (
+                            (obj.static_definition_timestamp(index), obj.id.0, index),
+                            obj,
+                            effect,
+                        )
+                    })
+                })
+        })
+        .collect()
+}
 
-    // CR 402.2: Default maximum hand size is seven.
-    let mut base: i32 = 7;
-    let mut total_adjustment: i32 = 0;
-    let mut has_set_to = false;
-
-    let zones = state.battlefield.iter().chain(state.command_zone.iter());
-    for &id in zones {
-        let obj = match state.objects.get(&id) {
-            Some(o) => o,
-            None => continue,
-        };
-
-        // CR 702.26b + CR 604.1 + CR 114.4: `active_static_definitions` owns the
-        // phased-out / command-zone / condition gate.
-        for def in super::functioning_abilities::active_static_definitions(state, obj) {
-            let modification = match &def.mode {
-                StaticMode::MaximumHandSize { modification } => modification,
-                _ => continue,
-            };
-
-            // Check affected filter
-            if let Some(ref affected) = def.affected {
-                if !super::static_abilities::static_filter_matches(state, &context, affected, id) {
-                    continue;
-                }
-            }
-
-            match modification {
-                HandSizeModification::SetTo(n) => {
-                    // Last SetTo wins (timestamp order; for simplicity, last encountered).
-                    base = *n as i32;
-                    has_set_to = true;
-                }
-                HandSizeModification::AdjustedBy(n) => {
-                    total_adjustment += n;
-                }
-                HandSizeModification::EqualTo(expr) => {
-                    let resolved =
-                        super::quantity::resolve_quantity(state, expr, obj.controller, id);
-                    base = resolved;
-                    has_set_to = true;
-                }
-            }
-        }
+/// CR 613.11: an old emblem's zero timestamp cannot order competing hand-size
+/// effects. A hand-size emblem with timestamp 0 beside any other permanent
+/// carrying a hand-size effect, where at least one of the pair sets a specific
+/// maximum, is refused whatever else is in play. The competitor is counted
+/// even when it does not function now: phased out (CR 702.26d, it phases back
+/// in with its old timestamp), under another player's control, or behind a
+/// condition that is false. An emblem alone, or beside only "no maximum" and
+/// adjustment effects, is order-independent and restores. No wire version or
+/// field can recover chronology the old writer omitted.
+pub(crate) fn validate_legacy_hand_size_order(
+    state: &GameState,
+) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+    fn effects(
+        obj: &crate::game::game_object::GameObject,
+    ) -> smallvec::SmallVec<[HandSizeEffect<'_>; 2]> {
+        obj.static_definitions
+            .iter_all()
+            .filter_map(|def| hand_size_effect(&def.mode))
+            .collect()
     }
-
-    if has_set_to {
-        // SetTo/EqualTo overrides the base; adjustments still apply on top.
-        (base + total_adjustment).max(0) as usize
-    } else {
-        // Only adjustments modify the default 7.
-        (7i32 + total_adjustment).max(0) as usize
+    fn sets_specific_maximum(effects: &[HandSizeEffect<'_>]) -> bool {
+        effects.iter().any(|effect| {
+            matches!(
+                effect,
+                HandSizeEffect::Setter(HandSizeSetter::SetTo(_) | HandSizeSetter::EqualTo(_))
+            )
+        })
+    }
+    let holders: smallvec::SmallVec<[_; 4]> = state
+        .battlefield
+        .iter()
+        .chain(state.command_zone.iter())
+        .filter_map(|id| state.objects.get(id))
+        .map(|obj| (obj, effects(obj)))
+        .filter(|(_, effects)| !effects.is_empty())
+        .collect();
+    let conflicting = holders.iter().find(|(emblem, emblem_effects)| {
+        emblem.is_emblem
+            && emblem.timestamp == 0
+            && holders.iter().any(|(other, other_effects)| {
+                other.id != emblem.id
+                    && (sets_specific_maximum(emblem_effects)
+                        || sets_specific_maximum(other_effects))
+            })
+    });
+    match conflicting {
+        Some((emblem, _)) => Err(
+            crate::types::game_state::PersistedRestoreError::AmbiguousLegacyHandSizeOrder {
+                emblem: emblem.id,
+            },
+        ),
+        None => Ok(()),
     }
 }
 
-/// Complete the cleanup step after the player has chosen cards to discard.
-/// Discards the selected cards and clears damage (the parts of cleanup that
-/// were deferred while waiting for player input).
-/// CR 514.1: Discard down to maximum hand size at cleanup.
-/// Routes through the replacement pipeline so Madness (CR 702.35) etc. can intercept.
-/// Returns `true` if a replacement choice interrupted the discard loop.
+/// CR 613.7m + CR 603.6a: whether two permanents entered the battlefield in one simultaneous
+/// move. The authority is the `entry_group` each permanent records when its logical zone-change
+/// group completes (`triggers::stamp_entry_groups`); it lives on the permanent, so the answer
+/// holds at a later turn's cleanup too. Two separate resolutions of one source record different
+/// groups, and a lone entry records none.
+fn entered_together(
+    first: &crate::game::game_object::GameObject,
+    second: &crate::game::game_object::GameObject,
+) -> bool {
+    first.id != second.id && first.entry_group.is_some() && first.entry_group == second.entry_group
+}
+
+/// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source
+/// timestamp. Ties fall back to the engine's source id and written order.
+pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<usize> {
+    let definitions = hand_size_definitions(state, player);
+    let setter = definitions
+        .iter()
+        .filter_map(|(key, obj, effect)| match effect {
+            HandSizeEffect::Setter(setter) => Some((*key, *obj, *setter)),
+            HandSizeEffect::Adjustment(_) => None,
+        })
+        .max_by_key(|(key, _, _)| *key);
+    // CR 613.7m: simultaneous entrants are timestamped in APNAP order, each player ordering
+    // their own. The engine does neither yet, so a setter that entered together with a "no
+    // maximum" setter has no reliable order against it. Keep the pre-timestamp result, where
+    // "no maximum" wins, instead of a forced discard from the engine's own move order. For two
+    // players' permanents this can keep a hand that APNAP order would reduce.
+    if let Some((_, winner, HandSizeSetter::SetTo(_) | HandSizeSetter::EqualTo(_))) = setter {
+        if definitions.iter().any(|(_, other, effect)| {
+            matches!(effect, HandSizeEffect::Setter(HandSizeSetter::Unlimited))
+                && entered_together(winner, other)
+        }) {
+            return None;
+        }
+    }
+    let mut value = match setter {
+        Some((_, _, HandSizeSetter::Unlimited)) => return None,
+        Some((_, _, HandSizeSetter::SetTo(n))) => i64::from(n),
+        Some((_, obj, HandSizeSetter::EqualTo(expr))) => i64::from(
+            super::quantity::resolve_quantity(state, expr, obj.controller, obj.id),
+        ),
+        None => 7,
+    };
+    for (key, _, effect) in definitions {
+        if setter.is_none_or(|(setter_key, _, _)| key > setter_key) {
+            match effect {
+                HandSizeEffect::Adjustment(n) => value += i64::from(n),
+                HandSizeEffect::Setter(_) => {}
+            }
+        }
+    }
+    Some(usize::try_from(value.max(0)).unwrap_or(usize::MAX))
+}
+
+/// CR 805.6: accept every choice before moving any selected occurrence.
 pub fn finish_cleanup_discard(
     state: &mut GameState,
     player: PlayerId,
-    chosen: &[crate::types::identifiers::ObjectId],
+    chosen: &[ObjectId],
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    for &card_id in chosen {
-        if let super::effects::discard::DiscardOutcome::NeedsReplacementChoice(choice_player) =
-            super::effects::discard::discard_as_cost(state, card_id, player, events)
-        {
-            state.waiting_for =
-                super::replacement::replacement_choice_waiting_for(choice_player, state);
-            // Known limitation: remaining discards and damage clearing (CR 514.2)
-            // are skipped when a replacement choice interrupts mid-cleanup.
+    let mut batch = state
+        .pending_cleanup_discards
+        .take()
+        .map(|batch| *batch)
+        .unwrap_or_default();
+    if let Some((expected, _)) = batch.choices.pop_front() {
+        debug_assert_eq!(expected, player);
+    }
+    batch.selected.extend(chosen.iter().map(|&id| {
+        (
+            player,
+            super::effects::discard::pin_paused_occurrence(state, id),
+        )
+    }));
+    if !batch.choices.is_empty() {
+        state.waiting_for = next_cleanup_prompt(state, &batch.choices);
+        state.pending_cleanup_discards = Some(Box::new(batch));
+        return true;
+    }
+    deliver_cleanup_discards(state, batch, events.len(), events)
+}
+
+/// CR 603.2 + CR 514.3a: observe before expiry, place only after cleanup SBAs.
+fn defer_cleanup_observers(state: &mut GameState, events: &[GameEvent], start: usize) {
+    if start < events.len() {
+        let first = state.deferred_triggers.len();
+        super::triggers::collect_unclaimed_triggers_into_deferred(state, events, start, None);
+        super::triggers::stamp_deferred_triggers_from(
+            state,
+            first,
+            super::triggers::DeferredTriggerBatchOrigin::PriorityBoundary,
+        );
+        super::triggers::claim_events_for_ordinary_collection(state, events, start);
+    }
+}
+
+pub(super) fn deliver_cleanup_discards(
+    state: &mut GameState,
+    batch: PendingCleanupDiscards,
+    start: usize,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    if deliver_cleanup_discards_before_sba(state, batch, start, events) {
+        return true;
+    }
+    if let Some(waiting) = settle_cleanup(state, events) {
+        super::public_state::sync_waiting_for(state, &waiting);
+        return true;
+    }
+    false
+}
+
+/// CR 514.1 + CR 514.2 + CR 704.3: finish cleanup's actions without recursively
+/// running SBAs or placing triggers when a departure's caller already owns that pass.
+pub(super) fn deliver_cleanup_discards_before_sba(
+    state: &mut GameState,
+    batch: PendingCleanupDiscards,
+    start: usize,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    use super::zone_pipeline::{
+        move_objects_simultaneously_then, BatchMoveResult, ZoneMoveRequest,
+    };
+    let first_queued = state.deferred_triggers.len();
+    // CR 805.6 + CR 404.3: retain each owner's chosen graveyard order.
+    let requests: Vec<_> = batch
+        .selected
+        .into_iter()
+        .filter(|(seat, card)| super::players::is_alive(state, *seat) && card.is_current(state))
+        .map(|(_, card)| ZoneMoveRequest::discard(card.object_id, None))
+        .collect();
+    if !requests.is_empty() {
+        state.waiting_for = active_player_priority(state);
+        if matches!(
+            move_objects_simultaneously_then(state, requests, None, events),
+            BatchMoveResult::NeedsChoice
+        ) {
+            // All picks and the retired legacy authority have transferred to the stage.
+            state.pending_cleanup_discards = Some(Box::default());
             return true;
         }
     }
-
-    // CR 514.2: Clear cleanup damage deferred from execute_cleanup — through the
-    // same shared helper so a "Damage isn't removed during cleanup steps" static
-    // (Patient Zero, Ancient Adamantoise, …) still preserves protected marked
-    // damage even when the active player had to discard to maximum hand size.
-    clear_cleanup_damage(state, events);
+    defer_cleanup_observers(state, events, start);
+    super::triggers::stamp_deferred_triggers_from(
+        state,
+        first_queued,
+        super::triggers::DeferredTriggerBatchOrigin::PriorityBoundary,
+    );
+    finish_cleanup_actions(state, events);
+    let priority = active_player_priority(state);
+    super::public_state::sync_waiting_for(state, &priority);
     false
 }
 
@@ -4321,6 +5116,10 @@ enum StepSkip {
 /// CR 508.8 and CR 724.1d / CR 724.2d skip past a step without entering it.
 /// Pure: a pending one-shot skip is reported, not used up.
 fn step_skip(state: &GameState, step: Phase) -> Option<StepSkip> {
+    step_skip_in_unit(state, step, in_added_unit(state))
+}
+
+fn step_skip_in_unit(state: &GameState, step: Phase, added: bool) -> Option<StepSkip> {
     let first_draw = match step {
         // CR 103.8: The starting player skips their first-turn draw step only
         // in a two-player game (CR 103.8a) or Two-Headed Giant (CR 103.8b) —
@@ -4334,9 +5133,7 @@ fn step_skip(state: &GameState, step: Phase) -> Option<StepSkip> {
         // turn-1 starting plane).
         // CR 614.10a + CR 614.1b: the static and one-shot "skip your draw step"
         // checks below are intentionally NOT exempted — those skip every draw.
-        Phase::Draw => {
-            state.turn_number == 1 && first_player_skips_first_draw(state) && !in_added_unit(state)
-        }
+        Phase::Draw => state.turn_number == 1 && first_player_skips_first_draw(state) && !added,
         Phase::Untap | Phase::Upkeep => false,
         Phase::PreCombatMain
         | Phase::BeginCombat
@@ -4388,8 +5185,10 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     }
 }
 
-/// CR 714.3c: As the precombat main phase begins, put a lore counter on each Saga
-/// the active player controls. This is a turn-based action, not a triggered ability.
+/// CR 505.4 + CR 714.3c: As the precombat main phase begins, the active player puts a lore
+/// counter on each Saga they control with one or more chapter abilities. A Saga whose chapter
+/// abilities were removed (CR 305.7: Urza's Saga under Blood Moon; CR 613.1f: a Saga creature
+/// under Humility) gets none. This is a turn-based action, not a triggered ability.
 fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>) -> bool {
     let active = state.active_player;
     let saga_ids: Vec<_> = state
@@ -4397,13 +5196,13 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
         .iter()
         .copied()
         .filter(|id| {
+            // CR 714.3c + CR 714.2d: "with one or more chapter abilities" — the same authority
+            // CR 714.4's sacrifice reads, on the layer state settled by the phase's entry flush
+            // (hold_step_beginning_triggers).
             state
                 .objects
                 .get(id)
-                .map(|obj| {
-                    obj.controller == active && obj.card_types.subtypes.iter().any(|s| s == "Saga")
-                })
-                .unwrap_or(false)
+                .is_some_and(|obj| obj.controller == active && obj.final_chapter_number().is_some())
         })
         .collect();
 
@@ -4461,7 +5260,10 @@ fn step_entry_end(state: &GameState, events: &[GameEvent]) -> usize {
 /// CR 500.6: this step's entry events — the `PhaseChanged` this entry emitted for `state.phase`, or one
 /// fabricated for it when `events` holds none (an entry an earlier action finished) — and the input of the
 /// step's delayed-trigger scan (the whole buffer when the entry event is present, else the fabricated entry).
-fn step_entry_events(state: &GameState, events: &[GameEvent]) -> (Vec<GameEvent>, Vec<GameEvent>) {
+fn step_entry_events<'a>(
+    state: &GameState,
+    events: &'a [GameEvent],
+) -> (Vec<GameEvent>, std::borrow::Cow<'a, [GameEvent]>) {
     let phase_events: Vec<GameEvent> = events
         .iter()
         .filter(|event| matches!(event, GameEvent::PhaseChanged { phase } if *phase == state.phase))
@@ -4469,9 +5271,9 @@ fn step_entry_events(state: &GameState, events: &[GameEvent]) -> (Vec<GameEvent>
         .collect();
     if phase_events.is_empty() {
         let fallback = vec![GameEvent::PhaseChanged { phase: state.phase }];
-        (fallback.clone(), fallback)
+        (fallback.clone(), std::borrow::Cow::Owned(fallback))
     } else {
-        (phase_events, events.to_vec())
+        (phase_events, std::borrow::Cow::Borrowed(events))
     }
 }
 
@@ -4495,7 +5297,7 @@ fn step_entry_trigger_batch(
     } else {
         Vec::new()
     };
-    (contexts, delayed_events)
+    (contexts, delayed_events.into_owned())
 }
 
 /// CR 500.6 + CR 603.2 + CR 603.4: the abilities that trigger "at the beginning of" this step trigger as it
@@ -4961,7 +5763,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                 hold_step_beginning_triggers(state, events);
             }
             // CR 714.3c: As the precombat main phase begins, add a lore counter
-            // to each Saga the active player controls (turn-based action).
+            // to each Saga with chapter abilities the active player controls (turn-based action).
             if state.phase == Phase::PreCombatMain {
                 match resume {
                     None => {
@@ -5870,6 +6672,137 @@ mod tests {
                 phase: Phase::Upkeep
             }
         )));
+    }
+
+    #[test]
+    fn pass_step_follows_skips_and_insertions_without_consuming_them() {
+        let mut state = setup();
+        state.phase = Phase::DeclareAttackers;
+        state.combat = Some(combat::CombatState::default());
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::EndCombat)
+        );
+        advance_phase(&mut state, &mut Vec::new());
+        assert_eq!(state.phase, Phase::EndCombat);
+        state.extra_phases.push(scheduled(
+            Phase::EndCombat,
+            TurnSegment::Phase(PhaseGroup::Combat),
+        ));
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::BeginCombat)
+        );
+        advance_phase(&mut state, &mut Vec::new());
+        assert_eq!(state.phase, Phase::BeginCombat);
+    }
+
+    #[test]
+    fn projected_pass_skips_a_replaced_combat_phase() {
+        let mut state = setup();
+        state.phase = Phase::PreCombatMain;
+        state.combat_phase_skip_next_turn[state.active_player.0 as usize].active = true;
+        let destination = projected_pass_step(&state);
+        assert_eq!(destination, PassDestination::Step(Phase::PostCombatMain));
+        advance_phase(&mut state, &mut Vec::new());
+        assert_eq!(PassDestination::Step(state.phase), destination);
+    }
+
+    #[test]
+    fn natural_cleanup_does_not_hide_a_phase_added_before_the_turn_boundary() {
+        let mut state = setup();
+        state.phase = Phase::End;
+        state.extra_phases.push(scheduled(
+            Phase::Cleanup,
+            TurnSegment::Phase(PhaseGroup::Beginning),
+        ));
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::Untap)
+        );
+    }
+
+    #[test]
+    fn projected_pass_distinguishes_a_skipped_draw_and_a_repeated_step() {
+        let mut state = setup();
+        state.phase = Phase::Upkeep;
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::PreCombatMain)
+        );
+        state.turn_number = 2;
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::Draw)
+        );
+        state.phase = Phase::CombatDamage;
+        state.combat = Some(combat::CombatState::default());
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::CombatDamage)
+        );
+        state.combat.as_mut().unwrap().regular_damage_done = true;
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::EndCombat)
+        );
+        state.phase = Phase::Cleanup;
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::Cleanup)
+        );
+    }
+
+    #[test]
+    fn turn_boundary_label_does_not_assume_the_next_seat_changes() {
+        let mut state = setup();
+        state.phase = Phase::End;
+        let active = state.active_player;
+        enqueue_extra_turn(&mut state, active, active, &mut Vec::new());
+        assert_eq!(projected_pass_step(&state), PassDestination::NextTurn);
+        state
+            .extra_phases
+            .push(scheduled(Phase::End, TurnSegment::Step(Phase::Upkeep)));
+        assert_eq!(
+            projected_pass_step(&state),
+            PassDestination::Step(Phase::Upkeep)
+        );
+    }
+
+    /// CR 511.3 + CR 511.2: the end-of-combat teardown happens as the step is
+    /// left, in the committed pass, and the projection reads a copy so it never
+    /// performs it on the live state. The asserted values that differ between a
+    /// pass that tears down and one that does not: `combat` is `None` after the
+    /// committed pass, and still `Some` after the projection.
+    #[test]
+    fn end_combat_teardown_happens_on_the_committed_pass_not_the_projection() {
+        let mut state = setup();
+        state.turn_number = 2;
+        state.phase = Phase::EndCombat;
+        let mut finished = combat::CombatState::default();
+        finished.removed_attackers_this_combat.insert(ObjectId(7));
+        state.combat = Some(finished);
+        state.extra_phases.push(scheduled(
+            Phase::EndCombat,
+            TurnSegment::Phase(PhaseGroup::Combat),
+        ));
+
+        let destination = projected_pass_step(&state);
+        assert_eq!(destination, PassDestination::Step(Phase::BeginCombat));
+        assert!(
+            state.combat.is_some() && state.extra_phases.len() == 1,
+            "the projection reads a copy and consumes nothing"
+        );
+
+        advance_phase(&mut state, &mut Vec::new());
+        assert_eq!(state.phase, Phase::BeginCombat);
+        assert!(
+            state
+                .combat
+                .as_ref()
+                .is_none_or(|c| c.removed_attackers_this_combat.is_empty()),
+            "the finished combat's record is gone once the step is left"
+        );
     }
 
     #[test]

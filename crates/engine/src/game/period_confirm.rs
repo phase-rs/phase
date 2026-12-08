@@ -2614,8 +2614,7 @@ fn replay_base(frame: &GameState, holder: PlayerId) -> GameState {
 
 /// CR 117.3d: `state` with its standing-pass overlays cleared.
 fn without_standing_passes(mut state: GameState) -> GameState {
-    state.auto_pass.clear();
-    state.stack_resolution_session = None;
+    crate::game::priority::clear_pass_automation_for_probe(&mut state);
     state
 }
 
@@ -4360,7 +4359,7 @@ pub fn performed_for_tests(state: &GameState) -> Option<Result<Vec<String>, Offe
     let items = period_items(play_trace::span_entries(state, span)?, span, state);
     let mut frame = state.clone();
     frame.waiting_for = WaitingFor::Priority { player: holder };
-    frame.auto_pass.clear();
+    crate::game::priority::clear_pass_automation_for_probe(&mut frame);
     let _probe = SimulationProbeGuard::enter();
     let frame = crate::game::visibility::proposer_hidden_view(&frame, holder);
     let end = FrameEnd::of(&frame, holder, span.reach);
@@ -4410,6 +4409,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

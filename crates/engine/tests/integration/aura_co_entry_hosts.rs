@@ -1,0 +1,2076 @@
+//! CR 303.4f + CR 614.12: an Aura put onto the battlefield in the same event as
+//! other permanents chooses its host on the board before that event. A permanent
+//! entering at the same time is never a host, none of its continuous effects
+//! applies to the hosts, and the host so chosen is the one the Aura is attached
+//! to (Retether ruling 2007-02-01; Replenish ruling 2005-08-01: "Auras can only be
+//! placed on permanents that were on the battlefield before this effect started to
+//! resolve."). CR 303.4g: with no such host the Aura stays where it was.
+//! Known gap: a token Aura's own characteristics (colors, types, enchant ability)
+//! are still read from its live object, where an earlier token of the same batch
+//! can apply a static.
+//!
+//! The engine moves the members of one event one at a time, in a deterministic
+//! order that is not creation order, so every test asserts the order it observed.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{ChosenAttribute, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::keywords::{Keyword, ProtectionTarget};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+const REPLENISH: &str = "Return all enchantment cards from your graveyard to the battlefield. (Auras with nothing to enchant remain in your graveyard.)";
+const GENESIS_WAVE: &str = "Reveal the top X cards of your library. You may put any number of permanent cards with mana value X or less from among them onto the battlefield. Then put all cards revealed this way that weren't put onto the battlefield into your graveyard.";
+const SECOND_HARVEST: &str =
+    "For each token you control, create a token that's a copy of that permanent.";
+const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
+const MONSTROUS_RAGE: &str = "Target creature gets +2/+0 until end of turn. Create a Monster Role token attached to it. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1 and has trample.)";
+const ESTRID: &str = "[+2]: Untap each enchanted permanent you control.\n[−1]: Create a white Aura enchantment token named Mask attached to another target permanent. The token has enchant permanent and umbra armor.\n[−7]: Mill seven cards. Return all non-Aura enchantment cards from your graveyard to the battlefield, then do the same for Aura cards.\nEstrid, the Masked can be your commander.";
+const PACIFISM: &str = "Enchant creature\nEnchanted creature can't attack or block.";
+const HOLY_STRENGTH: &str = "Enchant creature\nEnchanted creature gets +1/+2.";
+const TATTOO_WARD: &str = "Enchant creature\nEnchanted creature gets +1/+1 and has protection from enchantments. This effect doesn't remove this Aura.\nSacrifice this Aura: Destroy target enchantment.";
+const FLICKERING_WARD: &str = "Enchant creature\nAs this Aura enters, choose a color.\nEnchanted creature has protection from the chosen color. This effect doesn't remove this Aura.\n{W}: Return this Aura to its owner's hand.";
+const ANIMATE_DEAD: &str = "Enchant creature card in a graveyard\nWhen this Aura enters, if it's on the battlefield, it loses \"enchant creature card in a graveyard\" and gains \"enchant creature put onto the battlefield with this Aura.\" Return enchanted creature card to the battlefield under your control and attach this Aura to it. When this Aura leaves the battlefield, that creature's controller sacrifices it.\nEnchanted creature gets -1/-0.";
+const SIONA: &str = "When Siona enters, look at the top seven cards of your library. You may reveal an Aura card from among them and put it into your hand. Put the rest on the bottom of your library in a random order.\nWhenever an Aura you control becomes attached to a creature you control, create a 1/1 white Human Soldier creature token.";
+const OPALESCENCE: &str = "Each other non-Aura enchantment is a creature in addition to its other types and has base power and base toughness each equal to its mana value.";
+const GLORIOUS_ANTHEM: &str = "Creatures you control get +1/+1.";
+const GRAFDIGGERS_CAGE: &str = "Creature cards in graveyards and libraries can't enter the battlefield.\nPlayers can't cast spells from graveyards or libraries.";
+const ORB_OF_DREAMS: &str = "Permanents enter tapped.";
+const ARCHELOS: &str = "As long as Archelos is tapped, other permanents enter tapped.\nAs long as Archelos is untapped, other permanents enter untapped.";
+const GRIM_GUARDIAN: &str = "Constellation — Whenever this creature or another enchantment you control enters, each opponent loses 1 life.";
+const SONG_OF_THE_DRYADS: &str =
+    "Enchant permanent\nEnchanted permanent is a colorless Forest land.";
+const YENNA: &str = "{2}, {T}: Choose target enchantment you control that doesn't have the same name as another permanent you control. Create a token that's a copy of it, except it isn't legendary. If the token is an Aura, untap Yenna, then scry 2. Activate only as a sorcery.";
+const PARALLEL_LIVES: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.";
+
+const ORB_NAME: &str = "Orb of Dreams";
+const ARCHELOS_NAME: &str = "Archelos, Lagoon Mystic";
+
+fn scenario() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn cost(shards: Vec<ManaCostShard>, generic: u32) -> ManaCost {
+    ManaCost::Cost { shards, generic }
+}
+
+/// An Aura card with its printed Oracle text, in `zone`.
+fn aura_card(
+    scenario: &mut GameScenario,
+    zone: Zone,
+    name: &str,
+    oracle: &str,
+    mana_cost: ManaCost,
+) -> ObjectId {
+    let mut builder = match zone {
+        Zone::Graveyard => scenario.add_spell_to_graveyard(P0, name, false),
+        Zone::Hand => scenario.add_spell_to_hand(P0, name, false),
+        Zone::Library => scenario.add_spell_to_library_top(P0, name, false),
+        other => panic!("no Aura card builder for {other:?}"),
+    };
+    builder
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], oracle)
+        .with_mana_cost(mana_cost)
+        .id()
+}
+
+/// Fang of Shigeki ({G}, Enchantment Creature — Snake Ninja 1/1, "Deathtouch"),
+/// as a card in `zone`. Its enchantment type is installed after the build
+/// ([`make_enchantment_creature`]): the scenario builders stage one core type.
+fn fang_of_shigeki(scenario: &mut GameScenario, zone: Zone) -> ObjectId {
+    match zone {
+        Zone::Graveyard => scenario
+            .add_creature_to_graveyard(P0, "Fang of Shigeki", 1, 1)
+            .deathtouch()
+            .with_mana_cost(cost(vec![ManaCostShard::Green], 0))
+            .id(),
+        Zone::Library => scenario
+            .add_creature_to_library_top(P0, "Fang of Shigeki", 1, 1)
+            .deathtouch()
+            .with_mana_cost(cost(vec![ManaCostShard::Green], 0))
+            .id(),
+        other => panic!("no Fang of Shigeki builder for {other:?}"),
+    }
+}
+
+/// Fang of Shigeki is an Enchantment Creature — Snake Ninja.
+fn make_enchantment_creature(runner: &mut GameRunner, id: ObjectId) {
+    let object = runner.state_mut().objects.get_mut(&id).unwrap();
+    object.card_types.core_types = vec![CoreType::Enchantment, CoreType::Creature];
+    object.card_types.subtypes = vec!["Snake".to_string(), "Ninja".to_string()];
+    object.base_card_types = object.card_types.clone();
+}
+
+fn sorcery(scenario: &mut GameScenario, name: &str, oracle: &str) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, name, false, oracle)
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
+fn orb_and_archelos(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
+    let orb = scenario
+        .add_artifact_from_oracle(P0, ORB_NAME, ORB_OF_DREAMS)
+        .id();
+    let archelos = scenario
+        .add_creature_from_oracle(P0, ARCHELOS_NAME, 2, 4, ARCHELOS)
+        .id();
+    (orb, archelos)
+}
+
+fn genesis_wave(scenario: &mut GameScenario) -> ObjectId {
+    let wave = scenario
+        .add_spell_to_hand_from_oracle(P0, "Genesis Wave", false, GENESIS_WAVE)
+        .with_mana_cost(cost(
+            vec![
+                ManaCostShard::X,
+                ManaCostShard::Green,
+                ManaCostShard::Green,
+                ManaCostShard::Green,
+            ],
+            0,
+        ))
+        .id();
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    wave
+}
+
+/// What the drive saw, in order.
+#[derive(Default)]
+struct Log {
+    events: Vec<GameEvent>,
+    /// `(Aura, offered hosts)` per `ReturnAsAuraTarget` prompt.
+    host_prompts: Vec<(ObjectId, Vec<TargetRef>)>,
+    /// The candidates' source names per `ReplacementChoice` prompt.
+    replacement_prompts: Vec<Vec<String>>,
+    named_prompts: usize,
+    dig_prompts: usize,
+    scry_prompts: usize,
+    /// Host and replacement-ordering prompts, in the order they were asked.
+    prompt_sequence: Vec<Prompt>,
+}
+
+/// A prompt in [`Log::prompt_sequence`], with the object it is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    /// A `ReturnAsAuraTarget` host choice for this Aura.
+    Host(ObjectId),
+    /// A CR 616.1 ordering choice for this object's zone change.
+    Replacement(ObjectId),
+}
+
+impl Log {
+    /// The objects that entered the battlefield, in order.
+    fn entered(&self) -> Vec<ObjectId> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(from),
+                    to: Zone::Battlefield,
+                    ..
+                } if *from != Zone::Stack && *from != Zone::Battlefield => Some(*object_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn attached(&self, aura: ObjectId) -> Vec<TargetRef> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::Attached {
+                    attachment_id,
+                    target,
+                } if *attachment_id == aura => Some(target.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// How the drive answers each prompt.
+struct Answers<'a> {
+    /// The host for an Aura, given the offered list.
+    host: &'a dyn Fn(ObjectId, &[TargetRef]) -> TargetRef,
+    /// Replacement candidates to apply first, by source name, most preferred first.
+    replacement_first: &'a [&'a str],
+    color: &'a str,
+}
+
+fn second_listed(_: ObjectId, offered: &[TargetRef]) -> TargetRef {
+    offered
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| panic!("a second host is offered, got {offered:?}"))
+}
+
+/// Answer every prompt until priority with an empty stack.
+fn drive(runner: &mut GameRunner, log: &mut Log, answers: &Answers<'_>) {
+    for _ in 0..80 {
+        let waiting = runner.state().waiting_for.clone();
+        let action = match &waiting {
+            WaitingFor::ReturnAsAuraTarget {
+                returned_id,
+                legal_targets,
+                ..
+            } => {
+                log.host_prompts.push((*returned_id, legal_targets.clone()));
+                log.prompt_sequence.push(Prompt::Host(*returned_id));
+                GameAction::ChooseTarget {
+                    target: Some((answers.host)(*returned_id, legal_targets)),
+                }
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let names: Vec<String> = candidates
+                    .iter()
+                    .map(|candidate| candidate.source_name.clone())
+                    .collect();
+                let index = answers
+                    .replacement_first
+                    .iter()
+                    .find_map(|wanted| names.iter().position(|name| name == wanted))
+                    .unwrap_or_else(|| panic!("no preferred replacement among {names:?}"));
+                log.replacement_prompts.push(names);
+                let subject = runner
+                    .state()
+                    .pending_replacement
+                    .as_ref()
+                    .and_then(|pending| pending.proposed.affected_object_id())
+                    .expect("an ordering prompt is about one object's event");
+                log.prompt_sequence.push(Prompt::Replacement(subject));
+                GameAction::ChooseReplacement { index }
+            }
+            WaitingFor::NamedChoice { .. } => {
+                log.named_prompts += 1;
+                GameAction::ChooseOption {
+                    choice: answers.color.to_string(),
+                }
+            }
+            WaitingFor::DigChoice {
+                selectable_cards, ..
+            } => {
+                log.dig_prompts += 1;
+                GameAction::SelectCards {
+                    cards: selectable_cards.clone(),
+                }
+            }
+            WaitingFor::ScryChoice { cards, .. } => {
+                log.scry_prompts += 1;
+                GameAction::SelectCards {
+                    cards: cards.clone(),
+                }
+            }
+            // CR 101.4c: the player picks the order; this driver takes the first one offered.
+            WaitingFor::ReplacementDecisionOrder { objects, .. } => GameAction::SelectCards {
+                cards: vec![objects[0]],
+            },
+            // CR 603.3b: identical triggers; their order does not matter here.
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        let result = runner
+            .act(action)
+            .unwrap_or_else(|error| panic!("the answer is accepted: {error:?}"));
+        log.events.extend(result.events);
+    }
+    panic!("the drive did not settle");
+}
+
+fn cast_and_drive(runner: &mut GameRunner, spell: ObjectId, answers: &Answers<'_>) -> Log {
+    let outcome = runner.cast(spell).resolve();
+    let mut log = Log {
+        events: outcome.events().to_vec(),
+        ..Log::default()
+    };
+    drive(runner, &mut log, answers);
+    log
+}
+
+fn assert_settled(runner: &GameRunner) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "settled at priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty(), "the stack is empty");
+}
+
+fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
+    runner.state().objects[&id].zone
+}
+
+fn host(runner: &GameRunner, id: ObjectId) -> Option<TargetRef> {
+    runner.state().objects[&id]
+        .attached_to
+        .map(|target| match target.as_object() {
+            Some(object) => TargetRef::Object(object),
+            None => panic!("an Aura on a player here: {target:?}"),
+        })
+}
+
+fn soldier_tokens(runner: &GameRunner) -> usize {
+    runner
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let object = &runner.state().objects[*id];
+            object.is_token && object.name.contains("Soldier")
+        })
+        .count()
+}
+
+const FIRST_OFFERED: &dyn Fn(ObjectId, &[TargetRef]) -> TargetRef =
+    &|_, offered: &[TargetRef]| offered[0].clone();
+
+/// T1: two Auras returned with an enchantment creature that enters first; both
+/// host prompts list only the creatures that were on the battlefield, also the
+/// second, after the first prompt's pause.
+#[test]
+fn replenish_host_prompts_exclude_an_enchantment_creature_returned_with_them() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let first = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        cost(vec![ManaCostShard::White], 0),
+    );
+    let second = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        cost(vec![ManaCostShard::White], 0),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(
+        log.entered(),
+        vec![fang, first, second],
+        "observed order: the enchantment creature enters before either Aura"
+    );
+    let offered = vec![TargetRef::Object(bear), TargetRef::Object(ox)];
+    assert_eq!(
+        log.host_prompts,
+        vec![(first, offered.clone()), (second, offered)],
+        "CR 303.4f: only the creatures on the battlefield before Replenish are hosts"
+    );
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, fang), Zone::Battlefield);
+    assert_eq!(host(&runner, fang), None);
+    for aura in [first, second] {
+        assert_eq!(zone(&runner, aura), Zone::Battlefield);
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+    }
+}
+
+/// T2: CR 303.4g. The only creature is one returned with the Aura, so the Aura
+/// has no legal host and stays in the graveyard.
+#[test]
+fn an_aura_whose_only_host_would_be_returned_with_it_stays_in_the_graveyard() {
+    let mut scenario = scenario();
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let holy = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        cost(vec![ManaCostShard::White], 0),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(
+        log.entered(),
+        vec![fang],
+        "the creature entered; the Aura did not"
+    );
+    assert!(log.host_prompts.is_empty());
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, fang), Zone::Battlefield);
+    assert_eq!(zone(&runner, holy), Zone::Graveyard);
+    assert!(log.attached(holy).is_empty());
+}
+
+/// T3: a continuous effect of a permanent returned with the Aura does not apply
+/// to its host choice. Opalescence makes Glorious Anthem a creature only once it
+/// is on the battlefield, so Pacifism has no host and stays in the graveyard.
+#[test]
+fn a_returned_permanents_continuous_effect_does_not_make_a_host() {
+    let mut scenario = scenario();
+    let anthem = scenario
+        .add_enchantment_from_oracle(P0, "Glorious Anthem", GLORIOUS_ANTHEM)
+        .with_mana_cost(cost(vec![ManaCostShard::White, ManaCostShard::White], 1))
+        .id();
+    let opalescence = scenario
+        .add_spell_to_graveyard(P0, "Opalescence", false)
+        .as_enchantment()
+        .from_oracle_text(OPALESCENCE)
+        .with_mana_cost(cost(vec![ManaCostShard::White, ManaCostShard::White], 2))
+        .id();
+    let pacifism = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Pacifism",
+        PACIFISM,
+        cost(vec![ManaCostShard::White], 1),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![opalescence]);
+    assert!(
+        runner.state().objects[&anthem]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature),
+        "reach: Opalescence makes Glorious Anthem a creature once it is on the battlefield"
+    );
+    assert!(log.host_prompts.is_empty());
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, pacifism), Zone::Graveyard);
+    assert!(log.attached(pacifism).is_empty());
+}
+
+/// T4: Retether's ruling R1 through Replenish. Tattoo Ward enters first, on
+/// Siona; Holy Strength's host is judged before Tattoo Ward's protection exists,
+/// so it enters attached to Siona too, and CR 704.5m then puts it into the
+/// graveyard. Both attachments make a Soldier.
+#[test]
+fn a_host_judged_before_a_returned_auras_protection_is_attached() {
+    let mut scenario = scenario();
+    let siona = scenario
+        .add_creature_from_oracle(P0, "Siona, Captain of the Pyleas", 2, 2, SIONA)
+        .id();
+    let holy = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        cost(vec![ManaCostShard::White], 0),
+    );
+    let tattoo = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Tattoo Ward",
+        TATTOO_WARD,
+        cost(vec![ManaCostShard::White], 2),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(
+        log.entered(),
+        vec![tattoo, holy],
+        "observed order: Tattoo Ward enters first"
+    );
+    assert_eq!(log.attached(tattoo), vec![TargetRef::Object(siona)]);
+    assert_eq!(
+        log.attached(holy),
+        vec![TargetRef::Object(siona)],
+        "R1: Holy Strength is attached to the host judged before Tattoo Ward entered"
+    );
+    assert_settled(&runner);
+    assert_eq!(host(&runner, tattoo), Some(TargetRef::Object(siona)));
+    assert_eq!(
+        zone(&runner, holy),
+        Zone::Graveyard,
+        "CR 704.5m: protection from enchantments then makes Holy Strength's host illegal"
+    );
+    assert_eq!(soldier_tokens(&runner), 2, "both attachments trigger Siona");
+}
+
+/// T5: as T4 with a second creature, so each host is a choice; the last member's
+/// host-choice resume attaches the host judged before Tattoo Ward entered.
+#[test]
+fn a_chosen_host_judged_before_a_returned_auras_protection_is_attached() {
+    let mut scenario = scenario();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let siona = scenario
+        .add_creature_from_oracle(P0, "Siona, Captain of the Pyleas", 2, 2, SIONA)
+        .id();
+    let tattoo = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Tattoo Ward",
+        TATTOO_WARD,
+        cost(vec![ManaCostShard::White], 2),
+    );
+    let holy = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        cost(vec![ManaCostShard::White], 0),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![tattoo, holy], "observed order");
+    let offered = vec![TargetRef::Object(ox), TargetRef::Object(siona)];
+    assert_eq!(
+        log.host_prompts,
+        vec![(tattoo, offered.clone()), (holy, offered)],
+        "R1: Siona is still offered to Holy Strength"
+    );
+    assert_eq!(log.attached(holy), vec![TargetRef::Object(siona)]);
+    assert_settled(&runner);
+    assert_eq!(host(&runner, tattoo), Some(TargetRef::Object(siona)));
+    assert_eq!(zone(&runner, holy), Zone::Graveyard, "CR 704.5m");
+    assert_eq!(soldier_tokens(&runner), 2);
+}
+
+/// T6: a staged return whose members paused for replacement ordering (Orb of
+/// Dreams and Archelos) and were approved: the Aura entering after the
+/// enchantment creature is not offered it.
+#[test]
+fn a_staged_return_approved_after_ordering_still_excludes_the_co_entrant() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let (_orb, archelos) = orb_and_archelos(&mut scenario);
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let pacifism = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Pacifism",
+        PACIFISM,
+        cost(vec![ManaCostShard::White], 1),
+    );
+    let holy = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        cost(vec![ManaCostShard::White], 0),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[ARCHELOS_NAME],
+            color: "White",
+        },
+    );
+
+    assert!(
+        !log.replacement_prompts.is_empty(),
+        "reach: ordering prompts"
+    );
+    assert_eq!(log.entered(), vec![holy, fang, pacifism], "observed order");
+    let offered = vec![TargetRef::Object(bear), TargetRef::Object(archelos)];
+    assert_eq!(
+        log.host_prompts,
+        vec![(holy, offered.clone()), (pacifism, offered)],
+        "the enchantment creature that entered before Pacifism is not offered"
+    );
+    assert_settled(&runner);
+    for aura in [holy, pacifism] {
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(bear)));
+    }
+    for entrant in [holy, fang, pacifism] {
+        assert!(
+            runner.state().objects[&entrant].tapped,
+            "Orb of Dreams applied last"
+        );
+    }
+}
+
+/// T7: Estrid, the Masked [−7]: "then do the same for Aura cards" is a second
+/// event, so its Aura may enchant a creature the first instruction returned.
+#[test]
+fn a_later_instructions_aura_may_enchant_an_earlier_arrival() {
+    let mut scenario = scenario();
+    let estrid = scenario
+        .add_planeswalker_from_oracle(P0, "Estrid, the Masked", "Estrid", 8, ESTRID)
+        .id();
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let pacifism = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Pacifism",
+        PACIFISM,
+        cost(vec![ManaCostShard::White], 1),
+    );
+    for index in 0..7 {
+        scenario.add_spell_to_library_top(P0, &format!("Filler {index}"), false);
+    }
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let outcome = runner.activate(estrid, 2).resolve();
+    let mut log = Log {
+        events: outcome.events().to_vec(),
+        ..Log::default()
+    };
+    drive(
+        &mut runner,
+        &mut log,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![fang, pacifism]);
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, fang), Zone::Battlefield);
+    assert_eq!(
+        host(&runner, pacifism),
+        Some(TargetRef::Object(fang)),
+        "the creature returned by the first instruction is a legal host"
+    );
+}
+
+/// T8: a card returned in the same event is not a host in its old zone either.
+/// Animate Dead's only creature card in a graveyard is the enchantment creature
+/// Replenish is returning, so Animate Dead never enters.
+#[test]
+fn animate_dead_is_not_offered_a_creature_card_returned_with_it() {
+    let mut scenario = scenario();
+    scenario.add_basic_land(P0, ManaColor::Black);
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let animate = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Animate Dead",
+        ANIMATE_DEAD,
+        cost(vec![ManaCostShard::Black], 1),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![fang], "Animate Dead never enters");
+    assert!(log.attached(animate).is_empty());
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, fang), Zone::Battlefield);
+    assert_eq!(zone(&runner, animate), Zone::Graveyard);
+}
+
+/// T9: CR 614.17d. A card the event leaves where it was (Grafdigger's Cage keeps
+/// the creature card in the graveyard) is not entering at the same time, so it
+/// stays a legal host: Animate Dead enters attached to it, its trigger can't
+/// return it, and CR 704.5m takes Animate Dead.
+#[test]
+fn a_returned_card_a_cant_enter_effect_keeps_in_place_stays_a_host() {
+    let mut scenario = scenario();
+    scenario
+        .add_artifact_from_oracle(P0, "Grafdigger's Cage", GRAFDIGGERS_CAGE)
+        .id();
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let animate = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Animate Dead",
+        ANIMATE_DEAD,
+        cost(vec![ManaCostShard::Black], 1),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![animate]);
+    assert_eq!(
+        log.attached(animate),
+        vec![TargetRef::Object(fang)],
+        "the card Grafdigger's Cage keeps in the graveyard is Animate Dead's host"
+    );
+    assert_settled(&runner);
+    assert_eq!(
+        zone(&runner, fang),
+        Zone::Graveyard,
+        "reach: the card stays"
+    );
+    assert_eq!(zone(&runner, animate), Zone::Graveyard, "CR 704.5m");
+}
+
+/// T9b: CR 614.17d + CR 614.12. Whether Grafdigger's Cage keeps a returned card
+/// in place is judged on the board before the event, so an Aura returned with it
+/// that switches the Cage off (Song of the Dryads makes it a colorless Forest land)
+/// does not take Animate Dead's host away. Fang is processed first and stays,
+/// Song enchants the Cage, and Animate Dead enters attached to Fang; its trigger
+/// then resolves with the Cage switched off, so Fang returns and Animate Dead is
+/// attached to it.
+#[test]
+fn a_cage_switched_off_by_a_returned_aura_still_kept_its_card_in_place() {
+    let mut scenario = scenario();
+    let cage = scenario
+        .add_artifact_from_oracle(P0, "Grafdigger's Cage", GRAFDIGGERS_CAGE)
+        .id();
+    // Creation order chosen so the engine processes Fang, Song, Animate Dead
+    // (pinned below).
+    let animate = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Animate Dead",
+        ANIMATE_DEAD,
+        cost(vec![ManaCostShard::Black], 1),
+    );
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let song = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Song of the Dryads",
+        SONG_OF_THE_DRYADS,
+        cost(vec![ManaCostShard::Green], 2),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![song, animate, fang], "observed order");
+    // Order pin: Fang enters only after Replenish has resolved, through Animate
+    // Dead's trigger. Processed after Song, the live Cage would no longer stop it
+    // and Fang would enter during Replenish.
+    let position = |wanted: &dyn Fn(&GameEvent) -> bool| {
+        log.events
+            .iter()
+            .position(wanted)
+            .expect("the event was observed")
+    };
+    let replenish_resolved = position(
+        &|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == replenish),
+    );
+    let fang_entered = position(&|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } if *object_id == fang
+        )
+    });
+    assert!(
+        replenish_resolved < fang_entered,
+        "Fang stayed in the graveyard through Replenish"
+    );
+    assert_eq!(log.attached(song), vec![TargetRef::Object(cage)]);
+    assert_eq!(
+        log.attached(animate).first(),
+        Some(&TargetRef::Object(fang)),
+        "the card the Cage kept in the graveyard is Animate Dead's host"
+    );
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, cage), Zone::Battlefield);
+    assert!(
+        runner.state().objects[&cage]
+            .card_types
+            .core_types
+            .contains(&CoreType::Land),
+        "reach: Song made the Cage a land"
+    );
+    assert_eq!(host(&runner, song), Some(TargetRef::Object(cage)));
+    assert_eq!(zone(&runner, fang), Zone::Battlefield);
+    assert_eq!(zone(&runner, animate), Zone::Battlefield);
+    assert_eq!(host(&runner, animate), Some(TargetRef::Object(fang)));
+}
+
+/// T10: a dig producer delivered outside a staged batch (Genesis Wave).
+#[test]
+fn genesis_wave_host_prompt_excludes_a_permanent_put_with_the_aura() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let pacifism = aura_card(
+        &mut scenario,
+        Zone::Library,
+        "Pacifism",
+        PACIFISM,
+        cost(vec![ManaCostShard::White], 1),
+    );
+    let fang = fang_of_shigeki(&mut scenario, Zone::Library);
+    let wave = genesis_wave(&mut scenario);
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let outcome = runner.cast(wave).x(2).resolve();
+    let mut log = Log {
+        events: outcome.events().to_vec(),
+        ..Log::default()
+    };
+    drive(
+        &mut runner,
+        &mut log,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.dig_prompts, 1, "reach: the dig choice was answered");
+    assert_eq!(log.entered(), vec![fang, pacifism], "observed order");
+    assert_eq!(
+        log.host_prompts,
+        vec![(
+            pacifism,
+            vec![TargetRef::Object(bear), TargetRef::Object(ox)]
+        )]
+    );
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, fang), Zone::Battlefield);
+    assert_eq!(host(&runner, pacifism), Some(TargetRef::Object(ox)));
+}
+
+/// T11: a token batch. Raise the Alarm makes the creature tokens and Monstrous
+/// Rage the Monster Role; Second Harvest copies the creature tokens before the
+/// Role, and the Role copy is not offered a creature token copied with it.
+#[test]
+fn second_harvest_role_copy_is_not_offered_the_token_copied_with_it() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let alarm = scenario
+        .add_spell_to_hand_from_oracle(P0, "Raise the Alarm", true, RAISE_THE_ALARM)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let rage = scenario
+        .add_spell_to_hand_from_oracle(P0, "Monstrous Rage", true, MONSTROUS_RAGE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let harvest = scenario
+        .add_spell_to_hand_from_oracle(P0, "Second Harvest", true, SECOND_HARVEST)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(alarm).resolve();
+    let soldiers: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &runner.state().objects[id];
+            object.is_token && object.name == "Soldier"
+        })
+        .collect();
+    assert_eq!(
+        soldiers.len(),
+        2,
+        "reach: Raise the Alarm made two Soldiers"
+    );
+    runner.cast(rage).target_object(bear).resolve();
+    let role = *runner.state().objects[&bear]
+        .attachments
+        .first()
+        .expect("reach: Monstrous Rage attached a Monster Role to the Bear");
+    let before: Vec<ObjectId> = runner.state().battlefield.iter().copied().collect();
+
+    let log = cast_and_drive(
+        &mut runner,
+        harvest,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    let new_tokens: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| !before.contains(id))
+        .collect();
+    let soldier_copies: Vec<ObjectId> = new_tokens
+        .iter()
+        .copied()
+        .filter(|id| runner.state().objects[id].name == "Soldier")
+        .collect();
+    assert_eq!(
+        soldier_copies.len(),
+        2,
+        "reach: both creature tokens were copied"
+    );
+    let role_copy = *new_tokens
+        .iter()
+        .find(|id| runner.state().objects[*id].name == "Monster Role")
+        .expect("the Role was copied");
+    let created: Vec<ObjectId> = log
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        created,
+        vec![soldier_copies[0], soldier_copies[1], role_copy],
+        "observed order: both creature tokens are copied before the Role"
+    );
+    let offered = vec![
+        TargetRef::Object(bear),
+        TargetRef::Object(soldiers[0]),
+        TargetRef::Object(soldiers[1]),
+    ];
+    assert_eq!(
+        log.host_prompts,
+        vec![(role_copy, offered)],
+        "the creature tokens copied with the Role are not hosts"
+    );
+    assert_settled(&runner);
+    assert_eq!(
+        host(&runner, role_copy),
+        Some(TargetRef::Object(soldiers[0]))
+    );
+    assert_eq!(host(&runner, role), Some(TargetRef::Object(bear)));
+}
+
+/// T11b: CR 303.4f + CR 614.12 through a real host prompt. Parallel Lives
+/// doubles Yenna's copy of Tattoo Ward, and both copies choose the same Bear. The
+/// first copy gives the Bear protection from enchantments, so the second attaches
+/// only because the answer is judged on the board before the batch. Each copy then
+/// gives the Bear protection from the other, so CR 704.5m takes both.
+#[test]
+fn yenna_doubled_tattoo_ward_copies_both_attach_to_the_chosen_creature() {
+    let mut scenario = scenario();
+    // {2} generic for Yenna's activation cost.
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let yenna = scenario
+        .add_creature_from_oracle(P0, "Yenna, Redtooth Regent", 4, 4, YENNA)
+        .id();
+    let lives = scenario
+        .add_enchantment_from_oracle(P0, "Parallel Lives", PARALLEL_LIVES)
+        .id();
+    let anchor = scenario.add_creature(P0, "Anchor", 2, 2).id();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ward = aura_card(
+        &mut scenario,
+        Zone::Hand,
+        "Tattoo Ward",
+        TATTOO_WARD,
+        ManaCost::zero(),
+    );
+    // Scry 2 has two cards to look at.
+    scenario.add_card_to_library_top(P0, "Library One");
+    scenario.add_card_to_library_top(P0, "Library Two");
+    let mut runner = scenario.build();
+    runner.cast(ward).target_object(anchor).resolve();
+    assert_eq!(
+        host(&runner, ward),
+        Some(TargetRef::Object(anchor)),
+        "reach: Tattoo Ward is on the Anchor"
+    );
+
+    let outcome = runner.activate(yenna, 0).target_object(ward).resolve();
+    let mut log = Log {
+        events: outcome.events().to_vec(),
+        ..Log::default()
+    };
+    let choose_bear = |_: ObjectId, offered: &[TargetRef]| {
+        assert!(
+            offered.contains(&TargetRef::Object(bear)),
+            "the Bear is offered: {offered:?}"
+        );
+        TargetRef::Object(bear)
+    };
+    drive(
+        &mut runner,
+        &mut log,
+        &Answers {
+            host: &choose_bear,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    let copies: Vec<ObjectId> = log
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated {
+                object_id, name, ..
+            } if name == "Tattoo Ward" => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies.len(), 2, "reach: Parallel Lives made two copies");
+    let (copy1, copy2) = (copies[0], copies[1]);
+    assert_eq!(
+        log.host_prompts
+            .iter()
+            .map(|(aura, _)| *aura)
+            .collect::<Vec<_>>(),
+        vec![copy1, copy2],
+        "reach: one host prompt per copy"
+    );
+    let offered = &log.host_prompts[0].1;
+    assert_eq!(
+        &log.host_prompts[1].1, offered,
+        "the second copy is offered the hosts the first was"
+    );
+    assert!(offered.contains(&TargetRef::Object(yenna)));
+    assert!(
+        !offered.contains(&TargetRef::Object(anchor)),
+        "the Anchor has protection from enchantments"
+    );
+    assert_eq!(log.attached(copy1), vec![TargetRef::Object(bear)]);
+    assert_eq!(
+        log.attached(copy2),
+        vec![TargetRef::Object(bear)],
+        "the chosen host is judged without the first copy's protection"
+    );
+    assert_eq!(log.scry_prompts, 1, "the scry 2 rider survived the prompts");
+    assert_settled(&runner);
+    for copy in [copy1, copy2] {
+        assert!(
+            log.events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Battlefield),
+                    to: Zone::Graveyard,
+                    ..
+                } if *object_id == copy
+            )),
+            "CR 704.5m: copy {copy:?} left for the graveyard"
+        );
+        assert!(!runner.state().battlefield.contains(&copy));
+    }
+    assert_eq!(host(&runner, ward), Some(TargetRef::Object(anchor)));
+    for permanent in [bear, yenna, lives] {
+        assert_eq!(zone(&runner, permanent), Zone::Battlefield);
+    }
+    assert!(
+        !runner.state().objects[&yenna].tapped,
+        "the untap rider survived the prompts"
+    );
+}
+
+/// T16: a lone Aura return paused for replacement ordering outside a staged
+/// batch gets the CR 303.4f host choice on its resume.
+#[test]
+fn a_lone_aura_return_resumed_after_ordering_offers_its_hosts() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let (_orb, archelos) = orb_and_archelos(&mut scenario);
+    let pacifism = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Pacifism",
+        PACIFISM,
+        cost(vec![ManaCostShard::White], 1),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: &|_, offered: &[TargetRef]| {
+                assert!(offered.contains(&TargetRef::Object(bear)));
+                TargetRef::Object(bear)
+            },
+            replacement_first: &[ARCHELOS_NAME],
+            color: "White",
+        },
+    );
+
+    assert!(
+        !log.replacement_prompts.is_empty(),
+        "reach: ordering prompt"
+    );
+    assert_eq!(
+        log.host_prompts,
+        vec![(
+            pacifism,
+            vec![TargetRef::Object(bear), TargetRef::Object(archelos)]
+        )]
+    );
+    assert_settled(&runner);
+    assert_eq!(host(&runner, pacifism), Some(TargetRef::Object(bear)));
+    assert!(runner.state().objects[&pacifism].tapped, "Orb applied last");
+}
+
+/// T17: the entry observers see that entry once across the host prompt.
+#[test]
+fn a_resumed_lone_aura_entry_triggers_constellation_once() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    orb_and_archelos(&mut scenario);
+    let guardian = scenario
+        .add_creature_from_oracle(P0, "Grim Guardian", 1, 4, GRIM_GUARDIAN)
+        .id();
+    let pacifism = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Pacifism",
+        PACIFISM,
+        cost(vec![ManaCostShard::White], 1),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    {
+        let object = runner.state_mut().objects.get_mut(&guardian).unwrap();
+        object.card_types.core_types = vec![CoreType::Enchantment, CoreType::Creature];
+        object.card_types.subtypes = vec!["Zombie".to_string()];
+        object.base_card_types = object.card_types.clone();
+    }
+    let life_before = runner.state().players[P1.0 as usize].life;
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: &|_, _| TargetRef::Object(bear),
+            replacement_first: &[ARCHELOS_NAME],
+            color: "White",
+        },
+    );
+
+    assert!(
+        !log.replacement_prompts.is_empty(),
+        "reach: ordering prompt"
+    );
+    assert_eq!(log.host_prompts.len(), 1, "the host prompt was offered");
+    assert_settled(&runner);
+    assert_eq!(host(&runner, pacifism), Some(TargetRef::Object(bear)));
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        life_before - 1,
+        "Grim Guardian triggers once for Pacifism"
+    );
+}
+
+/// T18: the resumed lone entry with a single legal host attaches to it.
+#[test]
+fn a_resumed_lone_aura_entry_attaches_its_sole_host() {
+    let mut scenario = scenario();
+    let (_orb, archelos) = orb_and_archelos(&mut scenario);
+    let pacifism = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Pacifism",
+        PACIFISM,
+        cost(vec![ManaCostShard::White], 1),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[ARCHELOS_NAME],
+            color: "White",
+        },
+    );
+
+    assert!(
+        !log.replacement_prompts.is_empty(),
+        "reach: ordering prompt"
+    );
+    assert!(log.host_prompts.is_empty(), "a sole host is not a choice");
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, pacifism), Zone::Battlefield);
+    assert_eq!(host(&runner, pacifism), Some(TargetRef::Object(archelos)));
+}
+
+/// T19: Genesis Wave with Orb of Dreams and Archelos, in both orders: the host
+/// prompt excludes a co-entrant processed first, a member after the Aura still
+/// gets its ordering prompt and enters after the host answer, the entry events
+/// are published in processing order, and Grim Guardian sees each entry once.
+#[test]
+fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
+    let mut observed_orders: Vec<Prompt> = Vec::new();
+    // The kept cards are processed in the order the Genesis Wave choice lists
+    // them (measured by the prompt sequence), so each iteration submits one order.
+    for aura_first in [false, true] {
+        let mut scenario = scenario();
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        let (_orb, archelos) = orb_and_archelos(&mut scenario);
+        let guardian = scenario
+            .add_creature_from_oracle(P0, "Grim Guardian", 1, 4, GRIM_GUARDIAN)
+            .id();
+        let pacifism = aura_card(
+            &mut scenario,
+            Zone::Library,
+            "Pacifism",
+            PACIFISM,
+            cost(vec![ManaCostShard::White], 1),
+        );
+        let fang = fang_of_shigeki(&mut scenario, Zone::Library);
+        let wave = genesis_wave(&mut scenario);
+        let mut runner = scenario.build();
+        make_enchantment_creature(&mut runner, fang);
+        {
+            let object = runner.state_mut().objects.get_mut(&guardian).unwrap();
+            object.card_types.core_types = vec![CoreType::Enchantment, CoreType::Creature];
+            object.card_types.subtypes = vec!["Zombie".to_string()];
+            object.base_card_types = object.card_types.clone();
+        }
+        let life_before = runner.state().players[P1.0 as usize].life;
+
+        let outcome = runner.cast(wave).x(2).resolve();
+        let mut log = Log {
+            events: outcome.events().to_vec(),
+            ..Log::default()
+        };
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::DigChoice { .. }),
+            "reach: the Genesis Wave choice, got {:?}",
+            runner.state().waiting_for
+        );
+        let kept = if aura_first {
+            vec![pacifism, fang]
+        } else {
+            vec![fang, pacifism]
+        };
+        let result = runner
+            .act(GameAction::SelectCards { cards: kept })
+            .expect("both revealed cards may be put onto the battlefield");
+        log.events.extend(result.events);
+        drive(
+            &mut runner,
+            &mut log,
+            &Answers {
+                host: &|_, _| TargetRef::Object(bear),
+                replacement_first: &[ARCHELOS_NAME],
+                color: "White",
+            },
+        );
+
+        let entered = log.entered();
+        let offered = vec![
+            TargetRef::Object(bear),
+            TargetRef::Object(archelos),
+            TargetRef::Object(guardian),
+        ];
+        assert_eq!(
+            log.host_prompts,
+            vec![(pacifism, offered)],
+            "aura_first={aura_first}: the co-entrant is never offered"
+        );
+        if aura_first {
+            assert_eq!(
+                log.prompt_sequence,
+                vec![
+                    Prompt::Replacement(pacifism),
+                    Prompt::Host(pacifism),
+                    Prompt::Replacement(fang),
+                ],
+                "observed order: the Aura first; the creature after it gets its \
+                 ordering prompt after the host answer"
+            );
+        } else {
+            assert_eq!(
+                log.prompt_sequence,
+                vec![
+                    Prompt::Replacement(fang),
+                    Prompt::Replacement(pacifism),
+                    Prompt::Host(pacifism),
+                ],
+                "observed order: the creature first, then the Aura's host prompt"
+            );
+        }
+        // The entry events are published in processing order: the Aura's
+        // resumed delivery waits behind the host prompt with the batch.
+        let processing_order = if aura_first {
+            vec![pacifism, fang]
+        } else {
+            vec![fang, pacifism]
+        };
+        assert_eq!(
+            entered, processing_order,
+            "aura_first={aura_first}: entry events in processing order"
+        );
+        observed_orders.push(log.prompt_sequence[0]);
+        assert_settled(&runner);
+        assert_eq!(
+            runner.state().players[P1.0 as usize].life,
+            life_before - 2,
+            "aura_first={aura_first}: Grim Guardian triggers once per entering enchantment"
+        );
+        assert_eq!(zone(&runner, fang), Zone::Battlefield);
+        assert_eq!(host(&runner, pacifism), Some(TargetRef::Object(bear)));
+        assert!(runner.state().objects[&pacifism].tapped);
+        assert!(runner.state().objects[&fang].tapped);
+    }
+    assert_ne!(
+        observed_orders[0], observed_orders[1],
+        "the two iterations process the members in different orders"
+    );
+}
+
+/// T20: an Aura whose own as-enters choice paused its return gets the host
+/// choice on the resume; with no host it stays in the graveyard (CR 303.4g).
+#[test]
+fn an_aura_paused_on_its_as_enters_choice_gets_its_host_on_the_resume() {
+    for with_hosts in [true, false] {
+        let mut scenario = scenario();
+        let hosts: Vec<ObjectId> = if with_hosts {
+            vec![
+                scenario.add_creature(P0, "Bear", 2, 2).id(),
+                scenario.add_creature(P0, "Ox", 2, 2).id(),
+            ]
+        } else {
+            Vec::new()
+        };
+        let ward = aura_card(
+            &mut scenario,
+            Zone::Graveyard,
+            "Flickering Ward",
+            FLICKERING_WARD,
+            cost(vec![ManaCostShard::White], 0),
+        );
+        let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            replenish,
+            &Answers {
+                host: &second_listed,
+                replacement_first: &[],
+                color: "Red",
+            },
+        );
+
+        assert_eq!(log.named_prompts, 1, "reach: the color was chosen");
+        assert_settled(&runner);
+        if with_hosts {
+            let offered: Vec<TargetRef> = hosts.iter().copied().map(TargetRef::Object).collect();
+            assert_eq!(log.host_prompts, vec![(ward, offered)]);
+            assert_eq!(host(&runner, ward), Some(TargetRef::Object(hosts[1])));
+            assert!(runner.state().objects[&ward]
+                .chosen_attributes
+                .contains(&ChosenAttribute::Color(ManaColor::Red)));
+            assert!(
+                runner.state().objects[&hosts[1]]
+                    .keywords
+                    .iter()
+                    .any(|keyword| matches!(
+                        keyword,
+                        Keyword::Protection(
+                            ProtectionTarget::Color(ManaColor::Red) | ProtectionTarget::ChosenColor
+                        )
+                    )),
+                "the host has protection from the chosen color"
+            );
+        } else {
+            assert!(log.host_prompts.is_empty());
+            assert!(log.entered().is_empty(), "no battlefield entry");
+            assert_eq!(zone(&runner, ward), Zone::Graveyard);
+        }
+    }
+}
+
+/// T21: CR 303.4f covers entries other than resolving as an Aura spell: a cast
+/// Aura paused on ordering keeps its target and gets no host prompt.
+#[test]
+fn a_cast_aura_resumed_after_ordering_keeps_its_target() {
+    for (name, oracle) in [("Pacifism", PACIFISM), ("Flickering Ward", FLICKERING_WARD)] {
+        let mut scenario = scenario();
+        let _bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+        orb_and_archelos(&mut scenario);
+        let aura = aura_card(&mut scenario, Zone::Hand, name, oracle, ManaCost::zero());
+        let mut runner = scenario.build();
+
+        let outcome = runner.cast(aura).target_object(ox).resolve();
+        let mut log = Log {
+            events: outcome.events().to_vec(),
+            ..Log::default()
+        };
+        drive(
+            &mut runner,
+            &mut log,
+            &Answers {
+                host: &|_, offered| panic!("{name}: no host prompt for a cast Aura: {offered:?}"),
+                replacement_first: &[ARCHELOS_NAME],
+                color: "Red",
+            },
+        );
+
+        assert!(
+            !log.replacement_prompts.is_empty(),
+            "{name}: reach: ordering prompt"
+        );
+        assert!(log.host_prompts.is_empty());
+        assert_settled(&runner);
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)), "{name}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Retether: "Only creatures can be enchanted this way." (CR 303.4f + CR 109.2)
+// ---------------------------------------------------------------------------
+
+const RETETHER: &str = "Return each Aura card from your graveyard to the battlefield. Only creatures can be enchanted this way. (Aura cards that can't enchant a creature on the battlefield remain in your graveyard.)";
+const INDESTRUCTIBILITY: &str = "Enchant permanent\nEnchanted permanent has indestructible. (Effects that say \"destroy\" don't destroy that permanent. A creature with indestructible can't be destroyed by damage.)";
+const CURSE_OF_THE_BLOODY_TOME: &str =
+    "Enchant player\nAt the beginning of enchanted player's upkeep, that player mills two cards.";
+const WILD_GROWTH: &str = "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
+const CONVINCING_MIRAGE: &str = "Enchant land\nAs this Aura enters, choose a basic land type.\nEnchanted land is the chosen type.";
+const ANIMATE_LIBRARY: &str = "Enchant your library\nEnchanted library is an artifact creature on the battlefield with power and toughness each equal to the number of cards in it. It's still a library.\nIf enchanted library would leave the battlefield, exile this Aura instead.";
+const KORMUS_BELL: &str = "All Swamps are 1/1 black creatures that are still lands.";
+const MIND_STONE: &str = "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.";
+
+fn retether(scenario: &mut GameScenario) -> ObjectId {
+    sorcery(scenario, "Retether", RETETHER)
+}
+
+/// An Aura card with its printed Oracle text and subtypes in `owner`'s graveyard.
+fn graveyard_aura(
+    scenario: &mut GameScenario,
+    owner: engine::types::player::PlayerId,
+    name: &str,
+    oracle: &str,
+    subtypes: Vec<&str>,
+) -> ObjectId {
+    scenario
+        .add_spell_to_graveyard(owner, name, false)
+        .as_enchantment()
+        .with_subtypes(subtypes)
+        .from_oracle_text_with_keywords(&["Enchant"], oracle)
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
+fn holy_strength(scenario: &mut GameScenario) -> ObjectId {
+    graveyard_aura(scenario, P0, "Holy Strength", HOLY_STRENGTH, vec!["Aura"])
+}
+
+fn indestructibility(scenario: &mut GameScenario) -> ObjectId {
+    graveyard_aura(
+        scenario,
+        P0,
+        "Indestructibility",
+        INDESTRUCTIBILITY,
+        vec!["Aura"],
+    )
+}
+
+fn mind_stone(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_artifact_from_oracle(P0, "Mind Stone", MIND_STONE)
+        .id()
+}
+
+/// No entry from the graveyard to the battlefield for `aura` was published.
+fn assert_stayed_in_graveyard(runner: &GameRunner, log: &Log, aura: ObjectId) {
+    assert!(
+        !log.entered().contains(&aura),
+        "CR 303.4g: no entry event for {aura:?}"
+    );
+    assert!(log.attached(aura).is_empty());
+    assert_eq!(zone(runner, aura), Zone::Graveyard);
+}
+
+/// R1 (Retether ruling 2007-02-01, Tattoo Ward + Holy Strength): both Auras'
+/// hosts are judged before either returns, so both enter attached to Siona and
+/// CR 704.5m then puts Holy Strength into the graveyard. Preservation row: the
+/// restriction keeps phase 1's behaviour (Siona is a creature either way).
+#[test]
+fn retether_returns_tattoo_ward_and_holy_strength_onto_siona() {
+    let mut scenario = scenario();
+    let siona = scenario
+        .add_creature_from_oracle(P0, "Siona, Captain of the Pyleas", 2, 2, SIONA)
+        .id();
+    let holy = holy_strength(&mut scenario);
+    let tattoo = graveyard_aura(&mut scenario, P0, "Tattoo Ward", TATTOO_WARD, vec!["Aura"]);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![tattoo, holy], "observed order");
+    assert_eq!(log.attached(tattoo), vec![TargetRef::Object(siona)]);
+    assert_eq!(log.attached(holy), vec![TargetRef::Object(siona)]);
+    assert_settled(&runner);
+    assert_eq!(host(&runner, tattoo), Some(TargetRef::Object(siona)));
+    assert_eq!(zone(&runner, holy), Zone::Graveyard, "CR 704.5m");
+    assert_eq!(soldier_tokens(&runner), 2, "both attachments trigger Siona");
+}
+
+/// R2 (Retether ruling 2007-02-01): an Aura with "enchant land" may return onto
+/// a land that is a creature. Kormus Bell makes the Swamp a creature, so Wild
+/// Growth's only host is the Swamp, never the Forest; without Kormus Bell no
+/// land is a creature and Wild Growth stays in the graveyard.
+#[test]
+fn retether_puts_an_enchant_land_aura_only_on_a_land_creature() {
+    for with_bell in [true, false] {
+        let mut scenario = scenario();
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        if with_bell {
+            scenario
+                .add_artifact_from_oracle(P0, "Kormus Bell", KORMUS_BELL)
+                .id();
+        }
+        let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+        let _forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let growth = graveyard_aura(&mut scenario, P0, "Wild Growth", WILD_GROWTH, vec!["Aura"]);
+        let holy = (!with_bell).then(|| holy_strength(&mut scenario));
+        let spell = retether(&mut scenario);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            spell,
+            &Answers {
+                host: FIRST_OFFERED,
+                replacement_first: &[],
+                color: "White",
+            },
+        );
+
+        assert_settled(&runner);
+        assert!(
+            log.host_prompts.is_empty(),
+            "with_bell={with_bell}: each Aura has one legal host, got {:?}",
+            log.host_prompts
+        );
+        if let Some(holy) = holy {
+            assert_eq!(host(&runner, holy), Some(TargetRef::Object(bear)), "reach");
+            assert_stayed_in_graveyard(&runner, &log, growth);
+        } else {
+            assert_eq!(log.entered(), vec![growth]);
+            assert_eq!(
+                host(&runner, growth),
+                Some(TargetRef::Object(swamp)),
+                "R2: the Swamp is a creature; the Forest is not"
+            );
+        }
+    }
+}
+
+/// CR 303.4f + CR 109.2: an "Enchant permanent" Aura is offered only the
+/// creatures, not an artifact (lone member).
+#[test]
+fn retether_offers_an_enchant_permanent_aura_only_creatures() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let _stone = mind_stone(&mut scenario);
+    let aura = indestructibility(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(
+        log.host_prompts,
+        vec![(aura, vec![TargetRef::Object(bear), TargetRef::Object(ox)])],
+        "only the creatures are offered"
+    );
+    assert_settled(&runner);
+    assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+}
+
+/// CR 303.4f + CR 109.2: a player is never a host this way; Curse of the Bloody
+/// Tome stays in the graveyard while Holy Strength returns.
+#[test]
+fn retether_leaves_an_enchant_player_aura_in_the_graveyard() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let curse = graveyard_aura(
+        &mut scenario,
+        P0,
+        "Curse of the Bloody Tome",
+        CURSE_OF_THE_BLOODY_TOME,
+        vec!["Aura", "Curse"],
+    );
+    let holy = holy_strength(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_settled(&runner);
+    assert_eq!(log.entered(), vec![holy], "reach: Holy Strength returns");
+    assert_eq!(host(&runner, holy), Some(TargetRef::Object(bear)));
+    assert_stayed_in_graveyard(&runner, &log, curse);
+    assert!(
+        runner
+            .state()
+            .objects
+            .values()
+            .all(|object| object.attached_to.and_then(|t| t.as_player()).is_none()),
+        "no Aura is attached to a player"
+    );
+}
+
+/// The staged batch carries the restriction on each member's request: both
+/// Indestructibility prompts, including the second after the first answer, offer
+/// only the creatures.
+#[test]
+fn retether_staged_members_are_each_offered_only_creatures() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let _stone = mind_stone(&mut scenario);
+    let first = indestructibility(&mut scenario);
+    let second = indestructibility(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    let offered = vec![TargetRef::Object(bear), TargetRef::Object(ox)];
+    let prompted: Vec<ObjectId> = log.host_prompts.iter().map(|(aura, _)| *aura).collect();
+    assert_eq!(prompted.len(), 2, "both Auras are asked: {prompted:?}");
+    assert!(prompted.contains(&first) && prompted.contains(&second));
+    for (aura, hosts) in &log.host_prompts {
+        assert_eq!(hosts, &offered, "{aura:?}: only the creatures are offered");
+    }
+    assert_settled(&runner);
+    for aura in [first, second] {
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+    }
+}
+
+/// CR 616.1 ordering pauses (Orb of Dreams and Archelos) with one and with two
+/// Auras: after the ordering answer, the host prompts still exclude Orb of
+/// Dreams, an artifact an "Enchant permanent" Aura could otherwise enchant.
+#[test]
+fn retether_members_resumed_after_ordering_are_offered_only_creatures() {
+    for count in [1usize, 2] {
+        let mut scenario = scenario();
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        let (orb, archelos) = orb_and_archelos(&mut scenario);
+        let auras: Vec<ObjectId> = (0..count)
+            .map(|_| indestructibility(&mut scenario))
+            .collect();
+        let spell = retether(&mut scenario);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            spell,
+            &Answers {
+                host: &second_listed,
+                replacement_first: &[ARCHELOS_NAME],
+                color: "White",
+            },
+        );
+
+        assert!(
+            !log.replacement_prompts.is_empty(),
+            "count={count}: reach: ordering prompts"
+        );
+        assert_eq!(log.host_prompts.len(), count, "count={count}");
+        for (aura, hosts) in &log.host_prompts {
+            assert!(!hosts.contains(&TargetRef::Object(orb)), "{aura:?}");
+            assert_eq!(
+                hosts,
+                &vec![TargetRef::Object(bear), TargetRef::Object(archelos)],
+                "count={count}: {aura:?} is offered only the creatures"
+            );
+        }
+        assert_settled(&runner);
+        for aura in &auras {
+            assert_eq!(host(&runner, *aura), Some(TargetRef::Object(archelos)));
+            assert!(
+                runner.state().objects[aura].tapped,
+                "Orb of Dreams applied last"
+            );
+        }
+    }
+}
+
+/// An Aura paused on its own as-enters choice (Convincing Mirage) keeps the
+/// restriction: Kormus Bell's Swamps are offered, the Forest never is; without a
+/// land creature it stays in the graveyard (CR 303.4g) while Holy Strength
+/// returns.
+#[test]
+fn retether_as_enters_choice_keeps_the_restriction() {
+    for with_bell in [true, false] {
+        let mut scenario = scenario();
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        if with_bell {
+            scenario
+                .add_artifact_from_oracle(P0, "Kormus Bell", KORMUS_BELL)
+                .id();
+        }
+        let swamps = [
+            scenario.add_basic_land(P0, ManaColor::Black),
+            scenario.add_basic_land(P0, ManaColor::Black),
+        ];
+        let forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let mirage = graveyard_aura(
+            &mut scenario,
+            P0,
+            "Convincing Mirage",
+            CONVINCING_MIRAGE,
+            vec!["Aura"],
+        );
+        let holy = (!with_bell).then(|| holy_strength(&mut scenario));
+        let spell = retether(&mut scenario);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            spell,
+            &Answers {
+                host: &second_listed,
+                replacement_first: &[],
+                color: "Island",
+            },
+        );
+
+        assert_settled(&runner);
+        if let Some(holy) = holy {
+            assert_eq!(host(&runner, holy), Some(TargetRef::Object(bear)), "reach");
+            assert_stayed_in_graveyard(&runner, &log, mirage);
+        } else {
+            assert_eq!(log.named_prompts, 1, "reach: the land type was chosen");
+            let offered: Vec<TargetRef> = swamps.iter().copied().map(TargetRef::Object).collect();
+            assert_eq!(log.host_prompts, vec![(mirage, offered)]);
+            assert!(!log.host_prompts[0].1.contains(&TargetRef::Object(forest)));
+            assert_eq!(host(&runner, mirage), Some(TargetRef::Object(swamps[1])));
+        }
+    }
+}
+
+/// Save and restore at each host prompt of the staged return: the restriction
+/// survives the serialized state and the offers and results are unchanged.
+#[test]
+fn retether_restriction_survives_a_save_and_restore_at_each_host_prompt() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let _stone = mind_stone(&mut scenario);
+    let first = indestructibility(&mut scenario);
+    let second = indestructibility(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.cast(spell).resolve();
+    let mut prompts: Vec<(ObjectId, Vec<TargetRef>)> = Vec::new();
+    for _ in 0..40 {
+        let waiting = runner.state().waiting_for.clone();
+        let action = match &waiting {
+            WaitingFor::ReturnAsAuraTarget { .. } => {
+                let saved = serde_json::to_string(runner.state()).expect("the paused state saves");
+                let restored: engine::types::game_state::GameState =
+                    serde_json::from_str(&saved).expect("the paused state restores");
+                runner = GameRunner::from_state(restored);
+                let WaitingFor::ReturnAsAuraTarget {
+                    returned_id,
+                    legal_targets,
+                    ..
+                } = runner.state().waiting_for.clone()
+                else {
+                    panic!("the restored game waits on the same host prompt");
+                };
+                prompts.push((returned_id, legal_targets.clone()));
+                GameAction::ChooseTarget {
+                    target: Some(second_listed(returned_id, &legal_targets)),
+                }
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("the answer is accepted");
+    }
+
+    let offered = vec![TargetRef::Object(bear), TargetRef::Object(ox)];
+    assert_eq!(prompts.len(), 2, "both Auras are asked after a restore");
+    for (aura, hosts) in &prompts {
+        assert_eq!(hosts, &offered, "{aura:?}: only the creatures are offered");
+    }
+    assert_settled(&runner);
+    for aura in [first, second] {
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+    }
+}
+
+/// CR 109.2: only permanents are hosts this way. Animate Dead's host would be a
+/// creature card in a graveyard: Replenish returns it attached to one, Retether
+/// leaves it in the graveyard while Holy Strength returns.
+#[test]
+fn retether_never_puts_an_aura_on_a_card_in_a_graveyard() {
+    for (name, oracle) in [("Replenish", REPLENISH), ("Retether", RETETHER)] {
+        let mut scenario = scenario();
+        let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+        let corpse = scenario
+            .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+            .id();
+        let animate = graveyard_aura(
+            &mut scenario,
+            P0,
+            "Animate Dead",
+            ANIMATE_DEAD,
+            vec!["Aura"],
+        );
+        let holy = holy_strength(&mut scenario);
+        let spell = sorcery(&mut scenario, name, oracle);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            spell,
+            &Answers {
+                host: FIRST_OFFERED,
+                replacement_first: &[],
+                color: "White",
+            },
+        );
+
+        assert_settled(&runner);
+        assert_eq!(
+            host(&runner, holy),
+            Some(TargetRef::Object(ox)),
+            "{name}: reach"
+        );
+        if name == "Replenish" {
+            assert!(
+                log.entered().contains(&animate),
+                "control: Replenish returns Animate Dead"
+            );
+            assert_eq!(
+                log.attached(animate).first(),
+                Some(&TargetRef::Object(corpse)),
+                "control: Animate Dead enters attached to the creature card"
+            );
+        } else {
+            assert_stayed_in_graveyard(&runner, &log, animate);
+            assert_eq!(zone(&runner, corpse), Zone::Graveyard);
+        }
+    }
+}
+
+/// CR 303.4g: an Aura that cannot enchant a creature on the battlefield (Animate
+/// Library, "Enchant your library") stays in the graveyard, whether or not its
+/// enchant ability is recorded; Holy Strength returns.
+#[test]
+fn retether_leaves_an_aura_without_a_creature_host_in_the_graveyard() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let library = graveyard_aura(
+        &mut scenario,
+        P0,
+        "Animate Library",
+        ANIMATE_LIBRARY,
+        vec!["Aura"],
+    );
+    let holy = holy_strength(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_settled(&runner);
+    assert_eq!(log.entered(), vec![holy], "reach: Holy Strength returns");
+    assert_eq!(host(&runner, holy), Some(TargetRef::Object(bear)));
+    assert_stayed_in_graveyard(&runner, &log, library);
+}
+
+/// Synthetic multi-authority row (no printed "can be enchanted this way" card
+/// has a controller term; nearest printed card Retether). The restriction's
+/// "you" is the instruction's controller, not the entering Aura's: the
+/// opponent's Aura, entering under its owner's control, is offered only the
+/// caster's creatures.
+#[test]
+fn a_controller_relative_host_restriction_reads_the_instructions_controller() {
+    const MASS_RETURN: &str = "Return all Aura cards from all graveyards to the battlefield under their owners' control. Only creatures you control can be enchanted this way.";
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let _wolf = scenario.add_creature(P1, "Wolf", 2, 2).id();
+    let _elk = scenario.add_creature(P1, "Elk", 2, 2).id();
+    let theirs = graveyard_aura(
+        &mut scenario,
+        P1,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        vec!["Aura"],
+    );
+    let ours = holy_strength(&mut scenario);
+    let spell = sorcery(&mut scenario, "Mass Return", MASS_RETURN);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    let offered = vec![TargetRef::Object(bear), TargetRef::Object(ox)];
+    let prompted: Vec<ObjectId> = log.host_prompts.iter().map(|(aura, _)| *aura).collect();
+    assert!(
+        prompted.contains(&theirs) && prompted.contains(&ours),
+        "reach: both Auras are asked: {prompted:?}"
+    );
+    for (aura, hosts) in &log.host_prompts {
+        assert_eq!(hosts, &offered, "{aura:?}: only the caster's creatures");
+    }
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&theirs].controller,
+        P1,
+        "entered under its owner"
+    );
+    for aura in [theirs, ours] {
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+    }
+}

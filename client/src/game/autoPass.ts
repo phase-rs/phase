@@ -24,11 +24,15 @@ export function shouldAutoPass(
   if (fullControl) return false;
   if (waitingFor.type !== "Priority") return false;
   // CR 723.5: under turn-control effects, the semantic priority seat
-  // (`waitingFor.data.player`) and the authorized submitter diverge. The engine
-  // exposes the submitter as `priority_player`; frontend auto-pass follows that
-  // authority instead of re-deriving turn-control rules.
-  const player = state.priority_player;
-  if (player !== getPlayerId()) return false;
+  // (`waitingFor.data.player`) and the authorized submitter diverge. A
+  // shared-team window can also stay parked on the same representative after
+  // that seat passes. Only the engine's still-pending actors may send a pass:
+  // its bindings when it publishes them, else its `priority_player`.
+  const actor = getPlayerId();
+  const bindings = state.derived?.priority_decision_bindings;
+  if (bindings?.length
+    ? !bindings.some((binding) => binding.authorized_actor === actor)
+    : state.priority_player !== actor) return false;
 
   // Don't auto-pass an invalid/empty game state (e.g. no cards loaded yet)
   if (state.players.length === 0 || Object.keys(state.objects).length === 0) return false;

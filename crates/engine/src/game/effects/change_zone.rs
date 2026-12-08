@@ -2528,6 +2528,8 @@ pub(super) fn resolve_with_arrivals(
         face_down_in_exile: ability.context.face_down_in_exile,
         face_down_profile: face_down_profile.clone(),
         with_entry_effect,
+        // CR 303.4f: a targeted ChangeZone names no host restriction.
+        host_restriction: None,
         library_placement,
         library_shuffle,
         enter_attached_to: entry_host_request.bound(),
@@ -2869,6 +2871,7 @@ pub(super) fn resolve_with_arrivals(
                         // enter face down.
                         face_down_profile: ctx.face_down_profile.clone(),
                         with_entry_effect: ctx.with_entry_effect.clone(),
+                        host_restriction: ctx.host_restriction.clone(),
                         library_placement: ctx.library_placement,
                         library_shuffle: ctx.library_shuffle,
                         enter_attached_to: ctx.enter_attached_to,
@@ -2934,6 +2937,7 @@ pub(super) fn resolve_with_arrivals(
                         // enter face down.
                         face_down_profile: ctx.face_down_profile.clone(),
                         with_entry_effect: ctx.with_entry_effect.clone(),
+                        host_restriction: ctx.host_restriction.clone(),
                         library_placement: ctx.library_placement,
                         library_shuffle: ctx.library_shuffle,
                         enter_attached_to: ctx.enter_attached_to,
@@ -3285,6 +3289,13 @@ pub(crate) struct ChangeZoneIterationCtx {
     ///
     /// [`WithEntryEffect`]: crate::types::proposed_event::WithEntryEffect
     pub with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on what an Aura it puts onto the
+    /// battlefield may be attached to ([`EntryHostRestriction`]). Derived once at
+    /// the instruction's resolver entry from `Effect::ChangeZoneAll.host_restriction`;
+    /// `None` for every other instruction.
+    ///
+    /// [`EntryHostRestriction`]: crate::types::proposed_event::EntryHostRestriction
+    pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     /// CR 401.4 + CR 701.24a: When `Some`, suppresses auto-shuffle and places
     /// each object at the specified library position.
     pub library_placement: Option<LibraryPosition>,
@@ -3449,6 +3460,8 @@ fn process_one_zone_move_with_attack_seat(
         // CR 611.2e + CR 614.12: the with-entry effect derived at the instruction's
         // resolver entry.
         ctx.with_entry_effect.as_deref(),
+        // CR 303.4f: the instruction's host restriction, read by the host choice.
+        ctx.host_restriction.as_deref(),
         event_members,
         ctx.track_exiled_by_source,
         ctx.library_placement.clone(),
@@ -3514,6 +3527,8 @@ pub(crate) fn change_zone_member_requests(
             request.mods.attach_to = ctx.enter_attached_to;
             // CR 611.2e + CR 614.12: the resolution's with-entry effect rides each request.
             request.mods.with_entry_effect = ctx.with_entry_effect.clone();
+            // CR 303.4f: the instruction's host restriction rides each request.
+            request.mods.host_restriction = ctx.host_restriction.clone();
             // CR 608.2c: attribution follows the captured instruction performer;
             // entry ownership (`EntryOwnership::ActorOwns`) keeps reading the
             // family controller, as the direct, mass and single-member paths do.
@@ -4499,6 +4514,7 @@ pub(super) fn resolve_all_with_arrivals(
         effect_library_position,
         library_shuffle,
         random_order,
+        host_restriction,
     ) = match &ability.effect {
         Effect::ChangeZoneAll {
             actor: _,
@@ -4514,6 +4530,7 @@ pub(super) fn resolve_all_with_arrivals(
             library_position,
             library_shuffle,
             random_order,
+            host_restriction,
         } => {
             let scan_zones =
                 change_zone_all_origin_zones_for_reader(state, *origin, target, Some(ability));
@@ -4541,6 +4558,16 @@ pub(super) fn resolve_all_with_arrivals(
                 library_position.clone(),
                 *library_shuffle,
                 *random_order,
+                // CR 303.4f: the instruction's restriction on what an Aura it puts onto the
+                // battlefield may be attached to, bound once here to this instruction's source
+                // and controller and carried by every member's move and its pauses.
+                host_restriction.as_ref().map(|filter| {
+                    Box::new(crate::types::proposed_event::EntryHostRestriction {
+                        filter: filter.clone(),
+                        source_id: ability.source_id,
+                        controller: ability.controller,
+                    })
+                }),
             )
         }
         _ => return Err(EffectError::MissingParam("ChangeZoneAll".to_string())),
@@ -4645,7 +4672,6 @@ pub(super) fn resolve_all_with_arrivals(
     // CR 611.2e + CR 614.12: derived once at the instruction's resolver entry and carried by
     // every member's move and its pauses.
     let with_entry_effect = crate::game::effects::with_entry_effect(state, ability);
-
     // Collect matching object IDs from the origin zone.
     // Explicit filter-controller override (e.g., "creature that player controls")
     // — use `from_ability_with_controller` so target-inheriting predicates like
@@ -4912,6 +4938,7 @@ pub(super) fn resolve_all_with_arrivals(
             library_shuffle,
             enter_attached_to: None,
             with_entry_effect: with_entry_effect.clone(),
+            host_restriction: host_restriction.clone(),
         };
         let requests = change_zone_member_requests(&ctx, &member_entries);
         let tail = crate::types::game_state::ChangeZoneBatchTail {
@@ -5030,6 +5057,7 @@ pub(super) fn resolve_all_with_arrivals(
                 face_down_profile.as_ref(),
                 ability.context.face_down_in_exile,
                 with_entry_effect.as_deref(),
+                host_restriction.as_deref(),
                 logical_zone_change_group.announced_members(),
                 track_exiled_by_source,
                 member_library_placement.clone(),
@@ -5127,6 +5155,7 @@ pub(super) fn resolve_all_with_arrivals(
                         moved_count: Some(moved_count + i32::from(entry_target_choice)),
                         face_down_profile: face_down_profile.clone(),
                         with_entry_effect: with_entry_effect.clone(),
+                        host_restriction: host_restriction.clone(),
                         library_placement: member_library_placement.clone(),
                         library_shuffle,
                         enter_attached_to: None,
@@ -5192,6 +5221,7 @@ pub(super) fn resolve_all_with_arrivals(
                         // face down.
                         face_down_profile: face_down_profile.clone(),
                         with_entry_effect: with_entry_effect.clone(),
+                        host_restriction: host_restriction.clone(),
                         library_placement: member_library_placement.clone(),
                         library_shuffle,
                         enter_attached_to: None,
@@ -6265,6 +6295,7 @@ mod tests {
             face_down_in_exile: Default::default(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -7123,21 +7154,28 @@ mod tests {
             creature_ids.push(id);
         }
 
-        // A creature host on the battlefield for the Aura to attach to.
-        let host = create_object(
-            &mut state,
-            CardId(30),
-            PlayerId(0),
-            "Host".to_string(),
-            Zone::Battlefield,
-        );
-        state
-            .objects
-            .get_mut(&host)
-            .unwrap()
-            .card_types
-            .core_types
-            .push(CoreType::Creature);
+        // Two creatures on the battlefield before the move, so the Aura's host is
+        // a choice: CR 303.4f + CR 614.12, the creatures entering with it are
+        // never hosts, so only these two are offered.
+        let board_creature = |state: &mut GameState, card: u64, name: &str| {
+            let id = create_object(
+                state,
+                CardId(card),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(CoreType::Creature);
+            id
+        };
+        let host = board_creature(&mut state, 30, "Host");
+        let other_host = board_creature(&mut state, 31, "Other Host");
 
         let ability = ResolvedAbility::new(
             Effect::ChangeZoneAll {
@@ -7154,6 +7192,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -7165,10 +7204,14 @@ mod tests {
 
         // The mass move paused on the Aura's host choice and stashed the
         // unprocessed members for resume (pre-fix this stash never happened).
-        assert!(matches!(
-            state.waiting_for,
-            WaitingFor::ReturnAsAuraTarget { .. }
-        ));
+        let WaitingFor::ReturnAsAuraTarget { legal_targets, .. } = &state.waiting_for else {
+            panic!("the Aura's host is a choice, got {:?}", state.waiting_for);
+        };
+        assert_eq!(
+            legal_targets,
+            &vec![TargetRef::Object(host), TargetRef::Object(other_host)],
+            "only the creatures on the battlefield before the move are hosts"
+        );
         assert!(
             staged_change_zone(&state).is_some(),
             "remaining members must be stashed so the mass move can resume"
@@ -7768,6 +7811,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -8195,6 +8239,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -8524,6 +8569,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -9112,6 +9158,7 @@ mod tests {
                 moved_count: None,
                 face_down_profile: None,
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: owner.library_placement,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 enter_attached_to: None,
@@ -10648,6 +10695,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -10704,6 +10752,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(500),
@@ -10799,6 +10848,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -10816,6 +10866,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -10878,6 +10929,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(100),
@@ -10949,6 +11001,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(500),
@@ -11028,6 +11081,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(500),
@@ -11066,6 +11120,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(500),
@@ -11145,6 +11200,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source_id,
@@ -11257,6 +11313,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source_id,
@@ -11757,6 +11814,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(200),
@@ -12176,6 +12234,7 @@ mod tests {
                 library_position: Some(LibraryPosition::Bottom),
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(900),
@@ -12239,6 +12298,7 @@ mod tests {
                 library_position: Some(LibraryPosition::Bottom),
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source_id,
@@ -13279,6 +13339,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -13369,6 +13430,7 @@ mod tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -14093,6 +14155,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(500),
@@ -14237,6 +14300,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14294,6 +14358,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14407,6 +14472,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             // Parent target supplies the "that name" referent.
             vec![TargetRef::Object(seed)],
@@ -14511,6 +14577,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Object(seed)],
             ObjectId(100),
@@ -14650,6 +14717,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![TargetRef::Object(seed)],
                 ObjectId(100),
@@ -14866,6 +14934,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14939,6 +15008,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -15026,6 +15096,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -15113,6 +15184,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -15193,6 +15265,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -15269,6 +15342,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -15313,6 +15387,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -16091,6 +16166,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -16289,6 +16365,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(9700),
@@ -16742,6 +16819,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::TerminalShuffle,
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(9500),
@@ -18548,6 +18626,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -18898,6 +18977,7 @@ mod exile_card_population_tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             SOURCE,

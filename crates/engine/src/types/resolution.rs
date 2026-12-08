@@ -18,9 +18,9 @@ use frame_vec::{FrameSlot, FrameVec};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    AbilityDefinition, ContinuousEffectOnset, DieResultBranch, DieRollIgnoreRule, DieRollModifier,
-    DiscardedCardResult, EffectKind, ForwardedResultContext, ParentTargetMissingReason,
-    ResolvedAbility, TargetRef,
+    AbilityDefinition, ChosenGroupId, ContinuousEffectOnset, DieResultBranch, DieRollIgnoreRule,
+    DieRollModifier, DiscardedCardResult, EffectKind, ForwardedResultContext,
+    ParentTargetMissingReason, ResolvedAbility, TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -135,6 +135,8 @@ pub struct OptionalEffectFrame {
     pub trigger_events: Vec<GameEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_match_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_total: Option<u32>,
     /// CR 608.2c: the resolving instruction-result frame survives a choice
     /// prompt, including save/reload before its named result is published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,6 +160,40 @@ pub struct OptionalEffectFrame {
     /// default to `None`, i.e. an ordinary live offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_poll: Option<Box<ParkedOpponentMayPoll>>,
+    /// CR 605.3a + CR 608.2d: who owns the live prompt while this offer is
+    /// pending — the frame itself ([`OptionalEffectPromptOwner::Frame`]), or a
+    /// mana ability the payer activated at the offer that is asking its own
+    /// question ([`OptionalEffectPromptOwner::ManaAbility`]). Legacy saves
+    /// default to `Frame`, i.e. an ordinary live offer.
+    #[serde(default, skip_serializing_if = "OptionalEffectPromptOwner::is_frame")]
+    pub prompt_owner: OptionalEffectPromptOwner,
+}
+
+/// CR 605.3a + CR 608.2d: the owner of an [`OptionalEffectFrame`]'s prompt.
+/// Mana abilities function while a spell or ability is resolving, so at a
+/// "you may pay {cost}" offer (Extort) the payer may activate one to build
+/// their pool before answering. When that ability asks its own question — a
+/// `ChooseManaColor` prompt, its own `ManaAbilityManaPayment` window, a paused
+/// cost move — the child pause owns the prompt and the frame waits on it like
+/// every other [`FrameGate::AfterChild`] owner, exactly as a
+/// [`OptionalEffectFrame::parked_poll`] cursor does. The completed (or
+/// cancelled) ability's root hands the prompt back
+/// (`mana_abilities::restore_optional_effect_offer`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OptionalEffectPromptOwner {
+    /// The frame owns the live `WaitingFor::OptionalEffectChoice` prompt.
+    #[default]
+    Frame,
+    /// A mana ability activated at the offer owns the live prompt; the offer
+    /// returns when its root completes.
+    ManaAbility,
+}
+
+impl OptionalEffectPromptOwner {
+    /// Serde skip predicate: the default owner is omitted from the wire.
+    pub fn is_frame(&self) -> bool {
+        matches!(self, Self::Frame)
+    }
 }
 
 impl OptionalEffectFrame {
@@ -181,11 +217,13 @@ impl OptionalEffectFrame {
             // sub-effect) resumes with the same `EventContextAmount` the pre-pause resolution
             // observed.
             trigger_match_count: state.current_trigger_match_count,
+            damage_total: state.current_trigger_damage_total,
             return_result_occurrence: state.active_return_result_occurrence,
             // CR 614.6 + CR 615.5: the replacement action this offer is made in, if it owns an
             // amount.
             replacement_action: crate::game::quantity::current_replacement_action(),
             parked_poll: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }
     }
 }
@@ -496,6 +534,9 @@ pub struct CapturedDeclarationPayload {
     /// authority.
     #[serde(default)]
     pub ahead: usize,
+    /// CR 608.2b + CR 608.2c: legally announced players by group at suspension.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_players: Vec<(ChosenGroupId, PlayerId)>,
 }
 
 /// The dice have all been rolled (`results` holds their NATURAL values) but no
@@ -1181,11 +1222,16 @@ impl ResolutionFrame {
             // `Parked` Cipher offer do. Reporting `DirectChoice` here would
             // demand the top frame match an `OpponentMayChoice` that is not, and
             // must not be, the active prompt.
-            Self::OptionalEffect(OptionalEffectFrame {
-                parked_poll: Some(_),
-                ..
-            }) => FrameGate::AfterChild,
-            Self::OptionalEffect(_) => FrameGate::DirectChoice(DirectChoiceGate::OptionalEffect),
+            Self::OptionalEffect(frame) if frame.parked_poll.is_some() => FrameGate::AfterChild,
+            // CR 605.3a + CR 608.2d: while a mana ability activated at this
+            // offer asks its own question, the child pause owns the prompt and
+            // the frame waits on it, like a parked poll cursor above.
+            Self::OptionalEffect(frame) => match frame.prompt_owner {
+                OptionalEffectPromptOwner::Frame => {
+                    FrameGate::DirectChoice(DirectChoiceGate::OptionalEffect)
+                }
+                OptionalEffectPromptOwner::ManaAbility => FrameGate::AfterChild,
+            },
             Self::CoinFlip(_) => FrameGate::DirectChoice(DirectChoiceGate::CoinFlipKeep),
             // CR 706.6 + CR 706.3a: the die-roll frame serves two distinct
             // roles, and its cursor is what tells them apart.
@@ -4991,7 +5037,7 @@ impl ResolutionStack {
     }
 
     /// The mutable twin of [`Self::post_replacement_frame`].
-    fn post_replacement_frame_mut(
+    pub(crate) fn post_replacement_frame_mut(
         &mut self,
         id: PostReplacementFrameId,
     ) -> Option<&mut PostReplacementDrainStack> {
@@ -6347,6 +6393,22 @@ impl ResolutionStack {
                 });
             }
         }
+        // CR 605.3a + CR 608.2d: an offer whose prompt a mana ability owns is
+        // waiting on that ability's own question; once the offer is live again
+        // its owner must have been handed back. A `ManaAbility` owner at the
+        // live offer means a completion path skipped the restoration authority.
+        if let ResolutionFrame::OptionalEffect(OptionalEffectFrame {
+            prompt_owner: OptionalEffectPromptOwner::ManaAbility,
+            ..
+        }) = top
+        {
+            if DirectChoiceGate::OptionalEffect.matches(waiting_for) {
+                return Err(ResolutionStackError::PromptMismatch {
+                    frame: top.kind(),
+                    waiting_for: waiting_for.variant_name(),
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -6404,14 +6466,22 @@ impl ResolutionStack {
 /// Version 19 retains destruction `approved_outer`, optional SBA source,
 /// `DestroyEventsOnlySettled`, `StateBasedDestroyPopulationSettled`, and nested
 /// `PendingReplacement::destroy_provenance`. Version 19 also retains
-/// member-owned armor admissions and inherited request keys. Declared v1–18 and
+/// member-owned armor admissions and inherited request keys. Declared v1-18 and
 /// undeclared raw pauses without recorded destruction or sacrifice authority are
 /// conservatively refused for live Battlefield-to-Graveyard proposals/boundaries.
 /// Version 20 retains occurrence-bound report debt, final-move purpose and
 /// explicit mutate report receipts; older prefix publication is migrated.
 /// Version 21 records the first entry occurrence still due ordinary observation.
 /// Earlier writers observed already delivered entries before parking the owner.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
+/// Version 22 retains cleanup's choose-all discard cohort and staged settlement.
+/// Legacy pre-pick counts migrate explicitly; interrupted legacy deliveries keep
+/// their historical continuation without reconstructing missing tail work.
+/// Version 23 retains the CR 303.4f host restriction on parked entries; earlier
+/// writers have none and an older reader would drop it.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
+
+/// Last resolution wire version that predates the cleanup discard cohort.
+pub const LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -7911,6 +7981,8 @@ impl ResolutionStateWire {
             | 18
             | LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION
             | 20
+            | LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
+            | 22
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8374,7 +8446,22 @@ impl ResolutionStateWire {
             }
         })();
         decoded
-            .and_then(|wire: Self| {
+            .and_then(|mut wire: Self| {
+                let terminal = wire.state.game_end.is_some()
+                    || wire.state.match_phase != crate::types::match_config::MatchPhase::InGame
+                    || matches!(
+                        wire.state.waiting_for,
+                        crate::types::game_state::WaitingFor::GameOver { .. }
+                    );
+                if version <= LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION && !terminal {
+                    crate::game::turns::restore_legacy_cleanup_choices(&mut wire.state)?;
+                }
+                crate::game::turns::validate_cleanup_prompt(&wire.state)?;
+                if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
+                    || wire.state.pending_cleanup_discards.is_some()
+                {
+                    crate::game::turns::validate_cleanup_ownership(&wire.state)?;
+                }
                 crate::types::game_state::validate_restored_event_context_pins(&wire.state)?;
                 Ok(wire)
             })
@@ -8953,9 +9040,12 @@ impl LegacyOptionalEffectWire {
             // (no in-flight reproduction on a legacy-serialized optional frame).
             trigger_events: Vec::new(),
             trigger_match_count: self.pending_optional_trigger_match_count,
+            damage_total: None,
             return_result_occurrence: None,
             // v1 wire predates the replacement-action carrier.
             replacement_action: None,
+            // v1 wire predates the mana-ability wait.
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }))
     }
 }
@@ -9099,6 +9189,7 @@ impl LegacyReplacementTailsWire {
                         // to the affected object's controller, exactly as it did
                         // before the field existed.
                         controller: None,
+                        enclosing_discard_receipt: None,
                         parked_entrants: Vec::new(),
                     },
                     ResidentDrainPolicy::Replace,
@@ -9744,7 +9835,7 @@ mod tests {
                 entry: ObjectId(81),
             });
         let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        assert_eq!(current["state"]["resolution_state_version"], 21);
+        assert_eq!(current["state"]["resolution_state_version"], 23);
         assert!(
             serde_json::from_value::<PersistedGameState>(current.clone())
                 .map_err(|error| error.to_string())
@@ -10791,6 +10882,7 @@ mod tests {
                 moved_count: None,
                 face_down_profile: None,
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 enter_attached_to: None,
@@ -10867,6 +10959,78 @@ mod tests {
         }
     }
 
+    /// CR 605.3a + CR 608.2d: an optional offer's frame owns its prompt only
+    /// while no mana ability activated at the offer is asking its own
+    /// question. A `ManaAbility` owner waits on that child prompt (any prompt
+    /// validates beneath it) and is refused at the live offer, so a completion
+    /// path that forgot to hand the prompt back fails loudly; the default
+    /// `Frame` owner stays off the wire.
+    #[test]
+    fn optional_effect_prompt_owner_decides_who_owns_the_offer_prompt() {
+        let stack_with = |prompt_owner| {
+            let mut stack = ResolutionStack::default();
+            stack.push_optional_effect(OptionalEffectFrame {
+                ability: Box::new(resolved_draw(7)),
+                trigger_event: None,
+                trigger_events: Vec::new(),
+                trigger_match_count: None,
+                damage_total: None,
+                return_result_occurrence: None,
+                replacement_action: None,
+                parked_poll: None,
+                prompt_owner,
+            });
+            stack
+        };
+        let offer = WaitingFor::OptionalEffectChoice {
+            player: PlayerId(0),
+            decision_subject_id: None,
+            source_id: ObjectId(7),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        // Stand-in for the mana ability's own question: any prompt other than
+        // the offer.
+        let child = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+
+        let owned = stack_with(OptionalEffectPromptOwner::Frame);
+        owned
+            .validate(&offer)
+            .expect("the frame owns its live offer");
+        assert!(
+            matches!(
+                owned.validate(&child),
+                Err(ResolutionStackError::PromptMismatch { .. })
+            ),
+            "a frame-owned offer refuses any other prompt"
+        );
+
+        let waiting = stack_with(OptionalEffectPromptOwner::ManaAbility);
+        waiting
+            .validate(&child)
+            .expect("the offer waits on the mana ability's own question");
+        assert!(
+            matches!(
+                waiting.validate(&offer),
+                Err(ResolutionStackError::PromptMismatch { .. })
+            ),
+            "a live offer still marked as owned by a mana ability is refused"
+        );
+
+        let frame_wire = serde_json::to_value(&owned).expect("frame-owned stack serializes");
+        assert!(
+            !frame_wire.to_string().contains("prompt_owner"),
+            "the default owner stays off the wire: {frame_wire}"
+        );
+        let waiting_wire = serde_json::to_value(&waiting).expect("waiting stack serializes");
+        let restored: ResolutionStack =
+            serde_json::from_value(waiting_wire).expect("waiting stack decodes");
+        assert_eq!(restored, waiting, "a mana-ability owner survives a save");
+    }
+
     #[test]
     fn batch_marker_residency_tolerated_mid_action_rejected_at_rest() {
         let (mut marker, batch, _) = marker_and_batch(331);
@@ -10884,9 +11048,11 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             parked_poll: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }));
         let waiting = WaitingFor::OpponentMayChoice {
             player: PlayerId(1),
@@ -11738,8 +11904,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }));
         optional_effect
             .validate(&WaitingFor::OpponentMayChoice {
@@ -11829,8 +11997,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }));
         let optional_payload = v2_fixture_with_frames(optional_state, optional_frames);
         let restored: ResolutionStateWire = serde_json::from_value(optional_payload)
@@ -11917,8 +12087,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         })
     }
 
@@ -12273,6 +12445,7 @@ mod tests {
             event: None,
             events: Vec::new(),
             match_count: Some(2),
+            damage_total: None,
             die_result: None,
         };
         let restored = restore_v1_ability_fixture(
@@ -12487,8 +12660,10 @@ mod tests {
                 trigger_event: None,
                 trigger_events: Vec::new(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: OptionalEffectPromptOwner::Frame,
             })
         };
         let opponent_may = WaitingFor::OpponentMayChoice {
@@ -12620,8 +12795,10 @@ mod tests {
                 trigger_event: None,
                 trigger_events: Vec::new(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: OptionalEffectPromptOwner::Frame,
             },
         );
         apply_as_current(
@@ -12823,6 +13000,7 @@ mod tests {
                 staged_copies: None,
                 spell_copy_sources: Default::default(),
                 spell_copy_base_counts: None,
+                created_tokens: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());
@@ -14064,8 +14242,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }));
         buried_optional_frames.push_inner(continuation_frame(151));
         assert!(
@@ -14080,6 +14260,7 @@ mod tests {
             event: None,
             events: Vec::new(),
             match_count: None,
+            damage_total: None,
             die_result: None,
         };
         let mut orphan_choose_context =
@@ -14679,12 +14860,20 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 21);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 23);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
-        for version in [16, 17, 18, 19, 20] {
+        for version in [
+            16,
+            17,
+            18,
+            19,
+            20,
+            LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION,
+            22,
+        ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
             serde_json::from_value::<ResolutionStateWire>(predecessor)
@@ -15171,7 +15360,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20] {
+        for version in [17, 18, 19, 20, 21, 22] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15183,6 +15372,8 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(18, 17).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(20, 19).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(21, 20).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(22, 21).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(23, 22).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
@@ -15775,6 +15966,7 @@ mod tests {
                 event: None,
                 events: vec![],
                 match_count: None,
+                damage_total: None,
                 die_result: None,
             })
             .unwrap(),
@@ -15801,6 +15993,7 @@ mod tests {
                 event: None,
                 events: vec![],
                 match_count: None,
+                damage_total: None,
                 die_result: None,
             }),
         );
@@ -15933,12 +16126,14 @@ mod tests {
                     event: None,
                     events: vec![],
                     match_count: None,
+                    damage_total: None,
                     die_result: None,
                 }),
                 Some(ResolvingTriggerContext {
                     event: None,
                     events: vec![],
                     match_count: Some(7),
+                    damage_total: None,
                     die_result: Some(13),
                 }),
             ] {

@@ -1025,7 +1025,7 @@ fn take_pending_damage(state: &mut GameState) -> Vec<(ObjectId, DamageAssignment
 
 /// Iterate attackers (and blockers) for a sub-step, collecting auto-assigned damage
 /// into `combat.pending_damage`. Returns `Some(WaitingFor::AssignCombatDamage)` when
-/// an attacker has 2+ blockers and needs interactive assignment.
+/// `needs_interactive_assignment` says the attacker's controller must choose.
 fn collect_damage_assignments(
     state: &mut GameState,
     sub_step: CombatDamageSubStep,
@@ -1057,7 +1057,9 @@ fn collect_damage_assignments(
         let trample = combat_trample_kind(obj);
 
         // CR 510.1c + CR 702.19b: Check if interactive assignment is needed
-        // (2+ blockers, or a single-blocker trample attacker with excess damage).
+        // (2+ blockers, or a single-blocker trample attacker with excess damage, or a
+        // trample-over-planeswalkers attacker with no blockers and excess over loyalty
+        // (CR 702.19c)).
         if needs_interactive_assignment(
             state,
             obj,
@@ -1321,7 +1323,9 @@ fn distribute_blocker_damage(
 /// CR 510.1c: Check if an attacker needs interactive damage assignment.
 /// Returns true when there are 2+ blockers — the attacking player should choose
 /// how to divide damage. Single-blocker and unblocked scenarios are auto-assigned,
-/// except a single-blocker trample attacker with excess damage (see CR 702.19b below).
+/// except a single-blocker trample attacker with excess damage (see CR 702.19b below)
+/// and a trample-over-planeswalkers attacker with no blocking creature whose damage
+/// exceeds the attacked planeswalker's loyalty (CR 702.19c).
 pub(crate) fn needs_interactive_assignment(
     state: &GameState,
     obj: &GameObject,
@@ -1335,6 +1339,17 @@ pub(crate) fn needs_interactive_assignment(
         .blocker_assignments
         .get(&attacker_info.object_id)
         .map_or(0, Vec::len);
+
+    // CR 702.19c + CR 702.19d: with no creature blocking it, a trample-over-planeswalkers
+    // attacker's damage beyond the attacked planeswalker's loyalty (counting damage other
+    // creatures already assigned to it this step) may go to that planeswalker or its
+    // controller, as the attacking creature's controller chooses. With no excess, or with
+    // the planeswalker gone from combat (CR 702.19e), there is one legal assignment.
+    if blocker_count == 0 && trample == Some(TrampleKind::OverPlaneswalkers) {
+        return compute_pw_loyalty_threshold(state, attacker_info)
+            .0
+            .is_some_and(|loyalty| power > loyalty);
+    }
 
     if obj.assigns_damage_as_though_unblocked && attacker_info.blocked {
         let has_trample = obj.has_keyword(&Keyword::Trample)
@@ -1649,6 +1664,8 @@ fn assign_attacker_damage(
             }
             // CR 510.1b: Unblocked creature assigns damage to the player/planeswalker/battle it's attacking.
             // CR 506.4c / CR 702.19e: If PW left, trample-over-PW falls back to defending player.
+            // CR 702.19c: an over-planeswalkers excess above loyalty is a choice, prompted by
+            // needs_interactive_assignment, so this arm sees only single-assignment cases.
             let is_over_pw = trample == Some(TrampleKind::OverPlaneswalkers);
             match attacker_info.resolve_damage_target(state, is_over_pw) {
                 Some(target) => vec![DamageAssignment {
@@ -7521,7 +7538,8 @@ mod tests {
         );
     }
 
-    // CR 702.19d + 702.19c: Trample-over-PW + blocked but no blockers + attacking PW.
+    // CR 702.19d + CR 702.19c: blocked with no blockers left → the split prompt; the greedy
+    // answer puts loyalty on the PW and the rest on its controller.
     #[test]
     fn trample_over_pw_blocked_no_blockers_splits_pw_controller() {
         use crate::game::combat::AttackTarget;
@@ -7561,9 +7579,9 @@ mod tests {
         state.combat = Some(combat);
 
         let mut events = Vec::new();
-        resolve_combat_damage(&mut state, &mut events);
+        resolve_combat_with_greedy_assignment(&mut state, &mut events);
 
-        // CR 702.19d + 702.19c: 3 to PW (loyalty), 2 to controller
+        // CR 702.19d + CR 702.19c: 3 to PW (loyalty), 2 to controller
         assert_eq!(
             state.objects[&pw].loyalty,
             Some(0),

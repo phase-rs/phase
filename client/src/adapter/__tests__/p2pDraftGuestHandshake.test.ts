@@ -75,6 +75,7 @@ vi.mock("../../network/draftPeerSession", () => ({
 vi.mock("../../services/draftPersistence", () => persistenceState);
 
 import { P2PDraftGuest } from "../p2p-draft-guest";
+import { P2PDraftHost } from "../p2p-draft-host";
 import { PEER_CONNECT_OPTIONS } from "../../network/connection";
 import { DRAFT_PROTOCOL_VERSION, validateDraftMessage } from "../../network/draftProtocol";
 
@@ -930,32 +931,84 @@ describe("P2P draft guest handshake attempts", () => {
     },
   );
 
-  it("rejects an incompatible welcome immediately with typed non-retryable recovery", async () => {
-    sessionState.sessions.length = 0;
-    const events: unknown[] = [];
-    const guest = new P2PDraftGuest(
-      {} as never,
-      "phase2-ABCDE",
-      {} as never,
-      { kind: "reconnect", roomCode: "ABCDE", displayName: "Alice", draftToken: "opaque-token" },
+  it.each([DRAFT_PROTOCOL_VERSION, 33])(
+    "admits an opened printing only after the draft v%s handshake",
+    async (version) => {
+      const events: DraftGuestEvent[] = [];
+      const guest = new P2PDraftGuest(
+        {} as never,
+        "phase2-ABCDE",
+        {} as never,
+        { kind: "reconnect", roomCode: "ABCDE", displayName: "Alice", draftToken: "opaque-token" },
+      );
+      guest.onEvent((event) => events.push(event));
+      const privateGuest = guest as unknown as {
+        handshakeOn: (connection: unknown, signal: AbortSignal | undefined, reconnect: boolean) => Promise<void>;
+      };
+      const printing = {
+        set_code: "DMR", collector_number: "388",
+        finish: { foil: "retro" }, resolved_finish: { foil: "retro" },
+      };
+      const card = {
+        instance_id: "DMR-2-0-0", name: "Tormod's Crypt", set_code: "DMR",
+        collector_number: "388", rarity: "uncommon", colors: [], cmc: 0,
+        type_line: "Artifact", printing,
+      };
+
+      const handshake = privateGuest.handshakeOn({} as never, undefined, true);
+      await Promise.resolve();
+      expect(sessionState.sessions[0]!.send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "draft_reconnect", draftProtocolVersion: DRAFT_PROTOCOL_VERSION }),
+      );
+      sessionState.sessions[0]!.handler!({
+        ...reconnectAck,
+        // v33 is the deployed draft protocol before opened printing provenance.
+        draftProtocolVersion: version,
+        view: { ...reconnectAck.view, pool: [card] },
+      });
+
+      if (version === 33) {
+        await expect(handshake).rejects.toThrow("Draft protocol mismatch");
+        expect(events).toContainEqual(expect.objectContaining({
+          type: "reconnectFailed",
+          failure: expect.objectContaining({ kind: "incompatible" }),
+        }));
+        expect(events.some(({ type }) => type === "viewUpdated")).toBe(false);
+        expect(persistenceState.saveDraftGuestSession).not.toHaveBeenCalled();
+      } else {
+        await handshake;
+        expect(events).toContainEqual({
+          type: "viewUpdated", view: expect.objectContaining({ pool: [card] }),
+        });
+      }
+    },
+  );
+
+  it("refuses a v33 guest before admitting it to the current host", async () => {
+    const host = new P2PDraftHost(
+      {} as never, () => () => {}, {} as never, "Premier", 8, "Host", "Swiss", "Casual",
     );
-    guest.onEvent((event) => events.push(event));
-    const privateGuest = guest as unknown as {
-      handshakeOn: (connection: unknown, signal: AbortSignal | undefined, reconnect: boolean) => Promise<void>;
+    const privateHost = host as unknown as {
+      handleNewConnection: (connection: unknown) => void;
+      handleNewGuest: (session: unknown, displayName: string) => Promise<void>;
     };
-
-    const handshake = privateGuest.handshakeOn({} as never, undefined, true);
-    await Promise.resolve();
-    sessionState.sessions[0]!.handler!({
-      ...reconnectAck,
-      draftProtocolVersion: DRAFT_PROTOCOL_VERSION - 1,
-    });
-
-    await expect(handshake).rejects.toThrow("Draft protocol mismatch");
-    expect(events).toContainEqual(expect.objectContaining({
-      type: "reconnectFailed",
-      failure: expect.objectContaining({ kind: "incompatible" }),
+    const admit = vi.spyOn(privateHost, "handleNewGuest").mockResolvedValue(undefined);
+    privateHost.handleNewConnection({});
+    const old = sessionState.sessions[0]!;
+    old.handler!({ type: "draft_join", draftProtocolVersion: 33, displayName: "Old guest" });
+    await vi.waitFor(() => expect(old.close).toHaveBeenCalledOnce());
+    expect(old.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "draft_reconnect_rejected", kind: "ProtocolMismatch",
     }));
+    expect(admit).not.toHaveBeenCalled();
+
+    privateHost.handleNewConnection({});
+    sessionState.sessions[1]!.handler!({
+      type: "draft_join", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, displayName: "Current guest",
+    });
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(), "Current guest",
+    ));
   });
 
   it("treats a v14 rejection as terminal without revoking recovery credentials", async () => {
