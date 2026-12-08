@@ -354,9 +354,6 @@ pub(crate) fn bind_named_choice(
     // whether that instruction is still inline or parked for a player answer.
     let instruction_card_type = match &answer {
         Some(ChoiceValue::CardType(card_type)) => Some(*card_type),
-        Some(ChoiceValue::Label(label)) if matches!(choice_type, ChoiceType::Labeled { .. }) => {
-            label.parse().ok()
-        }
         _ => None,
     };
     if let Some(card_type) = instruction_card_type {
@@ -2712,6 +2709,8 @@ mod tests {
     #[test]
     fn random_card_type_answer_binds_the_marked_instruction() {
         let mut state = GameState::new_two_player(42);
+        // Season of Gathering is the nearest printed card. This synthetic random
+        // answer exercises only the binder.
         let mut chooser = make_choose_ability(ChoiceType::card_type_from(vec![CoreType::Artifact]));
         let Effect::Choose {
             selection, persist, ..

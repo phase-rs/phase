@@ -6597,6 +6597,22 @@ impl TurnGate {
     }
 }
 
+/// CR 603.7b: Boundary of a delayed trigger's stated next-turn duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NextTurnExpiryBoundary {
+    /// "Until your next turn" ends as that turn begins.
+    #[default]
+    Start,
+    /// "Until the end of your next turn" ends at cleanup (CR 514.2).
+    End,
+}
+
+impl NextTurnExpiryBoundary {
+    fn is_start(&self) -> bool {
+        *self == Self::Start
+    }
+}
+
 /// CR 603.7b: The stated duration of a multi-fire `WheneverEvent` delayed
 /// triggered ability. "A delayed triggered ability will trigger only once … unless
 /// it has a stated duration, such as 'this turn.'" This axis records that stated
@@ -6618,12 +6634,16 @@ pub enum WheneverEventExpiry {
     /// the Battlefield, Stensian Sanguinist). Cleanup also prunes it as a
     /// backstop (it is not `UntilControllersNextTurn`).
     EndOfCombat,
-    /// CR 603.7b: "until your next turn" — the trigger fires on intervening
-    /// (opponents') turns and ends at the START of the controller's next turn.
+    /// CR 603.7b + CR 603.7d: The trigger survives intervening turns and expires
+    /// at the specified boundary of the delayed trigger controller's next turn.
     /// `after` is the symbolic `AfterCreationTurn` at parse time, stamped to
     /// `After(creation_turn)` at delayed-trigger resolution (mirroring
     /// `AtNextPhaseForPlayer.gate`).
-    UntilControllersNextTurn { after: TurnGate },
+    UntilControllersNextTurn {
+        after: TurnGate,
+        #[serde(default, skip_serializing_if = "NextTurnExpiryBoundary::is_start")]
+        ends: NextTurnExpiryBoundary,
+    },
 }
 
 impl WheneverEventExpiry {
@@ -6760,9 +6780,8 @@ pub enum DelayedTriggerCondition {
         trigger: Box<TriggerDefinition>,
         /// CR 603.7b: the trigger's stated duration. `EndOfTurn` (default) is
         /// purged at the creating turn's cleanup; `UntilControllersNextTurn`
-        /// survives intervening turns and is purged at the controller's next turn
-        /// start (Kang Dynasty). Defaulted + skipped so existing card-data is
-        /// byte-identical.
+        /// survives intervening turns and expires at the specified boundary
+        /// of the controller's next turn.
         #[serde(default, skip_serializing_if = "WheneverEventExpiry::is_end_of_turn")]
         expiry: WheneverEventExpiry,
     },
@@ -48654,6 +48673,30 @@ mod tests {
     use super::*;
     use crate::types::mana::ZoneSpendPolarity;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn whenever_event_next_turn_expiry_serde() {
+        for (json, ends) in [
+            (
+                serde_json::json!({"UntilControllersNextTurn": {"after": "AfterCreationTurn"}}),
+                NextTurnExpiryBoundary::Start,
+            ),
+            (
+                serde_json::json!({"UntilControllersNextTurn": {"after": "AfterCreationTurn", "ends": "End"}}),
+                NextTurnExpiryBoundary::End,
+            ),
+        ] {
+            let expiry: WheneverEventExpiry = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(
+                expiry,
+                WheneverEventExpiry::UntilControllersNextTurn {
+                    after: TurnGate::AfterCreationTurn,
+                    ends,
+                }
+            );
+            assert_eq!(serde_json::to_value(expiry).unwrap(), json);
+        }
+    }
 
     /// F1-T4: the exile-cost count wire contract — sentinels serialize as
     /// engine-interpreted tags, fixed counts stay numeric.

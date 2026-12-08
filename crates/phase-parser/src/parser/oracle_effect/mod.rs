@@ -3631,22 +3631,25 @@ const DELAYED_TRIGGER_WINDOWS: [&str; 2] = [" this turn, ", " this combat, "];
 /// through to printed-trigger dispatch and become a battlefield Phase trigger that
 /// never fires for an instant/sorcery.
 /// CR 603.7b: Map a leading stated duration to a multi-fire `WheneverEvent`
-/// delayed-trigger expiry. Only "until your next turn" (`UntilNextTurnOf` scoped
-/// to the controller) is intercepted — it is the load-bearing case where the
-/// trigger must survive intervening turns (Kang Dynasty's goaded attackers strike
-/// on opponents' turns). Every other leading duration returns `None`, so the
-/// caller bails and the outer `strip_leading_duration` dispatch applies it to the
-/// enclosing clause exactly as before (e.g. "Until end of turn, whenever …" — the
-/// `WheneverEvent` keeps the default `EndOfTurn` expiry and is purged at cleanup).
+/// delayed-trigger expiry. Controller-relative next-turn durations belong on
+/// the trigger itself. Other leading durations use the enclosing clause's
+/// normal duration dispatch.
 fn whenever_event_expiry_from_duration(duration: &Duration) -> Option<WheneverEventExpiry> {
-    match duration {
+    use crate::types::ability::NextTurnExpiryBoundary;
+
+    let ends = match duration {
         Duration::UntilNextTurnOf {
             player: PlayerScope::Controller,
-        } => Some(WheneverEventExpiry::UntilControllersNextTurn {
-            after: TurnGate::AfterCreationTurn,
-        }),
-        _ => None,
-    }
+        } => NextTurnExpiryBoundary::Start,
+        Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        } => NextTurnExpiryBoundary::End,
+        _ => return None,
+    };
+    Some(WheneverEventExpiry::UntilControllersNextTurn {
+        after: TurnGate::AfterCreationTurn,
+        ends,
+    })
 }
 
 /// Where an inline "whenever" clause without a "this turn"/"this combat" window
@@ -3879,7 +3882,7 @@ fn try_parse_whenever_this_turn_from<'a>(
     // CR 603.7b: capture a leading stated duration as the delayed trigger's
     // EXPIRY (its own lifetime), not the enclosing clause's duration. This runs
     // at the head so it precedes the outer `strip_leading_duration` dispatch site,
-    // which would otherwise apply "until your next turn" to the surrounding clause
+    // which would otherwise apply the next-turn duration to the surrounding clause
     // (inert for the delayed trigger — it would keep the default `EndOfTurn` expiry
     // and be purged at the creating turn's cleanup, so Kang would never fire).
     let leading = strip_leading_duration(tp.original);

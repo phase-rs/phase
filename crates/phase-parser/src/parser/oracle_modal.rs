@@ -1416,12 +1416,49 @@ fn modal_relative_player_scope_for_trigger(trigger: &TriggerIr) -> Option<Contro
     }
 }
 
+const MODAL_WEIGHTED_BUDGET_EQUALS: &str = "ModalWeightedBudgetEquals";
+
+/// CR 700.2i: Equality on the sum of mode weights is a distinct budget
+/// constraint. The fixed count fallback cannot represent it.
+fn report_unsupported_pawprint_budget(header: &ModalHeaderAst, ctx: &mut ParseContext) {
+    use super::oracle_ir::diagnostic::OracleDiagnostic;
+
+    let lower = header.raw.to_lowercase();
+    let prefix = preceded(
+        opt(tag("you may ")),
+        tag::<_, _, OracleError<'_>>("choose {p} worth of modes equal to "),
+    );
+    if preceded(
+        prefix,
+        nom::combinator::verify(rest, |text: &str| !text.trim().is_empty()),
+    )
+    .parse(lower.trim())
+    .is_ok()
+    {
+        ctx.diagnostics.push(OracleDiagnostic::swallowed_clause(
+            MODAL_WEIGHTED_BUDGET_EQUALS,
+            &header.raw,
+            None,
+        ));
+    }
+}
+
 pub(crate) fn lower_oracle_block_ir(
     block: OracleBlockAst,
     card_name: &str,
     host_self_reference: Option<TargetFilter>,
     ctx: &mut ParseContext,
 ) -> OracleBlockIr {
+    match &block {
+        OracleBlockAst::ActivatedModal { header, modes, .. }
+        | OracleBlockAst::Modal { header, modes }
+        | OracleBlockAst::TriggeredModal { header, modes, .. }
+            if pawprint_block_id(modes).is_some() =>
+        {
+            report_unsupported_pawprint_budget(header, ctx);
+        }
+        _ => {}
+    }
     match block {
         OracleBlockAst::ActivatedModal {
             cost_text,
@@ -3873,6 +3910,23 @@ mod tests {
         assert_eq!(header.optionality, ModalOptionality::Mandatory);
         assert_eq!(header.min_choices, 0);
         assert_eq!(header.max_choices, 2);
+    }
+
+    #[test]
+    fn weighted_budget_equality_warns_on_the_header() {
+        let text = "{T}: Add {C}.\nChannelstorm — {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} — Create a 1/1 white Bird token with flying.\n{P}{P} — Create a 2/2 white Horse token with horsemanship.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            text,
+            "Budget Fixture",
+            &[],
+            &["Land".to_owned()],
+            &[],
+        );
+        let warning = parsed.parse_warnings.iter().find(|warning| {
+            matches!(warning, super::super::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause { detector, .. }
+                if detector == MODAL_WEIGHTED_BUDGET_EQUALS)
+        }).expect("header budget diagnostic");
+        assert_eq!(warning.line_index(), 1);
     }
 
     #[test]

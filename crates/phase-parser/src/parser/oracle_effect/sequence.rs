@@ -1456,6 +1456,7 @@ fn bind_labeled_card_type_consumer(
                 }
                 branch.reads_instruction_card_type = Some(InstructionCardTypeReader {});
             }
+            *choice_type = ChoiceType::card_type_from(types);
             *persist = false;
             consumer.reads_instruction_card_type = Some(InstructionCardTypeReader {});
             declared_player.map(|_| (TargetFilter::Player, group))

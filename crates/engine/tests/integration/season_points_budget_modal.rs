@@ -12,7 +12,7 @@
 //! end-to-end regression guard, not an AST-shape assertion.
 
 use engine::game::ability_utils::{pawprint_budget_satisfied, validate_modal_indices};
-use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::ModalChoice;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -308,47 +308,184 @@ fn season_loss_died_count_mode_resolves_cleanly() {
     );
 }
 
-/// Test 8 (mode #9) — Season of the Bold `{P}{P}{P}`, the weight-3 mode. This
-/// exercises the budget gate (selection `[2]`, Σ = 3 ≤ 5 is accepted) and that
-/// the spell resolves without panicking and drains the stack. It does NOT assert
-/// the mode's full behavioral correctness — see the KNOWN GAP note below.
 #[test]
-fn season_bold_delayed_damage_mode_resolves_without_panic_known_body_gap() {
-    let Some(db) = load_db() else {
-        return;
+fn season_weaving_copies_the_permanent_chosen_during_resolution() {
+    use engine::types::{actions::GameAction, game_state::WaitingFor};
+
+    let db = load_db().expect("Season of Weaving fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_real_card(P0, "Season of Weaving", Zone::Hand, db);
+    let artifact = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+    let creature = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Memnite", Zone::Battlefield, db);
+    fund_season_pool(&mut scenario, P0, ManaType::Blue);
+    let mut runner = scenario.build();
+
+    // CR 115.10a + CR 608.2d: The copy recipient is a resolution choice.
+    let committed = runner.cast(spell).modes(&[1]).commit();
+    assert!(matches!(
+        committed.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(committed
+        .state()
+        .stack
+        .back()
+        .unwrap()
+        .ability()
+        .unwrap()
+        .targets
+        .is_empty());
+    let outcome = committed.resolve();
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards,
+        count,
+        ..
+    } = outcome.final_waiting_for()
+    else {
+        panic!(
+            "expected a resolution choice, got {:?}",
+            outcome.final_waiting_for()
+        );
     };
-    let modal = season_modal(db, "Season of the Bold");
-    assert!(
-        validate_modal_indices(&modal, &[2], &[]).is_ok(),
-        "the weight-3 mode (Σ = 3) is within the 5-point budget"
-    );
+    assert_eq!((*player, *count), (P0, 1));
+    assert_eq!(cards.len(), 2);
+    assert!(cards.contains(&artifact) && cards.contains(&creature));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![artifact],
+        })
+        .unwrap();
+    assert!(runner.state().stack.is_empty());
+    let token_names: Vec<_> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.is_token && obj.zone == Zone::Battlefield)
+        .map(|obj| obj.name.as_str())
+        .collect();
+    assert_eq!(token_names, ["Sol Ring"]);
+}
+
+fn advance_to_next_main(runner: &mut GameRunner) {
+    use engine::types::{actions::GameAction, game_state::WaitingFor};
+
+    let turn = runner.state().turn_number;
+    for _ in 0..40 {
+        if runner.state().turn_number > turn && runner.state().phase == Phase::PreCombatMain {
+            return;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => runner.declare_attackers(&[]).unwrap(),
+            WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority).unwrap(),
+            ref prompt => panic!("unexpected prompt while advancing turns: {prompt:?}"),
+        };
+    }
+    panic!("failed to reach the next turn's main phase");
+}
+
+#[test]
+fn season_bold_delayed_damage_lasts_through_its_controllers_next_turn() {
+    use engine::types::ability::{
+        DelayedTriggerCondition, Effect, NextTurnExpiryBoundary, TargetRef, TurnGate,
+        WheneverEventExpiry,
+    };
+    use engine::types::{actions::GameAction, game_state::WaitingFor};
+
+    let db = load_db().expect("Season of the Bold fixture");
+    let face = db.get_face_by_name("Season of the Bold").unwrap();
+    assert!(matches!(
+        face.abilities[2].effect.as_ref(),
+        Effect::CreateDelayedTrigger {
+            condition: DelayedTriggerCondition::WheneverEvent {
+                expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                    ends: NextTurnExpiryBoundary::End,
+                    after: TurnGate::AfterCreationTurn,
+                },
+                ..
+            },
+            ..
+        }
+    ));
+    assert_eq!(face.abilities[2].duration, None);
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // Mode 2's delayed trigger deals damage to "up to one target creature";
-    // give the battlefield a creature so the mode is selectable (CR 700.2a).
-    scenario.add_creature(engine::game::scenario::P1, "Grizzly Bears", 2, 2);
+    scenario.with_library_top(P0, &["Mountain", "Mountain"]);
+    scenario.with_library_top(P1, &["Forest", "Forest"]);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     let bold = scenario.add_real_card(P0, "Season of the Bold", Zone::Hand, db);
+    let memnite = scenario.add_real_card(P0, "Memnite", Zone::Hand, db);
     fund_season_pool(&mut scenario, P0, ManaType::Red);
-
     let mut runner = scenario.build();
-    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
     let outcome = runner.cast(bold).modes(&[2]).resolve();
-    // KNOWN GAP (follow-up): the weight-3 mode's Oracle body is "Until the end of
-    // your next turn, whenever you cast a spell, ~ deals 2 damage to up to one
-    // target creature." The parser currently DROPS the "until end of next turn,
-    // whenever you cast a spell" delayed cast-triggered wrapper and misparses the
-    // body to a bare immediate `DealDamage{2, creature}`. This is a pre-existing
-    // effect-body parser limitation, NOT a budget-mechanic defect. We therefore
-    // assert only what is genuinely true here: the budget gate accepts the
-    // selection (above) and the spell resolves without panicking and drains the
-    // stack. The delayed-trigger behavior is not asserted because it is not
-    // modeled.
-    assert!(
-        outcome.state().stack.is_empty(),
-        "the weight-3 mode resolves without panicking and clears the stack"
-    );
+    assert!(outcome.state().stack.is_empty());
+    let creation_turn = outcome.state().turn_number;
+    let assert_trigger = |runner: &GameRunner| {
+        let [trigger] = runner.state().delayed_triggers.as_slice() else {
+            panic!("expected the delayed damage trigger");
+        };
+        assert_eq!(trigger.controller, P0);
+        assert!(matches!(
+            trigger.condition,
+            DelayedTriggerCondition::WheneverEvent {
+                expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                    ends: NextTurnExpiryBoundary::End,
+                    after: TurnGate::After(floor),
+                },
+                ..
+            } if floor == creation_turn
+        ));
+    };
+    assert_trigger(&runner);
+    advance_to_next_main(&mut runner);
+    assert_eq!(runner.state().active_player, P1);
+    assert_trigger(&runner);
+    advance_to_next_main(&mut runner);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().turn_number, creation_turn + 2);
+    assert_trigger(&runner);
+
+    let card_id = runner.state().objects[&memnite].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: memnite,
+            card_id,
+            targets: vec![],
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected delayed damage target selection, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(target_slots.len(), 1);
+    assert_eq!(target_slots[0].legal_targets, [TargetRef::Object(bears)]);
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(bears)],
+        })
+        .unwrap();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&memnite].zone, Zone::Battlefield);
+    assert_trigger(&runner);
+
+    advance_to_next_main(&mut runner);
+    assert_eq!(runner.state().active_player, P1);
+    assert!(runner.state().delayed_triggers.is_empty());
 }
 
 #[test]

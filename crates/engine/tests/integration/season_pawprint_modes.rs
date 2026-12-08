@@ -264,7 +264,7 @@ fn grave_sifter_still_filters_the_graveyard_by_creature_subtype() {
 }
 
 #[test]
-fn turnabout_keeps_its_labeled_choice() {
+fn turnabout_uses_a_restricted_card_type_choice() {
     for (index, initially_tapped) in [(0, false), (1, true)] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -291,12 +291,19 @@ fn turnabout_keeps_its_labeled_choice() {
         } = &runner.state().waiting_for
         else {
             panic!(
-                "expected Turnabout's labeled choice, got {:?}",
+                "expected Turnabout's card-type choice, got {:?}",
                 runner.state().waiting_for
             );
         };
         assert_eq!(*player, P0);
-        assert!(matches!(choice_type, ChoiceType::Labeled { .. }));
+        assert_eq!(
+            choice_type,
+            &ChoiceType::card_type_from(vec![
+                CoreType::Artifact,
+                CoreType::Creature,
+                CoreType::Land
+            ])
+        );
         assert_eq!(options, &["Artifact", "Creature", "Land"]);
         answer(&mut runner, "Artifact");
         assert!(matches!(&runner.state().waiting_for,

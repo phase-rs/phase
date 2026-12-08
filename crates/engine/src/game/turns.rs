@@ -6,7 +6,8 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     ControlWindow, DelayedTriggerCondition, Duration, EffectKind, GameRestriction,
-    ReplacementDefinition, RestrictionExpiry, TargetFilter, TurnGate, WheneverEventExpiry,
+    NextTurnExpiryBoundary, ReplacementDefinition, RestrictionExpiry, TargetFilter, TurnGate,
+    WheneverEventExpiry,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -3054,6 +3055,7 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
                 DelayedTriggerCondition::WheneverEvent {
                     expiry: WheneverEventExpiry::UntilControllersNextTurn {
                         after: TurnGate::After(floor),
+                        ends: NextTurnExpiryBoundary::Start,
                     },
                     ..
                 } if trigger.controller == active && turn_number > *floor
@@ -4483,17 +4485,19 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
                     ..
                 }
             )
-            // CR 603.7b: a `WheneverEvent` with a stated "until your next turn"
-            // duration must survive the CREATING turn's cleanup — it fires on the
-            // intervening (opponents') turns and is instead purged at the
-            // controller's next turn start (see `execute_untap_with_choices`).
-            || matches!(
-                &trigger.condition,
+            // CR 603.7b + CR 514.2: Next-turn triggers survive cleanup until
+            // their controller reaches the stated boundary.
+            || match &trigger.condition {
                 Cond::WheneverEvent {
-                    expiry: WheneverEventExpiry::UntilControllersNextTurn { .. },
+                    expiry: WheneverEventExpiry::UntilControllersNextTurn { after, ends },
                     ..
+                } => {
+                    *ends == NextTurnExpiryBoundary::Start
+                        || trigger.controller != state.active_player
+                        || !matches!(after, TurnGate::After(floor) if state.turn_number > *floor)
                 }
-            );
+                _ => false,
+            };
         if retain {
             survivors.push(trigger);
         } else {
@@ -12807,6 +12811,56 @@ card into your hand at the beginning of your next end step.";
         exiled
     }
 
+    #[test]
+    fn delayed_trigger_next_turn_expiry_respects_its_boundary() {
+        let mut state = setup();
+        let active = state.active_player;
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            active,
+            "Source".to_owned(),
+            Zone::Battlefield,
+        );
+        for ends in [NextTurnExpiryBoundary::Start, NextTurnExpiryBoundary::End] {
+            state.delayed_triggers.push(DelayedTrigger::new(
+                DelayedTriggerCondition::WheneverEvent {
+                    trigger: Box::new(TriggerDefinition::new(TriggerMode::SpellCast)),
+                    expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                        after: TurnGate::After(state.turn_number),
+                        ends,
+                    },
+                },
+                Box::new(ResolvedAbility::new(Effect::NoOp, vec![], source, active)),
+                active,
+                source,
+                false,
+            ));
+        }
+        let mut events = Vec::new();
+        state.phase = Phase::Cleanup;
+        execute_cleanup(&mut state, &mut events);
+        assert_eq!(state.delayed_triggers.len(), 2);
+
+        state.turn_number += 2;
+        state.phase = Phase::Untap;
+        expire_next_turn_durations(&mut state, active);
+        assert_eq!(state.delayed_triggers.len(), 1);
+        assert!(matches!(
+            state.delayed_triggers[0].condition,
+            DelayedTriggerCondition::WheneverEvent {
+                expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                    ends: NextTurnExpiryBoundary::End,
+                    ..
+                },
+                ..
+            }
+        ));
+        state.phase = Phase::Cleanup;
+        execute_cleanup(&mut state, &mut events);
+        assert!(state.delayed_triggers.is_empty());
+    }
+
     /// P0's untap step on turn 3, with one of each duration whose deadline is
     /// P0's next turn in place, plus a play permission that lasts until the
     /// next untap step. Returns the state and the objects to read.
@@ -12855,6 +12909,7 @@ card into your hand at the beginning of your next end step.";
                 trigger: Box::new(TriggerDefinition::new(TriggerMode::DamageDone)),
                 expiry: WheneverEventExpiry::UntilControllersNextTurn {
                     after: TurnGate::After(1),
+                    ends: NextTurnExpiryBoundary::Start,
                 },
             },
             Box::new(ResolvedAbility::new(Effect::NoOp, vec![], foe, PlayerId(0))),

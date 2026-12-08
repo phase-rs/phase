@@ -22454,7 +22454,6 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     const PAWPRINT_TEST_HEADER: &str =
         "Choose up to five {P} worth of modes. You may choose the same mode more than once.";
     const PAWPRINT_COVERAGE_CASES: &[(&str, &str)] = &[
-        ("Blustering Barnyard", "Storm (Pretend it works on a land.)\n{T}: Add one mana of any color and lose life equal to the number of barnyards you control.\nChannelstorm — {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} — Create a 1/1 white Bird token with flying.\n{P}{P} — Create a 2/2 white Horse token with horsemanship.\n{P}{P}{P} — Create a 3/3 green Ox token with trample."),
         ("Season of Gathering", "{P} — Put a +1/+1 counter on a creature you control. It gains vigilance and trample until end of turn.\n{P}{P} — Choose artifact or enchantment. Destroy all permanents of the chosen type.\n{P}{P}{P} — Draw cards equal to the greatest power among creatures you control."),
         ("Season of Loss", "{P} — Each player sacrifices a creature of their choice.\n{P}{P} — Draw a card for each creature that died under your control this turn.\n{P}{P}{P} — Each opponent loses X life, where X is the number of creature cards in your graveyard."),
         ("Season of Weaving", "{P} — Draw a card.\n{P}{P} — Choose an artifact or creature you control. Create a token that's a copy of it.\n{P}{P}{P} — Return each nonland, nontoken permanent to its owner's hand."),
@@ -22465,112 +22464,130 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     fn parsed_pawprint_face(name: &str, text: &str) -> CardFace {
         let mut face = make_face();
         face.name = name.to_owned();
-        let barnyard = name == "Blustering Barnyard";
-        let oracle = if barnyard {
-            text.to_owned()
-        } else {
-            format!("{PAWPRINT_TEST_HEADER}\n{text}")
-        };
-        let card_type = if barnyard {
-            CoreType::Land
-        } else {
-            CoreType::Sorcery
-        };
-        let keywords = if barnyard {
-            vec!["Storm".to_owned()]
-        } else {
-            Vec::new()
-        };
+        let oracle = format!("{PAWPRINT_TEST_HEADER}\n{text}");
         let parsed = crate::parser::oracle::parse_oracle_text(
             &oracle,
             name,
-            &keywords,
-            &[card_type.to_string()],
+            &[],
+            &[CoreType::Sorcery.to_string()],
             &[],
         );
-        face.card_type.core_types.push(card_type);
+        face.card_type.core_types.push(CoreType::Sorcery);
         face.oracle_text = Some(oracle);
         face.abilities = parsed.abilities;
         face.triggers = parsed.triggers;
         face.static_abilities = parsed.statics;
         face.replacements = parsed.replacements;
         face.keywords = parsed.extracted_keywords;
-        // allow-raw-authority: test fixture builds the face's keyword list, not a live object
-        if barnyard && !face.keywords.contains(&Keyword::Storm) {
-            face.keywords.push(Keyword::Storm);
-        }
         face.modal = parsed.modal;
         face.parse_warnings = parsed.parse_warnings;
         face
     }
 
-    fn exported_hela_pawprint_face() -> CardFace {
-        let face: CardFace = serde_json::from_str(include_str!(
-            "../../tests/fixtures/hela_arcanum_pawprint.json"
-        ))
-        .expect("exported Hela's Arcanum face");
-        assert_eq!(face.card_type.core_types, [CoreType::Instant]);
-        assert_eq!(face.card_type.subtypes, ["Arcane"]);
-        face
+    fn exported_pawprint_face(file: &str) -> CardFace {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(file);
+        let reader = std::fs::File::open(&path).unwrap_or_else(|error| {
+            panic!("cannot open exported face {}: {error}", path.display())
+        });
+        serde_json::from_reader(reader)
+            .unwrap_or_else(|error| panic!("cannot read exported face {}: {error}", path.display()))
     }
 
     #[test]
-    fn pawprint_coverage_pairs_seasons_and_owned_modal_rows() {
+    fn pawprint_coverage_pairs_seasons_and_hela_rows() {
+        let hela = exported_pawprint_face("hela_arcanum_pawprint.json");
+        assert_eq!(hela.card_type.core_types, [CoreType::Instant]);
+        assert_eq!(hela.card_type.subtypes, ["Arcane"]);
         let faces = PAWPRINT_COVERAGE_CASES
             .iter()
             .map(|&(name, oracle)| parsed_pawprint_face(name, oracle))
-            .chain(std::iter::once(exported_hela_pawprint_face()));
+            .chain(std::iter::once(hela));
         for face in faces {
             let name = face.name.clone();
-            if name == "Blustering Barnyard" {
-                let modal = face
-                    .abilities
-                    .iter()
-                    .find_map(|ability| ability.modal.as_ref())
-                    .unwrap();
-                assert_eq!(modal.mode_pawprints, [1, 2, 3]);
-            } else {
-                assert_eq!(face.modal.as_ref().unwrap().mode_pawprints, [1, 2, 3]);
-                assert_eq!(face.abilities.len(), 3);
-            }
+            assert_eq!(face.modal.as_ref().unwrap().mode_pawprints, [1, 2, 3]);
+            assert_eq!(face.abilities.len(), 3);
             let report = coverage_result_for_face(face);
-            assert!(
-                !report
-                    .gap_details
-                    .iter()
-                    .any(|gap| gap.handler.starts_with("SilentDrop:")),
-                "{name}: {:?}",
-                report.gap_details,
-            );
-            if name == "Blustering Barnyard" {
-                assert!(report
-                    .gap_details
-                    .iter()
-                    .any(|gap| gap.handler == "Swallow:DynamicQty"));
-                let modal = report
-                    .parse_details
-                    .iter()
-                    .find(|item| item.pawprint_block.is_some())
-                    .expect("ability-owned modal");
-                let block = modal.pawprint_block.as_ref().unwrap();
-                assert_eq!(block.rows.len(), 3);
-                for (id, token) in block.rows.iter().skip(1).zip(["Horse", "Ox"]) {
-                    let row = modal
-                        .children
-                        .iter()
-                        .find(|item| item.pawprint_row.as_ref() == Some(id))
-                        .expect("emitted token mode");
-                    assert!(!row.is_fully_supported(), "{token} rider is unsupported");
-                }
-            } else {
-                assert!(report.supported, "{name}: {:?}", report.gap_details);
-            }
+            assert!(report.supported, "{name}: {:?}", report.gap_details);
+        }
+    }
+
+    #[test]
+    fn pawprint_coverage_reports_barnyard_header_and_mode_gaps_separately() {
+        const BUDGET_GAP: &str = "Swallow:ModalWeightedBudgetEquals";
+        const MANA_GAP: &str = "Swallow:DynamicQty";
+
+        let face = exported_pawprint_face("blustering_barnyard_pawprint.json");
+        let modal = face
+            .abilities
+            .iter()
+            .find_map(|ability| ability.modal.as_ref())
+            .expect("ability-owned modal");
+        assert_eq!(modal.mode_pawprints, [1, 2, 3]);
+
+        let mut budget_warnings = face
+            .parse_warnings
+            .iter()
+            .filter(|warning| parse_warning_gap_label(warning).as_deref() == Some(BUDGET_GAP));
+        let budget = budget_warnings.next().expect("budget warning");
+        assert!(budget_warnings.next().is_none());
+        assert_eq!(
+            budget.line_index(),
+            modal.pawprint_block.as_ref().unwrap().id.0
+        );
+        assert_eq!(budget.line_index(), 2);
+        assert!(face
+            .oracle_text
+            .as_deref()
+            .unwrap()
+            .lines()
+            .nth(budget.line_index())
+            .unwrap()
+            .starts_with("Channelstorm"));
+        assert!(face.parse_warnings.iter().any(|warning| {
+            warning.line_index() == 1
+                && parse_warning_gap_label(warning).as_deref() == Some(MANA_GAP)
+        }));
+
+        let report = coverage_result_for_face(face);
+        assert!(report.gap_details.iter().any(|gap| gap.handler == MANA_GAP));
+        assert!(report.gap_details.iter().any(|gap| {
+            gap.handler == BUDGET_GAP
+                && gap
+                    .source_text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("worth of modes equal to"))
+        }));
+        assert!(!report
+            .gap_details
+            .iter()
+            .any(|gap| gap.handler.starts_with("SilentDrop:")));
+        let modal = report
+            .parse_details
+            .iter()
+            .find(|item| item.pawprint_block.is_some())
+            .expect("ability-owned coverage block");
+        let block = modal.pawprint_block.as_ref().unwrap();
+        assert_eq!(block.rows.len(), 3);
+        for (id, (token, supported)) in
+            block
+                .rows
+                .iter()
+                .zip([("Bird", true), ("Horse", false), ("Ox", false)])
+        {
+            let row = modal
+                .children
+                .iter()
+                .find(|item| item.pawprint_row.as_ref() == Some(id))
+                .expect("emitted token mode");
+            assert_eq!(row.is_fully_supported(), supported, "{token} mode");
         }
     }
 
     #[test]
     fn pawprint_coverage_rejects_a_matching_root_from_outside_the_block() {
-        let mut face = exported_hela_pawprint_face();
+        let mut face = exported_pawprint_face("hela_arcanum_pawprint.json");
         let row = face.abilities[0].pawprint_row.as_deref().unwrap();
         let text = face
             .oracle_text
@@ -22593,7 +22610,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     fn pawprint_coverage_names_missing_root_in_report_and_audit() {
         // The nested dies trigger in Hela's surviving second mode supplies
         // source text that used to mask a missing sibling row.
-        let mut face = exported_hela_pawprint_face();
+        let mut face = exported_pawprint_face("hela_arcanum_pawprint.json");
         let name = face.name.clone();
         let text = face.oracle_text.clone().unwrap();
         let removed_row = text.lines().nth(1).unwrap();
