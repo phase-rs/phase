@@ -1,6 +1,7 @@
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
 import { BANNER_TITLE_GUTTERS, useBannerTitleFit } from "./bannerTitle";
 
@@ -20,8 +21,15 @@ export function TurnBanner() {
   const turnBannerText = useUiStore((s) => s.turnBannerText);
   const turnBannerNumber = useUiStore((s) => s.turnBannerNumber);
   const isYourTurn = useUiStore((s) => s.turnBannerIsYours);
+  const startingRoll = useUiStore((s) => s.diceRoll?.context === "startingPlayer");
+  const choosingHand = useGameStore(
+    (s) => s.waitingFor?.type === "MulliganDecision" || s.waitingFor?.type === "OpeningHandBottomCards",
+  );
   const shouldReduceMotion = useReducedMotion();
   const titleRef = useBannerTitleFit(turnBannerText, TITLE_MINIMUM_REM);
+
+  // Opening screens own the centre, including while an old banner would exit.
+  if (startingRoll || choosingHand) return null;
 
   const colors = isYourTurn
     ? {
