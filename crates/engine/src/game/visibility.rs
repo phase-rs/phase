@@ -10225,7 +10225,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
-            restore_face_down_in_origin_zone: false,
+            restore_face_down_in_origin_zone: None,
         })
     }
 

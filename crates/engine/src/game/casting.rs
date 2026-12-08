@@ -978,7 +978,7 @@ struct PreparedSpellCast {
     /// CR 406.3a + CR 702.168b + CR 733.1: Whether a face-down cast originated
     /// from an object that was already face down in its origin zone (e.g.,
     /// face-down exile), so rolling back restores `face_down = true`.
-    restore_face_down_in_origin_zone: bool,
+    restore_face_down_in_origin_zone: Option<bool>,
 }
 
 /// CR 601.2b: how a preparation picks the keyword instance of an
@@ -12523,7 +12523,7 @@ fn prepare_spell_cast_announced_inner(
         top_of_library_cast_latch: top_of_library_permission_src
             .map(|grant| Box::new(grant.latch())),
         alternative_cost_keyword,
-        restore_face_down_in_origin_zone: false,
+        restore_face_down_in_origin_zone: None,
     })
 }
 
@@ -20651,7 +20651,7 @@ fn continue_cast_face_down(
         }
     };
     prepared.payment_mode = payment_mode;
-    prepared.restore_face_down_in_origin_zone = prior_face_down;
+    prepared.restore_face_down_in_origin_zone = Some(prior_face_down);
     match continue_with_prepared(state, player, prepared, events) {
         Ok(waiting) => Ok(waiting),
         Err(err) => {
@@ -37748,7 +37748,7 @@ pub fn handle_cancel_cast(
         restore_face_down_cast_object(
             state,
             pending.object_id,
-            pending.restore_face_down_in_origin_zone,
+            pending.restore_face_down_in_origin_zone.unwrap_or(false),
         );
     }
 

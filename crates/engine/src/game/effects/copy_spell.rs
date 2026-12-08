@@ -177,6 +177,53 @@ fn prepare_from_source(
     // copied stack entry already has one.
     let source_is_face_down = source_object.is_some_and(|obj| obj.face_down);
     let object = source_object.map(|source_obj| {
+        if source_obj.face_down {
+            // CR 702.168b + CR 707.2 + CR 707.10 + CR 707.10f + CR 708.2 + CR 708.5:
+            // A copy of a face-down spell is face UP with only the original's copiable
+            // values (2/2 colorless nameless creature, plus ward {2} for disguise, and
+            // any layer-1 copy effects) — never live non-copiable continuous effects
+            // such as Purelace's color change or hidden card metadata (`back_face`,
+            // `card_id`, printed identity). Build directly from `CopiableValues` BEFORE
+            // applying copy-exception modifications so exceptions survive.
+            let intrinsic_with_keyword_triggers = |obj: &GameObject| {
+                let mut values = crate::game::printed_cards::intrinsic_copiable_values(obj);
+                crate::game::printed_cards::ensure_keyword_triggers_for_copiable_values(
+                    &mut values,
+                );
+                values
+            };
+            let copiable_values = if top_entry.departed_object.is_some() {
+                intrinsic_with_keyword_triggers(source_obj)
+            } else {
+                crate::game::layers::compute_current_copiable_values(state, top_entry.entry.id)
+                    .unwrap_or_else(|| intrinsic_with_keyword_triggers(source_obj))
+            };
+            // allow-raw-zone: spell-copy birth directly on stack has no from-zone event (CR 707.10).
+            let mut copy_obj = GameObject::new(
+                copy_id,
+                CardId(0),
+                copy_controller,
+                String::new(),
+                Zone::Stack,
+            );
+            crate::game::printed_cards::install_copiable_values_as_base(
+                &mut copy_obj,
+                &copiable_values,
+            );
+            copy_obj.is_token = true;
+            // CR 707.12: if this copy is later cast ("you may cast the copy"), it is
+            // cast from the zone the copied object is in.
+            copy_obj.copied_from_zone = Some(crate::game::game_object::CastOrigin::of(source_obj));
+            copy_obj.display_source = crate::game::game_object::DisplaySource::Token;
+            apply_spell_copy_modifications(
+                &mut copy_obj,
+                &additional_modifications,
+                starting_loyalty_from_casualty_sacrifice,
+                top_entry.entry.ability(),
+                all_creature_types,
+            );
+            return Box::new(copy_obj);
+        }
         // CR 722.3d: the clone intentionally keeps `prepared_copy_source`, so a
         // copy of a spell cast as a prepare spell is itself a prepare spell;
         // `FilterProp::PrepareSpell` relies on this inheritance.
@@ -209,53 +256,6 @@ fn prepare_from_source(
         // cast-payment stamps so spend-color riders ("if {W}{W} was spent to
         // cast it", issue #5943) do not re-fire off the original's payment.
         copy_obj.clear_cast_payment_stamps();
-        // CR 702.168b + CR 707.2 + CR 707.10 + CR 707.10f + CR 708.2 + CR 708.5:
-        // A copy of a face-down spell is face UP with the original's face-down
-        // copiable characteristics (2/2 colorless nameless creature, plus ward {2}
-        // for disguise) and none of the hidden card's `back_face`, `card_id`, or
-        // non-copiable printed metadata. Strip BEFORE copy-exception modifications
-        // so exceptions such as "except its name is ..." or added abilities survive.
-        if copy_obj.face_down {
-            copy_obj.face_down = false;
-            copy_obj.face_down_cause = None;
-            copy_obj.back_face = None;
-            copy_obj.card_id = CardId(0);
-            copy_obj.name.clear();
-            copy_obj.base_name.clear();
-            copy_obj.printed_ref = None;
-            copy_obj.base_printed_ref = None;
-            copy_obj.printing = Default::default();
-            copy_obj.base_printing = Default::default();
-            copy_obj.base_trigger_printed_origins.clear();
-            copy_obj.is_horde_deck_token = false;
-            copy_obj.horde_library_rarity = None;
-            copy_obj.parse_warnings.clear();
-            copy_obj.unimplemented_mechanics.clear();
-            copy_obj.spellbook.clear();
-            copy_obj.source_related_token_ids.clear();
-            copy_obj.token_image_ref = None;
-            copy_obj.token_art = None;
-            copy_obj.token_rules_text = None;
-            copy_obj.attraction_lights.clear();
-            copy_obj.double_faced_token_alternative = None;
-            copy_obj.specialize_faces = None;
-            copy_obj.cleave_variant = None;
-            copy_obj.modal = None;
-            copy_obj.copied_room_halves = None;
-            copy_obj.copied_prepare_face = None;
-            copy_obj.prepared_copy_source = None;
-            copy_obj.secret_chosen_names.clear();
-            copy_obj.agenda_name_count = 0;
-            copy_obj.is_conspiracy = false;
-            copy_obj.perpetual_mods.clear();
-            copy_obj.additional_cost = None;
-            copy_obj.strive_cost = None;
-            copy_obj.casting_restrictions.clear();
-            copy_obj.casting_options.clear();
-            copy_obj.casting_permissions.clear();
-            copy_obj.cast_spell_keywords.clear();
-            copy_obj.display_source = crate::game::game_object::DisplaySource::Token;
-        }
         apply_spell_copy_modifications(
             &mut copy_obj,
             &additional_modifications,

@@ -12113,7 +12113,7 @@ pub(super) fn check_additional_cost_or_pay(
     payment_mode: CastPaymentMode,
     linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
-    restore_face_down_in_origin_zone: bool,
+    restore_face_down_in_origin_zone: Option<bool>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     check_additional_cost_or_pay_with_distribute(
@@ -17281,7 +17281,7 @@ pub(super) struct CostLockInput {
     /// unpaid and held until the payment commit.
     pub deferred_tapped_permanents: Vec<crate::types::game_state::DeferredSpellTap>,
     pub unpaid_replicate_energy: u32,
-    pub restore_face_down_in_origin_zone: bool,
+    pub restore_face_down_in_origin_zone: Option<bool>,
 }
 
 impl CostLockInput {
@@ -27855,7 +27855,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
-            restore_face_down_in_origin_zone: false,
+            restore_face_down_in_origin_zone: None,
         }
     }
 
@@ -34423,7 +34423,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
-            restore_face_down_in_origin_zone: false,
+            restore_face_down_in_origin_zone: None,
         };
 
         let result = pay_additional_cost(
@@ -34581,7 +34581,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
-            restore_face_down_in_origin_zone: false,
+            restore_face_down_in_origin_zone: None,
         };
 
         let mut events = Vec::new();
@@ -34708,7 +34708,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
-            restore_face_down_in_origin_zone: false,
+            restore_face_down_in_origin_zone: None,
         };
 
         // Exactly one card is required. Selecting two must fail.
@@ -34825,7 +34825,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
-            restore_face_down_in_origin_zone: false,
+            restore_face_down_in_origin_zone: None,
         };
 
         // `red` is not in the legal-cards list, so the cost handler must reject
@@ -34975,7 +34975,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
-            restore_face_down_in_origin_zone: false,
+            restore_face_down_in_origin_zone: None,
         };
 
         let result = pay_additional_cost(
