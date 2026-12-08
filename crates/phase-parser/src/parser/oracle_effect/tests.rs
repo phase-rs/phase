@@ -58741,6 +58741,31 @@ fn labeled_choice_ternary_artifact_creature_land() {
 }
 
 #[test]
+fn until_end_of_next_turn_whenever_sets_the_trigger_end_boundary() {
+    use crate::types::ability::{NextTurnExpiryBoundary, TurnGate};
+
+    // Season of the Bold's {P}{P}{P} mode.
+    let def = parse_effect_chain(
+        "Until the end of your next turn, whenever you cast a spell, ~ deals 2 damage to up to one target creature.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        def.effect.as_ref(),
+        Effect::CreateDelayedTrigger {
+            condition: DelayedTriggerCondition::WheneverEvent {
+                expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                    after: TurnGate::AfterCreationTurn,
+                    ends: NextTurnExpiryBoundary::End,
+                },
+                ..
+            },
+            ..
+        }
+    ));
+    assert_eq!(def.duration, None);
+}
+
+#[test]
 fn controlled_artifact_or_creature_choice_uses_resolution_timing() {
     use crate::types::ability::TargetChoiceTiming;
 

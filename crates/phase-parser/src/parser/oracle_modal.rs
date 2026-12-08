@@ -1418,8 +1418,9 @@ fn modal_relative_player_scope_for_trigger(trigger: &TriggerIr) -> Option<Contro
 
 const MODAL_WEIGHTED_BUDGET_EQUALS: &str = "ModalWeightedBudgetEquals";
 
-/// CR 700.2i: Equality on the sum of mode weights is a distinct budget
-/// constraint. The fixed count fallback cannot represent it.
+/// CR 700.2i: A pawprint modal spell chooses up to a specified total. A printed
+/// "{P} worth of modes equal to" instruction instead requires an exact total,
+/// which the fixed count fallback cannot represent.
 fn report_unsupported_pawprint_budget(header: &ModalHeaderAst, ctx: &mut ParseContext) {
     use super::oracle_ir::diagnostic::OracleDiagnostic;
 
