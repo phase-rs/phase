@@ -521,6 +521,7 @@ mod opponent_gains_control_from_you_trigger;
 mod opposition_agent_final;
 mod optional_chain_link_prompt_description;
 mod optional_discard_infeasibility;
+mod optional_effect_captured_source_name;
 mod optional_effect_remember_legal_actions;
 mod optional_replacement_decline_keeps_resident_drain;
 mod optional_replacement_decline_unreplaced_event;

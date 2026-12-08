@@ -130,4 +130,78 @@ describe("ReplacementModal", () => {
     fireEvent.click(screen.getByRole("button", { name: /Double/ }));
     expect(dispatchMock).toHaveBeenCalledWith({ type: "ChooseReplacement", data: { index: 0 } });
   });
+
+  it("substitutes each ordering candidate's own source name", () => {
+    // CR 616.1 + CR 616.1e: Rest in Peace and Nexus of Fate each redirect the
+    // same graveyard move, so the affected object's controller chooses which to
+    // apply first.
+    const order: WaitingFor = {
+      type: "ReplacementChoice",
+      data: {
+        player: 0,
+        candidate_count: 2,
+        candidates: [
+          {
+            source_id: 10,
+            source_name: "Rest in Peace",
+            description: "If a card or token would be put into a graveyard from anywhere, exile it instead.",
+          },
+          {
+            source_id: 11,
+            source_name: "Nexus of Fate",
+            description: "If ~ would be put into a graveyard from anywhere, reveal ~ and shuffle it into its owner's library instead.",
+          },
+        ],
+        kind: { type: "Order" },
+      },
+    };
+    seed(order);
+    render(<ReplacementModal />);
+
+    expect(
+      screen.getByText(
+        "If Nexus of Fate would be put into a graveyard from anywhere, reveal Nexus of Fate and shuffle it into its owner's library instead.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/If a card or token would be put into a graveyard from anywhere/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/~/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a same-source accept/decline pair on one replacement source", () => {
+    // Clone's optional enter-as-a-copy replacement is one source shown as two
+    // branches; its accept label is the card's replacement description.
+    const optional: WaitingFor = {
+      type: "ReplacementChoice",
+      data: {
+        player: 0,
+        candidate_count: 2,
+        candidates: [
+          {
+            source_id: 10,
+            source_name: "Clone",
+            description: "You may have ~ enter as a copy of any creature on the battlefield.",
+          },
+          {
+            source_id: 10,
+            source_name: "Clone",
+            description: "Decline",
+          },
+        ],
+        kind: { type: "OptionalBranch" },
+      },
+    };
+    seed(optional);
+    render(<ReplacementModal />);
+
+    expect(
+      screen.getByRole("button", {
+        name: /You may have Clone enter as a copy of any creature on the battlefield\./,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Decline/ })).toBeInTheDocument();
+    expect(screen.queryByText(/~/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("Clone")).toHaveLength(2);
+  });
 });
