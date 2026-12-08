@@ -24,14 +24,14 @@ function discardPrompt(count: number) {
     }).build();
   });
   const ids = cards.map((card) => card.id);
-  // An effect's discard of two: the engine only accepts a cleanup discard for a
-  // hand over seven, with the count that brings it back to seven.
+  // A cost's discard of two. The engine only accepts a cleanup discard for a
+  // hand over seven, and a saved effect discard must say which occurrence owns it.
   const source = gameObjectFactory.land().onBattlefield().ownedBy(0).named("Forest").withId(100).build();
   return {
     ...contractState,
     ...gameStateFactory.withPlayers({ id: 0, hand: ids }, 1)
       .withObjects(...cards, source)
-      .waitingFor({ type: "DiscardChoice", data: { player: 0, count: 2, cards: ids, source_id: source.id, effect_kind: "Discard" } })
+      .waitingFor({ type: "DiscardChoice", data: { player: 0, count: 2, cards: ids, source_id: source.id, effect_kind: "PayCost" } })
       .build(),
   };
 }
