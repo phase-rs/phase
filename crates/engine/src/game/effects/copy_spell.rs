@@ -180,9 +180,10 @@ fn prepare_from_source(
         if source_obj.face_down {
             // CR 702.168b + CR 707.2 + CR 707.10 + CR 707.10f + CR 708.2 + CR 708.5:
             // A copy of a face-down spell is face UP with only the original's copiable
-            // values (2/2 colorless nameless creature, plus ward {2} for disguise, and
-            // any layer-1 copy effects) — never live non-copiable continuous effects
-            // such as Purelace's color change or hidden card metadata (`back_face`,
+            // values as they stand after the face-down layer (CR 613.2b: a 2/2
+            // colorless nameless creature, plus ward {2} for disguise) — never live
+            // non-copiable continuous effects such as Purelace's color change or
+            // hidden card metadata (`back_face`,
             // `card_id`, printed identity). Build directly from `CopiableValues` BEFORE
             // applying copy-exception modifications so exceptions survive.
             let intrinsic_with_keyword_triggers = |obj: &GameObject| {
