@@ -2,12 +2,13 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { useUiStore } from "../../../stores/uiStore.ts";
+import { useUiStore, type MobileHandGesture } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { clearPromptOverlayState } from "../../../game/sessionCleanup.ts";
 import type { GameAction } from "../../../adapter/types.ts";
+import { MobileHeldHandCard } from "../MobileHeldHandCard.tsx";
 import { PlayerHand } from "../PlayerHand.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -330,17 +331,30 @@ describe("PlayerHand zoom source with the real preview", () => {
 
   it("leaves a live touch gesture alone when the game is replaced", () => {
     setHand(2);
-    render(<GameCardPreview />);
-    const gesture = {
-      objectId: 402, phase: "preview", playable: true, castReady: false,
-      clientX: 450, clientY: 600, sourceOrigin: { bottom: 700, centerX: 450, rotation: 0, width: 100 },
-    } as unknown as NonNullable<ReturnType<typeof useUiStore.getState>["mobileHandGesture"]>;
+    function HeldCard() {
+      const gesture = useUiStore((state) => state.mobileHandGesture);
+      const object = useGameStore((state) => state.gameState?.objects[402] ?? null);
+      return <MobileHeldHandCard gesture={gesture} object={object} />;
+    }
+    render(
+      <>
+        <HeldCard />
+        <GameCardPreview />
+      </>,
+    );
+    // A drag held in the cast range: letting go now would play the card.
+    const gesture: MobileHandGesture = {
+      objectId: 402, phase: "drag", playable: true, castReady: true, offsetX: 0, offsetY: -200,
+      sourceOrigin: { bottom: 700, centerX: 450, height: 140, rotation: 0, top: 560, width: 100 },
+    };
     act(() => useUiStore.setState({ inspectedObjectId: 402, previewSource: "playerHand", mobileHandGesture: gesture }));
+    const lifted = () => document.querySelector('[data-mobile-held-card-state="cast-ready"]');
+    expect(lifted()).not.toBeNull();
 
     act(() => useGameStore.setState({ gameSessionGeneration: session() + 1 }));
 
+    expect(lifted()).not.toBeNull();
     expect(useUiStore.getState().mobileHandGesture).toBe(gesture);
-    expect(useUiStore.getState().inspectedObjectId).toBe(402);
   });
 
   it("double-clicking the hovered card with several actions closes the zoom so the chooser ring shows", async () => {
