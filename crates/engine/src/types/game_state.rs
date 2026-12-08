@@ -7258,6 +7258,10 @@ pub struct PendingChooseOneOf {
 /// accumulated tracked set.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingPerPlayerZoneChoice {
+    /// Seats whose slots were answered. A substitute's public answer names
+    /// its actual chooser, while this list records the seat chosen for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) completed_players: Vec<PlayerId>,
     #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
     pub prior_choices: PublicZoneChoices,
     /// The `Effect::ChooseFromZone` ability whose per-player body repeats. Its
@@ -80287,6 +80291,7 @@ mod restored_exact_attack_authority_tests {
                     iteration_progress: None,
                 }),
                 2 => ResolutionFrame::PerPlayerZoneChoice(PendingPerPlayerZoneChoice {
+                    completed_players: Vec::new(),
                     prior_choices: Default::default(),
                     ability: node.clone(),
                     remaining_players: vec![P1],

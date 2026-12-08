@@ -20,6 +20,10 @@ impl PublicZoneChoices {
             .any(|answer| answer.chosen.as_ref().is_some_and(|chosen| chosen.id == id))
     }
 
+    pub(crate) fn answering_players(&self) -> impl Iterator<Item = PlayerId> + '_ {
+        self.0.iter().map(|answer| answer.player)
+    }
+
     pub(crate) fn push(&mut self, answer: PublicZoneChoice) {
         self.0.push(answer);
     }

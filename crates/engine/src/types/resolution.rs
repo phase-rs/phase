@@ -13314,6 +13314,7 @@ mod tests {
         let mut per_player = restore_v1_per_player_zone_choice_fixture(
             per_player,
             PendingPerPlayerZoneChoice {
+                completed_players: Vec::new(),
                 prior_choices: Default::default(),
                 ability: Box::new(choose_from_zone),
                 remaining_players: Vec::new(),
