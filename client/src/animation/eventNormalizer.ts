@@ -991,6 +991,26 @@ export function normalizeEvents(
     }
     destructionTail = null;
 
+    // The engine reports a combat hit's life loss before DamageDealt. Keep
+    // that cue with its hit, just as the flurry path does, rather than merging
+    // it into the preceding beat and showing the total before contact.
+    const damageUnit = event.type === "LifeChanged" || event.type === "DamageDealt"
+      ? matchingAdjacentDamageUnit(events, index, null)
+      : null;
+    if (damageUnit?.lifeEventOrder !== undefined
+      && damageUnit.consumed.every((eventIndex) => !skipIndices.has(eventIndex))) {
+      // Every consumed event keeps its effect, including a poison counter
+      // change between the life loss and the hit.
+      const effects = damageUnit.consumed.map((eventIndex) =>
+        eventIndex === index
+          ? effect
+          : toEffect(events[eventIndex], eventIndex, pacingMultipliers, strikeBands.get(events[eventIndex])),
+      );
+      steps.push({ effects, duration: stepDuration(effects) });
+      index = Math.max(...damageUnit.consumed);
+      continue;
+    }
+
     if (OWN_STEP_TYPES.has(event.type) || isAnnouncement) {
       steps.push({ effects: [effect], duration: effect.duration });
       continue;

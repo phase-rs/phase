@@ -1,4 +1,4 @@
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -9,6 +9,7 @@ import {
   lifeTierClass,
   useDisplayedLife,
 } from "../../hooks/useDisplayedLife.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -44,7 +45,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
 
   const pace = usePresentationPace();
   const effectMultiplier = usePreferencesStore((s) => s.pacingMultipliers.effects);
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const effectPace = pace * effectMultiplier;
   // Reduced motion drops the scale pop only; the colour flash is not motion.
   const popDuration = reduceMotion ? 0 : 0.2 * effectPace;
