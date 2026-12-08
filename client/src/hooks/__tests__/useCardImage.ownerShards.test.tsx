@@ -187,6 +187,23 @@ describe("owner art reads per-oracle shards through private resources", () => {
       .toHaveLength(2);
   });
 
+  // A name-only prepare learns its oracle after awaiting scryfall-data; a release() and a newer prepare
+  // that ran meanwhile own the lease, so the stale one must not switch the reader to its shard.
+  it("a superseded name-only prepare leaves the newer input's shard lease alone", async () => {
+    vi.useFakeTimers();
+    const recorder = stub();
+    const service = await boot(recorder);
+    const reader = service.createOwnerArtCatalogReader();
+    const stale = reader.prepare({ cardName: "Eternal Witness", faceIndex: 0, offline: false });
+    reader.release();
+    const live = reader.prepare(lookup(WAR_ROOM_ORACLE));
+    await Promise.all([stale, live]);
+    expect(reader.read(lookup(WAR_ROOM_ORACLE)).printings).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(2000); // OWNER_ART_IDLE_GRACE_MS
+    expect(reader.read(lookup(WAR_ROOM_ORACLE)).printings).not.toBeNull();
+    expect(recorder.shards().map((request) => request.path)).toEqual(["/scryfall-printings-shard-7.json"]);
+  });
+
   it("does not read the singletons sidecar when the oracle's list admits the finished printing", async () => {
     const recorder = stub();
     const service = await boot(recorder);

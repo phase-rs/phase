@@ -1805,7 +1805,7 @@ const ownerMain = emptyOwnerResource<ScryfallDataMap>();
 
 /**
  * One private printings resource per printings shard. Its snapshot keeps only
- * the lists of the oracles admitted through it (`wanted`), each as the shard
+ * the lists of the oracles requested through it (`wanted`), each as the shard
  * stores it (`[]` for an oracle the shard lacks); the parsed shard is dropped
  * once those lists are taken. An admitted list keeps its identity when later
  * oracles join the snapshot.
@@ -1982,11 +1982,12 @@ async function acquireOwnerSnapshot<T>(
  * catalog, scryfall-data map, singletons map or locale map also drops its
  * snapshot. Printings are read per oracle: a resident list
  * (`residentOraclePrintings`) first, otherwise the private resource of the
- * oracle's shard, which keeps only the lists admitted through it and reads its
- * shard in a slot of the pool it shares with the canonical shard loader
- * (`PRINTINGS_SHARD_LOAD_LIMIT`); a reader leases one shard resource at a time.
- * Each reader retains its prepared resources until release(); its current locale
- * replaces the previous locale lease. Last-consumer release keeps settled data
+ * oracle's shard, which keeps only the lists of the oracles requested through it
+ * and reads its shard in a slot of the pool it shares with the canonical shard
+ * loader (`PRINTINGS_SHARD_LOAD_LIMIT`); a reader leases one shard resource at a
+ * time. Each reader retains its prepared resources until release(); its current
+ * locale replaces the previous locale lease. A prepare that release() or a newer
+ * prepare superseded while it awaited leases nothing further. Last-consumer release keeps settled data
  * for 2000 ms to cover rapid remounts/toggles, then drops snapshots, name indexes
  * and unused locale and printings-shard entries. In-flight completions with no
  * consumers are discarded.
@@ -2000,6 +2001,8 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
   let offline = true;
   let localeLease: object | null = null;
   let printingsLease: object | null = null;
+  // Bumped by release() and every prepare(): an awaited prepare that finds it moved on is stale.
+  let generation = 0;
   const retain = <T>(resource: OwnerResource<T>, onIdle: () => void) => {
     if (!leases.has(resource)) {
       leases.set(resource, retainOwnerResource(resource, consumer, () => !offline && canFetchNetwork(), onIdle));
@@ -2083,6 +2086,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
       };
     },
     async prepare(input) {
+      const prepared = ++generation;
       offline = input.offline;
       retain(ownerMain, () => {
         ownerIndexedMain = null;
@@ -2096,7 +2100,10 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
       ]);
       // A name-only lookup learns its oracle from scryfall-data.
       const resolved = requested ?? lookupOracle(input, mainSnapshot());
+      // A stale prepare must not switch the shard lease of the input that superseded it.
+      if (prepared !== generation) return;
       if (resolved !== null && resolved !== requested) await preparePrintings(resolved, input.offline);
+      if (prepared !== generation) return;
       const source = input.finishedPrinting;
       if (!source || selectablePrintings(ownerOraclePrintings(input.oracleId?.toLowerCase() ?? "") ?? []).some(
         (printing) => printing.set === source.setCode && printing.collector_number === source.collectorNumber,
@@ -2140,6 +2147,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
       return () => ownerArtListeners.delete(listener);
     },
     release() {
+      generation += 1;
       offline = true;
       for (const release of leases.values()) release();
       leases.clear();
