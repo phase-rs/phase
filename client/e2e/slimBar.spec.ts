@@ -826,3 +826,84 @@ for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 
     await expect.poll(read).toEqual(before);
   });
 });
+
+test("Undo stays on screen when the action rail is dragged to the top", async ({ page }) => {
+  await load(page, 1024, 768, "open");
+  await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+  const rail = page.locator('[data-flex-zone="actionRail"]');
+  const column = rail.locator("[data-mobile-action-right]");
+  const undo = page.locator("[data-undo-button]");
+  await page.keyboard.press("Control+Shift+L");
+  const home = (await column.boundingBox())!;
+  const grab = (await rail.locator("[data-action-button-panel]").boundingBox())!;
+  const x = grab.x + grab.width / 2, y = grab.y + grab.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - home.y + 4, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Control+Shift+L");
+  await expect.poll(async () => (await column.boundingBox())!.y).toBeLessThan(20);
+  const read = () => page.evaluate(() => ["[data-player-bar-layout]", "[data-player-hand]", "[data-action-button-panel]"].map((selector) => {
+    const rect = document.querySelector(selector)!.getBoundingClientRect();
+    return [rect.x, rect.y, rect.width, rect.height].map(Math.round).join(",");
+  }));
+  await page.waitForTimeout(500);
+  const before = await read();
+  const begin = rail.getByRole("button", { name: "Begin Combat", exact: true });
+  await begin.click();
+  await expect(undo).toBeVisible();
+  await expect(undo).toBeInViewport({ ratio: 1 });
+  expect(await read()).toEqual(before);
+  await undo.click();
+  await expect(begin).toBeVisible();
+});
+
+for (const [from, to] of [[[1440, 900], [1440, 480]], [[1440, 480], [1440, 900]]] as const) {
+  test(`the open mode menu hands focus to the visible mode button from ${from.join("x")} to ${to.join("x")}`, async ({ page }) => {
+    await load(page, from[0], from[1], "closed");
+    const trigger = page.getByTestId("bar-mode-chip").filter({ visible: true });
+    await trigger.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitemradio").first()).toBeVisible();
+    await expect(page.locator('[role="menuitemradio"][aria-checked="true"]')).toBeFocused();
+    await page.setViewportSize({ width: to[0], height: to[1] });
+    await expect(page.getByRole("menuitemradio")).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+}
+
+test("a short landscape rail wraps the phase chip and the mode pair clear of a HUD about 100px away", async ({ page }) => {
+  await load(page, 844, 390, "closed");
+  await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+  const row = page.getByTestId("action-rail-status-row");
+  const hud = page.locator('[data-player-hud="0"]');
+  const rowRight = async () => { const box = (await row.boundingBox())!; return box.x + box.width; };
+  // Drag the HUD toward the rail until about 105px is left beside it: room for
+  // the phase chip or the pair on a line, but not both.
+  const box = (await hud.boundingBox())!;
+  const dx = await rowRight() - 105 - (box.x + box.width);
+  await page.keyboard.press("Control+Shift+L");
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Control+Shift+L");
+  await expect.poll(async () => { const at = (await hud.boundingBox())!; return await rowRight() - at.x - at.width; }).toBeLessThan(130);
+  const controls = [
+    row.getByRole("button", { name: /main/i }).first(),
+    row.getByTestId("bar-mode-chip"),
+    row.getByTestId("bar-manual"),
+  ];
+  await expect.poll(async () => {
+    const at = (await hud.boundingBox())!;
+    const covered = [];
+    for (const control of controls) {
+      const rect = (await control.boundingBox())!;
+      const level = rect.y < at.y + at.height && rect.y + rect.height > at.y;
+      if (level && rect.x < at.x + at.width - 0.5) covered.push(await control.getAttribute("aria-label"));
+    }
+    return covered;
+  }).toEqual([]);
+  for (const control of controls) await control.click({ trial: true });
+});

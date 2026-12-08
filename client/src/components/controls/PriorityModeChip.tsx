@@ -36,6 +36,17 @@ function navigateModes(event: KeyboardEvent<HTMLDivElement>): void {
 const CHIP = "group relative flex h-11 w-11 shrink-0 items-center justify-center rounded-[7px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300";
 const FACE = "pointer-events-none absolute inset-y-2 flex w-7 items-center justify-center rounded-[7px] border transition-colors";
 
+function visibleModeTrigger(): HTMLButtonElement | null {
+  return Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="bar-mode-chip"]'))
+    .find((button) => button.getClientRects().length > 0) ?? null;
+}
+
+/** A resize can unmount this chip and mount another elsewhere in one commit, so
+ *  the replacement exists only once that commit is done. */
+function focusReplacementTrigger(): void {
+  requestAnimationFrame(() => visibleModeTrigger()?.focus());
+}
+
 /** The local client's standing preference, using PriorityControl's existing
  * preference-sync authority (not the rendered/perspective seat). Manual mana
  * remains a per-game override, never a change to the saved payment preference. */
@@ -65,8 +76,8 @@ export function PriorityModeChip() {
         menuWidthPx={304}
         matchTriggerScale
         ownsActivationKeys
-        focusWhenTriggerHidden={() => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="bar-mode-chip"]'))
-          .find((button) => button.getClientRects().length > 0) ?? null}
+        focusWhenTriggerHidden={visibleModeTrigger}
+        returnFocus={focusReplacementTrigger}
         renderTrigger={({ ref, open, toggle }) => (
           <button
             ref={ref}

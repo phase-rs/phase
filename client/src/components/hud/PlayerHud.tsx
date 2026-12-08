@@ -48,11 +48,19 @@ interface PlayerHudProps {
  *  and going can move anything. */
 const SIDE_CONTROLS_BESIDE_BAR_PX = 1100;
 
+/** The tallest the docked buttons stand, in HUD px: Undo and a second button
+ *  with their touch spacing. A rail moved higher than this has no room above it,
+ *  so the buttons stay beside the bar. */
+const SIDE_CONTROLS_STACK_PX = 96;
+
 function useSideControlsDock(
   anchor: HTMLDivElement | null,
   host: HTMLDivElement | null | undefined,
 ) {
   const [docked, setDocked] = useState(false);
+  // A Flex Layout drag moves the rail without resizing anything.
+  const railOffset = usePreferencesStore((s) => s.flexLayout.widgets?.actionRail);
+  const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
   useLayoutEffect(() => {
     const slot = anchor?.closest<HTMLElement>("[data-player-bar-slot]");
     const hud = anchor?.closest<HTMLElement>("[data-player-hud]");
@@ -61,14 +69,25 @@ function useSideControlsDock(
       const style = getComputedStyle(slot);
       const available = slot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const scale = hud.offsetHeight ? hud.getBoundingClientRect().height / hud.offsetHeight : 1;
-      setDocked(available < SIDE_CONTROLS_BESIDE_BAR_PX * scale);
+      // Where the rest of the rail starts, whether or not the buttons are in it.
+      const column = host.parentElement?.getBoundingClientRect();
+      const roomAbove = column && column.height > 0 ? column.top + host.getBoundingClientRect().height : Infinity;
+      setDocked(available < SIDE_CONTROLS_BESIDE_BAR_PX * scale && roomAbove >= SIDE_CONTROLS_STACK_PX * scale);
     };
     const observer = new ResizeObserver(publish);
     observer.observe(slot);
     observer.observe(hud);
+    if (host.parentElement) observer.observe(host.parentElement);
+    window.addEventListener("resize", publish);
     publish();
-    return () => observer.disconnect();
-  }, [anchor, host]);
+    // The rail's new transform is painted a frame after the preference changes.
+    const frame = requestAnimationFrame(publish);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", publish);
+      observer.disconnect();
+    };
+  }, [anchor, host, railOffset, railScale]);
   return !!host && docked;
 }
 

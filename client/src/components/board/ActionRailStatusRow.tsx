@@ -51,11 +51,20 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       style={maxWidth === undefined ? undefined : { maxWidth }}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
-          PlayerHud, which are hidden on mobile. */}
-      <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
-        <MobilePhaseChip compact={isMobile} />
-        {isMobile && <PriorityModeChip />}
-      </div>
+          PlayerHud, which are hidden on mobile. On short landscape the phase
+          chip and the mode pair are the row's own chips, so each can wrap
+          clear of the HUD. */}
+      {compact ? (
+        <>
+          <MobilePhaseChip compact />
+          <PriorityModeChip />
+        </>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+          <MobilePhaseChip compact={isMobile} />
+          {isMobile && <PriorityModeChip />}
+        </div>
+      )}
       {/* One width on the desktop, so a longer name moves no chip. */}
       <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
       <HandBadge compact={compact} />
