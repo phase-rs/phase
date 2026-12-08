@@ -33,7 +33,7 @@
     "commandZone": "Kommandozone",
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Prioritätsfenster mit geringer Nutzung überspringen (experimentell)",
-    "skipLowUsePriorityWindowsDescription": "Überspringe automatisch deine eigenen Prioritätsfenster bei leerem Stapel während des Versorgungssegments, Ziehsegments und Endsegments. Phasenstopps und Volle Kontrolle halten weiterhin an.",
+    "skipLowUsePriorityWindowsDescription": "Überspringe bei leerem Stapel Versorgungs-, Zieh- und Endsegment in jedem Zug, auch wenn du einen Spontanzauber wirken oder eine Fähigkeit nutzen könntest. Phasenstopps und Volle Kontrolle halten weiterhin an.",
     "priorityAlerts": "Prioritätsbenachrichtigungen",
     "priorityAlertVisual": "Leuchten",
     "priorityAlertSound": "Ton",

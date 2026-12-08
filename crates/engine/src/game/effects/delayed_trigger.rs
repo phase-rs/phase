@@ -4181,6 +4181,7 @@ mod tests {
         let attacking_bear = ObjectId(10);
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(blocker_asp, attacking_bear)],
+            blocker_incarnations: Vec::new(),
         });
 
         let effect_def = AbilityDefinition::new(

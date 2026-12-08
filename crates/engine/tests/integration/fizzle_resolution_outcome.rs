@@ -1179,11 +1179,8 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
             WaitingFor::OptionalCostChoice { .. }
         ));
         r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
-        assert!(matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
-        r.act(GameAction::SelectCards {
-            cards: vec![island],
-        })
-        .unwrap();
+        // CR 701.9b: the Island is the whole hand, so the discard is paid
+        // without a selection prompt.
         assert!(matches!(
             r.state().waiting_for,
             WaitingFor::ManaPayment { .. }

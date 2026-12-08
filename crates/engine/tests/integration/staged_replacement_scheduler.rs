@@ -3094,18 +3094,35 @@ fn checked_restore_rejects_a_pending_logical_slot_no_staged_member_can_settle() 
 
     let mut orphaned = saved;
     let owner = staged_owner_json(&mut orphaned).expect("a staged owner is saved");
-    let slot = owner["logical_zone_change_group"]["prospective_battlefield_members"]
+    let group = &mut owner["logical_zone_change_group"];
+    let slot = group["prospective_battlefield_members"]
         .as_array()
         .expect("the group lists its members")
         .iter()
         .position(|candidate| candidate["identity"]["object_id"] == serde_json::json!(plain.0))
         .expect("the group announced the plain Bear");
     assert_eq!(
-        owner["logical_zone_change_group"]["terminal_outcomes"][slot]["type"], "pending",
+        group["terminal_outcomes"][slot]["type"], "pending",
         "reach guard: the plain Bear's slot is pending in the saved batch"
     );
-    owner["logical_zone_change_group"]["prospective_battlefield_members"][slot]["identity"]
-        ["incarnation"] = serde_json::json!(99);
+    let identity = &mut group["prospective_battlefield_members"][slot]["identity"];
+    let original_identity = identity.clone();
+    identity["incarnation"] = serde_json::json!(99);
+    let orphaned_identity = identity.clone();
+
+    // Keep the group's departure observation consistent so validation reaches
+    // the missing staged member, whose identity is still the original one.
+    if let Some(snapshot) = group
+        .get_mut("departure_combat")
+        .and_then(serde_json::Value::as_array_mut)
+        .and_then(|snapshots| {
+            snapshots
+                .iter_mut()
+                .find(|snapshot| snapshot["identity"] == original_identity)
+        })
+    {
+        snapshot["identity"] = orphaned_identity;
+    }
     let error = restore_wire(orphaned)
         .err()
         .expect("a pending slot no staged member carries is refused at import");

@@ -13134,6 +13134,7 @@ mod tests {
                 staged_copies: None,
                 spell_copy_sources: Default::default(),
                 spell_copy_base_counts: None,
+                created_tokens: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());
