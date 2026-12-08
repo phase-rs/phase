@@ -11,6 +11,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
+import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
@@ -312,7 +313,11 @@ describe("BattlefieldZoneOverflow", () => {
       fireEvent.keyDown(outside, { key: " " });
       fireEvent.keyDown(outside, { key: "Enter" });
       act(() => {
-        useGameStore.setState({ gameState: { ...gameState, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } } });
+        // The engine publishes that the viewer can cancel its own armed request.
+        useGameStore.setState({
+          gameState: { ...gameState, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
+          viewerInteraction: passTurnEnvelopes.plainOwnRequest.viewerInteraction,
+        });
       });
       fireEvent.keyDown(outside, { key: "Enter" });
 

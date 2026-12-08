@@ -5,6 +5,8 @@ use std::cell::RefCell;
 #[cfg(feature = "test-support")]
 thread_local! {
     static PT_PUBLICATION_SCANS: Cell<u64> = const { Cell::new(0) };
+    static PASS_TURN_RESPONSE_PROBES: Cell<u64> = const { Cell::new(0) };
+    static PASS_AUTHORIZATION_EVALUATIONS: Cell<u64> = const { Cell::new(0) };
 }
 
 #[cfg(feature = "test-support")]
@@ -1007,6 +1009,51 @@ pub(crate) fn record_auto_payment_borrowed_wrapper() {
         }
     });
     record_phase_owned_state_clone();
+}
+
+/// Scratch-state response probes a reaction-aware Pass turn ran
+/// (`ai_support::priority_response_available`): one per undecided top examined,
+/// none unless a seat holds an armed reaction-aware request. Kept out of
+/// [`PerfCounterSnapshot`] so the benchmark reports that destructure it are
+/// untouched; counted only with `test-support`, like the publication scans.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_pass_turn_response_probe() {
+    PASS_TURN_RESPONSE_PROBES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(feature = "test-support"))]
+pub(crate) fn record_pass_turn_response_probe() {}
+
+/// Evaluations of `engine::pass_authorization`, the single decision behind a
+/// viewer's pass recommendation and its held-for-response reason. A viewer who
+/// answers for several seats evaluates one per seat it cannot skip; counted
+/// only with `test-support`, like the response probes.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_pass_authorization_evaluation() {
+    PASS_AUTHORIZATION_EVALUATIONS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(feature = "test-support"))]
+pub(crate) fn record_pass_authorization_evaluation() {}
+
+#[cfg(feature = "test-support")]
+pub fn pass_authorization_evaluations() -> u64 {
+    PASS_AUTHORIZATION_EVALUATIONS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_pass_authorization_evaluations() {
+    PASS_AUTHORIZATION_EVALUATIONS.with(|count| count.set(0));
+}
+
+#[cfg(feature = "test-support")]
+pub fn pass_turn_response_probes() -> u64 {
+    PASS_TURN_RESPONSE_PROBES.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_pass_turn_response_probes() {
+    PASS_TURN_RESPONSE_PROBES.with(|count| count.set(0));
 }
 
 pub(crate) fn record_priority_cast_probe_state_clone() {
