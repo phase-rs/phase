@@ -1571,10 +1571,12 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
     const first = elves("common", "dom", "168", "common", reversed ? foilFinish : "nonfoil");
     const selected = elves("rare", "sld", "1129", "rare", reversed ? "nonfoil" : foilFinish);
     const fillers = Array.from({ length: 22 }, (_, index) => elves(`filler-${index}`, "sld", "800", "rare", "nonfoil"));
-    snapshot.pools[1] = [
-      lead, ...(reversed ? [selected, first] : [first, selected]), ...fillers,
-      ...snapshot.pools[1].slice(25),
-    ];
+    const botPool = [lead, ...(reversed ? [selected, first] : [first, selected]), ...fillers];
+    // Fill the rest of the required Sealed pool with lower-scoring copies of the
+    // same card so an earlier test loading the card database can't change the picks.
+    const reserves = Array.from({ length: snapshot.pools[1].length - botPool.length },
+      (_, index) => ({ ...lead, instance_id: `reserve-${index}` }));
+    snapshot.pools[1] = [...botPool, ...reserves];
     await adapter.importSession(JSON.stringify(snapshot), 0);
     const human = (await adapter.getViewForSeat(0)).pool.find((copy) =>
       typeof copy.printing?.resolved_finish === "object");
