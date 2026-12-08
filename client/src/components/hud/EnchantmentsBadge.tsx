@@ -2,10 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
-import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { useHasActionableAura } from "../../hooks/useHasActionableAura.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { AurasHoverPreview } from "./AurasHoverPreview.tsx";
 
 interface Props {
@@ -67,13 +66,7 @@ export function EnchantmentsBadge({ playerId }: Props) {
   // 707.9), the badge must advertise it; otherwise the choice is invisible and
   // the Aura reads as an illegal target. Same authority + lime vocabulary the
   // battlefield uses for a valid target.
-  const canActForWaitingState = useCanActForWaitingState();
-  const hasActionableAura = useGameStore((s) => {
-    const waitingFor = s.waitingFor;
-    if (!canActForWaitingState) return false;
-    const choosable = getWaitingForObjectChoiceIds(waitingFor);
-    return auraIds.some((id) => choosable.includes(id));
-  });
+  const hasActionableAura = useHasActionableAura(auraIds);
 
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [hoverOpen, setHoverOpen] = useState(false);

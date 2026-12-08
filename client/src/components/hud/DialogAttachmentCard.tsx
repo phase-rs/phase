@@ -6,7 +6,7 @@ import type { ObjectId } from "../../adapter/types.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
-import { useCanActForWaitingState, usePlayerId, waitingPlayer } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { cardImageLookup } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -63,7 +63,7 @@ interface Props {
  */
 export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   const { t } = useTranslation("game");
-  const playerId = usePlayerId();
+  const canActForWaitingState = useCanActForWaitingState();
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
 
   // Target eligibility: pulled directly from the engine's WaitingFor state via
@@ -77,7 +77,7 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   // Curse is an enchantment permanent (CR 303.4a), so it must be clickable.
   const isValidTarget = useGameStore((s) => {
     const wf = s.waitingFor;
-    if (waitingPlayer(wf) !== playerId) return false;
+    if (!canActForWaitingState) return false;
     return getWaitingForObjectChoiceIds(wf).includes(objectId);
   });
 
@@ -88,7 +88,6 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
-  const canActForWaitingState = useCanActForWaitingState();
   const objectActions = useMemo(
     () => (legalActionsByObject ? collectObjectActions(legalActionsByObject, objectId) : []),
     [legalActionsByObject, objectId],
