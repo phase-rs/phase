@@ -2357,6 +2357,68 @@ fn a_shield_left_unused_each_period_keeps_its_offer_and_take() {
     }
 }
 
+/// CR 603.3b + CR 400.7: each period's two trigger orders (persist with Mayhem Devil's on the
+/// sacrifice, Kitchen Finks' with Intruder Alarm's on its return) mark a Finks that is a new
+/// object each period, and the template edits a repetition records advance with it, so a take of
+/// 8 applies four of its repetitions in closed form. Each period gives P0 one mana and 2 life and
+/// deals P1 1 damage.
+#[test]
+fn a_remade_marker_source_keeps_its_closed_form_take() {
+    let db = shared_card_db().expect("the card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let finks = scenario.add_real_card(P0, "Kitchen Finks", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Vizier of Remedies", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mayhem Devil", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Intruder Alarm", Zone::Battlefield, db);
+    let vestige = scenario.add_real_card(P0, "Noble Vestige", Zone::Battlefield, db);
+    let board = scenario.build().state().clone();
+    let aimed_at = |seat: PlayerId| Answers {
+        color: ManaType::Green,
+        aim: Some(TargetRef::Player(seat)),
+        cost: Some(finks),
+        accept: true,
+    };
+    let shield = |state: &mut GameState| {
+        activate_ability(state, vestige);
+        settle(state, &aimed_at(P0));
+    };
+    let sacrifice = |state: &mut GameState| {
+        tap_for_mana(state, altar);
+        settle(state, &aimed_at(P1));
+    };
+    let steps: [Step; 2] = [&shield, &sacrifice];
+    let mut live = in_mode(&board, LoopDetectionMode::Interactive);
+    offered_after_one_period(&mut live, &steps, "remade marker source");
+    assert!(offer(&live).1.deliverable_capacity > 8);
+    let moved = |state: &GameState| {
+        (
+            state.players[0].mana_pool.total() as i32,
+            state.players[0].life,
+            state.players[1].life,
+        )
+    };
+    let (mana, life, opposing) = moved(&live);
+    let mut taken = live.clone();
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut taken, 8);
+    let records = engine::game::perf_counters::take_cost_records();
+    let [record] = records.as_slice() else {
+        panic!("one take, got {}", records.len());
+    };
+    assert_eq!(
+        (
+            record.count,
+            record.delivered,
+            record.applied,
+            record.cycles.len()
+        ),
+        (8, 8, 4, 4)
+    );
+    assert_eq!(moved(&taken), (mana + 8, life + 16, opposing - 8));
+}
+
 /// The floating effects a [`SliverBoard`]'s period stands beside.
 #[derive(Clone, Copy, PartialEq)]
 enum Beside {

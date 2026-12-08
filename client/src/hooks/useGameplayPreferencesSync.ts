@@ -82,13 +82,9 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         gameState,
         gameMode,
         pendingUndoId,
-        viewerInteraction,
       } = useGameStore.getState();
       if (!adapter || !gameState || isEngineRecovering(useGameStore.getState())) continue;
       if (adapter.mutateLocal && !isAuthorityRemote(gameMode) && pendingUndoId !== null) continue;
-      // The engine refuses preference changes while a shortcut offer is open; the commit that
-      // closes it re-runs this sync.
-      if (viewerInteraction?.waitingForKind.preferencesFrozen) continue;
 
       // What this pass sends is recorded against the claim it began under: a
       // takeover while it awaits leaves the record unmatched, and the next

@@ -1,5 +1,6 @@
 //! Final authority for composable per-event ledger facts.
 
+use crate::analysis::decision_template::DecisionTemplate;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{AbilityTag, TriggerDefinitionRef};
 use crate::types::game_state::{
@@ -279,6 +280,23 @@ pub(crate) fn record_resolution_coin_flip(
         },
     )
     .expect("the expected result is read from the live state");
+}
+
+/// CR 603.3b: record one trigger-ordering template slot moving from `expected_old` to
+/// `resulting`.
+pub(crate) fn record_decision_template_edit(
+    state: &mut GameState,
+    expected_old: Option<DecisionTemplate>,
+    resulting: Option<DecisionTemplate>,
+) {
+    resolve_and_apply_ledger_edit(
+        state,
+        ResolvedLedgerEdit::DecisionTemplateKey {
+            expected_old,
+            resulting,
+        },
+    )
+    .expect("the expected template is read from the live state");
 }
 
 /// CR 601.2i: Consume one exact frequency-bounded permission slot.
@@ -1042,6 +1060,37 @@ pub fn apply_resolved_ledger_edit(
                         *commander,
                     ),
                 );
+            }
+        }
+        ResolvedLedgerEdit::DecisionTemplateKey {
+            expected_old,
+            resulting,
+        } => {
+            let Some(keyed) = expected_old.as_ref().or(resulting.as_ref()) else {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::DecisionTemplatePreconditionMismatch,
+                );
+            };
+            let slot = state
+                .decision_templates
+                .iter()
+                .position(|held| held.owner == keyed.owner && held.key == keyed.key);
+            if ledger_edit_is_invalid(&command.edit)
+                || slot.map(|at| &state.decision_templates[at]) != expected_old.as_ref()
+            {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::DecisionTemplatePreconditionMismatch,
+                );
+            }
+            // CR 603.3b: the slot keeps its place, so the first template a group matches is
+            // unchanged.
+            match (slot, resulting) {
+                (Some(at), Some(template)) => state.decision_templates[at] = template.clone(),
+                (None, Some(template)) => state.decision_templates.push(template.clone()),
+                (Some(at), None) => {
+                    state.decision_templates.remove(at);
+                }
+                (None, None) => {}
             }
         }
         ResolvedLedgerEdit::TrackedSet {

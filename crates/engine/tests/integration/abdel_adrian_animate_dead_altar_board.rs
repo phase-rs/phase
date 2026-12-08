@@ -67,6 +67,11 @@ pub(super) struct AbdelAnimateAltarBoard {
 /// Build the board. `None` when neither the committed fixture nor a full card
 /// export is available, which is the only condition under which a driver skips.
 pub(super) fn build() -> Option<AbdelAnimateAltarBoard> {
+    build_beside(&[])
+}
+
+/// [`build`] with each `(seat, card)` of `beside` on that seat's battlefield.
+pub(super) fn build_beside(beside: &[(PlayerId, &str)]) -> Option<AbdelAnimateAltarBoard> {
     let db = load_db()?;
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -74,6 +79,9 @@ pub(super) fn build() -> Option<AbdelAnimateAltarBoard> {
     let abdel = scenario.add_real_card(P0, "Abdel Adrian, Gorion's Ward", Zone::Graveyard, db);
     let animate_dead = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
     let altar = scenario.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db);
+    for &(seat, card) in beside {
+        scenario.add_real_card(seat, card, Zone::Battlefield, db);
+    }
     for _ in 0..2 {
         scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
     }

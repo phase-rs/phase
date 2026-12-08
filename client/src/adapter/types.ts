@@ -5664,7 +5664,6 @@ function installLocalResumePreferences(
     && stops.every(({ phase, scope }, index) =>
       phase === preferences.phaseStops[index].phase && scope === preferences.phaseStops[index].scope);
   if (modeMatches && stopsMatch) return true;
-  if (snapshot.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) return false;
 
   const apply = (action: GameAction) => {
     const outcome = submittedLocalAction(submit(viewerId, action));

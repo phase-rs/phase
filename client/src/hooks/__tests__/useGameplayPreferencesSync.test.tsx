@@ -182,28 +182,27 @@ describe("useGameplayPreferencesSync", () => {
     ]);
   });
 
-  it("holds preferences while the engine freezes them, and sends them once it stops", async () => {
+  it("sends preferences while a shortcut offer is open", async () => {
     const endStop = { phase: "End", scope: "AllTurns" } as const;
-    const offerOpen = (preferencesFrozen: boolean) =>
-      ({
-        waitingForKind: { simultaneous: null, terminal: false, code: "shortcut", preferencesFrozen },
-      }) as ViewerInteraction;
-    useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1, viewerInteraction: offerOpen(true) });
+    const offerOpen = {
+      waitingForKind: { simultaneous: null, terminal: false, code: "shortcut" },
+    } as ViewerInteraction;
+    useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1, viewerInteraction: offerOpen });
     renderHook(() => useGameplayPreferencesSync());
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(3));
 
     act(() => usePreferencesStore.getState().setPhaseStops([endStop]));
     act(() => useGameStore.setState({ engineCommitEpoch: 2 }));
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
     await act(async () => {});
-    expect(dispatchActionForGameSession).not.toHaveBeenCalled();
-
-    act(() => useGameStore.setState({ engineCommitEpoch: 3, viewerInteraction: offerOpen(false) }));
-    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(3));
-    expect(dispatchActionForGameSession).toHaveBeenNthCalledWith(
-      1,
-      { type: "SetPhaseStops", data: { stops: [endStop] } },
-      adapter,
-      expect.any(Number),
-    );
+    const endStopSends = vi
+      .mocked(dispatchActionForGameSession)
+      .mock.calls.filter(
+        ([action]) => action.type === "SetPhaseStops" && action.data.stops.length === 1,
+      );
+    expect(endStopSends).toEqual([
+      [{ type: "SetPhaseStops", data: { stops: [endStop] } }, adapter, expect.any(Number)],
+    ]);
   });
 
   it("overrides the synced mode while Full Control is on, and restores it when off", async () => {

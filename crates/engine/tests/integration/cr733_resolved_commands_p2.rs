@@ -665,6 +665,169 @@ fn real_spell_cast_replays_its_exact_ledger_record_once() {
     ));
 }
 
+/// The trigger-ordering template edits `state`'s journal records from entry `start` on, in
+/// journal order.
+fn template_edits(
+    state: &GameState,
+    start: usize,
+) -> Vec<engine::types::resolved_commands::ResolvedLedgerEditCommand> {
+    state
+        .resolved_rules_journal
+        .entries_since(start)
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::LedgerEdit(command))
+                if matches!(command.edit, ResolvedLedgerEdit::DecisionTemplateKey { .. }) =>
+            {
+                Some(command.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 603.3b: P0's order for Blood Artist's and Zulaport Cutthroat's triggers on one death records
+/// the batch's ephemeral marker insert and its removal; the persistent template the order saves is
+/// a standing preference and records nothing. The recorded edits replay onto the state before the
+/// order; the marker's insert applied again finds its slot taken. A batch-boundary clear records
+/// one removal per marker it drops, and none when there is none.
+#[test]
+fn a_trigger_order_marker_replays_its_exact_template_edit_once() {
+    use engine::game::ledger::apply_resolved_ledger_edit;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::{CastPaymentMode, WaitingFor};
+    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::zones::Zone;
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Blood Artist", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Zulaport Cutthroat", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&shock].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: shock,
+            card_id,
+            targets: vec![bears],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Shock is cast at the Bears");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(bears)),
+        })
+        .expect("the Bears are a legal target");
+    while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("priority passes");
+    }
+    let WaitingFor::OrderTriggers {
+        player, triggers, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "the death asks for an order: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, triggers.len()), (P0, 2));
+    let before = runner.state().clone();
+    runner
+        .act(GameAction::OrderTriggers { order: vec![1, 0] })
+        .expect("P0 orders its triggers");
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(engine::types::ability::TargetRef::Player(P1)),
+            })
+            .expect("Blood Artist targets P1");
+    }
+    let after = runner.state();
+    let persistent: Vec<_> = after
+        .decision_templates
+        .iter()
+        .filter(|template| template.key.is_persistent())
+        .collect();
+    assert_eq!(persistent.len(), 1);
+
+    let edits = template_edits(after, before.resolved_rules_journal.entries().len());
+    let shape: Vec<_> = edits
+        .iter()
+        .map(|command| match &command.edit {
+            ResolvedLedgerEdit::DecisionTemplateKey {
+                expected_old,
+                resulting,
+            } => (
+                expected_old.as_ref().map(|t| t.key.is_persistent()),
+                resulting.as_ref().map(|t| t.key.is_persistent()),
+            ),
+            _ => unreachable!("only template edits are kept"),
+        })
+        .collect();
+    assert!(
+        shape
+            .iter()
+            .all(|(old, new)| *old != Some(true) && *new != Some(true)),
+        "{shape:?}"
+    );
+    assert!(shape.contains(&(None, Some(false))), "{shape:?}");
+    assert!(shape.contains(&(Some(false), None)), "{shape:?}");
+
+    let mut replay = before.clone();
+    for command in &edits {
+        apply_resolved_ledger_edit(&mut replay, command).expect("the recorded edit applies");
+    }
+    let unsaved: Vec<_> = after
+        .decision_templates
+        .iter()
+        .filter(|template| !template.key.is_persistent())
+        .cloned()
+        .collect();
+    assert_eq!(replay.decision_templates, unsaved);
+    let marker = edits
+        .iter()
+        .find(|command| {
+            matches!(&command.edit, ResolvedLedgerEdit::DecisionTemplateKey {
+                expected_old: None,
+                resulting: Some(template),
+            } if template.key.is_ephemeral())
+        })
+        .expect("the batch's marker insert");
+    let mut marked = before;
+    apply_resolved_ledger_edit(&mut marked, marker).expect("the marker installs");
+    assert!(matches!(
+        apply_resolved_ledger_edit(&mut marked.clone(), marker),
+        Err(ResolvedLedgerEditReplayInvariantError::DecisionTemplatePreconditionMismatch)
+    ));
+    let recorded = |state: &GameState| state.resolved_rules_journal.entries().len();
+    for markers in [1, 0] {
+        let start = recorded(&marked);
+        marked.clear_ephemeral_trigger_order_templates();
+        assert_eq!(template_edits(&marked, start).len(), markers);
+        assert!(marked
+            .decision_templates
+            .iter()
+            .all(|template| !template.key.is_ephemeral()));
+    }
+}
+
 const ROOTWATER_ORACLE: &str =
     "{T}: Gain control of target creature for as long as that creature is enchanted.";
 const HOLY_STRENGTH_ORACLE: &str = "Enchant creature\nEnchanted creature gets +1/+2.";

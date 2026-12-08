@@ -4029,19 +4029,13 @@ mod recorded_niv_table {
         matches!(state.waiting_for, WaitingFor::LoopShortcut { .. })
     }
 
-    /// `seat`'s `action`, applied through the transport boundary inside the open offer, is refused
-    /// with nothing written.
-    fn refused_in_window(state: &mut GameState, seat: PlayerId, action: GameAction) {
+    /// `seat`'s `action`, applied through the transport boundary inside the open offer, is accepted
+    /// and leaves the offer open.
+    fn accepted_in_window(state: &mut GameState, seat: PlayerId, action: GameAction) {
         let revision = state.state_revision;
-        let applied = engine::game::engine::apply(state, seat, action.clone());
-        assert!(
-            matches!(
-                applied,
-                Err(engine::game::engine::EngineError::ActionNotAllowed(_))
-            ),
-            "{seat:?} {action:?}: {applied:?}"
-        );
-        assert_eq!(state.state_revision, revision, "{seat:?} {action:?}");
+        engine::game::engine::apply(state, seat, action.clone())
+            .unwrap_or_else(|error| panic!("{seat:?} {action:?}: {error:?}"));
+        assert_ne!(state.state_revision, revision, "{seat:?} {action:?}");
         assert!(offer_open(state), "{seat:?} {action:?}");
     }
 
@@ -4061,7 +4055,7 @@ mod recorded_niv_table {
     }
 
     /// CR 732.2a + CR 402.3: P0's reversed hand is no part of the position, so the refused 14
-    /// stands at no cost; P2's stops are frozen while the offer is open, so 14 stands too.
+    /// stands at no cost; no performance reads P2's stops, so 14 stands through them too.
     #[test]
     fn a_declared_receipt_survives_a_preference() {
         use engine::types::interaction::InteractionReasonCode::ConstraintUnsatisfied;
@@ -4093,8 +4087,8 @@ mod recorded_niv_table {
         let Some(mut state) = refused_once() else {
             return;
         };
-        refused_in_window(&mut state, P2, GameAction::SetPhaseStops { stops: vec![] });
-        refused_in_window(&mut state, P2, end_stop());
+        accepted_in_window(&mut state, P2, GameAction::SetPhaseStops { stops: vec![] });
+        accepted_in_window(&mut state, P2, end_stop());
         assert_eq!(
             submit_at_p2(&mut state, 14),
             (Err(ConstraintUnsatisfied), 0)
@@ -4102,17 +4096,18 @@ mod recorded_niv_table {
     }
 
     /// CR 732.2a + CR 732.2c + CR 603.5: P0's stored Accept of Curiosity's "may" is its choice in
-    /// every repetition of the offer, so clearing it is refused while the offer is open and the
-    /// suggestion's take ends the game; once P0 declines the offer, the same clear is accepted.
+    /// every repetition of the offer, so a clear made while the offer is open changes no
+    /// repetition: the suggestion's take ends the game, and the store stays cleared after it.
+    /// Once P0 declines the offer, the same clear is accepted too.
     #[test]
-    fn a_preference_is_frozen_while_the_offer_is_open() {
+    fn a_stored_answer_answers_the_take_after_it_is_cleared() {
         let Some(runner) = offered(&TABLE, &[], 0, false) else {
             return;
         };
         let mut state = runner.state().clone();
         assert_eq!(state.may_trigger_auto_choices.len(), 1);
-        refused_in_window(&mut state, P0, clear_may_choices());
-        assert_eq!(state.may_trigger_auto_choices.len(), 1);
+        accepted_in_window(&mut state, P0, clear_may_choices());
+        assert!(state.may_trigger_auto_choices.is_empty());
         let IterationCount::Fixed(count) = offer_count(&state) else {
             panic!("a fixed count");
         };
@@ -4127,6 +4122,10 @@ mod recorded_niv_table {
         accept_every_responder(&mut state);
         assert!(won_by_p0(&state), "{:?}", state.waiting_for);
         assert_eq!(lives(&state), [20, 0, 0, 0]);
+        assert!(
+            state.may_trigger_auto_choices.is_empty(),
+            "the window's clear outlives the take"
+        );
 
         let mut closed = runner.state().clone();
         engine::game::engine::apply(&mut closed, P0, GameAction::DeclineShortcut)
@@ -4175,10 +4174,10 @@ mod recorded_niv_table {
         }
     }
 
-    /// CR 732.2a: frozen preferences toggled by the proposer, a responder and back write nothing,
+    /// CR 732.2a: preferences toggled by the proposer, a responder and back change no performance,
     /// so the refused 14 stands at no cost through every toggle and its reach admits 13 unperformed.
     #[test]
-    fn refused_declarations_between_frozen_preferences_perform_once() {
+    fn refused_declarations_between_preferences_perform_once() {
         use engine::types::interaction::InteractionReasonCode::ConstraintUnsatisfied;
         let Some(runner) = offered(&TABLE, &[], 0, false) else {
             return;
@@ -4199,7 +4198,7 @@ mod recorded_niv_table {
             (P0, clear_may_choices()),
         ];
         for (seat, toggle) in toggles.iter().cycle().take(8) {
-            refused_in_window(&mut state, *seat, toggle.clone());
+            accepted_in_window(&mut state, *seat, toggle.clone());
             assert_eq!(
                 submit_at_p2(&mut state, 14),
                 (Err(ConstraintUnsatisfied), 0),
@@ -4209,6 +4208,49 @@ mod recorded_niv_table {
         assert_eq!(submit_at_p2(&mut state, 13), (Ok(()), 0));
         assert!(matches!(
             state.waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ));
+    }
+
+    /// CR 732.2a + CR 603.5: P0's stored Accept answers every repetition a declaration performs
+    /// (the certificate holds it), so a clear made while the offer is open moves no declaration's
+    /// reach, before or after the first refusal: 14 aimed at P2 is refused and 13 admitted. A
+    /// preference toggled after the refusal leaves its receipt standing.
+    #[test]
+    fn a_cleared_stored_answer_leaves_the_declarations_reach() {
+        use engine::types::interaction::InteractionReasonCode::ConstraintUnsatisfied;
+        let Some(runner) = offered(&TABLE, &[], 0, false) else {
+            return;
+        };
+        let refused = Err(ConstraintUnsatisfied);
+        let mut state = runner.state().clone();
+        assert_eq!(submit_at_p2(&mut state, 14), (refused, 62));
+        for (seat, toggle) in [
+            (P0, clear_may_choices()),
+            (P2, end_stop()),
+            (
+                P2,
+                GameAction::SetPriorityPassingMode {
+                    mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                },
+            ),
+        ] {
+            accepted_in_window(&mut state, seat, toggle.clone());
+            assert_eq!(submit_at_p2(&mut state, 14), (refused, 0), "{toggle:?}");
+        }
+        assert_eq!(submit_at_p2(&mut state, 13), (Ok(()), 0));
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ));
+
+        let mut toggled_first = runner.state().clone();
+        accepted_in_window(&mut toggled_first, P0, clear_may_choices());
+        assert!(toggled_first.may_trigger_auto_choices.is_empty());
+        assert_eq!(submit_at_p2(&mut toggled_first, 14), (refused, 62));
+        assert_eq!(submit_at_p2(&mut toggled_first, 13), (Ok(()), 0));
+        assert!(matches!(
+            toggled_first.waiting_for,
             WaitingFor::RespondToShortcut { .. }
         ));
     }
@@ -4458,6 +4500,142 @@ mod recorded_niv_table {
         assert!(declare(14) > 0, "reach: 14 is performed and falls short");
         for n in [schema.deliverable_capacity + 1, u32::MAX] {
             assert_eq!(declare(n), 0, "n={n}");
+        }
+    }
+
+    /// CR 117.3d + CR 732.2c: P2's interruption latch after a take of three is the one the same
+    /// three repetitions leave in live play. Each repetition ends with Curiosity's trigger
+    /// ("Whenever enchanted creature deals damage to an opponent, you may draw a card.") put on
+    /// the stack by the Firemind's ping, after every seat's last pass, so P2 in `AutoPass` is
+    /// latched at the re-offer and after the take, whether its mode was set before the drive or at
+    /// the re-offer. At the first offer every seat has passed on the Firemind's ping (CR 117.4), so
+    /// P2 is latched neither there nor after the take. Two pings at P1 a repetition (CR 120.3a).
+    #[test]
+    fn a_take_leaves_each_auto_pass_seat_latched_as_live_play_does() {
+        use engine::types::game_state::PriorityPassingMode;
+        use std::collections::BTreeSet;
+        let Some(db) = shared_card_db() else {
+            return;
+        };
+        let auto_pass = |runner: &mut GameRunner| {
+            engine::game::engine::apply(
+                runner.state_mut(),
+                P2,
+                GameAction::SetPriorityPassingMode {
+                    mode: PriorityPassingMode::AutoPass,
+                },
+            )
+            .expect("P2 sets AutoPass");
+        };
+        let to_offer = |runner: &mut GameRunner| {
+            for _ in 0..BEAT_CAP {
+                match &runner.state().waiting_for {
+                    WaitingFor::LoopShortcut { .. } => return,
+                    WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+                    _ => answer(runner, &pings_p1),
+                }
+            }
+            panic!("reach: the loop is offered within the beat budget");
+        };
+        let latched = |seats: &[PlayerId]| seats.iter().copied().collect::<BTreeSet<_>>();
+        // (P2 in AutoPass before the activation, P0 declines the first offer, P2 sets AutoPass at
+        // the start; the start's latch and lives; the latch and lives after three repetitions)
+        for (before, declined, at_start, start, after) in [
+            (
+                true,
+                true,
+                false,
+                (latched(&[P2]), [20, 26, 25, 25]),
+                (latched(&[P2]), [20, 20, 25, 25]),
+            ),
+            (
+                false,
+                true,
+                true,
+                (latched(&[]), [20, 26, 25, 25]),
+                (latched(&[P2]), [20, 20, 25, 25]),
+            ),
+            (
+                true,
+                false,
+                false,
+                (latched(&[]), [20, 29, 25, 25]),
+                (latched(&[]), [20, 23, 25, 25]),
+            ),
+        ] {
+            let leg = format!("before={before} declined={declined} at_start={at_start}");
+            let (mut runner, firemind) = table(&TABLE, &[], 0, false, db);
+            let curiosity = runner
+                .state()
+                .objects
+                .values()
+                .find(|object| object.name == "Curiosity")
+                .expect("Curiosity enchants the Firemind")
+                .id;
+            if before {
+                auto_pass(&mut runner);
+            }
+            let index = ability(runner.state(), firemind, false);
+            activate(&mut runner, firemind, index);
+            to_offer(&mut runner);
+            if declined {
+                act(&mut runner, GameAction::DeclineShortcut);
+                to_offer(&mut runner);
+            }
+            if at_start {
+                auto_pass(&mut runner);
+            }
+            let begun = runner.state().clone();
+            let on_stack: Vec<ObjectId> = begun.stack.iter().map(|entry| entry.source_id).collect();
+            let pinged_by = if declined { curiosity } else { firemind };
+            assert_eq!(on_stack, [pinged_by], "{leg}");
+            assert_eq!(
+                (begun.priority_passing_interrupted.clone(), lives(&begun)),
+                (start.0, start.1.to_vec()),
+                "{leg}"
+            );
+
+            let declared = every_ping_at(&suggestion(&begun), P1, 3);
+            assert_eq!(take(&mut runner, 3, declared), 3, "{leg}");
+            let taken = runner.state().clone();
+
+            *runner.state_mut() = begun.clone();
+            act(&mut runner, GameAction::DeclineShortcut);
+            let goal = begun.players[1].life - 6;
+            for beat in 0.. {
+                assert!(beat < 2000, "{leg}: reach: three repetitions played live");
+                let state = runner.state();
+                let p0_holds = matches!(
+                    state.waiting_for,
+                    WaitingFor::LoopShortcut { .. } | WaitingFor::Priority { player: P0 }
+                );
+                if p0_holds
+                    && state.players[1].life == goal
+                    && state.stack.len() == begun.stack.len()
+                {
+                    break;
+                }
+                match &state.waiting_for {
+                    WaitingFor::LoopShortcut { .. } => {
+                        act(&mut runner, GameAction::DeclineShortcut)
+                    }
+                    WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority),
+                    _ => answer(&mut runner, &pings_p1),
+                }
+            }
+            let live = runner.state();
+            for (state, played) in [(&taken, "taken"), (live, "live")] {
+                assert_eq!(
+                    (state.priority_passing_interrupted.clone(), lives(state)),
+                    (after.0.clone(), after.1.to_vec()),
+                    "{leg} {played}"
+                );
+                assert_eq!(
+                    state.priority_passing_modes.get(&P2),
+                    Some(&PriorityPassingMode::AutoPass),
+                    "{leg} {played}"
+                );
+            }
         }
     }
 }

@@ -1239,14 +1239,24 @@ fn altar_payoffs_offered(payoffs: &[&str]) -> Option<GameRunner> {
 
 /// [`altar_payoffs_offered`] with P0 set to `life` before the warm-up, when given.
 fn altar_payoffs_offered_at(payoffs: &[&str], life: Option<i32>) -> Option<GameRunner> {
+    altar_payoffs_offered_after(payoffs, |state| {
+        if let Some(life) = life {
+            state.players[0].life = life;
+        }
+    })
+}
+
+/// [`altar_payoffs_offered`] with `prepare` run on the board before the warm-up.
+fn altar_payoffs_offered_after(
+    payoffs: &[&str],
+    prepare: impl FnOnce(&mut GameState),
+) -> Option<GameRunner> {
     let db = shared_card_db()?;
     let (mut runner, altar, gravecrawler) = altar_board(None, db);
     for payoff in payoffs {
         place(runner.state_mut(), P0, payoff, db);
     }
-    if let Some(life) = life {
-        runner.state_mut().players[0].life = life;
-    }
+    prepare(runner.state_mut());
     let score = |action: &GameAction| {
         2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
     };
@@ -16677,5 +16687,61 @@ fn a_grouped_rebase_moves_an_appended_position_by_the_start_length_difference() 
         .expect("reach: re-based");
         let performed = slice_between(&third.start, &third.end).expect("one turn");
         assert!(position_eq(&rebased, &performed), "repetition {}", b + 2);
+    }
+}
+
+/// CR 732.1 + CR 732.2a + CR 117.4: the Altar + Gravecrawler period's replay submits every seat's
+/// pass, so a passing mode P1 set before the period answers none of its choices. Under each mode
+/// the take of 10 casts spells 2 through 11 with Aetherflux Reservoir ("Whenever you cast a spell,
+/// you gain 1 life for each spell you've cast this turn."), 65 life for P0 and nothing for P1,
+/// batched exactly as performed, and P1 keeps its mode after the take.
+#[test]
+fn a_standing_passing_mode_keeps_the_take_batched_and_survives_it() {
+    use engine::analysis::repetition_delta::repetition_state_diff;
+    use engine::game::perf_counters::period_batch_counters;
+    use engine::game::period_batch::PerformEveryRepetition;
+    use engine::types::game_state::PriorityPassingMode;
+    for mode in [
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::AutoPass,
+        PriorityPassingMode::FullControl,
+    ] {
+        let Some(runner) =
+            altar_payoffs_offered_after(&["Genesis Chamber", "Aetherflux Reservoir"], |state| {
+                engine::game::engine::apply(state, P1, GameAction::SetPriorityPassingMode { mode })
+                    .expect("P1 sets its passing mode");
+            })
+        else {
+            return;
+        };
+        let offer = runner.state();
+        assert!(
+            matches!(&offer.waiting_for, WaitingFor::LoopShortcut { schema, .. }
+                if schema.iteration_count == IterationCount::Fixed(1000)),
+            "{mode:?}: {}",
+            offer.waiting_for.variant_name()
+        );
+        assert_eq!(lives(offer), [21, 20], "{mode:?}");
+        let mut batched = offer.clone();
+        let counted = period_batch_counters();
+        take_recorded(&mut batched, 10);
+        let counted = period_batch_counters().since(counted);
+        let mut performed = offer.clone();
+        {
+            let _every = PerformEveryRepetition::enter();
+            take_recorded(&mut performed, 10);
+        }
+        assert!(
+            repetition_state_diff(&batched, &performed).is_empty(),
+            "{mode:?}"
+        );
+        assert_eq!(lives(&batched), [86, 20], "{mode:?}");
+        assert_eq!(lives(&performed), [86, 20], "{mode:?}");
+        assert_eq!((counted.applied, counted.performed), (7, 3), "{mode:?}");
+        assert_eq!(
+            batched.priority_passing_modes, offer.priority_passing_modes,
+            "{mode:?}"
+        );
     }
 }

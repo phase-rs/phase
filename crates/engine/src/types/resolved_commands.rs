@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::analysis::decision_template::DecisionTemplate;
 use crate::analysis::repetition_delta::{position_eq, PositionEq};
 use crate::game::combat::{AttackTarget, CombatParticipation};
 use crate::game::game_object::{AttachTarget, GameObject};
@@ -1624,6 +1625,12 @@ pub enum ResolvedLedgerEdit {
     },
     /// CR 705.2 + CR 705.3: one coin-flip fact.
     CoinFlip { edit: ResolvedCoinFlipLedgerEdit },
+    /// CR 603.3b: one trigger-ordering template slot, keyed by owner and group, moved from
+    /// `expected_old` to `resulting` (`None` is an absent slot).
+    DecisionTemplateKey {
+        expected_old: Option<DecisionTemplate>,
+        resulting: Option<DecisionTemplate>,
+    },
 }
 
 /// One tracked set's entries in the four maps keyed by its id; `None` is an
@@ -1642,6 +1649,7 @@ impl ResolvedLedgerEdit {
         match self {
             // Read only by replay inside its action and by a take's measurement.
             Self::TrackedSet { .. }
+            | Self::DecisionTemplateKey { .. }
             | Self::CoinFlip {
                 edit: ResolvedCoinFlipLedgerEdit::Result { .. },
             } => JournalRetention::Action,
@@ -3128,6 +3136,7 @@ pub enum ResolvedLedgerEditReplayInvariantError {
     CreatureAlreadyFought(ObjectIncarnationRef),
     CommanderReturnNotDeclinable(ObjectIncarnationRef),
     TrackedSetRowMismatch(TrackedSetId),
+    DecisionTemplatePreconditionMismatch,
     CoinFlipperAlreadyRecorded(PlayerId),
     ResolutionCoinFlipMismatch {
         expected: Option<ResolutionCoinFlip>,
@@ -3214,6 +3223,9 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
                 "resolved tracked-set rewrite does not match set {}'s row",
                 set.0
             ),
+            Self::DecisionTemplatePreconditionMismatch => {
+                f.write_str("resolved decision-template edit does not match its slot")
+            }
             Self::CoinFlipperAlreadyRecorded(player) => write!(
                 f,
                 "resolved coin-flip set repeats a recorded flipper {}",
@@ -5691,6 +5703,14 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
                     resulting,
                 },
         } => expected_old == resulting,
+        ResolvedLedgerEdit::DecisionTemplateKey {
+            expected_old,
+            resulting,
+        } => match (expected_old, resulting) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.owner != new.owner || old.key != new.key,
+            (Some(_), None) | (None, Some(_)) => false,
+        },
     }
 }
 

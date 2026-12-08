@@ -7,7 +7,7 @@
 //! The trace (`play_trace`) records and names; this module decides whether a named span is a
 //! period a shortcut may repeat.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,8 @@ use crate::game::engine::{
     clear_frame_bookkeeping, counted_offer, derived_fodder_classes, has_no_loss_axis,
     minted_battlefield_ids, object_decision_source, period_sign_check, pinnable_mana_color,
     pinned_decisions_to_points, proliferate_pins, relieved_period_delta, repetition_budget,
-    replay_bounded_offer, PeriodSign, PublicFinalizeMode, SimulationProbeGuard, MAX_OBJECT_GROWTH,
+    replay_bounded_offer, EngineError, PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
+    MAX_OBJECT_GROWTH,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
@@ -40,11 +41,13 @@ use crate::types::ability::{ObjectSelectionCardinality, TargetRef};
 use crate::types::actions::GameAction;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    CostResume, GameState, ManaChoiceContext, PayCostKind, StackEntry, StackEntryKind, WaitingFor,
-    YieldTarget,
+    CostResume, GameState, ManaChoiceContext, MayTriggerAutoChoiceRecord, PayCostKind,
+    PriorityPassingMode, PriorityYield, ReplacementAutoChoiceRecord, StackEntry, StackEntryKind,
+    WaitingFor, YieldTarget,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::ManaSourceSelection;
+use crate::types::phase::PhaseStop;
 use crate::types::player::PlayerId;
 
 /// Why the confirmer did not confirm a span, in the order its stages read.
@@ -140,6 +143,246 @@ pub struct ConfirmedPeriod {
     /// `state_revision`, which keys them, is not either.
     #[serde(skip)]
     pub(crate) receipts: AnswerReceipts,
+    /// CR 732.2a: every seat's standing answers as the confirming frame held them.
+    #[serde(default)]
+    pub(crate) standing: StandingAnswers,
+}
+
+/// CR 732.2a: the standing answers a period's prompts read before any choice surfaces, each
+/// seat's, as the confirming frame held them. A performance answers from these, never from the
+/// live stores a window may change.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StandingAnswers {
+    /// CR 603.5: remembered answers to optional triggers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    may_triggers: Vec<MayTriggerAutoChoiceRecord>,
+    /// CR 616.1: remembered choices among replacement effects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replacements: Vec<ReplacementAutoChoiceRecord>,
+    /// CR 603.3b: saved trigger orders, the persistent templates; a batch's ephemeral marker is
+    /// the take's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    trigger_orders: Vec<DecisionTemplate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    yields: Vec<PriorityYield>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
+    phase_stops: HashMap<PlayerId, Vec<PhaseStop>>,
+    /// The seats a `SayPhrase` cost is payable for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    un_enabled: Vec<PlayerId>,
+}
+
+impl StandingAnswers {
+    pub(crate) fn of(state: &GameState) -> Self {
+        Self {
+            may_triggers: state.may_trigger_auto_choices.clone(),
+            replacements: state.replacement_auto_choices.clone(),
+            trigger_orders: state
+                .decision_templates
+                .iter()
+                .filter(|template| template.key.is_persistent())
+                .cloned()
+                .collect(),
+            yields: state.priority_yields.clone(),
+            phase_stops: state.phase_stops.clone(),
+            un_enabled: state.un_actions.enabled_players.clone(),
+        }
+    }
+
+    /// CR 732.2a + CR 732.2c: `frame` answers as the certificate does: its standing stores
+    /// become the certificate's, and its standing passes are withheld (CR 732.1: the period's
+    /// own passes are the ones confirmed).
+    pub(crate) fn answer_frame(&self, frame: &mut GameState) {
+        frame.may_trigger_auto_choices = self.may_triggers.clone();
+        frame.replacement_auto_choices = self.replacements.clone();
+        let held = frame
+            .decision_templates
+            .iter()
+            .filter(|template| template.key.is_persistent());
+        if !held.eq(&self.trigger_orders) {
+            frame
+                .decision_templates
+                .retain(|template| !template.key.is_persistent());
+            frame
+                .decision_templates
+                .extend(self.trigger_orders.iter().cloned());
+        }
+        frame.priority_yields = self.yields.clone();
+        frame.phase_stops = self.phase_stops.clone();
+        frame.un_actions.enabled_players = self.un_enabled.clone();
+        crate::game::priority::clear_pass_automation_for_probe(frame);
+    }
+
+    /// CR 732.2a + CR 732.2c: `perform` run on the live `state` answered as [`Self::answer_frame`]
+    /// answers, returning the repetitions it delivered. Afterwards each seat's slot the window
+    /// changed keeps the window's value and every other slot what the performance left; the
+    /// withheld sessions stay withheld, each seat's passing mode is given back, and each living
+    /// seat's interruption latch is the one a repetition of `period` leaves (CR 117.3d), or the
+    /// one it held when the take delivered none.
+    pub(crate) fn answer_live(
+        &self,
+        state: &mut GameState,
+        period: &ConfirmedPeriod,
+        holder: PlayerId,
+        declared: Option<&DecisionTemplate>,
+        perform: impl FnOnce(&mut GameState) -> Result<u32, EngineError>,
+    ) -> Result<u32, EngineError> {
+        let window = Self::of(state);
+        let modes = state.priority_passing_modes.clone();
+        let interrupted = state.priority_passing_interrupted.clone();
+        self.answer_frame(state);
+        let repeated =
+            Self::interruptions_after(period, state, &modes, &interrupted, holder, declared);
+        let performed = perform(state);
+        self.keep_window_changes(&window, state);
+        state.priority_passing_modes = modes;
+        let latched = match (repeated, &performed) {
+            (Some(latched), Ok(delivered)) if *delivered > 0 => latched,
+            _ => interrupted,
+        };
+        let left: BTreeSet<PlayerId> = state
+            .players
+            .iter()
+            .filter(|player| player.is_eliminated)
+            .map(|player| player.id)
+            .collect();
+        state.priority_passing_interrupted = latched.difference(&left).copied().collect();
+        performed
+    }
+
+    /// CR 117.3d + CR 732.2c: each seat's interruption latch as one repetition of `period`,
+    /// performed on a clone of the `answered` frame with the seats' `modes` and `interrupted` put
+    /// back, leaves it; `None` when no seat holds `AutoPass` or the repetition does not come
+    /// round.
+    fn interruptions_after(
+        period: &ConfirmedPeriod,
+        answered: &GameState,
+        modes: &HashMap<PlayerId, PriorityPassingMode>,
+        interrupted: &BTreeSet<PlayerId>,
+        holder: PlayerId,
+        declared: Option<&DecisionTemplate>,
+    ) -> Option<BTreeSet<PlayerId>> {
+        if !modes
+            .values()
+            .any(|mode| *mode == PriorityPassingMode::AutoPass)
+        {
+            return None;
+        }
+        let _probe = SimulationProbeGuard::enter();
+        let mut work = answered.clone();
+        work.priority_passing_modes = modes.clone();
+        work.priority_passing_interrupted = interrupted.clone();
+        crate::game::engine::reseed_take(&mut work, holder);
+        let run = TakeRun::of(&work, period, holder);
+        let _take = crate::game::engine_casting::ConfirmedTakeGuard::enter();
+        let end = perform_cycle(
+            &mut work,
+            period,
+            &run,
+            declared.map(|template| (template, 0)),
+            &mut Vec::new(),
+        );
+        matches!(end, CycleEnd::CameRound).then_some(work.priority_passing_interrupted)
+    }
+
+    /// Each seat's slot whose `window` value differs from this certificate's takes the
+    /// `window` value back.
+    fn keep_window_changes(&self, window: &Self, state: &mut GameState) {
+        keep_seat_entries(
+            &mut state.may_trigger_auto_choices,
+            &window.may_triggers,
+            &self.may_triggers,
+            |record| record.selector.player(),
+        );
+        keep_seat_entries(
+            &mut state.replacement_auto_choices,
+            &window.replacements,
+            &self.replacements,
+            |record| record.key.player,
+        );
+        let mut orders: Vec<DecisionTemplate> = state
+            .decision_templates
+            .iter()
+            .filter(|template| template.key.is_persistent())
+            .cloned()
+            .collect();
+        keep_seat_entries(
+            &mut orders,
+            &window.trigger_orders,
+            &self.trigger_orders,
+            |template| template.owner,
+        );
+        let held = state
+            .decision_templates
+            .iter()
+            .filter(|template| template.key.is_persistent());
+        if !held.eq(&orders) {
+            state
+                .decision_templates
+                .retain(|template| !template.key.is_persistent());
+            state.decision_templates.extend(orders);
+        }
+        keep_seat_entries(
+            &mut state.priority_yields,
+            &window.yields,
+            &self.yields,
+            |held| held.player,
+        );
+        keep_seat_slots(
+            &mut state.phase_stops,
+            &window.phase_stops,
+            &self.phase_stops,
+        );
+        keep_seat_entries(
+            &mut state.un_actions.enabled_players,
+            &window.un_enabled,
+            &self.un_enabled,
+            |seat| *seat,
+        );
+    }
+}
+
+/// Each seat whose entries in `window` differ from those in `certified` gets `window`'s entries
+/// in `now` in place of its own.
+fn keep_seat_entries<T: Clone + PartialEq>(
+    now: &mut Vec<T>,
+    window: &[T],
+    certified: &[T],
+    seat: impl Fn(&T) -> PlayerId,
+) {
+    let of = |entries: &[T], player: PlayerId| -> Vec<T> {
+        entries
+            .iter()
+            .filter(|entry| seat(entry) == player)
+            .cloned()
+            .collect()
+    };
+    let seats: BTreeSet<PlayerId> = window.iter().chain(certified).map(&seat).collect();
+    for player in seats {
+        let changed = of(window, player);
+        if changed != of(certified, player) {
+            now.retain(|entry| seat(entry) != player);
+            now.extend(changed);
+        }
+    }
+}
+
+/// Each seat whose slot in `window` differs from its slot in `certified` gets `window`'s slot in
+/// `now`.
+fn keep_seat_slots<V: Clone + PartialEq>(
+    now: &mut HashMap<PlayerId, V>,
+    window: &HashMap<PlayerId, V>,
+    certified: &HashMap<PlayerId, V>,
+) {
+    for player in window.keys().chain(certified.keys()) {
+        if window.get(player) != certified.get(player) {
+            match window.get(player) {
+                Some(slot) => now.insert(*player, slot.clone()),
+                None => now.remove(player),
+            };
+        }
+    }
 }
 
 /// CR 732.2a + CR 732.2b: the performances submitted answers to one offer made.
@@ -486,6 +729,15 @@ pub(crate) struct Confirmation {
     pub(crate) representable: Option<u32>,
 }
 
+impl Confirmation {
+    /// CR 732.2a: this confirmation carrying `frame`'s standing answers, which the period's
+    /// replays met.
+    fn answered_by(mut self, frame: &GameState) -> Self {
+        self.period.standing = StandingAnswers::of(frame);
+        self
+    }
+}
+
 /// The certificate, schema and declaration a bounded offer publishes, and the winner its
 /// published declaration's performance ended the game with.
 #[derive(Debug, Clone)]
@@ -599,7 +851,7 @@ fn period_items(
                     *point,
                     ordered.clone(),
                 ),
-                // The replay keeps the stored preferences, which answer it again.
+                // The certificate's standing answers answer it again (CR 603.5, CR 603.3b).
                 EntryKind::Resolution { .. } | EntryKind::Remembered { .. } => return None,
             };
             Some(PeriodItem {
@@ -3063,6 +3315,10 @@ pub(crate) enum Admission {
 /// CR 732.2a: confirms the span `span` of the current trace as a period `frame`'s priority
 /// holder may propose to repeat.
 pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
+    confirm_replay(frame, span).map(|confirmation| confirmation.answered_by(frame))
+}
+
+fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
     let replayed = replay_period(frame, span)?;
     let representable = replayed.representable_repetitions(frame);
     // CR 405.5 + CR 608.1: the cover reads the floors the replayed frames keep.
@@ -3714,6 +3970,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             recorded,
             outcomes: Outcomes::Refused,
             receipts: AnswerReceipts::default(),
+            standing: StandingAnswers::default(),
         },
         frames: Box::new([s_n1, replay]),
         delta,
@@ -3753,6 +4010,7 @@ fn counted_confirmation(
             recorded: None,
             outcomes: Outcomes::Refused,
             receipts: AnswerReceipts::default(),
+            standing: StandingAnswers::default(),
         },
         delta: ResourceVector::period(&pair[0], &pair[1]),
         growth: ResourceVector::default(),
@@ -4018,6 +4276,7 @@ pub(crate) fn mandatory_period_holds(
         recorded: None,
         outcomes: Outcomes::Admitted,
         receipts: AnswerReceipts::default(),
+        standing: StandingAnswers::of(frame),
     })
 }
 
@@ -4888,6 +5147,7 @@ pub(crate) fn perform_declared_on(
     n: u32,
 ) -> PerformedReach {
     let mut start = replay_base(state, holder);
+    period.standing.answer_frame(&mut start);
     start.waiting_for = WaitingFor::Priority { player: holder };
     // CR 401.2: a counted period's declarations are performed under the counting replay's charge.
     perform_declared_to(

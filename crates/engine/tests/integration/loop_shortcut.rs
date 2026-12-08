@@ -14137,13 +14137,15 @@ fn shorten_at(place: u32) -> GameAction {
     }
 }
 
-fn names_no_different_choice<T: std::fmt::Debug>(result: &Result<T, EngineError>) -> bool {
+pub(crate) fn names_no_different_choice<T: std::fmt::Debug>(
+    result: &Result<T, EngineError>,
+) -> bool {
     matches!(result, Err(EngineError::InvalidAction(message))
         if message.contains(ShortenRefusal::NoDifferentChoice.reason()))
 }
 
 /// What `f` returns and the play-trace probe entries it costs.
-fn with_entries<T>(f: impl FnOnce() -> T) -> (T, u64) {
+pub(crate) fn with_entries<T>(f: impl FnOnce() -> T) -> (T, u64) {
     let before = engine::game::perf_counters::play_trace_counters();
     let out = f();
     (
@@ -14203,16 +14205,13 @@ fn submit_reply(
     .map_err(|error| error.code)
 }
 
-/// `seat`'s `action`, applied through the transport boundary inside P2's window, is refused with
-/// nothing written.
-fn refused_in_window(state: &mut GameState, seat: PlayerId, action: GameAction) {
+/// `seat`'s `action`, applied through the transport boundary inside P2's window, is accepted and
+/// leaves the window open.
+fn accepted_in_window(state: &mut GameState, seat: PlayerId, action: GameAction) {
     let revision = state.state_revision;
-    let applied = apply(state, seat, action.clone());
-    assert!(
-        matches!(applied, Err(EngineError::ActionNotAllowed(_))),
-        "{seat:?} {action:?}: {applied:?}"
-    );
-    assert_eq!(state.state_revision, revision, "{seat:?} {action:?}");
+    apply(state, seat, action.clone())
+        .unwrap_or_else(|error| panic!("{seat:?} {action:?}: {error:?}"));
+    assert_ne!(state.state_revision, revision, "{seat:?} {action:?}");
     assert!(p2_answers(state), "{seat:?} {action:?}");
 }
 
@@ -14299,7 +14298,7 @@ fn a_shorten_receipt_dies_with_a_concession() {
 }
 
 /// CR 732.2b + CR 402.3: P2's hand order is no part of the position, so the refusal stands at no
-/// cost; stops are frozen while the window is open, so it stands through them too.
+/// cost; no performance reads the stops, so it stands through them too.
 #[test]
 fn a_shorten_receipt_survives_a_preference() {
     let refused_once = || {
@@ -14334,16 +14333,16 @@ fn a_shorten_receipt_survives_a_preference() {
     ] {
         let mut runner = refused_once();
         let state = runner.state_mut();
-        refused_in_window(state, seat, stops);
+        accepted_in_window(state, seat, stops);
         refusal_stands(state);
     }
 }
 
-/// CR 732.2b: frozen preferences toggled by the answering seat and the others write nothing, so
+/// CR 732.2b: preferences toggled by the answering seat and the others change no performance, so
 /// P2's refused place 7 stands at no cost through every toggle and P2's Accept still takes the
 /// shortcut.
 #[test]
-fn refused_shortens_between_frozen_preferences_perform_once() {
+fn refused_shortens_between_preferences_perform_once() {
     use engine::types::interaction::{InteractionReasonCode, InteractionShortcutReply};
     let mut state = cascade_at_p2_window().state().clone();
     bind(&mut state);
@@ -14368,7 +14367,7 @@ fn refused_shortens_between_frozen_preferences_perform_once() {
         ),
     ];
     for (seat, toggle) in toggles.iter().cycle().take(8) {
-        refused_in_window(&mut state, *seat, toggle.clone());
+        accepted_in_window(&mut state, *seat, toggle.clone());
         assert_eq!(
             with_entries(|| submit_shorten(&mut state, 7)),
             (refused, 0),
@@ -14382,12 +14381,55 @@ fn refused_shortens_between_frozen_preferences_perform_once() {
     assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
 }
 
-/// CR 732.2b: a tell writes only what the position compares, so P2's refused place 7 survives it;
-/// P2's Un-card opt-out is a frozen preference and is refused.
+/// CR 117.3d + CR 732.1 + CR 800.4a: a standing session is no game choice of the period, so the
+/// take withholds it and leaves the passes the game's own lifecycle gives: P1 leaves the game in
+/// the take, so it holds no session after it, as without the session. No game reaches a live
+/// session at this window; it is written in, so the row pins the take's contract.
+#[test]
+fn the_take_restores_no_pass_it_withheld() {
+    use engine::types::game_state::{AutoPassMode, TurnBoundary};
+    use engine::types::interaction::{InteractionReasonCode, InteractionShortcutReply};
+    for session in [true, false] {
+        let mut state = cascade_at_p2_window().state().clone();
+        if session {
+            state.auto_pass.insert(
+                P1,
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+        bind(&mut state);
+        assert_eq!(
+            with_entries(|| submit_shorten(&mut state, 7)),
+            (Err(InteractionReasonCode::ReducerRejected), 49),
+            "session={session}"
+        );
+        assert_eq!(state.auto_pass.contains_key(&P1), session);
+        assert_eq!(
+            submit_reply(&mut state, InteractionShortcutReply::Accept),
+            Ok(())
+        );
+        assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+        assert_eq!(
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
+            [40, 0, 0],
+            "session={session}"
+        );
+        assert!(!state.auto_pass.contains_key(&P1), "session={session}");
+    }
+}
+
+/// CR 732.2b: P2's Un-card opt-out writes a standing store no performance reads, and a tell writes
+/// only what the position compares, so P2's refused place 7 survives both. Beside Laughing Hyena
+/// ("Gotcha — If an opponent laughs, you may say "Gotcha!" ...") or Vile Bile ("Whenever a
+/// player's skin or fingernail touches this creature, that player loses 2 life."), P2's first
+/// opt-in or last opt-out rewrites the Un-actions menu or the touchable objects, and the refusal
+/// still stands.
 #[test]
 fn a_refused_shorten_survives_a_tell() {
     use engine::types::interaction::InteractionReasonCode;
-    use engine::types::un_actions::{UnAction, UnTell};
+    use engine::types::un_actions::{PhysicalTell, UnAction, UnTell, UnTellKind};
     let (mut runner, kickoff) = setup_3p_optional_cascade(LoopDetectionMode::Interactive);
     apply(
         runner.state_mut(),
@@ -14403,14 +14445,6 @@ fn a_refused_shorten_survives_a_tell() {
     let (first, cost) = with_entries(|| submit_shorten(&mut state, 7));
     assert_eq!(first, refused);
     assert!(cost > 0, "reach: the refusal performs the take");
-    refused_in_window(
-        &mut state,
-        P2,
-        GameAction::UnAction {
-            action: UnAction::SetEnabled { enabled: false },
-        },
-    );
-    assert_eq!(with_entries(|| submit_shorten(&mut state, 7)), (refused, 0));
     for i in 0..4 {
         let revision = state.state_revision;
         apply(
@@ -14434,6 +14468,76 @@ fn a_refused_shorten_survives_a_tell() {
             with_entries(|| submit_shorten(&mut state, 7)),
             (refused, 0),
             "tell {i}"
+        );
+    }
+    accepted_in_window(
+        &mut state,
+        P2,
+        GameAction::UnAction {
+            action: UnAction::SetEnabled { enabled: false },
+        },
+    );
+    assert!(state.un_actions.enabled_players.is_empty());
+    assert_eq!(with_entries(|| submit_shorten(&mut state, 7)), (refused, 0));
+
+    const VILE_BILE: &str =
+        "Whenever a player's skin or fingernail touches this creature, that player loses 2 life.";
+    let db = crate::support::shared_card_db().expect("the committed card fixture loads");
+    let laugh = || vec![UnTellKind::Physical(PhysicalTell::Laugh)];
+    let un_card_reach = |state: &GameState| {
+        (
+            state.un_actions.menu.clone(),
+            state.un_actions.touchable.len(),
+        )
+    };
+    // (beside the drain: Laughing Hyena, else Vile Bile; P2 opted in before the window; the
+    // Un-card reach at the window; after P2's toggle)
+    for (hyena, opted_in, at_window, toggled) in [
+        (true, true, (laugh(), 0), (vec![], 0)),
+        (true, false, (vec![], 0), (laugh(), 0)),
+        (false, true, (vec![], 1), (vec![], 0)),
+    ] {
+        let leg = format!("hyena={hyena} opted_in={opted_in}");
+        let (mut scenario, wine, _priest) = priest_drain_scenario(&[20, 20, 20]);
+        scenario.add_basic_land(P1, ManaColor::Red);
+        scenario.add_bolt_to_hand(P1);
+        if hyena {
+            scenario.add_real_card(P1, "Laughing Hyena", Zone::Graveyard, db);
+        } else {
+            scenario.add_creature_from_oracle(P1, "Vile Bile", 2, 2, VILE_BILE);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        if opted_in {
+            apply(
+                runner.state_mut(),
+                P2,
+                GameAction::UnAction {
+                    action: UnAction::SetEnabled { enabled: true },
+                },
+            )
+            .expect("P2 opts in before the window");
+        }
+        let mut state = answered_to_p2(runner, wine).state().clone();
+        assert_eq!(un_card_reach(&state), at_window, "{leg}");
+        bind(&mut state);
+        assert_eq!(
+            with_entries(|| submit_shorten(&mut state, 7)),
+            (refused, 49),
+            "{leg}"
+        );
+        accepted_in_window(
+            &mut state,
+            P2,
+            GameAction::UnAction {
+                action: UnAction::SetEnabled { enabled: !opted_in },
+            },
+        );
+        assert_eq!(un_card_reach(&state), toggled, "{leg}");
+        assert_eq!(
+            with_entries(|| submit_shorten(&mut state, 7)),
+            (refused, 0),
+            "{leg}"
         );
     }
 }

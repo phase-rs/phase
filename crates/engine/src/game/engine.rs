@@ -3539,7 +3539,8 @@ fn finish_action_boundary_with_lifecycle(
     finalize_action_rules_state(state, &mut result.events);
     super::un_actions::announce_pending_tells(state);
     super::un_actions::refresh_menu(state);
-    // A carrier writes only hand order (CR 402.3) or stores `same_position` compares.
+    // A carrier writes only hand order (CR 402.3), standing stores no performance reads, or stores
+    // `same_position` compares.
     if carries_answer_receipts {
         carry_answer_receipts(&boundary_snapshot, state);
     }
@@ -6862,14 +6863,22 @@ fn materialize_fixed_shortcut(
     );
     let instances_before: BTreeSet<_> = delayed_trigger_instances(state).collect();
     let stack_before: BTreeSet<_> = state.stack.iter().map(|entry| entry.id).collect();
-    let delivered = drive_persistent_axis_collapse(
+    let delivered = proposal.period.standing.answer_live(
         state,
         &proposal.period,
         proposal.proposer,
         proposal.template.as_ref(),
-        n,
-        derivation.predicted(),
-        &mut result.events,
+        |state| {
+            drive_persistent_axis_collapse(
+                state,
+                &proposal.period,
+                proposal.proposer,
+                proposal.template.as_ref(),
+                n,
+                derivation.predicted(),
+                &mut result.events,
+            )
+        },
     )?;
     // CR 104.2a: a predicted crossing that ended the game ends the take with it.
     if state.game_end.is_some() {
@@ -8351,31 +8360,16 @@ pub(crate) fn record_answer_receipt(state: &mut GameState, action: &GameAction) 
     }
 }
 
-/// Whether `waiting_for` holds a loop-shortcut window open.
-pub(crate) fn shortcut_window_open(waiting_for: &WaitingFor) -> bool {
-    LoopShortcutOffer::of(waiting_for).is_some()
-        || matches!(waiting_for, WaitingFor::RespondToShortcut { .. })
-}
-
-/// CR 732.2a + CR 732.2c: every drive that answers an open shortcut window reads the standing
-/// preferences, so they stay as the offer was confirmed until it closes; hand order is no part of
-/// the position (CR 402.3).
-pub(crate) fn preference_frozen(waiting_for: &WaitingFor, action: &GameAction) -> bool {
-    action.is_actor_scoped_preference()
-        && !matches!(action, GameAction::ReorderHand { .. })
-        && shortcut_window_open(waiting_for)
-}
-
-/// CR 732.2a + CR 402.3: a take's verdict is read from the game state it was taken on, so it
-/// carries only across these window-admitted actions, whose writes `same_position` compares.
+/// CR 732.2a + CR 402.3: the window-admitted actions whose writes `same_position` normalizes or
+/// compares, so a take's verdict carries across them.
 fn carries_answer_receipts(action: &GameAction) -> bool {
-    matches!(
-        action,
-        GameAction::ReorderHand { .. }
-            | GameAction::UnAction {
+    action.is_actor_scoped_preference()
+        || matches!(
+            action,
+            GameAction::UnAction {
                 action: crate::types::un_actions::UnAction::PerformTell { .. },
             }
-    )
+        )
 }
 
 /// The receipts of the loop-shortcut window `waiting_for` holds open, if any.
@@ -8418,6 +8412,8 @@ fn carry_answer_receipts(before: &GameState, state: &mut GameState) {
 /// Whether `after` equals `before` under `GameState`'s `PartialEq`, apart from the revision, which
 /// the stamp carries, and the display marks, which only public-state finalization reads, and the
 /// order of each hand (CR 402.3: "A player may arrange their hand in any convenient fashion").
+/// CR 732.2a: no performance reads the standing stores (the certificate answers them) or the
+/// standing passes (withheld), so they are no part of the position a receipt was taken on.
 fn same_position(before: &GameState, after: &GameState) -> bool {
     let mut before = before.clone();
     before.state_revision = after.state_revision;
@@ -8432,6 +8428,15 @@ fn same_position(before: &GameState, after: &GameState) -> bool {
             held.hand = now.hand.clone();
         }
     }
+    super::period_confirm::StandingAnswers::of(after).answer_frame(&mut before);
+    before.auto_pass = after.auto_pass.clone();
+    before.priority_passing_modes = after.priority_passing_modes.clone();
+    before.priority_passing_interrupted = after.priority_passing_interrupted.clone();
+    before.stack_resolution_session = after.stack_resolution_session.clone();
+    before.resolve_all_consent_run = after.resolve_all_consent_run.clone();
+    // `refresh_menu` rewrote these from the normalized enabled set and the compared board.
+    before.un_actions.menu = after.un_actions.menu.clone();
+    before.un_actions.touchable = after.un_actions.touchable.clone();
     before == *after
 }
 
@@ -8491,6 +8496,7 @@ fn representable_on_replay(
 ) -> Option<u32> {
     let _probe = SimulationProbeGuard::enter();
     let mut work = state.clone();
+    period.standing.answer_frame(&mut work);
     priority::reset_priority(&mut work);
     work.set_waiting_for(WaitingFor::Priority { player: proposer });
     let mut cycles: [Vec<GameEvent>; 2] = Default::default();
@@ -9007,6 +9013,7 @@ fn extend_shorten_run(
         RunNext::Stopped => return,
         RunNext::Start => {
             let mut work = state.clone();
+            proposal.period.standing.answer_frame(&mut work);
             work.precast_shortcut_runtime.must_diverge = None;
             reseed_take(&mut work, controller);
             run.refused.push(refused_here(&work, 0));
@@ -9229,18 +9236,11 @@ fn remember_public_reveals(state: &mut GameState, events: &[GameEvent], journal_
 ///   `WaitingFor`. `SetAutoPass` is deliberately NOT exempt: its handler
 ///   stores the mode for the `WaitingFor::Priority` player and immediately
 ///   passes that priority, so it must come from the authorized submitter.
-///   Every preference but hand order is frozen while a shortcut window is open
-///   (`preference_frozen`).
 pub(crate) fn check_actor_authorization(
     state: &GameState,
     actor: PlayerId,
     action: &GameAction,
 ) -> Result<(), EngineError> {
-    if preference_frozen(&state.waiting_for, action) {
-        return Err(EngineError::ActionNotAllowed(
-            "preferences are frozen while a shortcut offer is open".to_string(),
-        ));
-    }
     if action.is_submitter_scoped() {
         return Ok(());
     }

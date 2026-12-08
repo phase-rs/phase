@@ -47375,15 +47375,21 @@ impl GameState {
         &mut self,
         tmpl: crate::analysis::decision_template::DecisionTemplate,
     ) {
-        if let Some(existing) = self
+        let slot = self
             .decision_templates
-            .iter_mut()
-            .find(|t| t.owner == tmpl.owner && t.key == tmpl.key)
-        {
-            *existing = tmpl;
-        } else {
-            self.decision_templates.push(tmpl);
+            .iter()
+            .position(|t| t.owner == tmpl.owner && t.key == tmpl.key);
+        // CR 603.3b: a saved order is a standing preference, which the certificate carries, so only
+        // a batch's ephemeral marker is journaled.
+        if !tmpl.key.is_ephemeral() {
+            match slot {
+                Some(at) => self.decision_templates[at] = tmpl,
+                None => self.decision_templates.push(tmpl),
+            }
+            return;
         }
+        let expected_old = slot.map(|at| self.decision_templates[at].clone());
+        crate::game::ledger::record_decision_template_edit(self, expected_old, Some(tmpl));
     }
 
     /// CR 603.3b: first `owner`/`kind` template whose `key.sources` multiset **covers**
@@ -47415,10 +47421,18 @@ impl GameState {
     /// empty set is a no-op) — the callers guard on `deferred_triggers.is_empty()` so a
     /// mid-batch pause never triggers it. Persistent (`AllCopies`) templates survive.
     pub fn clear_ephemeral_trigger_order_templates(&mut self) {
-        self.decision_templates.retain(|t| {
-            !(t.key.kind == crate::analysis::decision_template::DecisionKind::TriggerOrdering
-                && t.key.is_ephemeral())
-        });
+        let markers: Vec<_> = self
+            .decision_templates
+            .iter()
+            .filter(|t| {
+                t.key.kind == crate::analysis::decision_template::DecisionKind::TriggerOrdering
+                    && t.key.is_ephemeral()
+            })
+            .cloned()
+            .collect();
+        for marker in markers {
+            crate::game::ledger::record_decision_template_edit(self, Some(marker), None);
+        }
     }
 
     /// CR 117.3d: True when `player` has a standing yield matching the top stack

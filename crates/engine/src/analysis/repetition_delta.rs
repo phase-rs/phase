@@ -14,6 +14,7 @@ use std::fmt::{self, Debug};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::analysis::decision_template::{DecisionGroupKey, DecisionTemplate, PinnedDecision};
 use crate::analysis::resource::{
     bound_comparators, functioning_comparators, AnnouncedLead, ChargeBound, FunctioningComparator,
     ObjectGrowthVerdict, PeriodicDelta, RecurrenceCover, ResourceVector, SegmentLegs,
@@ -52,7 +53,7 @@ use crate::types::game_state::{
     CastOccurrence, CyclingOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileLki,
     LinkedExileSnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin, SpellAnnouncement,
     SpellCastRecord, StackEntry, StackEntryKind, TrackedMemberOrigin, TransientContinuousEffect,
-    TriggerSourceContext, ZoneChangeCombatStatus, ZoneChangeRecord,
+    TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::game_state::{
     CostResume, GameRng, GameState, InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext,
@@ -2163,6 +2164,8 @@ pub(crate) enum ListOrder {
     Battlefield,
     /// An order answer's indices into its prompt.
     AnswerIndices,
+    /// CR 603.3b: a trigger-ordering template's sources and pins, by the last order answer.
+    OrderAnswer,
     /// No declared authority.
     Unordered,
 }
@@ -3445,6 +3448,13 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
             ResolvedLedgerEdit::CreatureFought { fighter } => fighter.operands(f),
             ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander } => commander.operands(f),
             ResolvedLedgerEdit::CoinFlip { edit: _ } => {}
+            ResolvedLedgerEdit::DecisionTemplateKey {
+                expected_old,
+                resulting,
+            } => {
+                expected_old.operands(f);
+                resulting.operands(f);
+            }
             ResolvedLedgerEdit::TrackedSet {
                 set,
                 expected_old,
@@ -3456,6 +3466,69 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
             }
         }
         cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for DecisionTemplate {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            owner: _,
+            decisions,
+            replay: _,
+            key: DecisionGroupKey { sources, kind: _ },
+        } = self;
+        listed(sources, ListOrder::OrderAnswer, f);
+        listed(decisions, ListOrder::OrderAnswer, f);
+        // CR 603.3b: the key's sources ascend by identity (`DecisionGroupKey::from_sources`) and a
+        // pin's `pos` is its trigger's place in the batch, which a member's insert or removal moves.
+        sources.sort();
+        for (at, decision) in decisions.iter_mut().enumerate() {
+            if let PinnedDecision::Order { pos, .. } = decision {
+                // The producer's own cast (`triggers::build_ephemeral_order_template`).
+                *pos = at as u8;
+            }
+        }
+    }
+}
+
+impl AdvanceOperands for (YieldTarget, usize) {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let (source, _multiplicity) = self;
+        source.operands(f);
+    }
+}
+
+impl AdvanceOperands for PinnedDecision {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Order { slot, pos: _ } => slot.source.operands(f),
+            // CR 603.3b: only an `Order` pin names a trigger's source.
+            Self::Targets { .. }
+            | Self::Mode { .. }
+            | Self::MayChoice { .. }
+            | Self::UnlessBreak { .. }
+            | Self::ConvokeTaps { .. }
+            | Self::ManaColor { .. } => {}
+        }
+    }
+}
+
+impl AdvanceOperands for YieldTarget {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            YieldTarget::ThisObject {
+                source_id,
+                incarnation,
+                trigger_description: _,
+            } => {
+                if let Some(incarnation) = incarnation {
+                    f(Operand::Incarnation(*source_id, incarnation));
+                }
+                source_id.operands(f);
+            }
+            // A printed card names no object of the repetition.
+            YieldTarget::AllCopies { .. } => {}
+        }
     }
 }
 
@@ -9773,6 +9846,12 @@ impl Inserter<'_> {
                     None => ListKey::At(battlefield.len(), id.0),
                 })
             }
+            ListOrder::OrderAnswer => {
+                let source = *ids.first()?;
+                (self.answered.iter())
+                    .position(|id| *id == source)
+                    .map(ListKey::Answered)
+            }
             ListOrder::AnswerIndices | ListOrder::Unordered => None,
         }
     }
@@ -9894,6 +9973,7 @@ impl Inserter<'_> {
             ListOrder::Pushed
             | ListOrder::Battlefield
             | ListOrder::AnswerIndices
+            | ListOrder::OrderAnswer
             | ListOrder::Unordered => {}
         }
         Some(())
