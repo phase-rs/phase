@@ -27,7 +27,9 @@ import { MyDecks } from "../../components/menu/MyDecks";
 import { ACTIVE_DECK_KEY, loadActiveDeck, loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { addOneCopy, parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
-import { fetchCardImageByOracleId, getCanonicalFinishPrinting, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
+import { fetchCardImageByOracleId, getCanonicalFinishPrinting, getCardPrintings, printingsShardUrl, type PrintingEntry } from "../../services/scryfall";
+import { printingsShardKey } from "../../services/printingsShard";
+import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 import type { VisualPackBackend } from "../../services/visualPacks/backend";
 import { encodeCandidateKey } from "../../services/visualPacks/candidateKeys";
 import { assetKey, catalogRoot, decodeCandidateKey, installedRevision, packId } from "../../services/visualPacks/types";
@@ -191,17 +193,8 @@ function response(input: string) {
       [huatliOracle]: huatliPrinting,
     });
   }
-  if (input.includes("scryfall-printings")) {
-    return Response.json({
-      [forestOracle]: [...entries, canonicalForest], [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
-      [palinchronOracle]: [palinchronDigital, palinchronPaper],
-      [minstrelOracle]: [minstrelCanonical, minstrelFoil], [rograkhOracle]: [rograkhCanonical, rograkhEtched],
-      [gandalfOracle]: [gandalfPinned, gandalfPicked],
-      [ardennOracle]: [ardennEtchedPrinting], [wilsonOracle]: [wilsonFoilPrinting], [giantsOracle]: [giantsEtchedPrinting, giantsFoilPrinting],
-      [medallionOracle]: [medallionPrinting, normalMedallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
-      [emrakulOracle]: [emrakulPrinting], [solRingOracle]: [solRingPrinting],
-    });
-  }
+  const printings = printingsFixtureResponse(PRINTINGS_MAP, input);
+  if (printings) return printings;
   if (input.includes("scryfall-data")) return Response.json({
     [forestOracle]: canonicalEntry("Forest", forestOracle, canonicalForest.id),
     forest: canonicalEntry("Forest", forestOracle, canonicalForest.id),
@@ -244,7 +237,9 @@ it("reopens a saved singleton foil when the catalogs are served offline from cac
   const name = "Saved EOE foil";
   const storageKey = STORAGE_KEY_PREFIX + name;
   const saved = parseMtgaDeck(`Deck\n1 ${singletonName} *F*`);
-  const urls = ["/scryfall-data.json", "/scryfall-printings.json", "/scryfall-printings-singletons.json"];
+  const urls = [
+    "/scryfall-data.json", printingsShardUrl(printingsShardKey(singletonOracle)!), "/scryfall-printings-singletons.json",
+  ];
   const onlineFetch = vi.mocked(fetch).getMockImplementation()!;
   const cached = new Map(await Promise.all(urls.map(async (url) => [
     url, await onlineFetch(url),
@@ -497,6 +492,17 @@ const solRingPrinting: PrintingEntry = {
   ...commanderPrinting("5b9fe249-9bda-462b-922c-f01c904c233a", "sld", "1664", ["nonfoil", "foil"]),
   set_name: "Secret Lair Drop", released_at: "2024-07-29", games: ["paper"],
   frame: "1997", promo_types: [],
+};
+
+/** The printings every catalog file serves: the full catalog and each shard. */
+const PRINTINGS_MAP: Record<string, PrintingEntry[]> = {
+  [forestOracle]: [...entries, canonicalForest], [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
+  [palinchronOracle]: [palinchronDigital, palinchronPaper],
+  [minstrelOracle]: [minstrelCanonical, minstrelFoil], [rograkhOracle]: [rograkhCanonical, rograkhEtched],
+  [gandalfOracle]: [gandalfPinned, gandalfPicked],
+  [ardennOracle]: [ardennEtchedPrinting], [wilsonOracle]: [wilsonFoilPrinting], [giantsOracle]: [giantsEtchedPrinting, giantsFoilPrinting],
+  [medallionOracle]: [medallionPrinting, normalMedallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
+  [emrakulOracle]: [emrakulPrinting], [solRingOracle]: [solRingPrinting],
 };
 
 it("resolves paper eligibility and availability through the real engine binding", async () => {

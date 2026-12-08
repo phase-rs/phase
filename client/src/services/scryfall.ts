@@ -334,15 +334,15 @@ export function loadPrintingsData(): Promise<PrintingsDataMap | null> {
  *  - `scryfall-data.json` is the common one. `fetchCardImageAsset` and
  *    `fetchCardImageAssetByOracleId` each await `loadScryfallData` and nothing
  *    else, so any rendered card image has it.
- *  - `scryfall-printings.json` is reached only on CONDITIONAL paths: the
- *    placeholder fallback in `resolveImageAssetWithPrintingFallback` (only when
- *    the resolved art is a placeholder), `resolveStrategyInBackground` in
- *    `useCardImage` (only inside the `artChain.length > 0` branch), and the
- *    deck-pinned lookup (only when a `sourcePrinting` is set).
+ *  - `scryfall-printings.json` is loaded only by callers of `loadPrintingsData`:
+ *    the visual-pack membership planners (`planCuratedPack`, `planMembership`)
+ *    and the deck builder's whole-catalog gate `usePrintingsLoaded`. No
+ *    per-card printing decision loads it; those read one oracle's shard through
+ *    `getCardPrintings`.
  *
- * So a user on the DEFAULT empty art chain, with no overrides and no
- * `(SET) NUM` annotations in their decks, can play a whole game and still have
- * the printings map unloaded — and this stays false for the life of the tab.
+ * So a user who has not opened the deck builder or selected a visual pack can
+ * play a whole game, with any art preferences, and still have the printings
+ * map unloaded — and this stays false for the life of the tab.
  * That user is not exotic; `PackSelector` ships a `curatedDefaultNote` written
  * for exactly them. For them the drift badge does not appear on mount, and
  * becomes available only when something else loads printings or when they
@@ -469,20 +469,50 @@ export function loadLocaleArt(lang: string): Promise<Map<string, LocalizedArtEnt
   });
 }
 
+/** The printings a viewer may select: every printing except The List (`plst`) reprints. */
+function selectablePrintings(printings: readonly PrintingEntry[]): PrintingEntry[] {
+  return printings.filter((printing) => printing.set !== "plst");
+}
+
+/**
+ * The oracle's printings list already in memory, without loading anything: the
+ * full catalog's list when an intentional whole-catalog consumer has made it
+ * resident (`[]` when the catalog lacks the oracle), otherwise the list the
+ * per-oracle loader retains, otherwise `undefined`.
+ */
+function residentOraclePrintings(oracleId: string): PrintingEntry[] | undefined {
+  if (printingsDataResolved) {
+    return Object.hasOwn(printingsDataResolved, oracleId) ? printingsDataResolved[oracleId] : [];
+  }
+  return oraclePrintingsResolved.get(oracleId);
+}
+
+/**
+ * Whether the oracle has more than one selectable printing, answered from the
+ * list already in memory (see `residentOraclePrintings`); never loads. False
+ * until that list is resident. A caller that needs the answer awaits
+ * `getCardPrintings(oracleId)` first: the list is resident once it settles.
+ */
 export function hasAlternatePrintingsSync(oracleId: string): boolean {
-  if (!printingsDataResolved) return false;
-  const printings = printingsDataResolved[oracleId];
-  if (!printings) return false;
-  const nonList = printings.filter((p) => p.set !== "plst");
-  return nonList.length > 1;
+  return selectablePrintings(residentOraclePrintings(oracleId) ?? []).length > 1;
 }
 
 function printingsForOracle(data: PrintingsDataMap | null, oracleId: string): PrintingEntry[] {
-  return (data?.[oracleId] ?? []).filter((printing) => printing.set !== "plst");
+  return selectablePrintings(data?.[oracleId] ?? []);
 }
 
+/**
+ * One oracle's selectable printings: the single per-oracle authority for every
+ * per-card printing decision. Reads the resident list (see
+ * `residentOraclePrintings`) and otherwise loads only the oracle's printings
+ * shard (`loadOraclePrintings`); never starts a full-catalog load. A
+ * full-catalog load an intentional consumer has already started is awaited
+ * first, so a read during it gets the catalog's list without a shard fetch;
+ * if that load fails, the shard is read.
+ */
 export async function getCardPrintings(oracleId: string): Promise<PrintingEntry[]> {
-  return printingsForOracle(await loadPrintingsData(), oracleId);
+  if (!printingsDataResolved && printingsDataPromise) await printingsDataPromise;
+  return selectablePrintings(residentOraclePrintings(oracleId) ?? await loadOraclePrintings(oracleId));
 }
 
 /** URL of the printings shard named by `shardKey` (see `printingsShardKey`). */
@@ -552,7 +582,7 @@ function loadPrintingsShard(shardKey: string): Promise<PrintingsShard | null> {
  * One oracle's printings list, read from its per-oracle printings shard.
  *
  * - Returns the list as the shard stores it: the full catalog's list,
- *   unfiltered (the `plst` rule of `printingsForOracle` is the caller's).
+ *   unfiltered (`getCardPrintings` applies the `plst` rule).
  * - Never fetches or reads the full catalog.
  * - Retains every requested oracle's list, `[]` for an oracle its loaded shard
  *   lacks, so residency is bounded by the oracles requested plus
@@ -1368,16 +1398,14 @@ function isPlaceholderImageUrl(url: string): boolean {
   return url === "https://errors.scryfall.com/soon.jpg";
 }
 
-function resolvePrintingFallback(
+async function resolvePrintingFallback(
   oracleId: string,
   faceIndex: number,
   size: ImageSize,
-): { id: string; url: string } | null {
-  const printings = printingsDataResolved?.[oracleId.toLowerCase()] ?? [];
-  for (const printing of printings) {
-    if (printing.set === "plst") continue;
+): Promise<{ id: string; url: string } | null> {
+  for (const printing of await getCardPrintings(oracleId.toLowerCase())) {
     const url = resolvePrintingImageUrl(printing, faceIndex, size);
-    if (url && !isPlaceholderImageUrl(url)) return { id: printing.id, url };
+    if (url) return { id: printing.id, url };
   }
   return null;
 }
@@ -1392,8 +1420,7 @@ async function resolveImageAssetWithPrintingFallback(
   const asset = resolveImageAsset(entry, faceIndex, size, diagnosticName, localeMap);
   if (!isPlaceholderImageUrl(asset.src)) return asset;
 
-  await loadPrintingsData();
-  const fallback = resolvePrintingFallback(entry.oracle_id, faceIndex, size);
+  const fallback = await resolvePrintingFallback(entry.oracle_id, faceIndex, size);
   if (!fallback) return asset;
   return {
     ...asset,

@@ -8,6 +8,7 @@ import type { VisualPackBackend } from "../../services/visualPacks/backend.ts";
 import type { ResolutionKey, ResolutionResponse, ResolvedAsset, RevisionEvent } from "../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, decodeCandidateKey, installedRevision, packId } from "../../services/visualPacks/types.ts";
 import { encodeCandidateKey } from "../../services/visualPacks/candidateKeys.ts";
+import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -110,8 +111,10 @@ async function setup(options: SetupOptions = {}) {
     if (url.pathname === "/scryfall-data.json") {
       return await (privateRequest ? options.privateMain?.() : options.canonicalMain?.()) ?? json(data.main);
     }
-    if (url.pathname === "/scryfall-printings.json") {
-      return options.holdCatalog ? gate.promise : json(data.catalog);
+    const printings = printingsFixtureResponse(data.catalog, url.href);
+    if (printings) {
+      if (options.holdCatalog) await gate.promise;
+      return printings;
     }
     if (url.pathname.includes("scryfall-images.v2.")) {
       return json({ [O1]: { id: O2, faces: [

@@ -24,7 +24,14 @@ import {
   printingsFixtureResponse,
   printingsFixtureWidth,
 } from "./printingsFixture.ts";
-import { WITNESS_ORACLE, WITNESS_ROWS } from "./realPrintingsFixtures.ts";
+import {
+  placeholderWarRoom,
+  SEEDSHIP_ORACLE,
+  WAR_ROOM_ORACLE,
+  WAR_ROOM_ROWS,
+  WITNESS_ORACLE,
+  WITNESS_ROWS,
+} from "./realPrintingsFixtures.ts";
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -163,7 +170,7 @@ describe("exact printing frame metadata", () => {
       collector_number: "1522", released_at: "2024-02-05", frame: "2015",
     };
     for (const frame of ["2015", undefined, null, 2015]) {
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({
+      vi.stubGlobal("fetch", vi.fn(printingsFixtureFetch({
         [witnessOracle]: [neighbor, { ...witness, frame }],
       })));
       const { getCardPrintings, findPrintingById } = await loadScryfallModule();
@@ -954,106 +961,51 @@ describe("fetchCardImageUrl", () => {
   });
 
   it.each([false, true])("falls back from Scryfall's placeholder with finish metadata present = %s", async (metadata) => {
-    const oracleId = "war-room-oracle";
-    global.fetch = vi.fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            [oracleId]: {
-              oracle_id: oracleId,
-              face_names: ["war room"],
-              faces: [
-                {
-                  normal: "https://errors.scryfall.com/soon.jpg",
-                  art_crop: "https://errors.scryfall.com/soon.jpg",
-                },
-              ],
-              layout: "normal",
-              name: "War Room",
-              mana_cost: "",
-              cmc: 0,
-              type_line: "Land",
-              colors: [],
-              color_identity: [],
-              keywords: [],
-            },
-            "war room": {
-              oracle_id: oracleId,
-              face_names: ["war room"],
-              faces: [
-                {
-                  normal: "https://errors.scryfall.com/soon.jpg",
-                  art_crop: "https://errors.scryfall.com/soon.jpg",
-                },
-              ],
-              layout: "normal",
-              name: "War Room",
-              mana_cost: "",
-              cmc: 0,
-              type_line: "Land",
-              colors: [],
-              color_identity: [],
-              keywords: [],
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            [oracleId]: [
-              {
-                id: "future-placeholder",
-                set: "soc",
-                set_name: "Secrets of Strixhaven Commander",
-                collector_number: "422",
-                released_at: "2026-04-24",
-                border_color: "black",
-                frame_effects: [],
-                full_art: false,
-                faces: [
-                  {
-                    normal: "https://errors.scryfall.com/soon.jpg",
-                    art_crop: "https://errors.scryfall.com/soon.jpg",
-                  },
-                ],
-              },
-              {
-                id: "real-printing",
-                set: "cmm",
-                set_name: "Commander Masters",
-                collector_number: "1054",
-                ...(metadata ? { finishes: ["nonfoil"], promo_types: [], games: ["paper"] } : {}),
-                released_at: "2023-08-04",
-                border_color: "black",
-                frame_effects: [],
-                full_art: false,
-                faces: [
-                  {
-                    normal: "https://cards.scryfall.io/normal/front/w/r/war-room.jpg",
-                    art_crop: "https://cards.scryfall.io/art_crop/front/w/r/war-room.jpg",
-                  },
-                ],
-              },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
+    const { entry, rows } = placeholderWarRoom();
+    if (metadata) rows[1] = { ...rows[1], finishes: ["nonfoil"], promo_types: [], games: ["paper"] };
+    const fetchMock = vi.fn(printingsFixtureFetch({ [WAR_ROOM_ORACLE]: rows }, (u) =>
+      u === __SCRYFALL_DATA_URL__
+        ? jsonResponse({ [WAR_ROOM_ORACLE]: entry, "war room": entry })
+        : new Response(null, { status: 404 })));
+    global.fetch = fetchMock;
+    const [soc, cmm] = WAR_ROOM_ROWS;
+    const cmmNormal = cmm.faces[0].normal;
 
-    const { fetchCardImageAssetByOracleId, fetchCardImageUrl, getCardPrintings, hasAlternatePrintingsSync } =
-      await loadScryfallModule();
+    const {
+      fetchCardImageAssetByOracleId,
+      fetchCardImageUrl,
+      getCardPrintings,
+      hasAlternatePrintingsSync,
+      printingsShardUrl,
+    } = await loadScryfallModule();
     const url = await fetchCardImageUrl("War Room", 0, "normal");
-    const oracleAsset = await fetchCardImageAssetByOracleId(oracleId, "War Room", "normal");
+    const oracleAsset = await fetchCardImageAssetByOracleId(WAR_ROOM_ORACLE, "War Room", "normal");
 
-    expect(url).toBe("https://cards.scryfall.io/normal/front/w/r/war-room.jpg");
-    expect(oracleAsset.src).toBe("https://cards.scryfall.io/normal/front/w/r/war-room.jpg");
-    expect(hasAlternatePrintingsSync(oracleId)).toBe(true);
-    const printings = await getCardPrintings(oracleId);
-    expect(printings.map((printing) => printing.id)).toEqual(["future-placeholder", "real-printing"]);
+    expect(url).toBe(cmmNormal);
+    expect(oracleAsset.src).toBe(cmmNormal);
+    expect(hasAlternatePrintingsSync(WAR_ROOM_ORACLE)).toBe(true);
+    const printings = await getCardPrintings(WAR_ROOM_ORACLE);
+    expect(printings.map((printing) => printing.id)).toEqual([soc.id, cmm.id]);
     expect(printings[1].games).toEqual(metadata ? ["paper"] : undefined);
-    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([input]) => String(input)))
+      .toEqual([__SCRYFALL_DATA_URL__, printingsShardUrl("7")]);
+  });
+
+  it("resolves the canonical finish printing through the same placeholder fallback", async () => {
+    const { entry, rows } = placeholderWarRoom();
+    const fetchMock = vi.fn(printingsFixtureFetch({ [WAR_ROOM_ORACLE]: rows }, (u) =>
+      u === __SCRYFALL_DATA_URL__
+        ? jsonResponse({ [WAR_ROOM_ORACLE]: entry, "war room": entry })
+        : new Response(null, { status: 404 })));
+    global.fetch = fetchMock;
+
+    const { getCanonicalFinishPrinting, printingsShardUrl } = await loadScryfallModule();
+    const selected = await getCanonicalFinishPrinting(WAR_ROOM_ORACLE, rows);
+
+    expect(selected?.id).toBe(WAR_ROOM_ROWS[1].id);
+    expect(fetchMock.mock.calls.map(([input]) => String(input)))
+      .toEqual([__SCRYFALL_DATA_URL__, printingsShardUrl("7")]);
+    expect(fetchMock).not.toHaveBeenCalledWith(__SCRYFALL_PRINTINGS_SINGLETONS_URL__);
   });
 
   it("throws when card image is not in local data (no API fallback)", async () => {
@@ -1294,15 +1246,27 @@ describe("card image rotation — landscape faces (issue #9502)", () => {
 
   it("leaves an older transform face upright and accepts older printing faces", async () => {
     const mod = await loadScryfallModule();
-    global.fetch = vi.fn()
-      .mockResolvedValueOnce(jsonResponse({ legacy: multiFaceEntry("legacy", "transform", "Creature // Creature", [{ name: "Legacy Front" }, { name: "Legacy Back" }]) }))
-      .mockResolvedValueOnce(jsonResponse({ legacy: [{ ...validPrintingEntry(), faces: [{ normal: "https://img.example/legacy-pin.jpg" }] }] }));
-    const image = await mod.fetchCardImageAssetByOracleId("legacy", "Legacy Back");
-    expect(image.src).toBe("https://img.example/Legacy%20Back.jpg");
+    const delver = multiFaceEntry(delverOracle, "transform", "Creature — Human Wizard // Creature — Human Insect", [
+      { name: "Delver of Secrets" },
+      { name: "Insectile Aberration" },
+    ]);
+    const pin = {
+      ...validPrintingEntry(),
+      id: "11bf83bb-c95b-4b4f-9a56-ce7a1816307a",
+      set: "isd",
+      collector_number: "51",
+      faces: [{ normal: "https://img.example/delver-pin.jpg" }],
+    };
+    global.fetch = vi.fn(printingsFixtureFetch({ [delverOracle]: [pin] }, (u) =>
+      u === __SCRYFALL_DATA_URL__
+        ? jsonResponse({ [delverOracle]: delver, "delver of secrets": delver })
+        : new Response(null, { status: 404 })));
+    const image = await mod.fetchCardImageAssetByOracleId(delverOracle, "Insectile Aberration");
+    expect(image.src).toBe("https://img.example/Insectile%20Aberration.jpg");
     expect(image.isRotated).toBe(false);
-    const printings = await mod.getCardPrintings("legacy");
+    const printings = await mod.getCardPrintings(delverOracle);
     expect(printings).toHaveLength(1);
-    expect(mod.resolvePrintingImageUrl(printings[0], 0, "normal")).toBe("https://img.example/legacy-pin.jpg");
+    expect(mod.resolvePrintingImageUrl(printings[0], 0, "normal")).toBe("https://img.example/delver-pin.jpg");
   });
 });
 
@@ -2265,6 +2229,130 @@ describe("per-oracle printings shard loader", () => {
   });
 });
 
+describe("per-oracle printings accessor", () => {
+  const witnessCatalog = { [WITNESS_ORACLE]: WITNESS_ROWS };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const calledUrls = (fetchMock: { mock: { calls: unknown[][] } }) =>
+    fetchMock.mock.calls.map(([url]) => String(url));
+
+  function stubFetch(fallback?: (url: string) => Response | Promise<Response>) {
+    const fetchMock = vi.fn(printingsFixtureFetch(witnessCatalog, fallback));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  // The client targets ES2020, which does not expose Promise.withResolvers.
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  it("reads a cold oracle from its shard alone, never the full catalog", async () => {
+    const fetchMock = stubFetch();
+    const { getCardPrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3")]);
+  });
+
+  it("reads a resident full catalog without refetching it, and an oracle it lacks as [] without a shard", async () => {
+    const fetchMock = stubFetch();
+    const { getCardPrintings, loadPrintingsData } = await loadScryfallModule();
+
+    await expect(loadPrintingsData()).resolves.not.toBeNull();
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    await expect(getCardPrintings(SEEDSHIP_ORACLE)).resolves.toEqual([]);
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__]);
+  });
+
+  it("never falls back to the full catalog when a shard fails, and retries the shard", async () => {
+    const { getCardPrintings, printingsShardUrl } = await loadScryfallModule();
+    let failShard = true;
+    const served = printingsFixtureFetch(witnessCatalog);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (failShard && url === printingsShardUrl("3")) {
+        failShard = false;
+        return new Response(null, { status: 503 });
+      }
+      return served(url);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual([]);
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3"), printingsShardUrl("3")]);
+    expect(calledUrls(fetchMock)).not.toContain(__SCRYFALL_PRINTINGS_URL__);
+  });
+
+  it("joins a full-catalog load already in flight instead of fetching the shard", async () => {
+    const gate = deferred();
+    const served = printingsFixtureFetch(witnessCatalog);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === __SCRYFALL_PRINTINGS_URL__) await gate.promise;
+      return served(url);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { getCardPrintings, loadPrintingsData } = await loadScryfallModule();
+
+    void loadPrintingsData();
+    const read = getCardPrintings(WITNESS_ORACLE);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__]);
+
+    gate.resolve();
+    await expect(read).resolves.toEqual(WITNESS_ROWS);
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__]);
+  });
+
+  it("reads the shard when the joined full-catalog load fails", async () => {
+    const served = printingsFixtureFetch(witnessCatalog);
+    const fetchMock = vi.fn(async (url: string) =>
+      url === __SCRYFALL_PRINTINGS_URL__ ? new Response(null, { status: 503 }) : served(url));
+    vi.stubGlobal("fetch", fetchMock);
+    const { getCardPrintings, loadPrintingsData, printingsShardUrl } = await loadScryfallModule();
+
+    void loadPrintingsData();
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__, printingsShardUrl("3")]);
+  });
+
+  it("answers the alternates predicate from the retained per-oracle list, and never loads", async () => {
+    const fetchMock = stubFetch();
+    const { hasAlternatePrintingsSync, loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    expect(hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(false);
+    expect(hasAlternatePrintingsSync(SEEDSHIP_ORACLE)).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await loadOraclePrintings(WITNESS_ORACLE);
+    await loadOraclePrintings(SEEDSHIP_ORACLE);
+    expect(hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(true);
+    expect(hasAlternatePrintingsSync(SEEDSHIP_ORACLE)).toBe(false);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3"), printingsShardUrl("0")]);
+
+    const residentFetch = stubFetch();
+    const resident = await loadScryfallModule();
+    await expect(resident.loadPrintingsData()).resolves.not.toBeNull();
+    expect(resident.hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(true);
+    expect(resident.hasAlternatePrintingsSync(SEEDSHIP_ORACLE)).toBe(false);
+    expect(calledUrls(residentFetch)).toEqual([__SCRYFALL_PRINTINGS_URL__]);
+  });
+
+  it("makes the alternates predicate current as soon as the accessor settles", async () => {
+    const fetchMock = stubFetch();
+    const { getCardPrintings, hasAlternatePrintingsSync, printingsShardUrl } = await loadScryfallModule();
+
+    await getCardPrintings(WITNESS_ORACLE);
+    expect(hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(true);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3")]);
+  });
+});
+
 describe("printings shard warm-up", () => {
   const FAMILY = Array.from({ length: 16 }, (_, i) => i.toString(16));
   const witnessCatalog = { [WITNESS_ORACLE]: WITNESS_ROWS };
@@ -2327,7 +2415,7 @@ describe("printings shard warm-up", () => {
     const recorder = drainRecorder();
     const fetchMock = vi.fn(async (url: string) => recorder.wrap(url, printingsFixtureResponse(witnessCatalog, url)!));
     vi.stubGlobal("fetch", fetchMock);
-    const { hasAlternatePrintingsSync, isCardDataResident, printingsShardUrl, warmPrintingsShards } =
+    const { getCardPrintings, hasAlternatePrintingsSync, isCardDataResident, printingsShardUrl, warmPrintingsShards } =
       await loadScryfallModule();
     const familyUrls = FAMILY.map(printingsShardUrl);
 
@@ -2341,6 +2429,11 @@ describe("printings shard warm-up", () => {
 
     await expect(warmPrintingsShards()).resolves.toBe("warmed");
     expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    // The warm-up retained no shard, so the accessor fetches its own (the
+    // recorder makes that read's parse throw, so the call is what is asserted).
+    await getCardPrintings(WITNESS_ORACLE);
+    expect(calledUrls(fetchMock).slice(16)).toEqual([printingsShardUrl("3")]);
   });
 
   it("reports a transient shard failure as failed and retries the family on the next call", async () => {
@@ -2402,12 +2495,17 @@ describe("printings shard warm-up", () => {
   });
 
   it.each([404, 410, 403])("reports a family whose every shard answers %i as not served, and keeps that answer", async (status) => {
-    const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses(() => status);
+    const { fetchMock, getCardPrintings, printingsShardUrl, warmPrintingsShards } =
+      await loadWithShardStatuses(() => status);
 
     await expect(warmPrintingsShards()).resolves.toBe("not-served");
     expect(fetchMock).toHaveBeenCalledTimes(16);
     await expect(warmPrintingsShards()).resolves.toBe("not-served");
     expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    // Online reads [] where the family is not served, as offline does.
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual([]);
+    expect(calledUrls(fetchMock).slice(16)).toEqual([printingsShardUrl("3")]);
   });
 
   it.each([503, 500, 408, 429])("reports a family whose every shard answers %i as failed, and retries it", async (status) => {

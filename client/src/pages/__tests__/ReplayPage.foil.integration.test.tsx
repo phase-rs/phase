@@ -9,6 +9,7 @@ import init, {
 import { App } from "../../App";
 import type { GameAction, GameState } from "../../adapter/types";
 import { displayFinish } from "../../services/cardImageLookup";
+import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 import { useGameStore } from "../../stores/gameStore";
 import { FORMAT_DEFAULTS } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -167,13 +168,16 @@ it("preserves retained finishes through the replay worker and shares the route c
 
   const art = [island, pearl, plains];
   const faces = (card: typeof island) => [{ normal: url(card) }];
+  const printings = Object.fromEntries(art.map((card) => [card.oracle, [{
+    id: card.id, set: card.set, set_name: card.set, collector_number: card.collector,
+    released_at: "2020-01-01", border_color: "black", frame_effects: [], full_art: false, faces: faces(card),
+  }]]));
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path.includes("card-data.json")) return Response.json(database);
-    if (path.includes("scryfall-printings")) return Response.json(Object.fromEntries(art.map((card) => [card.oracle, [{
-      id: card.id, set: card.set, set_name: card.set, collector_number: card.collector,
-      released_at: "2020-01-01", border_color: "black", frame_effects: [], full_art: false, faces: faces(card),
-    }]])));
+    if (path.includes("scryfall-printings-singletons")) return Response.json({});
+    const printingsFile = printingsFixtureResponse(printings, path);
+    if (printingsFile) return printingsFile;
     if (path.includes("scryfall-data")) return Response.json(Object.fromEntries(art.map((card) => [card.oracle, {
       oracle_id: card.oracle, name: card.name, face_names: [card.name.toLowerCase()], layout: "normal",
       mana_cost: "", cmc: 2, type_line: "", colors: [], color_identity: [], keywords: [], faces: faces(card),
