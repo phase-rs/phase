@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
+import type { GameObject } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
@@ -15,6 +16,18 @@ if (!envelope || typeof envelope !== "object" || !("data" in envelope)
 }
 const contractState = envelope.data.state;
 const BASICS = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
+// The committed engine export supplies the complete runtime card definition.
+const packRatFixture = JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/p.jsonl", import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith('{"key":"pack rat",'))!) as {
+    card: {
+      name: string;
+      mana_cost: GameObject["mana_cost"];
+      card_type: GameObject["card_types"];
+      abilities: GameObject["abilities"];
+      static_abilities: GameObject["static_definitions"];
+    };
+  };
+const packRat = packRatFixture.card;
 
 function discardPrompt(count: number) {
   const cards = Array.from({ length: count }, (_, index) => {
@@ -24,24 +37,31 @@ function discardPrompt(count: number) {
     }).build();
   });
   const ids = cards.map((card) => card.id);
-  // A cost's discard of two. The engine only accepts a cleanup discard for a
-  // hand over seven, and a saved effect discard must say which occurrence owns it.
-  const source = gameObjectFactory.land().onBattlefield().ownedBy(0).named("Forest").withId(100).build();
+  // Pack Rat: "{2}{B}, Discard a card: Create a token that's a copy of this creature."
+  // Keep PayCost: cleanup only accepts a hand over seven, and an effect
+  // discard must identify the resolving occurrence that owns it.
+  const source = gameObjectFactory.creature(1, 1).onBattlefield().ownedBy(0).named(packRat.name).withId(100).params({
+    card_types: packRat.card_type, mana_cost: packRat.mana_cost,
+    abilities: packRat.abilities, static_definitions: packRat.static_abilities,
+  }).build();
   return {
     ...contractState,
     ...gameStateFactory.withPlayers({ id: 0, hand: ids }, 1)
       .withObjects(...cards, source)
-      .waitingFor({ type: "DiscardChoice", data: { player: 0, count: 2, cards: ids, source_id: source.id, effect_kind: "PayCost" } })
+      .waitingFor({ type: "DiscardChoice", data: { player: 0, count: 1, cards: ids, source_id: source.id, effect_kind: "PayCost" } })
       .build(),
   };
 }
 
 async function loadDiscard(page: Page, count: number) {
-  const database = Object.fromEntries(BASICS.map((name) => [name.toLowerCase(), {
-    name, mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
-    power: null, toughness: null, loyalty: null, defense: null, oracle_text: null,
-    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
-  }]));
+  const database = {
+    ...Object.fromEntries(BASICS.map((name) => [name.toLowerCase(), {
+      name, mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
+      power: null, toughness: null, loyalty: null, defense: null, oracle_text: null,
+      abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+    }])),
+    [packRat.name.toLowerCase()]: packRat,
+  };
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -71,6 +91,30 @@ test("a seven-card discard shows large cards that grow with the screen", async (
   await expect.poll(tileWidth(tiles)).toBe(170);
   await page.setViewportSize({ width: 3840, height: 2160 });
   await expect.poll(tileWidth(tiles)).toBe(340);
+  // offsetWidth alone misses overlapping 340px buttons in undersized tracks.
+  // Wait for their entrance transforms too, then inspect the painted bounds.
+  await expect.poll(() => tiles.evaluateAll((elements) =>
+    Math.min(...elements.map((element) => element.getBoundingClientRect().width)),
+  )).toBeGreaterThanOrEqual(339.99);
+  const boxes = await tiles.evaluateAll((elements) => elements.map((element) => {
+    const { left, right, top, bottom } = element.getBoundingClientRect();
+    return { left, right, top, bottom };
+  }));
+  let rowCount = 1;
+  let neighbours = 0;
+  for (let index = 1; index < boxes.length; index += 1) {
+    const previous = boxes[index - 1];
+    const current = boxes[index];
+    if (Math.abs(current.top - previous.top) < 1) {
+      neighbours += 1;
+      expect(previous.right).toBeLessThanOrEqual(current.left + 0.01);
+    } else {
+      rowCount += 1;
+      expect(previous.bottom).toBeLessThanOrEqual(current.top + 0.01);
+    }
+  }
+  expect(rowCount).toBeGreaterThan(1);
+  expect(neighbours).toBeGreaterThan(0);
 });
 
 test("a thirty-card choice keeps compact cards and never scrolls sideways", async ({ page }) => {
@@ -83,3 +127,20 @@ test("a thirty-card choice keeps compact cards and never scrolls sideways", asyn
   });
   expect(sideways).toBeLessThanOrEqual(0);
 });
+
+for (const count of [7, 13]) {
+  test(`a ${count}-card choice keeps a 92px floor at 320px without horizontal scrolling`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 844 });
+    const tiles = await loadDiscard(page, count);
+    await expect.poll(() => tiles.evaluateAll((elements) =>
+      Math.min(...elements.map((element) => element.getBoundingClientRect().width)),
+    )).toBeGreaterThanOrEqual(91.99);
+    const overflow = await tiles.first().evaluate((tile) => {
+      const scroller = tile.closest(".overflow-y-auto") as HTMLElement;
+      // The grid and the page: the dialog itself holds the peek tab, which
+      // overhangs its edge by design.
+      return [scroller, document.documentElement].map((element) => element.scrollWidth - element.clientWidth);
+    });
+    for (const sideways of overflow) expect(sideways).toBeLessThanOrEqual(0);
+  });
+}

@@ -48,10 +48,10 @@ afterEach(cleanup);
 
 describe("SelectableCardGrid tile size", () => {
   it.each([
-    [7, "min(calc(170px * var(--screen-scale)), 28vw)"],
-    [12, "min(calc(170px * var(--screen-scale)), 28vw)"],
-    [13, "min(calc(116px * var(--screen-scale)), 24vw)"],
-    [30, "min(calc(116px * var(--screen-scale)), 24vw)"],
+    [7, "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"],
+    [12, "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"],
+    [13, "max(92px, min(calc(116px * var(--screen-scale)), 24vw))"],
+    [30, "max(92px, min(calc(116px * var(--screen-scale)), 24vw))"],
   ])("sizes a set of %i cards to grow with the screen", (count, width) => {
     const ids = Array.from({ length: count }, (_, index) => index + 1);
     const bears = Object.fromEntries(ids.map((id) => [id, obj(id, "Grizzly Bears")]));

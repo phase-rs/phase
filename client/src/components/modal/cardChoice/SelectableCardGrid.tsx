@@ -46,8 +46,8 @@ const LARGE_TILE_LIMIT = 12;
 // its width, and a large set keeps compact tiles so more of it fits at once.
 function gridTileVars(count: number): CSSProperties {
   const width = count <= LARGE_TILE_LIMIT
-    ? "min(calc(170px * var(--screen-scale)), 28vw)"
-    : "min(calc(116px * var(--screen-scale)), 24vw)";
+    ? "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"
+    : "max(92px, min(calc(116px * var(--screen-scale)), 24vw))";
   return { "--card-w": width, "--card-h": "calc(var(--card-w) * 1.4)" } as CSSProperties;
 }
 
