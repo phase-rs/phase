@@ -5096,7 +5096,7 @@ pub(crate) struct DefenderStop {
     /// Each stopped slot, with the schedule its performance declared there (an attacker's record
     /// from index 0 when it declared none).
     slots: Vec<(DecisionSlot, Vec<(u32, Ranking)>)>,
-    /// The subjects every stopped slot may name, in `get_valid_attack_targets` order.
+    /// The subjects the walk tries at every stopped slot, in `get_valid_attack_targets` order.
     candidates: Vec<AnnouncementSubject>,
 }
 
@@ -5233,8 +5233,8 @@ fn defender_stop(
 
 /// CR 603.3d + CR 601.2c: the stop of a performance that ended at the target prompt of
 /// `source_id`'s trigger because the seat `declared` names at that slot at `index` has left the
-/// game; the seats it may name instead are the ones the attacking player may attack (CR 508.1b).
-/// A seat still in the game replays as declared.
+/// game; the walk tries instead the seats the active player may attack (CR 508.1b), a subset of
+/// what the trigger may target. A seat still in the game replays as declared.
 fn announced_stop(
     frame: &GameState,
     declared: Option<&DecisionTemplate>,

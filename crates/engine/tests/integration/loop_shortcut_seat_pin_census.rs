@@ -395,8 +395,8 @@ fn no_target_class_producer_constructs_a_choice_class_player_pin() {
          declaration it builds is replayed from the offer frame, and `defender_subject`'s \
          defender mint, an `AttackTarget`-point seat chosen by the attacking player \
          (CR 508.1b + CR 115.1), and `announced_stop`'s read of the seat a trigger's \
-         declaration names at its target stop and its mint of the seats that slot may name \
-         instead, each at a CR 601.2c target point, so TARGET-class. \
+         declaration names at its target stop and its mint of the seats the walk tries \
+         there instead, each at a CR 601.2c target point, so TARGET-class. \
          A MISSING producer is the revert this row exists to catch; an EXTRA file is \
          a new producer that must be classified rather than absorbed. got {ranked:?}"
     );
