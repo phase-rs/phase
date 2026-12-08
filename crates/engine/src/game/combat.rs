@@ -3688,6 +3688,32 @@ impl BlockDeclarationConstraints {
         best
     }
 
+    fn find_declaration(
+        &self,
+        start: usize,
+        remaining_blockers: usize,
+        chosen: &mut Vec<(ObjectId, ObjectId)>,
+        accept: &mut impl FnMut(&[(ObjectId, ObjectId)]) -> bool,
+    ) -> bool {
+        if accept(chosen) {
+            return true;
+        }
+        if remaining_blockers == 0 {
+            return false;
+        }
+        for (index, choices) in self.choices.iter().enumerate().skip(start) {
+            for choice in choices.iter().filter(|choice| !choice.is_empty()) {
+                let len = chosen.len();
+                chosen.extend_from_slice(choice);
+                if self.find_declaration(index + 1, remaining_blockers - 1, chosen, accept) {
+                    return true;
+                }
+                chosen.truncate(len);
+            }
+        }
+        false
+    }
+
     fn search_free(
         &self,
         state: &GameState,
@@ -3908,15 +3934,49 @@ pub fn complete_blocker_proposal(
 ) -> crate::types::actions::GameAction {
     let constraints = BlockDeclarationConstraints::build(state, player);
     let required = constraints.max_free_score(state);
-    let valid = validate_blockers_core(state, player, proposed).is_ok()
-        && constraints.score_with_state(state, proposed) >= required
-        && !block_tax_rejects(state, player, proposed, posture);
+    let valid = blocker_proposal_is_accepted(state, &constraints, required, proposed, posture);
     let assignments = if valid {
         proposed.to_vec()
     } else {
         constraints.best_free_declaration(state).0
     };
     crate::types::actions::GameAction::DeclareBlockers { assignments }
+}
+
+/// CR 509.1b + CR 509.1c: the first legal declaration within the distinct-blocker
+/// allowance (in choice order) that satisfies the caller's preference and the
+/// same acceptance check as `complete_blocker_proposal`.
+pub fn find_blocker_proposal(
+    state: &GameState,
+    player: PlayerId,
+    posture: CombatTaxPosture,
+    mut prefer: impl FnMut(&[(ObjectId, ObjectId)]) -> bool,
+) -> Option<crate::types::actions::GameAction> {
+    let constraints = BlockDeclarationConstraints::build(state, player);
+    let required = constraints.max_free_score(state);
+    let mut assignments = Vec::new();
+    let found = constraints.find_declaration(
+        0,
+        constraints.max_new_blockers,
+        &mut assignments,
+        &mut |proposed| {
+            prefer(proposed)
+                && blocker_proposal_is_accepted(state, &constraints, required, proposed, posture)
+        },
+    );
+    found.then_some(crate::types::actions::GameAction::DeclareBlockers { assignments })
+}
+
+fn blocker_proposal_is_accepted(
+    state: &GameState,
+    constraints: &BlockDeclarationConstraints,
+    required: u32,
+    proposed: &[(ObjectId, ObjectId)],
+    posture: CombatTaxPosture,
+) -> bool {
+    validate_blockers_core(state, constraints.player, proposed).is_ok()
+        && constraints.score_with_state(state, proposed) >= required
+        && !block_tax_rejects(state, constraints.player, proposed, posture)
 }
 
 /// CR 509.1c + CR 509.1f: does this proposal's block tax disqualify it under `posture`?
@@ -3954,9 +4014,8 @@ pub fn complete_blocker_proposals(
     proposals
         .iter()
         .map(|proposal| {
-            let valid = validate_blockers_core(state, player, proposal).is_ok()
-                && constraints.score_with_state(state, proposal) >= required
-                && !block_tax_rejects(state, player, proposal, posture);
+            let valid =
+                blocker_proposal_is_accepted(state, &constraints, required, proposal, posture);
             crate::types::actions::GameAction::DeclareBlockers {
                 assignments: if valid {
                     proposal.clone()
