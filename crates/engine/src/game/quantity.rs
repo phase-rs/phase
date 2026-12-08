@@ -5444,9 +5444,23 @@ fn filtered_tracked_set_size(
     if crate::types::ability::member_filter_has_unsupported_selected_ref(filter) {
         return 0;
     }
+    let counts_cards = filter_names_cards(filter);
     let count = ids
         .iter()
         .filter(|&&oid| {
+            // CR 730.2 + CR 730.3: a merged permanent is one permanent, so
+            // permanent/object-noun counts collapse its absorbed components
+            // (they carry `split_from_merge_survivor`) and count the survivor
+            // once. Card-noun counts ("for each card exiled this way") keep
+            // every component, since each is a card.
+            if !counts_cards
+                && state
+                    .objects
+                    .get(&oid)
+                    .is_some_and(|obj| obj.split_from_merge_survivor.is_some())
+            {
+                return false;
+            }
             // CR 608.2c + CR 614.6: an action-bound count ("the number of
             // creatures sacrificed this way") tallies only members whose
             // recorded producer action equals the bound cause —
