@@ -43,7 +43,7 @@ async function openContest(page: Page, log: "open" | "closed") {
 
 /** How far the roll's winner caption sits from the board column's centre. */
 const offCentre = (page: Page) => page.evaluate(() => {
-  const caption = [...document.querySelectorAll("[role=status] *")]
+  const caption = Array.from(document.querySelectorAll("[role=status] *"))
     .find((element) => element.children.length === 0 && /won the roll/i.test(element.textContent ?? ""));
   const board = document.querySelector("[data-game-board-column]");
   if (!caption || !board) return Number.POSITIVE_INFINITY;
