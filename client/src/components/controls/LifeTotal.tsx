@@ -69,18 +69,20 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   // Flash timer is managed via ref — returning it from this effect would cancel
   // the flash when activeStep advances to the next step.
   useEffect(() => {
-    if (!activeStep || effectPaceRef.current <= 0) return;
+    if (!activeStep) return;
     for (const effect of activeStep.effects) {
       if (effect.event.type !== "LifeChanged") continue;
       const lifeEvent = effect.event;
       if (lifeEvent.data.player_id !== playerId) continue;
 
       const flashLifeChange = () => {
+        const currentEffectPace = effectPaceRef.current;
+        if (currentEffectPace <= 0) return;
         setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
         if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
         flashTimerRef.current = setTimeout(
           () => setFlashColor(null),
-          400 * effectPaceRef.current,
+          400 * currentEffectPace,
         );
       };
 

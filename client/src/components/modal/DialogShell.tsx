@@ -203,9 +203,9 @@ export function DialogShell({
         className={OVERLAY_CLASS}
         data-card-preview-dock="side"
         initial={entranceDuration > 0 ? { opacity: 0 } : false}
-        animate={{ opacity: 1 }}
-        exit={entranceDuration > 0 ? { opacity: 0 } : undefined}
-        transition={{ duration: entranceDuration }}
+        animate={{ opacity: 1, transition: { duration: entranceDuration } }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.2 }}
         onKeyDown={onKeyDown}
       >
         <div
@@ -223,9 +223,9 @@ export function DialogShell({
           data-trapped-dialog={trapFocus ? "" : undefined}
           aria-labelledby={titleId}
           initial={entranceDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
-          animate={{ scale: 1, opacity: 1, y: 0 }}
-          exit={entranceDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : undefined}
-          transition={{ duration: entranceDuration, ease: "easeOut" }}
+          animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: entranceDuration, ease: "easeOut" } }}
+          exit={{ scale: 0.95, opacity: 0, y: 10 }}
+          transition={{ duration: 0.2, ease: "easeOut" }}
           drag
           dragListener={false}
           dragControls={dragControls}
