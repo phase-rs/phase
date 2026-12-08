@@ -324,6 +324,40 @@ describe("LifeTotal effects pacing", () => {
       await playback;
       expect(damageSounds()).toHaveLength(1);
     });
+
+    it("shows Prodigal Pyromancer's hit with Minimal VFX as its step begins at normal combat pacing", async () => {
+      usePreferencesStore.setState({
+        vfxQuality: "minimal",
+        pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1, combat: 1 },
+      });
+      // Prodigal Pyromancer (1/1): "{T}: This creature deals 1 damage to any target."
+      const pyromancer = gameObjectFactory.withId(15).named("Prodigal Pyromancer")
+        .creature(1, 1).ownedBy(1).build();
+      const events: GameEvent[] = [
+        { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: 19 } },
+        { type: "DamageDealt", data: { source_id: 15, target: { Player: 0 }, amount: 1, is_combat: false } },
+      ];
+      let hitStepAt: number | undefined;
+      const unsubscribe = useAnimationStore.subscribe(({ activeStep }) => {
+        if (hitStepAt === undefined
+            && activeStep?.effects.some(({ event }) => event.type === "DamageDealt")) {
+          hitStepAt = Date.now();
+        }
+      });
+      const soundAt: number[] = [];
+      vi.spyOn(audioManager, "playSfx").mockImplementation((sound) => {
+        if (sound === "DamageDealt") soundAt.push(Date.now());
+      });
+      const { steps, playback } = playCombatBatch([pyromancer], events, 19);
+      // The engine reports the loss first; a non-combat hit is not paired with it.
+      expect(steps.map((step) => step.effects.map(({ event }) => event.type)))
+        .toEqual([["LifeChanged"], ["DamageDealt"]]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      await playback;
+      unsubscribe();
+      expect(hitStepAt).toBeDefined();
+      expect(soundAt).toEqual([hitStepAt]);
+    });
   });
 
   describe("visible combat hit timing", () => {
