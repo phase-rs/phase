@@ -67,17 +67,6 @@ The Gaming Explainer’s −3 remains unsupported. Its legacy parse drops the
 “without reminder text” target restriction, so the clause is excluded from
 per-player target announcement.
 
-Pawprint modal coverage now attributes the printed header and each emitted mode row.
-This removes six false silent-drop flags across the five Bloomburrow Seasons and
-Blustering Barnyard. Hela’s Arcanum remains the passing pawprint control.
-Blustering Barnyard still has gaps for the Horse and Ox token riders and for the
-mana ability’s dynamic life-loss quantity. Season of Gathering’s two-pawprint
-mode now chooses Artifact or Enchantment for each selected occurrence. Winding
-Way and Grave Sifter preserve their existing choice paths. Turnabout keeps its
-labeled type choice and applies either tap-state instruction to permanents of
-that type controlled by the target player. This removes one Season of Gathering
-entry from root cause 12.
-
 ## Ranked root causes
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |
@@ -112,7 +101,7 @@ entry from root cause 12.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2326/4404 ≈ 52.8% of all misparse appearances; the top 10 cover 3286/4404 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The top **5** root causes cover 2326/4403 ≈ 52.8% of all misparse appearances; the top 10 cover 3286/4403 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
