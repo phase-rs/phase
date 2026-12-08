@@ -2291,7 +2291,7 @@ for (const seats of [2, 4] as const) {
           };
           const sizes = new ResizeObserver(quiet);
           const mutations = new MutationObserver(quiet);
-          for (const node of [element, ...element.querySelectorAll('[data-opponent-paint-row], [data-opponent-paint-row] > *, [data-battlefield-row], [data-debug-label="Middle Row"]')]) {
+          for (const node of [element, ...Array.from(element.querySelectorAll('[data-opponent-paint-row], [data-opponent-paint-row] > *, [data-battlefield-row], [data-debug-label="Middle Row"]'))]) {
             sizes.observe(node);
           }
           mutations.observe(element, { childList: true, subtree: true });
