@@ -465,11 +465,10 @@ function measureSeats(page: Page, sampleMs = 0, command?: TapCommand, touchPx = 
     return seatResults;
     };
     // command: press that item of the open card menu (a live tap or untap in the mounted board), sample every animation frame for
-    // sampleMs, then take the settled frame. The settled frame is judged as it is. A moving frame is judged too, with three bounded
+    // sampleMs, then take the settled frame. The settled frame is judged as it is. A moving frame is judged too, with two bounded
     // excuses, all for a card that is still on its way from its start place to its end place:
     //  - it may be outside its row, window or seat by no more than it still has to travel (plus 1px), while it is no more than
     //    SLACK_PX (the row's gap) beyond those two places;
-    //  - it may cross a card it changes places with (another line, or the other side of it);
     //  - it may touch a neighbour by touchPx or less (a quarter turn sweeps wider than either end while the neighbour moves off, so
     //    a classic tap passes the row's 8px gap here; its two springs have been seen 4 to 6.5px into each other for a few frames).
     if (!command) return snapshot();
@@ -501,17 +500,9 @@ function measureSeats(page: Page, sampleMs = 0, command?: TapCommand, touchPx = 
             return c[key] >= Math.min(a[key], b[key] + past) - slack && c[key] <= Math.max(a[key], b[key] + past) + slack;
           });
         };
-        const changePlaces = ([p, q]: string[]) => {
-          if (!from[p] || !from[q] || !to[p] || !to[q]) return false;
-          const side = (poses: typeof from) => {
-            const dx = poses[q].x - poses[p].x, dy = poses[q].y - poses[p].y;
-            return Math.abs(dy) > poses[p].h / 2 ? `line ${Math.sign(dy)}` : `beside ${Math.sign(dx)}`;
-          };
-          return side(from) !== side(to);
-        };
         for (const fault of now.faults) {
           const excused = fault.list === "overlaps"
-            ? fault.ids.some((id) => sliding(id, SLACK_PX)) && (changePlaces(fault.ids) || (fault.depth ?? Infinity) <= touchPx)
+            ? fault.ids.some((id) => sliding(id, SLACK_PX)) && (fault.depth ?? Infinity) <= touchPx
             : fault.ids.every((id) => {
               const b = to[id], c = now.poses[id];
               return sliding(id, SLACK_PX) && (fault.depth ?? 0) <= Math.abs(c.x - b.x) + Math.abs(c.y - b.y) + Math.abs(c.w - b.w) / 2 + 1;
@@ -693,9 +684,9 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
       const widths = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => {
         let zoom = 1;
         for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
-        return card.offsetWidth * zoom;
+        return [card.getAttribute("data-permanent-card")!, card.offsetWidth * zoom] as const;
       });
-      return { seat: area.getAttribute("data-testid"), cards: widths.length, widths: widths.sort((a, b) => a - b) };
+      return { seat: area.getAttribute("data-testid"), widths: Object.fromEntries(widths) };
     }));
     const board = { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 8 } as const;
     await loadBoard(page, { ...board, tappedCreatures: [] });
@@ -705,11 +696,12 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
     await page.waitForTimeout(4000);
     await expect(page.locator("[data-tap-angle]")).toHaveCount(what === "one tapped creature" ? seats : 2);
     const tapped = await drawn();
-    expect(tapped.map((seat) => [seat.seat, seat.cards])).toEqual(untapped.map((seat) => [seat.seat, seat.cards]));
+    expect(tapped.map((seat) => [seat.seat, Object.keys(seat.widths).sort()])).toEqual(untapped.map((seat) => [seat.seat, Object.keys(seat.widths).sort()]));
     tapped.forEach((seat, index) => {
-      // 4%: tapped cards on two wrapped lines of an opponent's pane take a few pixels to keep their tilts apart.
-      const smaller = seat.widths.filter((width, card) => width < untapped[index].widths[card] * 0.96);
-      expect(smaller, `${seat.seat} cards drawn smaller than untapped (${untapped[index].widths.join(" ")})`).toEqual([]);
+      // Half a pixel is rounding.
+      const smaller = Object.entries(seat.widths).filter(([id, width]) => width < untapped[index].widths[id] - 0.5)
+        .map(([id, width]) => `card ${id}: ${untapped[index].widths[id].toFixed(1)} to ${width.toFixed(1)}px`);
+      expect(smaller, `${seat.seat} cards drawn smaller than untapped`).toEqual([]);
     });
   });
 }
@@ -1126,6 +1118,23 @@ for (const [tapped, battles] of [["alternate", 8], ["all", 6]] as const) {
   });
 }
 
+// A crowded fixed-size creature grid with room for every tilt keeps its gaps, so a tap moves no card sideways.
+test("3840x2160 3 seats focused, 13 creatures: a roomy creature grid moves no card when one taps", async ({ page }) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  const board = { seats: 3, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 13 } as const;
+  const grid = page.locator('[data-card-swing-clip] [data-battlefield-row="creatures"] [data-permanent-card]');
+  const places = () => grid.evaluateAll((cards) => cards.map((card) => [card.getAttribute("data-permanent-card"), Math.round((card as HTMLElement).getBoundingClientRect().x + (card as HTMLElement).getBoundingClientRect().width / 2)]));
+  await loadBoard(page, { ...board, tappedCreatures: [] });
+  await page.waitForTimeout(4000);
+  const untapped = await places();
+  expect(untapped.length, "the crowded grid is showing").toBeGreaterThanOrEqual(13);
+  await loadBoard(page, { ...board, tappedCreatures: [2] });
+  await page.waitForTimeout(4000);
+  await expect(page.locator("[data-card-swing-clip] [data-tap-angle]").first()).toBeVisible();
+  const tapped = await places();
+  expect(tapped.filter(([, x], index) => Math.abs((x as number) - (untapped[index][1] as number)) > 1)).toEqual([]);
+});
+
 // A seat is only redrawn when the board gives it a reason: a tap on your own land changes no opponent's seat and no zoom, in any frame.
 for (const [width, height, seats] of [[768, 1024, 6], [1024, 768, 8]] as const) {
   test(`${seats} seats split ${width}x${height}: tapping a land redraws no seat at another size, in any frame`, async ({ page }) => {
@@ -1183,9 +1192,33 @@ test("768x1024 split: expanding and regrouping a pile refits the settled seat", 
   const pane = page.getByTestId("player-area-1");
   await pane.getByRole("button", { name: /^Expand .* group$/ }).evaluate((button) => (button as HTMLElement).click());
   await expect.poll(() => seatZoom(page, 1), { message: "refitted after expanding" }).toBe(1);
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(4000);
+  expect(await seatZoom(page, 1), "the expanded seat stays at full size").toBe(1);
   await pane.getByRole("button", { name: /^Collapse .* group$/ }).evaluate((button) => (button as HTMLElement).click());
   await expect.poll(() => seatZoom(page, 1), { message: "refitted after regrouping" }).toBeCloseTo(grouped, 1);
+  await page.waitForTimeout(4000);
+  expect(await seatZoom(page, 1), "the regrouped seat stays fitted").toBeCloseTo(grouped, 1);
+});
+
+// A seat that may have gained room is measured again, and only a size it fits at is ever drawn: no frame at full size on the way.
+test("768x1024 split: resizing the window by a few pixels never draws a zoomed seat at full size", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await loadBoard(page, { seats: 6, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
+  await page.waitForTimeout(5000);
+  const before = await seatZoom(page, 1);
+  expect(before, "the seat is zoomed to fit").toBeLessThan(0.95);
+  await page.evaluate(() => {
+    const seen: number[] = [];
+    (window as unknown as { zooms: number[] }).zooms = seen;
+    const look = () => {
+      seen.push(Number(document.querySelector<HTMLElement>('[data-testid="player-area-1"] > [style*=zoom]')?.style.zoom || 1));
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await page.setViewportSize({ width: 772, height: 1024 });
+  await page.waitForTimeout(5000);
+  expect(await page.evaluate(() => Math.max(...(window as unknown as { zooms: number[] }).zooms))).toBeLessThan(before + 0.05);
 });
 
 test.describe("narrow split board", () => {

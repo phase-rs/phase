@@ -267,6 +267,60 @@ for (const [name, viewport, touch] of [["iPad portrait", { width: 768, height: 1
       expect(wrong).toEqual([]);
       expect(unseen).toEqual([]);
     });
+
+    test("a drag from the graveyard card casts it through the mounted hand", async ({ page }) => {
+      await loadBoard(page, 7, 2, true);
+      const card = page.locator('[data-zone-fan-card="Graveyard"]');
+      await expect(card).toBeVisible();
+      await page.waitForTimeout(1000);
+      if (!touch) {
+        const box = (await card.boundingBox())!;
+        const from = { x: box.x + box.width / 2, y: box.y + 20 };
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await page.mouse.move(from.x, from.y - viewport.height * 0.5, { steps: 20 });
+        await page.mouse.up();
+        await expect(card).toHaveCount(0);
+        return;
+      }
+      // Points where a painted wing face and a painted hand face lie on each other, by which is on top.
+      const shared = await page.evaluate(() => {
+        const found: Record<string, { x: number; y: number; name: string }[]> = {};
+        const fan = "[data-hand-card], [data-zone-fan-card]";
+        for (let x = 0; x < innerWidth; x += 4) for (let y = innerHeight * 0.6; y < innerHeight; y += 4) {
+          const under = [...new Set(document.elementsFromPoint(x, y).map((node) => node.closest<HTMLElement>(fan)).filter((entry): entry is HTMLElement => entry !== null))];
+          if (!under.some((entry) => entry.dataset.zoneFanCard) || !under.some((entry) => entry.matches("[data-hand-card]"))) continue;
+          const top = under[0];
+          (found[top.dataset.zoneFanCard ? "wing" : "hand"] ??= []).push({ x, y, name: top.querySelector("img")?.alt || top.textContent || "" });
+        }
+        return found;
+      });
+      expect(Object.keys(shared).sort(), "faces overlap with each kind on top").toEqual(["hand", "wing"]);
+      const touches = await page.context().newCDPSession(page);
+      // A real hold at a shared point previews the card painted on top there. A hand card's preview closes on release; a wing card's
+      // stays until the next gesture.
+      for (const [points, closes] of [[shared.hand, true], [shared.wing, false]] as const) {
+        const point = points[Math.floor(points.length / 2)];
+        await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+        const preview = page.locator("[data-card-preview]").first();
+        await expect(preview).toBeVisible();
+        expect(await preview.innerHTML()).toContain(point.name.trim().split(/\n|\{/)[0].slice(0, 12));
+        await touches.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        if (closes) await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+      }
+      // And a drag that starts on the shared point of the wing completes over the hand: the card is cast.
+      // (On a fresh board: the first touch after a wing preview only closes it.)
+      await loadBoard(page, 7, 2, true);
+      await page.waitForTimeout(1000);
+      const from = shared.wing[Math.floor(shared.wing.length / 2)];
+      await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+      for (let step = 1; step <= 20; step++) {
+        await touches.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - (viewport.height * 0.5 * step) / 20 }] });
+        await page.waitForTimeout(16);
+      }
+      await touches.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect(card).toHaveCount(0);
+    });
   });
 }
 
