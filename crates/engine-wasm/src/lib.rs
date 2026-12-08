@@ -1432,17 +1432,121 @@ pub fn create_initial_state() -> JsValue {
     to_js(&state)
 }
 
-/// Load the card database from a JSON string (card-data.json contents).
+/// Load the card database from the bytes of card-data.json.
 /// Must be called before initialize_game to enable name-based deck resolution.
+/// The bytes become the database's backing text without a further copy, and each face is
+/// typed on its first read. A malformed export throws `Failed to parse card database: …`,
+/// naming the offending record's key; the previously loaded database stays installed.
 #[wasm_bindgen]
-pub fn load_card_database(json_str: &str) -> Result<u32, JsValue> {
-    let db = CardDatabase::from_json_str(json_str)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse card database: {}", e)))?;
+pub fn load_card_database(card_data: Vec<u8>) -> Result<u32, JsValue> {
+    install_card_database(card_data).map_err(|message| JsValue::from_str(&message))
+}
+
+/// Load `card_data` through the production loader and install it; on failure, return the
+/// message the export throws and leave the installed database unchanged.
+fn install_card_database(card_data: Vec<u8>) -> Result<u32, String> {
+    let db = CardDatabase::from_export_bytes(card_data)
+        .map_err(|error| format!("Failed to parse card database: {error}"))?;
     let count = db.card_count() as u32;
     CARD_DB.with(|cell| {
         *cell.borrow_mut() = Some(std::sync::Arc::new(db));
     });
     Ok(count)
+}
+
+#[cfg(test)]
+mod card_database_bridge_tests {
+    use super::*;
+    use engine::types::card::CardFace;
+    use serde_json::json;
+
+    /// A card-data export: one JSON object of `(key, record)` pairs.
+    fn export(records: &[(&str, serde_json::Value)]) -> Vec<u8> {
+        let object: serde_json::Map<String, serde_json::Value> = records
+            .iter()
+            .map(|(key, record)| ((*key).to_string(), record.clone()))
+            .collect();
+        serde_json::to_vec(&object).unwrap()
+    }
+
+    fn face(name: &str) -> serde_json::Value {
+        serde_json::to_value(CardFace {
+            name: name.to_string(),
+            ..CardFace::default()
+        })
+        .unwrap()
+    }
+
+    fn installed_card_count() -> Option<usize> {
+        CARD_DB.with(|cell| cell.borrow().as_ref().map(|db| db.card_count()))
+    }
+
+    #[test]
+    fn the_bridge_installs_a_lazily_typed_database() {
+        let count = load_card_database(export(&[("alpha", face("Alpha")), ("beta", face("Beta"))]))
+            .expect("a well-formed export loads");
+
+        assert_eq!(count, 2);
+        CARD_DB.with(|cell| {
+            let installed = cell.borrow();
+            let db = installed
+                .as_ref()
+                .expect("the bridge installs the database");
+            assert_eq!(db.card_count(), 2);
+            assert_eq!(db.typed_face_count(), 0);
+            let alpha = db
+                .get_face_by_name("Alpha")
+                .expect("Alpha is in the database");
+            assert_eq!(alpha.name, "Alpha");
+            assert_eq!(db.typed_face_count(), 1);
+        });
+    }
+
+    #[test]
+    fn a_malformed_export_fails_naming_its_key_and_keeps_the_installed_database() {
+        assert_eq!(
+            install_card_database(export(&[("alpha", face("Alpha"))])),
+            Ok(1)
+        );
+
+        let message = install_card_database(export(&[
+            ("alpha", face("Alpha")),
+            ("lightning bolt", json!(5)),
+        ]))
+        .expect_err("a record that is not a card fails the load");
+        assert!(
+            message.starts_with(
+                "Failed to parse card database: card-data record `lightning bolt` does not deserialize: "
+            ),
+            "{message}"
+        );
+        assert_eq!(installed_card_count(), Some(1));
+
+        let message = install_card_database(b"[]".to_vec())
+            .expect_err("an export that is not an object of records fails the load");
+        assert!(
+            message.starts_with(
+                "Failed to parse card database: card data is not a JSON object of card records"
+            ),
+            "{message}"
+        );
+        assert_eq!(installed_card_count(), Some(1));
+
+        // A byte sequence a `&str` parameter could never carry.
+        let mut not_utf8 = export(&[("alpha", face("Alpha"))]);
+        let name_at = not_utf8
+            .windows(b"Alpha".len())
+            .position(|window| window == b"Alpha")
+            .expect("the export carries the face name");
+        not_utf8.insert(name_at + 1, 0xFF);
+        let message =
+            install_card_database(not_utf8).expect_err("bytes that are not UTF-8 fail the load");
+        assert!(
+            message.starts_with("Failed to parse card database: card data is not UTF-8"),
+            "{message}"
+        );
+        assert_eq!(installed_card_count(), Some(1));
+    }
 }
 
 /// Load the combo table (combo-table.json). Optional: with no table loaded the
@@ -11808,7 +11912,9 @@ mod tests {
                     "replacements": [],
                     "keywords": []
                 }
-            }"#,
+            }"#
+            .as_bytes()
+            .to_vec(),
         )
         .expect("Disruptor Flute fixture database must load");
     }
@@ -12936,7 +13042,7 @@ mod tests {
             }
         })
         .to_string();
-        load_card_database(&json).unwrap();
+        load_card_database(json.into_bytes()).unwrap();
     }
 
     fn legacy_ready_state_json() -> String {

@@ -159,7 +159,7 @@ describe("custom Cube submission to real Limited game", () => {
     ]);
     await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
     await initEngine({ module_or_path: await WebAssembly.compile(engineBytes) });
-    const data = cardData();
+    const data = new TextEncoder().encode(cardData());
     const adapter = new DraftAdapter();
     expect(await adapter.loadCardDatabase(data)).toBeGreaterThan(0);
     loadEngineCards(data);
@@ -602,7 +602,7 @@ describe("custom Cube submission to real Limited game", () => {
       const { card } = JSON.parse(entry) as { card: unknown };
       return [key, card] as const;
     }));
-    expect(loadEngineCards(JSON.stringify(Object.fromEntries(cards)))).toBe(3);
+    expect(loadEngineCards(new TextEncoder().encode(JSON.stringify(Object.fromEntries(cards))))).toBe(3);
     try {
       const stamp = (collector_number: string, finish: NonNullable<CardPrinting["resolved_finish"]>) => ({
         set_code: "iko", collector_number, finish,
@@ -741,7 +741,7 @@ describe("custom Cube submission to real Limited game", () => {
       expect(export_game_state_json()).toBe(beforeRefusal);
     } finally {
       clear_game_state();
-      loadEngineCards(cardData());
+      loadEngineCards(new TextEncoder().encode(cardData()));
     }
   });
 

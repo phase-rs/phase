@@ -400,7 +400,7 @@ export class DraftPodHostAdapter {
         if (!resp.ok) {
           throw new Error(`Failed to load card data: ${resp.status}`);
         }
-        const cardData = await resp.text();
+        const cardData = new Uint8Array(await resp.arrayBuffer());
         abortIfRequested();
         await new DraftAdapter().loadCardDatabase(cardData);
         abortIfRequested();

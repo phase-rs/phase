@@ -1559,10 +1559,14 @@ pub fn default_planar_deck_entries(db: &CardDatabase) -> Vec<DeckEntry> {
 
 pub fn default_scheme_deck_entries(db: &CardDatabase) -> Vec<DeckEntry> {
     let valid_subtypes = db.valid_subtypes();
+    // Filter on headers first, so only Scheme faces are typed for the coverage check.
     let mut schemes: Vec<CardFace> = db
-        .face_iter()
-        .map(|(_, face)| face)
-        .filter(|face| face.card_type.core_types.contains(&CoreType::Scheme))
+        .face_headers()
+        .filter(|(_, header)| header.card_type.core_types.contains(&CoreType::Scheme))
+        .map(|(key, _)| {
+            db.face_for_key(key)
+                .expect("a header's key is stored in the same face index")
+        })
         .filter(|face| {
             crate::game::coverage::card_face_coverage_with_subtypes(face, valid_subtypes)
                 .is_supported()

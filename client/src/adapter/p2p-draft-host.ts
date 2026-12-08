@@ -873,7 +873,7 @@ export class P2PDraftHost {
     if (!resp.ok) {
       throw new Error(`Failed to load card data: ${resp.status}`);
     }
-    await this.adapter.loadCardDatabase(await resp.text());
+    await this.adapter.loadCardDatabase(new Uint8Array(await resp.arrayBuffer()));
     this.cardDatabaseLoaded = true;
   }
 

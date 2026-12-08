@@ -59,73 +59,57 @@ impl From<Arc<CardDatabase>> for CardDbHandle {
     }
 }
 
-/// A `face_index` entry: typed at load, or a test loader's raw record typed on first read.
-// Typed stays inline so production faces keep CardFace's size; only the test-only Raw is boxed.
-#[cfg_attr(feature = "test-support", allow(clippy::large_enum_variant))]
+/// A `face_index` entry: typed at load (native eager loaders) or an export record typed on first
+/// read (the lazy loader).
 pub(crate) enum FaceSlot {
-    Typed(CardFace),
-    #[cfg(feature = "test-support")]
+    Typed(Box<CardFace>),
     Raw(Box<RawFace>),
 }
 
-const _: () = assert!(std::mem::size_of::<FaceSlot>() == std::mem::size_of::<CardFace>());
+// Each slot is a pointer, so a face index does not reserve a typed face per bucket.
+const _: () = assert!(std::mem::size_of::<FaceSlot>() <= 2 * std::mem::size_of::<usize>());
 
 /// An export record kept as a range of the text it was read from, typed on its first read.
-#[cfg(feature = "test-support")]
 pub(crate) struct RawFace {
     text: Arc<String>,
     record: std::ops::Range<usize>,
-    name: String,
-    card_type: CardType,
-    scryfall_oracle_id: Option<String>,
-    face: OnceLock<CardFace>,
+    header: FaceHeader,
+    face: OnceLock<Box<CardFace>>,
 }
 
 impl FaceSlot {
     fn face(&self) -> &CardFace {
         match self {
             FaceSlot::Typed(face) => face,
-            #[cfg(feature = "test-support")]
+            // Under `RecordValidation::AtLoad` the record was already deserialized at load, so
+            // this panic is an invariant violation. Under the test-only `OnFirstRead` it is the
+            // deferred input error.
             FaceSlot::Raw(raw) => raw.face.get_or_init(|| {
-                serde_json::from_str::<CardExportEntry>(&raw.text[raw.record.clone()])
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "card-data record for `{}` does not deserialize: {error}",
-                            raw.name
-                        )
-                    })
-                    .face
+                Box::new(
+                    serde_json::from_str::<CardExportEntry>(&raw.text[raw.record.clone()])
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "card-data record for `{}` does not deserialize: {error}",
+                                raw.header.name
+                            )
+                        })
+                        .face,
+                )
             }),
         }
     }
 
-    fn name(&self) -> &str {
+    /// The single header authority: the fields corpus scans read, without typing a raw face.
+    fn header(&self) -> FaceHeaderView<'_> {
         match self {
-            FaceSlot::Typed(face) => &face.name,
-            #[cfg(feature = "test-support")]
-            FaceSlot::Raw(raw) => &raw.name,
-        }
-    }
-
-    fn card_type(&self) -> &CardType {
-        match self {
-            FaceSlot::Typed(face) => &face.card_type,
-            #[cfg(feature = "test-support")]
-            FaceSlot::Raw(raw) => &raw.card_type,
-        }
-    }
-
-    fn oracle_id(&self) -> Option<&str> {
-        match self {
-            FaceSlot::Typed(face) => face.scryfall_oracle_id.as_deref(),
-            #[cfg(feature = "test-support")]
-            FaceSlot::Raw(raw) => raw.scryfall_oracle_id.as_deref(),
+            FaceSlot::Typed(face) => FaceHeaderView::of_face(face),
+            FaceSlot::Raw(raw) => raw.header.view(),
         }
     }
 }
 
 /// The face store, keyed by lowercased face name.
-/// Test loaders may leave a face untyped until its first read.
+/// The lazy loader leaves a face untyped until its first read.
 #[derive(Default)]
 pub(crate) struct FaceIndex(HashMap<String, FaceSlot>);
 
@@ -161,28 +145,25 @@ impl FaceIndex {
 
     #[cfg(test)]
     pub(crate) fn insert(&mut self, key: String, face: CardFace) {
-        self.0.insert(key, FaceSlot::Typed(face));
+        self.0.insert(key, FaceSlot::Typed(Box::new(face)));
     }
 
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.values().map(FaceSlot::name)
+    /// Every face's header, keyed by storage key, without typing any face.
+    pub(crate) fn headers(&self) -> impl Iterator<Item = (&String, FaceHeaderView<'_>)> {
+        self.0.iter().map(|(key, slot)| (key, slot.header()))
     }
 
-    pub(crate) fn oracle_ids(&self) -> impl Iterator<Item = (&String, Option<&str>)> {
-        self.0.iter().map(|(key, slot)| (key, slot.oracle_id()))
+    /// The header of the face stored under `key`, without typing it.
+    pub(crate) fn header(&self, key: &str) -> Option<FaceHeaderView<'_>> {
+        self.0.get(key).map(FaceSlot::header)
     }
 
-    pub(crate) fn card_types(&self) -> impl Iterator<Item = &CardType> {
-        self.0.values().map(FaceSlot::card_type)
-    }
-
-    #[cfg(test)]
+    #[cfg(feature = "test-support")]
     pub(crate) fn typed_face_count(&self) -> usize {
         self.0
             .values()
             .filter(|slot| match slot {
                 FaceSlot::Typed(_) => true,
-                #[cfg(feature = "test-support")]
                 FaceSlot::Raw(raw) => raw.face.get().is_some(),
             })
             .count()
@@ -194,7 +175,7 @@ impl From<HashMap<String, CardFace>> for FaceIndex {
         Self(
             faces
                 .into_iter()
-                .map(|(key, face)| (key, FaceSlot::Typed(face)))
+                .map(|(key, face)| (key, FaceSlot::Typed(Box::new(face))))
                 .collect(),
         )
     }
@@ -206,6 +187,9 @@ impl PartialEq for FaceIndex {
         self.len() == other.len() && self.iter().all(|(key, face)| other.get(key) == Some(face))
     }
 }
+
+mod face_header;
+pub(crate) use face_header::{FaceHeader, FaceHeaderView};
 
 #[cfg(feature = "test-support")]
 mod fixture_cache;
@@ -270,6 +254,8 @@ impl CardDatabase {
     }
 
     /// Load from a pre-processed card-data export.
+    /// Eager: types every face at load; native whole-corpus walkers (coverage, audits, set
+    /// checks, generators) read typed faces.
     pub fn from_export(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let file = std::fs::File::open(path)?;
         let reader = BufReader::new(file);
@@ -279,6 +265,8 @@ impl CardDatabase {
     /// Load a pre-processed card-data export from an already-open reader.
     /// The stream is read into memory and parsed by [`Self::from_json_str`], because
     /// serde_json parses a `str` much faster than an `io::Read`.
+    /// Eager: types every face at load; native whole-corpus walkers (coverage, audits, set
+    /// checks, generators) read typed faces.
     pub fn from_export_reader<R: Read>(mut reader: R) -> Result<Self, Box<dyn std::error::Error>> {
         let mut json = String::new();
         reader.read_to_string(&mut json)?;
@@ -286,10 +274,23 @@ impl CardDatabase {
     }
 
     /// Load from a card-data export JSON string.
-    /// Used by the WASM bridge to receive card data from the frontend.
+    /// For native and test callers that hold the export as a string; both WASM bridges load
+    /// through [`Self::from_export_bytes`].
+    /// Eager: types every face at load; native whole-corpus walkers (coverage, audits, set
+    /// checks, generators) read typed faces.
     pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
         let entries: HashMap<String, CardExportEntry> = serde_json::from_str(json)?;
         Ok(Self::from_export_entries(entries))
+    }
+
+    /// Production lazy loader. Keeps the export text as the backing store, so resident memory is
+    /// the text plus the indexes and one [`FaceHeader`] per face; each face is typed on its first
+    /// read. Every record is validated at load, so a malformed record fails the load naming its
+    /// key. The input allocation becomes the retained text, with no copy.
+    pub fn from_export_bytes(bytes: Vec<u8>) -> Result<Self, CardDataLoadError> {
+        let text = String::from_utf8(bytes)
+            .map_err(|error| CardDataLoadError::NotUtf8(error.utf8_error()))?;
+        Self::from_export_text_lazily(text, RecordValidation::AtLoad)
     }
 
     /// Test loader: like [`Self::from_export_reader`], but each face is typed on its first read,
@@ -307,35 +308,77 @@ impl CardDatabase {
     pub(crate) fn from_export_text_typing_faces_on_read(
         json: String,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let text = Arc::new(json);
-        // Borrowed raw values are slices of `text`, so each record's range is its address offset.
-        let records: HashMap<String, &serde_json::value::RawValue> = serde_json::from_str(&text)?;
-        let mut parsed = Vec::with_capacity(records.len());
+        Ok(Self::from_export_text_lazily(
+            json,
+            RecordValidation::OnFirstRead,
+        )?)
+    }
+
+    /// The single lazy loader body: every face is stored as its record's range of `text` plus a
+    /// typed [`FaceHeader`]. Records are read in document order and the last occurrence of a
+    /// duplicate key wins, as in the eager loader's `HashMap`.
+    fn from_export_text_lazily(
+        text: String,
+        validation: RecordValidation,
+    ) -> Result<Self, CardDataLoadError> {
+        let text = Arc::new(text);
+        let ExportRecordsInDocumentOrder(records) =
+            serde_json::from_str(&text).map_err(CardDataLoadError::NotAnObjectOfRecords)?;
+        let mut by_key = HashMap::with_capacity(records.len());
         for (key, record) in records {
             let record = record.get();
+            // Borrowed raw values are slices of `text`, so each record's range is its address offset.
             let start = record.as_ptr() as usize - text.as_ptr() as usize;
-            let skeleton: ExportRecordSkeleton = serde_json::from_str(record)?;
-            parsed.push((
-                key,
-                ExportRecord {
-                    face: FaceSlot::Raw(Box::new(RawFace {
-                        text: Arc::clone(&text),
-                        record: start..start + record.len(),
-                        name: skeleton.name,
-                        card_type: skeleton.card_type,
-                        scryfall_oracle_id: skeleton.scryfall_oracle_id,
-                        face: OnceLock::new(),
-                    })),
-                    legalities: skeleton.legalities,
-                    layout: skeleton.layout,
-                    face_order: skeleton.face_index,
-                    printings: skeleton.printings,
-                    rulings: skeleton.rulings,
-                    bracket_signals: skeleton.bracket_signals,
-                },
-            ));
+            let range = start..start + record.len();
+            let export_record = match validation {
+                RecordValidation::AtLoad => {
+                    let entry = match serde_json::from_str::<CardExportEntry>(record) {
+                        Ok(entry) => entry,
+                        Err(source) => return Err(CardDataLoadError::Record { key, source }),
+                    };
+                    ExportRecord {
+                        face: FaceSlot::Raw(Box::new(RawFace {
+                            text: Arc::clone(&text),
+                            record: range,
+                            header: FaceHeader::from_face(entry.face),
+                            face: OnceLock::new(),
+                        })),
+                        legalities: entry.legalities,
+                        layout: entry.layout,
+                        face_order: entry.face_index,
+                        printings: entry.printings,
+                        rulings: entry.rulings,
+                        bracket_signals: entry.bracket_signals,
+                    }
+                }
+                #[cfg(feature = "test-support")]
+                RecordValidation::OnFirstRead => {
+                    let parsed = serde_json::from_str::<FaceHeader>(record).and_then(|header| {
+                        Ok((header, serde_json::from_str::<ExportRecordAux>(record)?))
+                    });
+                    let (header, aux) = match parsed {
+                        Ok(parsed) => parsed,
+                        Err(source) => return Err(CardDataLoadError::Record { key, source }),
+                    };
+                    ExportRecord {
+                        face: FaceSlot::Raw(Box::new(RawFace {
+                            text: Arc::clone(&text),
+                            record: range,
+                            header,
+                            face: OnceLock::new(),
+                        })),
+                        legalities: aux.legalities,
+                        layout: aux.layout,
+                        face_order: aux.face_index,
+                        printings: aux.printings,
+                        rulings: aux.rulings,
+                        bracket_signals: aux.bracket_signals,
+                    }
+                }
+            };
+            by_key.insert(key, export_record);
         }
-        Ok(Self::from_export_records(parsed))
+        Ok(Self::from_export_records(by_key))
     }
 
     fn from_export_entries(entries: HashMap<String, CardExportEntry>) -> Self {
@@ -343,7 +386,7 @@ impl CardDatabase {
             (
                 key,
                 ExportRecord {
-                    face: FaceSlot::Typed(entry.face),
+                    face: FaceSlot::Typed(Box::new(entry.face)),
                     legalities: entry.legalities,
                     layout: entry.layout,
                     face_order: entry.face_index,
@@ -372,7 +415,7 @@ impl CardDatabase {
             if let Some(face_order) = entry.face_order {
                 face_order_index.insert(storage_key.clone(), face_order);
             }
-            if let Some(oracle_id) = entry.face.oracle_id().map(str::to_string) {
+            if let Some(oracle_id) = entry.face.header().scryfall_oracle_id.map(str::to_string) {
                 oracle_id_index
                     .entry(oracle_id.clone())
                     .or_default()
@@ -403,7 +446,9 @@ impl CardDatabase {
         let face_index = FaceIndex(face_index);
         let search_face_keys = build_search_face_keys(&face_index, &face_order_index);
         let name_alias_index = build_name_alias_index(face_index.keys());
-        let creature_type_vocabulary = collect_creature_type_vocabulary(face_index.card_types());
+        let creature_type_vocabulary = collect_creature_type_vocabulary(
+            face_index.headers().map(|(_, header)| header.card_type),
+        );
 
         Self {
             cards: HashMap::new(),
@@ -553,6 +598,13 @@ impl CardDatabase {
             .unwrap_or(&[])
     }
 
+    /// The face stored under `key`, a key a `face_headers*` scan already holds: typed on its
+    /// first read, with no name resolution (as [`Self::printings_for_key`]). A header-first scan
+    /// types through this only the faces it hands out.
+    pub(crate) fn face_for_key(&self, key: &str) -> Option<&CardFace> {
+        self.face_index.get(key)
+    }
+
     /// Returns the official WotC rulings for a card. Returns an empty slice
     /// when the card has no recorded rulings, when the card was loaded via a
     /// path that doesn't record rulings, or when looking up a back-face name
@@ -678,6 +730,9 @@ impl CardDatabase {
         self.cards.iter().map(|(k, v)| (k.as_str(), v))
     }
 
+    /// Types every face on a lazily loaded database; a production scan reads
+    /// `face_headers` / `face_headers_in_scan_order` and types only the faces it
+    /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn face_iter(&self) -> impl Iterator<Item = (&str, &CardFace)> {
         self.face_index.iter().map(|(k, v)| (k.as_str(), v))
     }
@@ -690,11 +745,19 @@ impl CardDatabase {
     /// loads of the same card data. Use this — never `face_iter` — whenever
     /// the ORDER is load-bearing, such as an RNG draw whose result has to
     /// match across peers and replays.
+    ///
+    /// Types every face on a lazily loaded database; a production scan reads
+    /// `face_headers` / `face_headers_in_scan_order` and types only the faces it
+    /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn faces_in_scan_order(&self) -> impl Iterator<Item = &CardFace> {
         self.face_iter_in_scan_order().map(|(_, face)| face)
     }
 
     /// `face_iter` in the deterministic order `faces_in_scan_order` documents.
+    ///
+    /// Types every face on a lazily loaded database; a production scan reads
+    /// `face_headers` / `face_headers_in_scan_order` and types only the faces it
+    /// hands out (through `face_for_key`). Kept for native whole-corpus walkers.
     pub fn face_iter_in_scan_order(&self) -> impl Iterator<Item = (&str, &CardFace)> {
         self.search_face_keys
             .iter()
@@ -718,9 +781,41 @@ impl CardDatabase {
         &self.creature_type_vocabulary
     }
 
+    /// Every face's header, keyed by storage key, in `face_iter`'s (map) order. Reading a header
+    /// types no face.
+    pub(crate) fn face_headers(&self) -> impl Iterator<Item = (&str, FaceHeaderView<'_>)> {
+        self.face_index
+            .headers()
+            .map(|(key, header)| (key.as_str(), header))
+    }
+
+    /// [`Self::face_headers`] in the deterministic scan order [`Self::faces_in_scan_order`]
+    /// documents: identical for any two loads of the same card data, so an order-bearing scan
+    /// (an RNG draw that must match across peers and replays) can read headers without typing a
+    /// face.
+    pub(crate) fn face_headers_in_scan_order(
+        &self,
+    ) -> impl Iterator<Item = (&str, FaceHeaderView<'_>)> {
+        self.search_face_keys.iter().filter_map(|key| {
+            self.face_index
+                .0
+                .get(key)
+                .map(|slot| (key.as_str(), slot.header()))
+        })
+    }
+
+    /// Test support: how many faces have been typed so far.
+    #[cfg(feature = "test-support")]
+    pub fn typed_face_count(&self) -> usize {
+        self.face_index.typed_face_count()
+    }
+
     /// Returns all card names (title-cased as stored in face data), sorted.
     pub fn card_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.face_index.names().map(str::to_string).collect();
+        let mut names: Vec<String> = self
+            .face_headers()
+            .map(|(_, header)| header.name.to_string())
+            .collect();
         names.sort();
         names.dedup();
         names
@@ -955,10 +1050,10 @@ pub(crate) fn build_search_face_keys(
 ) -> Vec<String> {
     // Each face's sort key is read once, not once per comparison.
     let mut keyed: Vec<(&str, usize, &String)> = face_index
-        .oracle_ids()
-        .map(|(key, oracle_id)| {
+        .headers()
+        .map(|(key, header)| {
             (
-                oracle_id.unwrap_or(""),
+                header.scryfall_oracle_id.unwrap_or(""),
                 face_order_index.get(key).copied().unwrap_or(usize::MAX),
                 key,
             )
@@ -1164,14 +1259,72 @@ struct ExportRecord {
     bracket_signals: BracketSignals,
 }
 
-/// The fields of a card-data record the derived indices read; the rest of the record is skipped.
+/// A card-data export that the lazy loader refused.
+#[derive(Debug, thiserror::Error)]
+pub enum CardDataLoadError {
+    #[error("card data is not UTF-8: {0}")]
+    NotUtf8(std::str::Utf8Error),
+    #[error("card data is not a JSON object of card records: {0}")]
+    NotAnObjectOfRecords(#[source] serde_json::Error),
+    #[error("card-data record `{key}` does not deserialize: {source}")]
+    Record {
+        key: String,
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+/// When the lazy loader deserializes each record in full.
+#[derive(Clone, Copy)]
+enum RecordValidation {
+    /// Every record is deserialized once into `CardExportEntry` at load. A malformed record
+    /// fails the load naming its key.
+    AtLoad,
+    /// Test fixtures only. Only the header and auxiliary fields are read at load.
+    #[cfg(feature = "test-support")]
+    OnFirstRead,
+}
+
+/// Every `(key, record)` of an export's top-level object, in document order, duplicates included.
+struct ExportRecordsInDocumentOrder<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
+
+impl<'de> Deserialize<'de> for ExportRecordsInDocumentOrder<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Records;
+
+        impl<'de> serde::de::Visitor<'de> for Records {
+            type Value = ExportRecordsInDocumentOrder<'de>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON object of card records")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                // Every occurrence is visited, so a schema-invalid earlier duplicate fails as it
+                // does in the eager loader, and the first malformed record in document order is
+                // the one named.
+                let mut records = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some(entry) =
+                    map.next_entry::<String, &'de serde_json::value::RawValue>()?
+                {
+                    records.push(entry);
+                }
+                Ok(ExportRecordsInDocumentOrder(records))
+            }
+        }
+
+        deserializer.deserialize_map(Records)
+    }
+}
+
+/// The non-face fields of a card-data record; the first-read loader reads its face's
+/// [`FaceHeader`] separately and skips the rest of the record.
 #[cfg(feature = "test-support")]
 #[derive(Deserialize)]
-struct ExportRecordSkeleton {
-    name: String,
-    card_type: CardType,
-    #[serde(default)]
-    scryfall_oracle_id: Option<String>,
+struct ExportRecordAux {
     #[serde(default)]
     legalities: HashMap<String, String>,
     #[serde(default)]
@@ -1305,11 +1458,15 @@ mod tests {
     #[test]
     fn lazy_and_cached_fixture_loads_are_observably_identical_to_the_eager_load() {
         use super::fixture_cache::{self, Key};
+        use crate::database::integration_fixture;
         use crate::database::search::CardSearchQuery;
         use crate::test_support::{assert_same_database, load_fixture};
 
         let eager = CardDatabase::from_integration_fixture().unwrap();
         let lazy = load_fixture();
+        let production =
+            CardDatabase::from_export_bytes(integration_fixture::json().unwrap().into_bytes())
+                .expect("the production loader accepts the fixture");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture-cache");
         let key = Key {
@@ -1320,21 +1477,17 @@ mod tests {
         fixture_cache::write(&path, key, &lazy).expect("the lazy load is cacheable");
         let cached = fixture_cache::read(&path, key).expect("the written cache is served");
 
-        for db in [&lazy, &cached] {
+        for db in [&lazy, &cached, &production] {
             for (key, slot) in &db.face_index.0 {
                 let FaceSlot::Raw(raw) = slot else {
                     panic!("{key} was typed at load");
                 };
                 let face = eager.face_index.get(key).unwrap();
-                assert_eq!(raw.name, face.name, "{key}");
-                assert_eq!(raw.card_type, face.card_type, "{key}");
-                assert_eq!(raw.scryfall_oracle_id, face.scryfall_oracle_id, "{key}");
+                assert_eq!(raw.header.view(), FaceHeaderView::of_face(face), "{key}");
             }
             assert_eq!(db.card_names(), eager.card_names());
+            assert_eq!(db.typed_face_count(), 0);
         }
-        assert_eq!(cached.face_index.typed_face_count(), 0);
-        assert_same_database(&eager, &lazy);
-        assert_same_database(&eager, &cached);
 
         let walk = |db: &CardDatabase| {
             let faces: std::collections::BTreeMap<String, serde_json::Value> = db
@@ -1366,7 +1519,64 @@ mod tests {
                 subset,
             )
         };
-        assert!(walk(&eager) == walk(&lazy), "whole walks differ");
+        let expected = walk(&eager);
+        for (label, db) in [
+            ("first-read", &lazy),
+            ("cached", &cached),
+            ("production", &production),
+        ] {
+            assert_same_database(&eager, db);
+            assert!(expected == walk(db), "{label}: whole walks differ");
+        }
+    }
+
+    #[test]
+    fn header_walks_type_no_face() {
+        use crate::database::integration_fixture;
+
+        let db = CardDatabase::from_export_bytes(integration_fixture::json().unwrap().into_bytes())
+            .unwrap();
+        let len = db.face_index.len();
+        assert!(len > 1000, "the fixture loads {len} faces");
+        assert_eq!(db.face_headers().count(), len);
+        let scan_keys: Vec<&str> = db
+            .face_headers_in_scan_order()
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(scan_keys.len(), len);
+        assert!(scan_keys.iter().eq(db.search_face_keys.iter()));
+        let (_, bolt) = db
+            .face_headers()
+            .find(|(key, _)| *key == "lightning bolt")
+            .expect("the fixture holds Lightning Bolt");
+        assert_eq!(bolt.name, "Lightning Bolt");
+        assert_eq!(
+            bolt.oracle_text,
+            Some("Lightning Bolt deals 3 damage to any target.")
+        );
+        assert!(db.card_names().len() > 1000);
+        assert_eq!(db.typed_face_count(), 0);
+
+        // Positive control: a typed walk does move the counter.
+        assert_eq!(db.face_iter().count(), len);
+        assert_eq!(db.typed_face_count(), len);
+    }
+
+    #[test]
+    fn production_loader_keeps_the_input_allocation_as_its_text() {
+        use crate::database::integration_fixture;
+
+        let bytes = integration_fixture::json().unwrap().into_bytes();
+        let input = bytes.as_ptr();
+        let db = CardDatabase::from_export_bytes(bytes).unwrap();
+        assert!(db.face_index.len() > 1000);
+        let mut raw_faces = db.face_index.0.values().map(|slot| match slot {
+            FaceSlot::Raw(raw) => raw,
+            FaceSlot::Typed(face) => panic!("{} was typed at load", face.name),
+        });
+        let raw = raw_faces.next().expect("the fixture is not empty");
+        assert!(std::ptr::eq(raw.text.as_ptr(), input));
+        assert_eq!(raw_faces.count() + 1, db.face_index.len());
     }
 
     #[test]

@@ -962,11 +962,11 @@ mod tests {
     /// A well-formed element whose object key is serde_json's private raw-value
     /// token never fails the deck. This lives in server-core, not the engine test
     /// binary, on purpose: `lobby-broker` turns on `serde_json/raw_value`, and
-    /// cargo unifies it into every server-core build, while the engine-only graph
-    /// has it off, so the row would be vacuous there. With `raw_value` on,
-    /// `serde_json::Value`'s own `Deserialize` re-parses such an object as an
-    /// embedded raw document and fails the deck; the decoder's own element
-    /// materialiser never consults the token.
+    /// cargo unifies it into every server-core build, and the engine enables it
+    /// too, so the row is placed beside the decoder it exercises. With
+    /// `raw_value` on, `serde_json::Value`'s own `Deserialize` re-parses such an
+    /// object as an embedded raw document and fails the deck; the decoder's own
+    /// element materialiser never consults the token.
     #[test]
     fn a_raw_value_token_key_inside_an_element_never_fails_the_deck() {
         let frame = r#"{"main_deck":["Forest"],"printings":[

@@ -19881,7 +19881,19 @@ fn affected_objects_from_events(
         // attacking creatures. They gain trample, lifelink, and haste"
         // (issue #2898). Both scopes read the same tap/untap events, so the
         // untapped permanents become the chain's tracked set.
-        Effect::SetTapState { .. } => {
+        //
+        // CR 701.26a/b + CR 608.2c: when nothing changed state, a single
+        // tap/untap still names its declared target (it was already tapped or
+        // untapped). A mass tap/untap publishes the permanents its filter
+        // selects (CR 115.10a); a carried or declared target contributes only
+        // if it belongs to that selection, which `publish_tracked_set_with_damage_delivery`
+        // unions in from `tap_untap::selection_before_resolution`. Object
+        // targets the mass node merely carries — a delayed payload's
+        // snapshotted referents (CR 603.7c) or targets inherited from an
+        // earlier clause — are not its population. Publishing them made
+        // Triton Tactics' "it doesn't untap" restrict the spell's own targets
+        // when they blocked nothing (#11869).
+        Effect::SetTapState { scope, .. } => {
             let from_events: Vec<ObjectId> = events
                 .iter()
                 .filter_map(|event| match event {
@@ -19890,16 +19902,16 @@ fn affected_objects_from_events(
                     _ => None,
                 })
                 .collect();
-            if !from_events.is_empty() {
-                from_events
-            } else {
-                fallback_targets
+            match scope {
+                EffectScope::Single if from_events.is_empty() => fallback_targets
                     .iter()
                     .filter_map(|target| match target {
                         TargetRef::Object(id) => Some(*id),
                         TargetRef::Player(_) => None,
                     })
-                    .collect()
+                    .collect(),
+                EffectScope::Single => from_events,
+                EffectScope::All => from_events,
             }
         }
         // CR 701.20b + CR 608.2c: Reveal instructions do not move cards, so they
@@ -23929,6 +23941,14 @@ fn offer_repeated_payment(state: &mut GameState, payment_unit: &ResolvedAbility)
         player,
         decision_subject_id: None,
         source_id: payment_unit.source_id,
+        source_display_name: crate::types::display_only::DisplayOnly::new(
+            crate::game::triggers::prompt_source_display_name(
+                state,
+                payment_unit.source_id,
+                payment_unit,
+                payment_unit.description.as_deref(),
+            ),
+        ),
         description: payment_unit.description.clone(),
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
@@ -29913,6 +29933,14 @@ fn offer_optional_in_apnap_order(
                 player: first,
                 decision_subject_id,
                 source_id: ability.source_id,
+                source_display_name: crate::types::display_only::DisplayOnly::new(
+                    crate::game::triggers::prompt_source_display_name(
+                        state,
+                        ability.source_id,
+                        ability,
+                        description.as_deref(),
+                    ),
+                ),
                 description,
                 remaining,
             },
@@ -32001,6 +32029,14 @@ fn resolve_chain_body(
         }
         let hydrated_ability = ability_with_event_context_targets(state, ability);
         let decision_subject_id = resolved_optional_decision_subject_id(state, &hydrated_ability);
+        let source_display_name = crate::types::display_only::DisplayOnly::new(
+            crate::game::triggers::prompt_source_display_name(
+                state,
+                ability.source_id,
+                ability,
+                description.as_deref(),
+            ),
+        );
         // CR 614.6 + CR 615.5: a "may" reached inside a replacement's own action is offered with
         // that action's amount (`OptionalEffectFrame::replacement_action`).
         let offer = OptionalEffectFrame::live_offer(hydrated_ability, state);
@@ -32011,6 +32047,7 @@ fn resolve_chain_body(
                     player: prompt_player,
                     decision_subject_id,
                     source_id: ability.source_id,
+                    source_display_name,
                     description,
                     may_trigger_key,
                     same_card_may_trigger_choice_available,
@@ -45032,6 +45069,76 @@ mod tests {
         }
     }
 
+    /// Owning-module contract for Triton Tactics (#11869): "Up to two target
+    /// creatures each get +0/+3 until end of turn. Untap those creatures. At
+    /// this turn's next end of combat, tap each creature that was blocked by
+    /// one of those creatures this turn and it doesn't untap during its
+    /// controller's next untap step."
+    /// CR 608.2c: "it" names the mass instruction's population: each creature
+    /// blocked by one of the spell's targets, including a creature that was
+    /// itself a target. A carried object target is not a member merely by
+    /// being carried. With no tap/untap event a
+    /// scope-`All` node publishes nothing here (the publication site unions
+    /// in the selection); a scope-`Single` node keeps naming its declared
+    /// target (CR 701.26a: an already tapped target is still that target).
+    #[test]
+    fn mass_tap_publishes_no_carried_target_without_an_event() {
+        let state = GameState::new_two_player(7);
+        let carried = ObjectId(10);
+        let tapped = ObjectId(11);
+        for tap_state in [TapStateChange::Tap, TapStateChange::Untap] {
+            let node = |scope| {
+                ResolvedAbility::new(
+                    Effect::SetTapState {
+                        scope,
+                        target: TargetFilter::Typed(TypedFilter::creature()),
+                        state: tap_state,
+                    },
+                    vec![TargetRef::Object(carried), TargetRef::Player(PlayerId(1))],
+                    ObjectId(900),
+                    PlayerId(0),
+                )
+            };
+            let event = match tap_state {
+                TapStateChange::Tap => GameEvent::PermanentTapped {
+                    object_id: tapped,
+                    caused_by: None,
+                    incarnation: None,
+                },
+                TapStateChange::Untap => GameEvent::PermanentUntapped { object_id: tapped },
+            };
+
+            let mass = node(EffectScope::All);
+            assert_eq!(
+                affected_objects_from_events(&state, &mass, &mass.effect, &[]),
+                Vec::<ObjectId>::new(),
+                "a mass tap/untap with no event must not publish its carried object target"
+            );
+            assert_eq!(
+                affected_objects_from_events(
+                    &state,
+                    &mass,
+                    &mass.effect,
+                    std::slice::from_ref(&event)
+                ),
+                vec![tapped],
+                "reach guard: the same mass node publishes the permanents it changed"
+            );
+
+            let single = node(EffectScope::Single);
+            assert_eq!(
+                affected_objects_from_events(&state, &single, &single.effect, &[]),
+                vec![carried],
+                "a single tap/untap with no event still names its declared object target"
+            );
+            assert_eq!(
+                affected_objects_from_events(&state, &single, &single.effect, &[event]),
+                vec![tapped],
+                "a single tap/untap with an event publishes the changed permanent"
+            );
+        }
+    }
+
     /// A `RevealUntil` keeping its creature hits onto the battlefield.
     fn reveal_until_onto_battlefield() -> ResolvedAbility {
         ResolvedAbility::new(
@@ -51847,6 +51954,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: first_key.source_id,
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: Some(first_key.clone()),
             same_card_may_trigger_choice_available: true,
@@ -51897,6 +52005,7 @@ mod tests {
                 player: PlayerId(0),
                 decision_subject_id: None,
                 source_id: key.source_id,
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: Some(key),
                 same_card_may_trigger_choice_available: true,

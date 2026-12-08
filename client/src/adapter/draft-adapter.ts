@@ -1558,8 +1558,8 @@ export class DraftEngineOperationLease {
     ) as AcceptedDraftCopyPartition;
   }
 
-  loadCardDatabase(json: string): number {
-    return this.wasm.load_card_database(json);
+  loadCardDatabase(cardData: Uint8Array): number {
+    return this.wasm.load_card_database(cardData);
   }
 
   /**
@@ -2056,8 +2056,8 @@ export class DraftAdapter {
     return withDraftEngineOperation((lease) => lease.boosterPackPoolForGame());
   }
 
-  async loadCardDatabase(json: string): Promise<number> {
-    return withDraftEngineOperation((lease) => lease.loadCardDatabase(json));
+  async loadCardDatabase(cardData: Uint8Array): Promise<number> {
+    return withDraftEngineOperation((lease) => lease.loadCardDatabase(cardData));
   }
 
   // ── Multi-seat API (P2P Tournament Host) ─────────────────────────────
