@@ -179,13 +179,13 @@ export function BattlefieldRow({
   // A row of lands, support or planeswalkers, and a fixed-size creature grid, has room for tapping when every slot's tilt fits
   // beside its siblings at the size it is drawn. (The measured creature row answers this in its size solve below.)
   const [lineHasRoom, setLineHasRoom] = useState(false);
-  const lineRef = useRef({ slots: 0, extraPx: 0, angle: 0, artCrop: false });
+  const lineRef = useRef({ slots: 0, extraPx: 0, angle: 0, artCrop: false, uniform: false });
   useLayoutEffect(() => {
     const row = containerRef.current;
     const parent = row?.parentElement;
     const face = row?.querySelector<HTMLElement>("[data-permanent-card]");
     if ((rowType === "creatures" && !fixedSize) || !row || !parent || !face || face.offsetWidth === 0) return;
-    const { slots, extraPx, angle, artCrop } = lineRef.current;
+    const { slots, extraPx, angle, artCrop, uniform } = lineRef.current;
     const aspect = face.offsetWidth / face.offsetHeight;
     const perSide = tapRestOverhang(aspect, angle).inline * face.offsetHeight + tapRestOverhangFixedPx(artCrop, aspect, angle);
     const css = getComputedStyle(parent);
@@ -196,7 +196,11 @@ export function BattlefieldRow({
       (width, child) => width - child.offsetWidth,
       parent.clientWidth - parseFloat(css.paddingLeft || "0") - parseFloat(css.paddingRight || "0"),
     );
-    setLineHasRoom(slots * (face.offsetWidth + 2 * perSide) + Math.max(0, slots - 1) * ROW_GAP_PX + extraPx + fanPx <= available);
+    const slot = face.offsetWidth + 2 * perSide;
+    const perLine = (width: number) => Math.floor((available - 0.5 + ROW_GAP_PX) / (width + ROW_GAP_PX));
+    // A grid of equal faces that wraps anyway has room if keeping every tilt's room leaves each line as many cards.
+    const wrappedRoom = fixedSize === true && uniform && fanPx === 0 && slots > perLine(face.offsetWidth) && perLine(slot) === perLine(face.offsetWidth);
+    setLineHasRoom(wrappedRoom || slots * slot + Math.max(0, slots - 1) * ROW_GAP_PX + extraPx + fanPx <= available);
   });
 
   const tapAngleNow = permanentTapAngle(isCompactHeight, tapRotation);
@@ -283,7 +287,10 @@ export function BattlefieldRow({
 
   // The divider between two kinds in one row is 1px, with 4px margins and one more gap.
   const dividerPx = dividerBeforeIndex != null && dividerBeforeIndex > 0 && dividerBeforeIndex < groups.length ? 9 + ROW_GAP_PX : 0;
-  lineRef.current = { slots: totalVisibleCardSlots, extraPx: totalVisibleStagger + dividerPx, angle: tapAngleNow, artCrop: isArtCrop };
+  lineRef.current = {
+    slots: totalVisibleCardSlots, extraPx: totalVisibleStagger + dividerPx, angle: tapAngleNow, artCrop: isArtCrop,
+    uniform: totalVisibleStagger + dividerPx === 0 && totalVisibleSlotWidth === totalVisibleCardSlots,
+  };
   let tapRoom = (rowType !== "creatures" || fixedSize === true) && lineHasRoom;
 
   if (rowType === "creatures" && fixedSize) {
@@ -369,8 +376,12 @@ export function BattlefieldRow({
           const slotsInLine = facesInLine + (tappedSlots - tappedFaces);
           const lineSlotsPerHeight = slotWidthPerRow * activeAr + 2 * slotsInLine * overhang.inline;
           const lineRoom = cw - staggerPerRow - fanPx - 2 * facesInLine * overhangFixedPx;
+          // An open pile's own gaps stay 4px when the row's close; assume they all land in one line.
+          const pileInLine = Math.min(pileGaps, Math.max(0, groupsPerRow - 1));
+          const freeGaps = Math.max(0, groupsPerRow - 1 - pileInLine);
+          const pileInLinePx = pileInLine * Math.max(PILE_GAP_PX, tapGap);
           const cardHFromWidth = Math.min(
-            (lineRoom - (groupsPerRow - 1) * tapGap) / lineSlotsPerHeight,
+            (lineRoom - freeGaps * tapGap - pileInLinePx) / lineSlotsPerHeight,
             (cw - (groupsPerRow - 1) * gap - staggerPerRow - fanPx) / (slotWidthPerRow * activeAr),
           );
           const cardH = Math.max(wrapFloor, Math.min(cardHFromHeight, cardHFromWidth, MAX_CARD_H));
@@ -378,7 +389,7 @@ export function BattlefieldRow({
             bestH = cardH;
             bestRows = rows;
             // Half a pixel spare, so rounding never pushes a line's last card onto the next one.
-            bestGap = groupsPerRow > 1 ? Math.max(TIGHT_GAP_PX, Math.min(gap, (lineRoom - 0.5 - cardH * lineSlotsPerHeight) / (groupsPerRow - 1))) : gap;
+            bestGap = freeGaps > 0 ? Math.max(TIGHT_GAP_PX, Math.min(gap, (lineRoom - 0.5 - pileInLine * PILE_GAP_PX - cardH * lineSlotsPerHeight) / freeGaps)) : gap;
           }
         }
         // Below the legibility floor the wrapped rows no longer fit the band. Never let them spill into the row beside them: cap

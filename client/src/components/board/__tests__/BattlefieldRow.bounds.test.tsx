@@ -137,6 +137,11 @@ describe("BattlefieldRow tilt room", () => {
     expect(rowCardHeight([...singles(), ...elves(3)], 900, "Llanowar Elves")).toBeCloseTo((900 - 3 * 2 - 2 * 4 - 0.5 - 2 * 3) / (6 * (4 / 3) + 2 * 3 * 0.0631), 1);
   });
 
+  it("keeps an expanded pile's own gaps in a wrapped grid", () => {
+    // Eight faces at 300px wrap into four lines of two; the open pile's gap in such a line stays 4px when the row's close.
+    expect(rowCardHeight([...singles(), ...elves(5)], 300, "Llanowar Elves")).toBeCloseTo((300 - 2 * 2 - 4) / (2 * (4 / 3) + 2 * 2 * 0.0631), 1);
+  });
+
   it("charges no tilt room to an untapped melded card beside a tapped one", () => {
     // Brisela renders 1.4 cards wide and is not tapped; the tapped Grizzly Bears pays for its own face only.
     const brisela = creature("Brisela, Voice of Nightmares", 301, 9, 10).melded([302, 303]);
@@ -151,6 +156,25 @@ describe("BattlefieldRow tap gaps", () => {
     expect(rowCardHeight([...singles(), creature("Elvish Mystic", 104).tapped()], 600)).toBeCloseTo(untapped, 1);
     const two = rowCardHeight([...singles().slice(0, 2), creature("Elvish Mystic", 104).tapped(), creature("Birds of Paradise", 105, 0, 1).tapped()], 600);
     expect(two).toBeLessThan(untapped);
+  });
+});
+
+describe("BattlefieldRow fixed grid that wraps", () => {
+  // Ten faces 100px wide wrap five to a line. At 600px each keeps its tilt's room and still five fit a line; at 560px only four would.
+  it.each([[600, ""], [560, "2px"]])("closes its gaps for a tap only when keeping the room would cost a place, at %ipx", (width, gap) => {
+    size(1920, 1080);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(75);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
+    const names = ["Savannah Lions", "Grizzly Bears", "Isamaru, Hound of Konda", "Elvish Mystic", "Birds of Paradise", "Llanowar Elves", "Serra Angel", "Hill Giant", "Runeclaw Bear"];
+    const built = [...names.map((name, i) => creature(name, 101 + i).build()), creature("Gray Ogre", 120).tapped().build()];
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", tapRotation: "mtga" });
+    const { container } = render(<div><BattlefieldRow groups={buildPlayerBattlefieldView(state, 0, false).creatures} rowType="creatures" fixedSize /></div>);
+    const row = container.querySelector<HTMLElement>("[data-battlefield-row]")!;
+    expect(row.querySelectorAll("[data-permanent-card]")).toHaveLength(10);
+    expect(row.style.columnGap).toBe(gap);
   });
 });
 

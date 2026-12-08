@@ -74,7 +74,9 @@ const layoutPreferences = () => {
 const SETTLE_MS = 900;
 
 /** The data attributes styles select a seat's insides by; the still copy of a seat keeps these and no other. */
-const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose)/;
+const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface)/;
+/** What the first-run hint counts as something painted (useNudgeYieldsToOpponentRows); in the copy each is marked as a surface. */
+const COPIED_SURFACES = "[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock]";
 
 /**
  * Shrink a seat that does not fit its pane (many seats on a small screen), and only then: a seat that fits keeps its size.
@@ -120,9 +122,16 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
 
     // Keeps what is on screen while the seat is laid out at other sizes: a still copy lies over it. The seat itself still lays out
-    // and measures, unpainted and not taking pointers: what is under the finger is not what is shown.
+    // and measures, unpainted and not taking pointers or keys: what is under the finger is not what is shown.
     let cover: HTMLElement | null = null;
+    const holdKeys = (event: KeyboardEvent) => {
+      if (!(event.target instanceof Node) || !content.contains(event.target) || !["Enter", " ", "Tab"].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
     const release = () => {
+      window.removeEventListener("keydown", holdKeys, true);
+      window.removeEventListener("keyup", holdKeys, true);
       cover?.remove();
       cover = null;
       content.removeAttribute("data-seat-held");
@@ -131,7 +140,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       const seat = content.parentElement;
       if (cover || !seat) return;
       const copy = content.cloneNode(true) as HTMLElement;
-      // The copy is a picture, not a second board: no lookup by attribute may find it.
+      // The copy is a picture, not a second board: no lookup of a card may find it.
+      for (const node of copy.querySelectorAll(COPIED_SURFACES)) node.setAttribute("data-board-surface", "");
       for (const node of [copy, ...copy.querySelectorAll("*")]) {
         for (const { name } of Array.from(node.attributes)) {
           if (name === "id" || (name.startsWith("data-") && !PAINTED_DATA.test(name))) node.removeAttribute(name);
@@ -154,6 +164,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (node.scrollLeft || node.scrollTop) copies[i].scrollTo(node.scrollLeft, node.scrollTop);
       });
       content.setAttribute("data-seat-held", "");
+      window.addEventListener("keydown", holdKeys, true);
+      window.addEventListener("keyup", holdKeys, true);
     };
 
     let frame = 0;
@@ -175,17 +187,12 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       frame = requestAnimationFrame(look);
     };
 
-    // What the seat holds, whatever size it is drawn at. A change elsewhere on the board leaves it alone.
-    const footprint = () => ["[data-permanent-card]", "[data-tap-angle]", "[data-fan-reserve]"]
-      .map((selector) => content.querySelectorAll(selector).length).join();
-    let fitted = "";
     let timer = 0;
     let busy = false;
     let wanted: "none" | "tighten" | "relax" = "none";
     // Rows can still be re-solving or cards still sliding when a size is chosen: look again after the spring. A seat that no longer
     // fits steps down from where it is, a few times at most, so it cannot swing back.
     const confirm = (looks = 3) => {
-      fitted = footprint();
       timer = window.setTimeout(() => {
         if (looks === 0 || seatFits(content)) return;
         fit(content.style.zoom);
@@ -226,7 +233,6 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         });
         return;
       }
-      if (!relaxing && footprint() === fitted) return;
       if (seatFits(content)) {
         confirm();
         return;

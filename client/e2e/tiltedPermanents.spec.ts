@@ -1235,6 +1235,7 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
   const first = painted.findIndex((frame) => frame.held);
   const after = painted.findLastIndex((frame) => frame.held) + 1;
   expect(first, "the seat was measured again").toBeGreaterThan(0);
+  expect(after, "the copy came off").toBeLessThan(painted.length);
   const moved = (a: number[], b: number[]) => (a.length === b.length ? Math.max(0, ...a.map((value, i) => Math.abs(value - b[i]))) : Infinity);
   const final = painted[painted.length - 1].boxes;
   // The copy shows the seat as it was, and what is uncovered stays put.

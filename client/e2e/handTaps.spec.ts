@@ -291,11 +291,13 @@ for (const [name, viewport, touch] of [["iPad portrait", { width: 768, height: 1
           const under = [...new Set(document.elementsFromPoint(x, y).map((node) => node.closest<HTMLElement>(fan)).filter((entry): entry is HTMLElement => entry !== null))];
           if (!under.some((entry) => entry.dataset.zoneFanCard) || !under.some((entry) => entry.matches("[data-hand-card]"))) continue;
           const top = under[0];
-          (found[top.dataset.zoneFanCard ? "wing" : "hand"] ??= []).push({ x, y, name: top.querySelector("img")?.alt || top.textContent || "" });
+          // Only the Graveyard card stands for the wing: it is the one the drag below is checked on.
+          const kind = top.dataset.zoneFanCard === "Graveyard" ? "wing" : top.dataset.zoneFanCard ? "other" : "hand";
+          (found[kind] ??= []).push({ x, y, name: top.querySelector("img")?.alt || top.textContent || "" });
         }
         return found;
       });
-      expect(Object.keys(shared).sort(), "faces overlap with each kind on top").toEqual(["hand", "wing"]);
+      expect(Object.keys(shared), "faces overlap with each kind on top").toEqual(expect.arrayContaining(["hand", "wing"]));
       const touches = await page.context().newCDPSession(page);
       // A real hold at a shared point previews the card painted on top there. A hand card's preview closes on release; a wing card's
       // stays until the next gesture.
@@ -313,6 +315,8 @@ for (const [name, viewport, touch] of [["iPad portrait", { width: 768, height: 1
       await loadBoard(page, 7, 2, true);
       await page.waitForTimeout(1000);
       const from = shared.wing[Math.floor(shared.wing.length / 2)];
+      expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-zone-fan-card]")?.dataset.zoneFanCard, from))
+        .toBe("Graveyard");
       await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
       for (let step = 1; step <= 20; step++) {
         await touches.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - (viewport.height * 0.5 * step) / 20 }] });
