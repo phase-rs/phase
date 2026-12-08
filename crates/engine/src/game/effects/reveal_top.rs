@@ -240,9 +240,11 @@ pub(crate) fn optional_reveal_is_infeasible(state: &GameState, ability: &Resolve
 
 /// The top cards a `RevealTop` reveals, in reveal order.
 pub(crate) enum RevealTopSelection {
-    /// CR 701.20a + CR 601.2c: two or more target players each reveal their
-    /// own top cards, in APNAP order. A player whose library is empty reveals
-    /// nothing and has no entry.
+    /// CR 701.20a: each participating player reveals their own top cards.
+    /// Records are stored in the supplied participant order: the coordinated
+    /// path enumerates participants in APNAP order (CR 101.4), and the
+    /// multi-target fallback keeps target order. A player whose library is
+    /// empty reveals nothing and has no entry.
     EachTargeted(Vec<(PlayerId, Vec<ObjectId>)>),
     /// CR 701.20a: one player's top cards — empty when that library is.
     One {

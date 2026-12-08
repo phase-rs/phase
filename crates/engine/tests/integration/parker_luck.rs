@@ -393,8 +393,10 @@ fn parker_luck_restores_released_commander_pause() {
         assert_eq!(runner.state().objects[&bears].name, "Grizzly Bears");
         assert_eq!([runner.life(P0), runner.life(P1)], [38, 40]);
 
-        // CR 903.9b + CR 608.2c: either answer completes the pending move and
-        // then the remaining life loss. CR 202.3: Satoru's mana value is 3.
+        // CR 903.9b: P0 may put Satoru into the command zone instead of hand.
+        // The released (v0.140.0) save parked its pending continuation: P0's
+        // hand move, then P1's queued life loss. Either commander answer
+        // resumes that continuation. CR 202.3: Satoru's mana value is 3.
         let result = runner.act(GameAction::ChooseReplacement { index }).unwrap();
         assert_eq!([runner.life(P0), runner.life(P1)], [38, 37]);
         let life_changes: Vec<_> = result
