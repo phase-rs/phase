@@ -118,7 +118,8 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
         expect(Math.abs(modeBox.y + modeBox.height / 2 - phaseBox.y - phaseBox.height / 2)).toBeLessThan(1);
       }
 
-      const modeBox = (await chip.boundingBox())!, manualBox = (await manual.boundingBox())!;
+      // Measure the drawn faces, not the coarse pointer's larger tap boxes.
+      const modeBox = (await chip.locator(":scope > span").boundingBox())!, manualBox = (await manual.locator(":scope > span").boundingBox())!;
       expect(Math.abs(manualBox.x - modeBox.x - modeBox.width - (layout.touch ? 4 : 2) * modeBox.width / 28)).toBeLessThan(1);
       await chip.click();
       const menu = page.getByRole("menu", { name: "Priority control" });
@@ -175,13 +176,13 @@ test.describe("touch-tablet reach", () => {
         await expect(rows).toHaveCount(4);
         await expectReach44(rows);
         await page.keyboard.press("Escape");
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat", exact: true }).click();
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
         const undo = page.locator("[data-undo-button]");
         await expect(undo).toBeVisible();
         await expectReach44(undo);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
         await expectReach44(tiles);
-        const overflow = bar.getByRole("button", { name: /^(Open phase stop settings|Show more bar details)/ }).filter({ visible: true });
+        const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
         if (await overflow.count()) {
           await overflow.first().click();
           const stops = page.getByTestId("bar-phase-stops").getByRole("button");

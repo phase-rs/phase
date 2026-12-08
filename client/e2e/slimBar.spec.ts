@@ -170,7 +170,7 @@ for (const [width, height, log, seats] of [
     }));
     await expect(buttons).toHaveCount(0);
     // Passing priority once makes Undo available; Manual now lives on the bar.
-    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
     await expect(buttons).toHaveCount(1);
     await expect.poll(clickable).toEqual([true]);
     // Nor may making room for them squeeze the bar: a tight table gives up the
@@ -197,7 +197,7 @@ test.describe("on a touch tablet", () => {
         return `${node.textContent?.trim() || node.getAttribute("aria-label")}: ${height >= 44 ? "ok" : `${height}px`}`;
       });
       const targets = {
-        actions: rail.getByRole("button", { name: /^(To Begin Combat|Pass)/ }),
+        actions: rail.getByRole("button", { name: /^(Begin Combat|Pass turn)$/ }),
         hand: rail.getByRole("button", { name: /hand/i }),
       };
       await expect(targets.actions).toHaveCount(2);
@@ -320,7 +320,7 @@ test.describe("the bar's controls on a touch tablet", () => {
     for (const log of ["open", "closed"] as const) {
       test(`take a finger at ${width}x${height} with the log ${log}`, async ({ page }) => {
         await load(page, width, height, log);
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
         const bar = page.locator("[data-player-bar-layout]");
         const side = page.locator("[data-player-hud-side-controls] button");
         await expect(side).toHaveCount(1);
@@ -336,7 +336,7 @@ test.describe("the bar's controls on a touch tablet", () => {
         )).toBeLessThanOrEqual(0);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
         await expectReach44(tiles);
-        const triggers = bar.getByRole("button", { name: /^(Open phase stop settings|Show more bar details)/ }).filter({ visible: true });
+        const triggers = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
         if (await triggers.count()) {
           await expectReach44(triggers);
           await triggers.first().click();
@@ -355,7 +355,7 @@ test.describe("beside the plate on a portrait touch tablet", () => {
   for (const [width, height] of [[744, 1133], [820, 1180]] as const) {
     test(`Manual and Undo take a finger at ${width}x${height}`, async ({ page }) => {
       await load(page, width, height, "closed");
-      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
+      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
       const side = page.locator("[data-player-hud-side-controls] button");
       await expect(side).toHaveCount(1);
       await expectReach44(side);
@@ -484,7 +484,7 @@ test("the compact stop popover closes when the bar widens past it", async ({ pag
     await page.waitForTimeout(200);
   }
   await expect(bar).toHaveAttribute("data-player-bar-layout", "compact");
-  await bar.locator("button[aria-haspopup]:visible").click();
+  await bar.getByRole("button", { name: /Open phase stop settings\.$/ }).filter({ visible: true }).click();
   await expect(page.getByRole("menu")).toBeVisible();
   const stop = page.getByRole("menu").getByRole("button").nth(4);
   const name = (await stop.getAttribute("aria-label"))!;
@@ -504,7 +504,7 @@ for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 
     test.setTimeout(120_000);
     await load(page, width, height, log, 4, 4, "reduce", 12);
     // Measure the stable HUD once the first undoable action exposes Undo.
-    await page.getByTestId("action-column").getByRole("button", { name: "To Begin Combat", exact: true }).click();
+    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     const action = page.getByTestId("action-column").locator("> :last-child");
 
