@@ -45087,7 +45087,12 @@ mod tests {
                 "a mass tap/untap with no event must not publish its carried object target"
             );
             assert_eq!(
-                affected_objects_from_events(&state, &mass, &mass.effect, &[event.clone()]),
+                affected_objects_from_events(
+                    &state,
+                    &mass,
+                    &mass.effect,
+                    std::slice::from_ref(&event)
+                ),
                 vec![tapped],
                 "reach guard: the same mass node publishes the permanents it changed"
             );
