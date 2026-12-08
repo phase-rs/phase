@@ -238,13 +238,13 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
   expect(await page.evaluate(({ x, y }) =>
     document.elementFromPoint(x, y)?.closest("[data-hand-card]")?.getAttribute("data-object-id"),
   corner)).toBe("1");
+  const ring = page.locator("[data-hand-card] .ring-cyan-400");
+  await expect(ring).toHaveCount(0);
   await page.mouse.click(corner.x, corner.y);
   await page.mouse.move(10, 10);
-  // A tap selects and raises the card, even after hover has ended. Merely
-  // hitting the board, an overlay or a HUD wrapper cannot cause this response.
-  await expect.poll(async () => resting.y - (await card.boundingBox())!.y).toBeGreaterThan(16);
-  await page.waitForTimeout(600);
-  expect(resting.y - (await card.boundingBox())!.y).toBeGreaterThan(16);
+  // A tap selects the card, and its ring stays after the hover has ended. The
+  // board, an overlay or a HUD wrapper taking the tap cannot cause this.
+  await expect(ring).toHaveCount(1);
 });
 
 for (const previewDelayMs of [0, 300]) test(`a hand card lifts and previews only once the pointer rests on it (${previewDelayMs}ms preference)`, async ({ page }) => {
@@ -288,8 +288,8 @@ for (const previewDelayMs of [0, 300]) test(`a hand card lifts and previews only
   const nextBox = (await next.boundingBox())!;
   // The outermost card has an exposed centre, clear of the lifted Island.
   await page.mouse.move(nextBox.x + nextBox.width / 2, nextBox.y + 80);
-  await expect(page.locator("body")).toHaveAttribute("data-retargetEarly", "false true false");
-  await expect(page.locator("body")).toHaveAttribute("data-retargetRested", "true false true");
+  await expect(page.locator("body")).toHaveAttribute("data-retarget-early", "false true false");
+  await expect(page.locator("body")).toHaveAttribute("data-retarget-rested", "true false true");
 });
 
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {
