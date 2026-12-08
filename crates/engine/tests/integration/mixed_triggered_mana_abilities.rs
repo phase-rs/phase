@@ -11,9 +11,11 @@ use engine::game::engine::EngineError;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, TargetRef};
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, ReplacementAutoChoice};
 use engine::types::events::{GameEvent, LifeTotalReading};
-use engine::types::game_state::{CastPaymentMode, ShardChoice, ShardOptions, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, ProductionOverride, ShardChoice, ShardOptions, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -1196,4 +1198,955 @@ fn rootless_tyrant_payment_uses_the_mountain_beside_a_refused_painland() {
     choose_reflexive_target(&mut runner, TargetRef::Player(P1));
     pass_until_stack_empty(&mut runner);
     assert_eq!(runner.life(P1), 18, "the reflexive 1 damage, doubled");
+}
+
+// Order questions raised by a mixed triggered mana ability's damage
+// (CR 616.1), answered at the boundary of the mana ability that triggered it
+// (CR 605.4a). Every card loads from the shared fixture, except Armada Wurm,
+// which is built from its verbatim Oracle text. Furnace of Rath and Torbran,
+// Thane of Red Fell are quoted at `overabundance_tyrant_board`.
+// Lightning Strike {1}{R}: "Lightning Strike deals 3 damage to any target."
+
+fn triggered_mana_resume_is_live(runner: &GameRunner) -> bool {
+    serde_json::to_value(runner.state())
+        .expect("the authoritative state serializes")
+        .get("pending_triggered_mana_resume")
+        .is_some_and(|value| !value.is_null())
+}
+
+fn mana_of(runner: &GameRunner, player: PlayerId, mana: ManaType) -> usize {
+    runner.state().players[player.0 as usize]
+        .mana_pool
+        .count_color(mana)
+}
+
+fn untap(runner: &mut GameRunner, permanent: ObjectId) {
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&permanent)
+        .unwrap()
+        .tapped = false;
+}
+
+fn on_battlefield(runner: &GameRunner, object: ObjectId) -> bool {
+    runner
+        .state()
+        .objects
+        .get(&object)
+        .is_some_and(|object| object.zone == Zone::Battlefield)
+}
+
+/// Taps `land` through the offered `TapLandForMana` row whose Overabundance
+/// echo selection is `echo`.
+fn tap_land_with_echo(runner: &mut GameRunner, land: ObjectId, echo: ManaType) -> Vec<GameEvent> {
+    let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+    let selection = grouped
+        .get(&land)
+        .into_iter()
+        .flatten()
+        .find_map(|action| match action {
+            GameAction::TapLandForMana { selection }
+                if selection.taps_for_mana.iter().any(|selected| {
+                    selected.production_override == ProductionOverride::SingleColor(echo)
+                }) =>
+            {
+                Some(selection.clone())
+            }
+            _ => None,
+        })
+        .expect("the land offers a tap row with that echo selection");
+    runner
+        .act(GameAction::TapLandForMana { selection })
+        .expect("tapping the land for mana is legal")
+        .events
+}
+
+/// CR 616.1 + CR 616.1f: answers every `ReplacementChoice` by applying the
+/// effect of `first` first, and returns how many prompts it answered. It
+/// stops at the first other wait.
+fn answer_replacement_choices(runner: &mut GameRunner, first: ObjectId) -> usize {
+    let mut answered = 0;
+    while let WaitingFor::ReplacementChoice { candidates, .. } = runner.state().waiting_for.clone()
+    {
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == first)
+            .expect("the order question offers that effect");
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("apply the chosen effect first");
+        answered += 1;
+        assert!(answered <= 8, "the order questions never ended");
+    }
+    answered
+}
+
+fn replacement_choice_sources(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
+    let WaitingFor::ReplacementChoice {
+        player: chooser,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "an order question is pending: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*chooser, player, "the damaged player orders the effects");
+    candidates
+        .iter()
+        .map(|candidate| candidate.source_id)
+        .collect()
+}
+
+/// Submits `CastSpell` for `spell` with `payment_mode` and answers its
+/// target prompt with `target`, returning the target answer's events.
+fn cast_targeting(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    payment_mode: CastPaymentMode,
+    target: TargetRef,
+) -> Vec<GameEvent> {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode,
+        })
+        .expect("the cast is proposed");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "the cast chooses its target: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(target),
+        })
+        .expect("choose the spell's target")
+        .events
+}
+
+/// The payment modes the engine offers for casting `spell`.
+fn offered_payment_modes(runner: &GameRunner, spell: ObjectId) -> Vec<CastPaymentMode> {
+    let (actions, _, _) = engine::ai_support::legal_actions_full(runner.state());
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            GameAction::CastSpell {
+                object_id,
+                payment_mode,
+                ..
+            } if *object_id == spell => Some(*payment_mode),
+            _ => None,
+        })
+        .collect()
+}
+
+/// P0 controls Overabundance and Furnace of Rath, plus Torbran when
+/// `torbran`. P1 controls `mountains` Mountains, plus Lotus Petal when
+/// `petal`, and holds Lightning Strike when `strike`. P1 has priority.
+struct OrderBoard {
+    runner: GameRunner,
+    furnace: ObjectId,
+    torbran: Option<ObjectId>,
+    mountains: Vec<ObjectId>,
+    strike: Option<ObjectId>,
+    petal: Option<ObjectId>,
+}
+
+fn order_board(torbran: bool, mountains: usize, strike: bool, petal: bool) -> OrderBoard {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let furnace = real_card(&mut scenario, P0, "Furnace of Rath");
+    let torbran = torbran.then(|| real_card(&mut scenario, P0, "Torbran, Thane of Red Fell"));
+    let mountains = (0..mountains)
+        .map(|_| real_card(&mut scenario, P1, "Mountain"))
+        .collect();
+    let petal = petal.then(|| real_card(&mut scenario, P1, "Lotus Petal"));
+    let strike = strike.then(|| hand_card(&mut scenario, P1, "Lightning Strike"));
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 receives priority");
+    OrderBoard {
+        runner,
+        furnace,
+        torbran,
+        mountains,
+        strike,
+        petal,
+    }
+}
+
+/// CR 605.4a + CR 616.1 + CR 616.1f + CR 120.3a + CR 117.3c: P1 taps a
+/// Mountain beside P0's Overabundance, Furnace of Rath and Torbran. The
+/// trigger resolves with the tap, without the stack, and its 1 damage to P1
+/// meets two replacement effects, so P1 orders them: Furnace first gives
+/// 1 → 2 → 4 (P1 16), Torbran first gives 1 → 3 → 6 (P1 14). P1 keeps
+/// priority, and the tap is not undoable because the damage was dealt.
+#[test]
+fn opponent_tap_pauses_for_overabundance_damage_order_and_returns_priority() {
+    for (first_is_furnace, life) in [(true, 16), (false, 14)] {
+        let OrderBoard {
+            mut runner,
+            furnace,
+            torbran,
+            mountains,
+            ..
+        } = order_board(true, 1, false, false);
+        let torbran = torbran.expect("the board has Torbran");
+        let mountain = mountains[0];
+
+        let events = tap_land(&mut runner, mountain);
+        assert_eq!(stack_pushes(&events), 0, "CR 605.4a: no stack object");
+        let mut sources = replacement_choice_sources(&runner, P1);
+        sources.sort();
+        let mut expected = vec![furnace, torbran];
+        expected.sort();
+        assert_eq!(sources, expected, "Furnace of Rath and Torbran compete");
+        assert_eq!(red(&runner, P1), 2, "the Mountain's R plus the echo");
+
+        let first = if first_is_furnace { furnace } else { torbran };
+        assert_eq!(answer_replacement_choices(&mut runner, first), 1);
+        assert_priority_without_stack(&runner, P1);
+        assert_eq!(
+            runner.life(P1),
+            life,
+            "first is Furnace: {first_is_furnace}"
+        );
+        assert_eq!(runner.life(P0), 20);
+        assert_eq!(pool_total(&runner, P1), 2);
+        assert!(runner.state().pending_replacement.is_none());
+        assert_tap_not_undoable(&mut runner, P1, mountain, 2);
+
+        runner.act(GameAction::PassPriority).expect("P1 passes");
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+    }
+}
+
+/// CR 605.4a + CR 120.3a: the control with Furnace of Rath alone. One
+/// replacement applies without a question: 1 → 2, P1 18.
+#[test]
+fn opponent_tap_under_one_replacement_needs_no_order_question() {
+    let OrderBoard {
+        mut runner,
+        mountains,
+        ..
+    } = order_board(false, 1, false, false);
+
+    tap_land(&mut runner, mountains[0]);
+    assert_priority_without_stack(&runner, P1);
+    assert_eq!(runner.life(P1), 18);
+    assert_eq!(pool_total(&runner, P1), 2);
+    assert_tap_not_undoable(&mut runner, P1, mountains[0], 2);
+}
+
+/// CR 616.1: P1 answers the first tap's order question with "remember"
+/// (Furnace of Rath first). The second Mountain's Overabundance damage uses
+/// that order without a prompt: 4 more damage, P1 12, pool R 4.
+#[test]
+fn remembered_order_applies_to_the_next_tap_without_a_prompt() {
+    let OrderBoard {
+        mut runner,
+        furnace,
+        mountains,
+        ..
+    } = order_board(true, 2, false, false);
+
+    tap_land(&mut runner, mountains[0]);
+    let sources = replacement_choice_sources(&runner, P1);
+    let furnace_index = sources
+        .iter()
+        .position(|source| *source == furnace)
+        .expect("Furnace of Rath is offered");
+    let mut order = vec![furnace_index];
+    order.extend((0..sources.len()).filter(|index| *index != furnace_index));
+    runner
+        .act(GameAction::ChooseReplacementAndRemember {
+            choice: ReplacementAutoChoice::Order { order },
+        })
+        .expect("answer and remember Furnace of Rath first");
+    assert_priority_without_stack(&runner, P1);
+    assert_eq!(runner.life(P1), 16);
+    assert_tap_not_undoable(&mut runner, P1, mountains[0], 2);
+
+    tap_land(&mut runner, mountains[1]);
+    assert_priority_without_stack(&runner, P1);
+    assert_eq!(runner.life(P1), 12, "the remembered order applied again");
+    assert_eq!(red(&runner, P1), 4);
+    assert!(runner.state().pending_replacement.is_none());
+    assert_tap_not_undoable(&mut runner, P1, mountains[1], 4);
+}
+
+/// CR 601.2g + CR 601.2h + CR 605.4a + CR 616.1: P1 casts Lightning Strike
+/// at P0 with automatic payment. The Mountain's Overabundance trigger
+/// resolves at that mana ability's boundary inside the payment, so P1 orders
+/// the damage before the cost is paid; the R R then pays {1}{R}. Strike's
+/// 3 damage to P0 is doubled by Furnace of Rath (Torbran applies only to
+/// P0's sources): P0 14.
+#[test]
+fn autopay_cast_pauses_for_overabundance_damage_order_then_casts() {
+    let OrderBoard {
+        mut runner,
+        furnace,
+        strike,
+        ..
+    } = order_board(true, 1, true, false);
+    let strike = strike.expect("P1 holds Lightning Strike");
+
+    cast_targeting(
+        &mut runner,
+        strike,
+        CastPaymentMode::Auto,
+        TargetRef::Player(P0),
+    );
+    replacement_choice_sources(&runner, P1);
+    assert_eq!(answer_replacement_choices(&mut runner, furnace), 1);
+
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Lightning Strike".to_string()]);
+    assert_eq!(pool_total(&runner, P1), 0, "R R paid {{1}}{{R}}");
+    assert_eq!(runner.life(P1), 16);
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.life(P0), 14);
+    assert_eq!(runner.life(P1), 16);
+}
+
+/// CR 608.2d + CR 106.12a: P1 taps Gruul Turf ("{T}: Add {R}{G}.") with the
+/// offered row whose Overabundance echo is R. The echo keeps that selection
+/// across the order question: no colour prompt, pool R 2 G 1, P1 16.
+#[test]
+fn multi_type_tap_keeps_its_selected_echo_through_the_pause() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let furnace = real_card(&mut scenario, P0, "Furnace of Rath");
+    real_card(&mut scenario, P0, "Torbran, Thane of Red Fell");
+    let turf = real_card(&mut scenario, P1, "Gruul Turf");
+    let mut runner = scenario.build();
+    // Harness setup: a Turf that entered on a prior turn and untapped since.
+    untap(&mut runner, turf);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 receives priority to tap Gruul Turf");
+
+    tap_land_with_echo(&mut runner, turf, ManaType::Red);
+    replacement_choice_sources(&runner, P1);
+    assert_eq!(answer_replacement_choices(&mut runner, furnace), 1);
+
+    assert_priority_without_stack(&runner, P1);
+    assert_eq!(pool_total(&runner, P1), 3);
+    assert_eq!(red(&runner, P1), 2, "the selected R echo");
+    assert_eq!(mana_of(&runner, P1, ManaType::Green), 1);
+    assert_eq!(runner.life(P1), 16);
+    assert_tap_not_undoable(&mut runner, P1, turf, 3);
+}
+
+/// CR 605.4a + CR 616.1: Overabundance under each player triggers on P1's
+/// Mountain. P0's (red, so Torbran applies) asks P1 for one order; P1's own
+/// meets only Furnace of Rath. Furnace first: 4 + 2 = 6, P1 14, pool R 3.
+#[test]
+fn both_overabundances_settle_with_one_order_question() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let furnace = real_card(&mut scenario, P0, "Furnace of Rath");
+    real_card(&mut scenario, P0, "Torbran, Thane of Red Fell");
+    real_card(&mut scenario, P1, "Overabundance");
+    let mountain = real_card(&mut scenario, P1, "Mountain");
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 receives priority to tap the Mountain");
+
+    tap_land(&mut runner, mountain);
+    assert_eq!(answer_replacement_choices(&mut runner, furnace), 1);
+
+    assert_priority_without_stack(&runner, P1);
+    assert_eq!(runner.life(P1), 14);
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(red(&runner, P1), 3);
+    assert_tap_not_undoable(&mut runner, P1, mountain, 3);
+}
+
+/// Darkwater Catacombs: "{1}, {T}: Add {U}{B}."
+///
+/// CR 605.3b + CR 605.4a: P1 taps Darkwater Catacombs with its U echo
+/// selected; the {1} is paid by auto-tapping the Mountain. Each land's
+/// Overabundance trigger resolves after its own mana ability, so P1 answers
+/// two order questions (Furnace first: 4 + 4, P1 12) and no colour prompt.
+/// The Mountain's R plus its echo pay {1}, leaving R 1; Catacombs adds U B
+/// and its echo U.
+#[test]
+fn catacombs_cost_tap_and_own_tap_each_settle_overabundance() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    real_card(&mut scenario, P0, "Torbran, Thane of Red Fell");
+    let furnace = real_card(&mut scenario, P0, "Furnace of Rath");
+    let catacombs = real_card(&mut scenario, P1, "Darkwater Catacombs");
+    real_card(&mut scenario, P1, "Mountain");
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 receives priority to tap Darkwater Catacombs");
+
+    tap_land_with_echo(&mut runner, catacombs, ManaType::Blue);
+    assert_eq!(answer_replacement_choices(&mut runner, furnace), 2);
+
+    assert_priority_without_stack(&runner, P1);
+    assert_eq!(runner.life(P1), 12);
+    assert_eq!(pool_total(&runner, P1), 4);
+    assert_eq!(red(&runner, P1), 1);
+    assert_eq!(mana_of(&runner, P1, ManaType::Blue), 2);
+    assert_eq!(mana_of(&runner, P1, ManaType::Black), 1);
+    assert!(runner.state().pending_replacement.is_none());
+    assert!(!triggered_mana_resume_is_live(&runner));
+}
+
+/// Opt {U}: "Scry 1. (Look at the top card of your library. You may put that
+/// card on the bottom.) / Draw a card."
+///
+/// CR 601.2g + CR 601.2h + CR 605.3a + CR 605.4a + CR 616.1: P1 controls
+/// Overabundance, Furnace of Rath and Torbran. P0 casts Opt with automatic
+/// payment from Darkwater Catacombs, whose {1} auto-tap pays from the
+/// Mountain. The Mountain's trigger resolves inside that pre-payment and the
+/// Catacombs' trigger at its own completion, each before Opt's cost is paid:
+/// two order questions, Furnace first, 4 + 4 damage, P0 12. R 1, one U or B
+/// echo and the other colour float.
+#[test]
+fn autopay_catacombs_prefund_pause_settles_both_overabundance_occurrences() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P1, "Overabundance");
+    let furnace = real_card(&mut scenario, P1, "Furnace of Rath");
+    real_card(&mut scenario, P1, "Torbran, Thane of Red Fell");
+    let catacombs = real_card(&mut scenario, P0, "Darkwater Catacombs");
+    let mountain = real_card(&mut scenario, P0, "Mountain");
+    let opt = hand_card(&mut scenario, P0, "Opt");
+    let mut runner = scenario.build();
+
+    cast_auto(&mut runner, opt).expect("cast Opt");
+    replacement_choice_sources(&runner, P0);
+    assert_eq!(answer_replacement_choices(&mut runner, furnace), 2);
+
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Opt".to_string()]);
+    assert_eq!(runner.life(P0), 12);
+    assert_eq!(runner.life(P1), 20);
+    assert_eq!(pool_total(&runner, P0), 3);
+    assert!(runner.state().objects[&catacombs].tapped);
+    assert!(runner.state().objects[&mountain].tapped);
+    assert!(runner.state().pending_replacement.is_none());
+    assert!(!triggered_mana_resume_is_live(&runner));
+    assert!(runner.state().pending_taps_for_mana_overrides.is_empty());
+}
+
+const ARMADA_WURM: &str =
+    "Trample\nWhen this creature enters, create a 5/5 green Wurm creature token with trample.";
+
+/// Boros Garrison: "This land enters tapped. / When this land enters, return
+/// a land you control to its owner's hand. / {T}: Add {R}{W}."
+/// Armada Wurm {2}{G}{G}{W}{W}: `ARMADA_WURM`.
+///
+/// CR 608.2d + CR 106.12a: Gruul Turf and Boros Garrison each make two types,
+/// and auto-payment selects each echo (G and W) for the Wurm. Each land keeps
+/// its own selection: six mana pay {2}{G}{G}{W}{W} with no colour prompt.
+#[test]
+fn two_bounce_lands_keep_their_own_echo_selections() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let turf = real_card(&mut scenario, P0, "Gruul Turf");
+    let garrison = real_card(&mut scenario, P0, "Boros Garrison");
+    let wurm = scenario
+        .add_creature_to_hand_from_oracle(P0, "Armada Wurm", 5, 5, ARMADA_WURM)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{G}{G}{W}{W}"))
+        .id();
+    let mut runner = scenario.build();
+    // Harness setup: lands that entered on a prior turn and untapped since.
+    untap(&mut runner, turf);
+    untap(&mut runner, garrison);
+
+    assert!(cast_offered(&runner, wurm));
+    cast_auto(&mut runner, wurm).expect("cast Armada Wurm");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Armada Wurm".to_string()]);
+    assert_eq!(runner.life(P0), 18);
+    assert_eq!(pool_total(&runner, P0), 0);
+}
+
+/// CR 601.2g + CR 605.4a: casting Lightning Strike beside two Mountains, the
+/// first Mountain's echo is in the pool before the payment plans its next
+/// source, so R R pays {1}{R} and the second Mountain stays untapped (P0 19).
+#[test]
+fn autopay_with_a_spare_mountain_taps_one_mountain() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let first = real_card(&mut scenario, P0, "Mountain");
+    let second = real_card(&mut scenario, P0, "Mountain");
+    let strike = hand_card(&mut scenario, P0, "Lightning Strike");
+    let mut runner = scenario.build();
+
+    cast_targeting(
+        &mut runner,
+        strike,
+        CastPaymentMode::Auto,
+        TargetRef::Player(P1),
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Lightning Strike".to_string()]);
+    assert_eq!(runner.life(P0), 19);
+    let tapped = [first, second]
+        .iter()
+        .filter(|mountain| runner.state().objects[mountain].tapped)
+        .count();
+    assert_eq!(tapped, 1, "one Mountain pays with its echo");
+}
+
+/// CR 601.2g + CR 605.4a + CR 608.2d: the same with Gruul Turf and a
+/// Mountain. The Turf's R G plus its selected echo pay {1}{R}; the Mountain
+/// stays untapped and one G floats.
+#[test]
+fn autopay_with_gruul_turf_leaves_the_spare_mountain_untapped() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let turf = real_card(&mut scenario, P0, "Gruul Turf");
+    let mountain = real_card(&mut scenario, P0, "Mountain");
+    let strike = hand_card(&mut scenario, P0, "Lightning Strike");
+    let mut runner = scenario.build();
+    // Harness setup: a Turf that entered on a prior turn and untapped since.
+    untap(&mut runner, turf);
+
+    cast_targeting(
+        &mut runner,
+        strike,
+        CastPaymentMode::Auto,
+        TargetRef::Player(P1),
+    );
+    assert_eq!(runner.stack_names(), vec!["Lightning Strike".to_string()]);
+    assert_eq!(runner.life(P0), 19);
+    assert!(runner.state().objects[&turf].tapped);
+    assert!(!runner.state().objects[&mountain].tapped);
+    assert_eq!(mana_of(&runner, P0, ManaType::Green), 1);
+}
+
+/// CR 608.2g + CR 608.2d + CR 605.4a: P1 pays Leyline Tyrant's {R} with
+/// Gruul Turf beside P0's Overabundance. The rootless payment counts the
+/// Turf's R plus its selected R echo, so 2 is payable; paying it deals
+/// Overabundance's 1 damage to P1 and one G floats.
+#[test]
+fn rootless_tyrant_payment_counts_a_selected_gruul_turf_echo() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let tyrant = real_card(&mut scenario, P1, "Leyline Tyrant");
+    let turf = real_card(&mut scenario, P1, "Gruul Turf");
+    let vendetta = hand_card(&mut scenario, P1, "Vendetta");
+    scenario.with_mana_pool(P1, floating(&[ManaType::Black]));
+    let mut runner = scenario.build();
+    // Harness setup: a Turf that entered on a prior turn and untapped since.
+    untap(&mut runner, turf);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 receives priority to cast Vendetta");
+    cast_vendetta_on_own_tyrant(&mut runner, vendetta, tyrant);
+
+    let max = drive_to_tyrant_prompt(&mut runner, P1);
+    assert_eq!(max, 2, "the Turf's R plus its selected R echo");
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 2 })
+        .expect("pay {R}{R}");
+    assert_eq!(runner.life(P1), 15);
+    assert_eq!(mana_of(&runner, P1, ManaType::Green), 1);
+}
+
+/// P0 controls Overabundance and Furnace of Rath. P1 controls `shield` and a
+/// Mountain, and holds Lightning Strike when `strike`. P1 has priority.
+/// Returns the runner, the Mountain, the shield, Furnace of Rath and the
+/// Strike.
+fn prevention_board(
+    shield: &str,
+    strike: bool,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, Option<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let furnace = real_card(&mut scenario, P0, "Furnace of Rath");
+    let shield = real_card(&mut scenario, P1, shield);
+    let mountain = real_card(&mut scenario, P1, "Mountain");
+    let strike = strike.then(|| hand_card(&mut scenario, P1, "Lightning Strike"));
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 receives priority");
+    (runner, mountain, shield, furnace, strike)
+}
+
+/// Urza's Armor (quoted at `painland_tyrant_board`).
+///
+/// CR 615.1a + CR 616.1 + CR 616.1f: a prevention effect and a replacement
+/// effect compete for Overabundance's 1 damage to P1. Urza's Armor first:
+/// 1 → 0, nothing is left to double (P1 20). Furnace first: 1 → 2 → 1 (P1 19).
+#[test]
+fn urzas_armor_orders_with_furnace_for_an_overabundance_tap() {
+    for (shield_first, life) in [(true, 20), (false, 19)] {
+        let (mut runner, mountain, armor, furnace, _) = prevention_board("Urza's Armor", false);
+        tap_land(&mut runner, mountain);
+        replacement_choice_sources(&runner, P1);
+        let first = if shield_first { armor } else { furnace };
+        assert_eq!(answer_replacement_choices(&mut runner, first), 1);
+        assert_priority_without_stack(&runner, P1);
+        assert_eq!(runner.life(P1), life, "Urza's Armor first: {shield_first}");
+        assert_eq!(red(&runner, P1), 2);
+        assert!(runner.state().pending_replacement.is_none());
+        assert_tap_not_undoable(&mut runner, P1, mountain, 2);
+    }
+}
+
+/// CR 601.2h + CR 605.4a + CR 615.1a + CR 616.1: the same question inside an
+/// automatic payment for Lightning Strike at P0; Urza's Armor first prevents
+/// the 1 damage, and the Strike deals 6 to P0.
+#[test]
+fn urzas_armor_orders_with_furnace_inside_an_autopay_cast() {
+    let (mut runner, _, armor, _, strike) = prevention_board("Urza's Armor", true);
+    let strike = strike.expect("P1 holds Lightning Strike");
+    cast_targeting(
+        &mut runner,
+        strike,
+        CastPaymentMode::Auto,
+        TargetRef::Player(P0),
+    );
+    replacement_choice_sources(&runner, P1);
+    assert_eq!(answer_replacement_choices(&mut runner, armor), 1);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Lightning Strike".to_string()]);
+    assert_eq!(runner.life(P1), 20);
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.life(P0), 14);
+}
+
+/// Energy Field {1}{U}: "Prevent all damage that would be dealt to you by
+/// sources you don't control. / When a card is put into your graveyard from
+/// anywhere, sacrifice this enchantment."
+///
+/// CR 615.1a + CR 616.1 + CR 616.1f: Energy Field first prevents the 1
+/// damage; Furnace first doubles it to 2 and Energy Field then prevents 2.
+/// P1 stays at 20 either way.
+#[test]
+fn energy_field_orders_with_furnace_for_an_overabundance_tap() {
+    for shield_first in [true, false] {
+        let (mut runner, mountain, field, furnace, _) = prevention_board("Energy Field", false);
+        tap_land(&mut runner, mountain);
+        let first = if shield_first { field } else { furnace };
+        let index = replacement_choice_sources(&runner, P1)
+            .iter()
+            .position(|source| *source == first)
+            .expect("the order question offers that effect");
+        let events = runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("apply the chosen effect first")
+            .events;
+        assert_priority_without_stack(&runner, P1);
+        assert_eq!(runner.life(P1), 20, "Energy Field first: {shield_first}");
+        if !shield_first {
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::DamagePrevented {
+                        target: TargetRef::Player(player),
+                        amount: 2,
+                        ..
+                    } if *player == P1
+                )),
+                "Energy Field prevents the doubled 2: {events:?}"
+            );
+        }
+        assert_eq!(red(&runner, P1), 2);
+        assert!(runner.state().pending_replacement.is_none());
+        assert_tap_not_undoable(&mut runner, P1, mountain, 2);
+    }
+}
+
+/// CR 601.2h + CR 605.4a + CR 615.1a + CR 616.1: the Energy Field question
+/// inside an automatic payment for Lightning Strike at P0.
+#[test]
+fn energy_field_orders_with_furnace_inside_an_autopay_cast() {
+    let (mut runner, _, field, _, strike) = prevention_board("Energy Field", true);
+    let strike = strike.expect("P1 holds Lightning Strike");
+    cast_targeting(
+        &mut runner,
+        strike,
+        CastPaymentMode::Auto,
+        TargetRef::Player(P0),
+    );
+    replacement_choice_sources(&runner, P1);
+    assert_eq!(answer_replacement_choices(&mut runner, field), 1);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Lightning Strike".to_string()]);
+    assert_eq!(runner.life(P1), 20);
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.life(P0), 14);
+}
+
+/// Celestial Prism {3}: "{2}, {T}: Add one mana of any color."
+///
+/// CR 601.2g + CR 605.3a + CR 605.4a: Opt's {U} comes only from Celestial
+/// Prism, whose {2} is paid by auto-tapping a Mountain. The Mountain's R plus
+/// its Overabundance echo pay the {2}, so one Mountain is enough (P0 19), and
+/// with a single Mountain the cast is still offered.
+#[test]
+fn celestial_prism_subcost_is_paid_by_the_overabundance_bonus() {
+    for mountain_count in [2, 1] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        real_card(&mut scenario, P0, "Overabundance");
+        let prism = real_card(&mut scenario, P0, "Celestial Prism");
+        let mountains: Vec<ObjectId> = (0..mountain_count)
+            .map(|_| real_card(&mut scenario, P0, "Mountain"))
+            .collect();
+        let opt = hand_card(&mut scenario, P0, "Opt");
+        let mut runner = scenario.build();
+
+        assert!(cast_offered(&runner, opt), "{mountain_count} Mountains");
+        cast_auto(&mut runner, opt).expect("cast Opt");
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 },
+            "{mountain_count} Mountains"
+        );
+        assert_eq!(runner.stack_names(), vec!["Opt".to_string()]);
+        assert_eq!(runner.life(P0), 19, "{mountain_count} Mountains");
+        assert!(runner.state().objects[&prism].tapped);
+        let tapped = mountains
+            .iter()
+            .filter(|mountain| runner.state().objects[mountain].tapped)
+            .count();
+        assert_eq!(tapped, 1, "{mountain_count} Mountains: one pays the {{2}}");
+    }
+}
+
+/// Mana Confluence: "{T}, Pay 1 life: Add one mana of any color."
+/// Fact or Fiction {3}{U}: "Reveal the top five cards of your library. An
+/// opponent separates those cards into two piles. Put one pile into your hand
+/// and the other into your graveyard."
+/// Platinum Angel {7}: "Flying / You can't lose the game and your opponents
+/// can't win the game."
+///
+/// CR 119.4 + CR 605.4a: each Confluence's Overabundance damage resolves
+/// before the next Confluence's life payment. At 2 life, the first Confluence
+/// leaves P0 at 0, the second cannot be paid, and two mana cannot pay
+/// {3}{U}: not offered, and refused. With Platinum Angel at 3 life, both pay
+/// (P0 −1, CR 704.5a does not end the game); at 20 life, P0 16.
+#[test]
+fn mana_confluence_life_payment_sees_overabundance_damage() {
+    for (life, angel, castable, after) in [
+        (2, false, false, 2),
+        (3, true, true, -1),
+        (20, false, true, 16),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        real_card(&mut scenario, P0, "Overabundance");
+        if angel {
+            real_card(&mut scenario, P0, "Platinum Angel");
+        }
+        let confluences = [
+            real_card(&mut scenario, P0, "Mana Confluence"),
+            real_card(&mut scenario, P0, "Mana Confluence"),
+        ];
+        let fact = hand_card(&mut scenario, P0, "Fact or Fiction");
+        let mut runner = scenario.build();
+        runner.state_mut().players[0].life = life;
+
+        assert_eq!(cast_offered(&runner, fact), castable, "life {life}");
+        let cast = cast_auto(&mut runner, fact);
+        assert_eq!(cast.is_ok(), castable, "life {life}: {cast:?}");
+        assert_eq!(runner.life(P0), after, "life {life}");
+        if castable {
+            assert_eq!(runner.stack_names(), vec!["Fact or Fiction".to_string()]);
+            assert!(confluences
+                .iter()
+                .all(|confluence| runner.state().objects[confluence].tapped));
+        }
+    }
+}
+
+/// Dimir Signet {2}: "{1}, {T}: Add {U}{B}."
+/// Terminate {B}{R}: "Destroy target creature. It can't be regenerated."
+///
+/// CR 608.2d + CR 605.4a: auto-payment for Terminate taps Gruul Turf with its
+/// R echo selected, then Dimir Signet, whose {1} is paid from the pool. The
+/// Turf's selection is kept across the Signet's activation: no colour
+/// prompt, Terminate on the stack, P0 19. P1's Grizzly Bears are the only
+/// creature, so the engine chooses Terminate's target without a prompt.
+#[test]
+fn costed_mana_ability_in_autopay_keeps_an_earlier_echo_selection() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P0, "Overabundance");
+    let turf = real_card(&mut scenario, P0, "Gruul Turf");
+    real_card(&mut scenario, P0, "Dimir Signet");
+    let bears = real_card(&mut scenario, P1, "Grizzly Bears");
+    let terminate = hand_card(&mut scenario, P0, "Terminate");
+    let mut runner = scenario.build();
+    // Harness setup: a Turf that entered on a prior turn and untapped since.
+    untap(&mut runner, turf);
+
+    cast_auto(&mut runner, terminate).expect("cast Terminate");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Terminate".to_string()]);
+    assert_eq!(runner.life(P0), 19);
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "Terminate destroyed the Grizzly Bears"
+    );
+}
+
+/// Lotus Petal {0}: "{T}, Sacrifice this artifact: Add one mana of any
+/// color."
+///
+/// CR 601.2g + CR 605.4a + CR 616.1: P1 casts Lightning Strike at P0 keeping
+/// sacrificial sources. The Mountain's echo makes {1}{R} payable without
+/// Lotus Petal, so only automatic payment is offered; submitted with
+/// AutoExceptSacrificialMana anyway, the Mountain's order question pauses the
+/// payment, and the payment then finishes from the pool with Lotus Petal
+/// untouched. Furnace first: P1 16; the Strike deals 6 to P0.
+#[test]
+fn except_sacrificial_autopay_pauses_for_overabundance_damage_order() {
+    let OrderBoard {
+        mut runner,
+        furnace,
+        strike,
+        petal,
+        ..
+    } = order_board(true, 1, true, true);
+    let strike = strike.expect("P1 holds Lightning Strike");
+    let petal = petal.expect("P1 controls Lotus Petal");
+
+    assert_eq!(
+        offered_payment_modes(&runner, strike),
+        vec![CastPaymentMode::Auto],
+        "the preview counts the Mountain's echo"
+    );
+    cast_targeting(
+        &mut runner,
+        strike,
+        CastPaymentMode::AutoExceptSacrificialMana,
+        TargetRef::Player(P0),
+    );
+    replacement_choice_sources(&runner, P1);
+    assert_eq!(answer_replacement_choices(&mut runner, furnace), 1);
+
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert_eq!(runner.stack_names(), vec!["Lightning Strike".to_string()]);
+    assert_eq!(runner.life(P1), 16);
+    assert!(on_battlefield(&runner, petal), "Lotus Petal was kept");
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.life(P0), 14);
+}
+
+/// Lava Axe {4}{R}: "Lava Axe deals 5 damage to target player or
+/// planeswalker."
+///
+/// CR 601.2a + CR 601.2g + CR 601.2h + CR 605.4a + CR 616.1: P1 controls
+/// Overabundance, Furnace of Rath and Torbran. P0 casts Lava Axe at P1
+/// keeping sacrificial sources. The Mountain and the Forest each pause on an
+/// order question (Furnace first: 4 + 4, P0 12) and the payment resumes in
+/// the same mode: R R G G cannot pay {4}{R}, so Lotus Petal is offered
+/// explicitly instead of being sacrificed.
+#[test]
+fn except_sacrificial_autopay_keeps_lotus_petal_through_overabundance_pauses() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    real_card(&mut scenario, P1, "Overabundance");
+    let furnace = real_card(&mut scenario, P1, "Furnace of Rath");
+    real_card(&mut scenario, P1, "Torbran, Thane of Red Fell");
+    let mountain = real_card(&mut scenario, P0, "Mountain");
+    let forest = real_card(&mut scenario, P0, "Forest");
+    let petal = real_card(&mut scenario, P0, "Lotus Petal");
+    let axe = hand_card(&mut scenario, P0, "Lava Axe");
+    let mut runner = scenario.build();
+
+    assert_eq!(
+        offered_payment_modes(&runner, axe),
+        vec![CastPaymentMode::AutoExceptSacrificialMana]
+    );
+    cast_targeting(
+        &mut runner,
+        axe,
+        CastPaymentMode::AutoExceptSacrificialMana,
+        TargetRef::Player(P1),
+    );
+    replacement_choice_sources(&runner, P0);
+    assert_eq!(answer_replacement_choices(&mut runner, furnace), 2);
+
+    let WaitingFor::ManaSourceSelection {
+        player, options, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Lotus Petal is offered explicitly: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(
+        options
+            .iter()
+            .map(|option| option.source.object_id)
+            .collect::<Vec<_>>(),
+        vec![petal]
+    );
+    assert_eq!(runner.life(P0), 12);
+    assert_eq!(pool_total(&runner, P0), 4);
+    assert_eq!(red(&runner, P0), 2);
+    assert_eq!(mana_of(&runner, P0, ManaType::Green), 2);
+    assert!(runner.state().objects[&mountain].tapped);
+    assert!(runner.state().objects[&forest].tapped);
+    assert!(on_battlefield(&runner, petal));
+    assert!(!runner.state().objects[&petal].tapped);
+    assert!(runner.state().pending_replacement.is_none());
+    assert!(!triggered_mana_resume_is_live(&runner));
+    assert_eq!(runner.stack_names(), vec!["Lava Axe".to_string()]);
 }

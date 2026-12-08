@@ -24,7 +24,9 @@ use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
 use crate::types::card_type::Supertype;
 use crate::types::events::{GameEvent, ManaTapState};
-use crate::types::game_state::{GameState, ManaAbilityResume, ProductionOverride, WaitingFor};
+use crate::types::game_state::{
+    GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence, WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{
     ManaColor, ManaCostShard, ManaPip, ManaRestriction, ManaSourceOutput, ManaSourceQuantity,
@@ -382,6 +384,24 @@ impl ManaSourceOption {
                 },
             )
             .collect()
+    }
+
+    /// CR 608.2d: this row's selections keyed by the occurrence they belong
+    /// to, the tap of this row's own source.
+    pub(super) fn taps_for_mana_occurrence_selections(
+        &self,
+    ) -> impl Iterator<Item = (TapsForManaOccurrence, ProductionOverride)> + '_ {
+        self.taps_for_mana_overrides
+            .iter()
+            .map(|(definition, selection)| {
+                (
+                    TapsForManaOccurrence {
+                        definition: definition.clone(),
+                        tapped_source: self.object_id,
+                    },
+                    selection.clone(),
+                )
+            })
     }
 
     pub fn semantic_selection(&self, state: &GameState) -> Option<ManaSourceSelection> {
@@ -1318,7 +1338,7 @@ pub(crate) fn activate_mana_source_option_with_output(
     } else {
         state
             .pending_taps_for_mana_overrides
-            .extend(option.taps_for_mana_overrides.iter().cloned());
+            .extend(option.taps_for_mana_occurrence_selections());
         let tapped = super::object_state::resolve_and_apply_object_edit(
             state,
             option.object_id,

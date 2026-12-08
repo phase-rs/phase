@@ -19,7 +19,7 @@ use crate::types::game_state::{
     ManaAbilityResume, ManaAmountComposition, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
     ManaColorChoiceResume, ManaTriggerFixedPointResume, PausedCounterCostRemoval, PayCostKind,
     PayableResource, PendingCostMoveResume, PendingCounterRemoval, PendingManaAbility,
-    ProductionOverride, WaitingFor,
+    ProductionOverride, TapsForManaOccurrence, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::{
@@ -2035,6 +2035,7 @@ pub fn handle_choose_mana_color(
         state,
         events,
         choice_action_start,
+        pending.source_id,
         &pending.selected_taps_for_mana,
     );
 
@@ -3672,6 +3673,23 @@ fn pause_mana_ability_cost_payment_for_echo_choice(
     });
 }
 
+/// CR 605.3b + CR 605.4a: auto-tap was pre-funding this prepared
+/// activation's mana sub-cost when a triggered mana ability set off inside
+/// that pre-fund paused (an order question for Overabundance's damage). Park
+/// the activation at its cursor, exactly like a sub-cost echo pause: the
+/// carrier's Parent resume continues it once that occurrence finishes. The
+/// pre-fund's boundary already settled and claimed its own events, so no
+/// unscanned event travels with the cursor.
+pub(super) fn park_prepared_mana_ability_for_triggered_mana(
+    state: &mut GameState,
+    prepared: PreparedManaAbility,
+) {
+    let PreparedManaAbility {
+        pending, cursor, ..
+    } = prepared;
+    pause_mana_ability_cost_payment_for_echo_choice(state, pending, cursor, &[]);
+}
+
 fn mana_ability_cursor_after_current_component(
     cursor: &ManaAbilityCostCursor,
 ) -> ManaAbilityCostCursor {
@@ -4277,10 +4295,17 @@ fn pay_mana_ability_cost_component(
 /// CR 106.3 + CR 605.4a: publish only the completed producer's choices at its
 /// own immediate-trigger boundary. Cost payment and production subchains must
 /// never consume another, still-unproduced activation's selected Aura tail.
+///
+/// CR 608.2d: each selection is keyed by the source this activation tapped.
+/// The inline pass consumes the ones it uses; a selection for an occurrence
+/// it leaves (a mixed chain, Overabundance's damage) stays for the owner that
+/// settles this activation's events, beside the enclosing entries, which are
+/// keyed by other taps.
 fn settle_selected_tap_mana_triggers(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     start: usize,
+    tapped_source: ObjectId,
     selected: &[TapsForManaSelection],
 ) {
     let enclosing = std::mem::take(&mut state.pending_taps_for_mana_overrides);
@@ -4288,15 +4313,18 @@ fn settle_selected_tap_mana_triggers(
         .pending_taps_for_mana_overrides
         .extend(selected.iter().map(|selection| {
             (
-                crate::types::ability::TriggerDefinitionRef {
-                    source: selection.source,
-                    occurrence: selection.occurrence.clone(),
+                TapsForManaOccurrence {
+                    definition: crate::types::ability::TriggerDefinitionRef {
+                        source: selection.source,
+                        occurrence: selection.occurrence.clone(),
+                    },
+                    tapped_source,
                 },
                 selection.production_override.clone(),
             )
         }));
     super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
-    state.pending_taps_for_mana_overrides = enclosing;
+    state.pending_taps_for_mana_overrides.extend(enclosing);
 }
 
 fn finish_mana_ability_cost_payment(
@@ -4312,16 +4340,17 @@ fn finish_mana_ability_cost_payment(
     );
     let has_deferred_cost_events = !cursor.deferred_cost_events.is_empty();
     let is_ultimate_root = cursor.parent.is_none();
-    // CR 605.3b + CR 605.4a: The `AutoResolved` direct resolver
-    // (`resolve_mana_ability_excluding`) is not an action's completed root mana
-    // frame — it is the synchronous auto-tap/probe entry, whose events belong to
-    // the OUTER cost owner already on the Rust call stack and whose caller
-    // restores its own `waiting_for`. It keeps its historical default-output
-    // semantics: with an empty durable ledger it performs no collection at all,
-    // exactly as baseline. Only a frame that already owns replacement-paused
-    // events settles from this path.
-    let settles_completed_frame =
-        is_ultimate_root && (has_deferred_cost_events || !resolves_automatically);
+    // CR 605.3b + CR 605.4a: an `AutoResolved` frame still resuming to
+    // `Priority` completes on its auto-tap caller's stack, and that caller
+    // settles its events (the loop's activation boundary) and restores its own
+    // `waiting_for`; with an empty durable ledger it performs no collection
+    // here. A parked frame's `resume` was promoted to the outer root, its
+    // caller's frame is gone, and it settles like any completed root before
+    // resuming into that root. A frame that already owns replacement-paused
+    // events settles here too.
+    let parked_under_outer_root = !matches!(pending.resume, ManaAbilityResume::Priority);
+    let settles_completed_frame = is_ultimate_root
+        && (has_deferred_cost_events || !resolves_automatically || parked_under_outer_root);
     if matches!(
         cursor.parent.as_deref(),
         Some(ManaAbilityCostParent {
@@ -4592,6 +4621,7 @@ fn finish_mana_ability_cost_payment(
         state,
         events,
         production_events_start,
+        pending.source_id,
         &pending.selected_taps_for_mana,
     );
     if let Some(parent) = parent {
@@ -4984,7 +5014,7 @@ fn resume_mana_ability_root_payment(
             )
         }
         ManaAbilityResume::FinalizePendingManaPayment { player } => {
-            super::casting_costs::finalize_automatic_mana_payment(state, player, events)
+            super::casting_costs::resume_pending_automatic_mana_payment(state, player, events)
         }
         ManaAbilityResume::CompanionToHand { player, cost } => {
             super::companion::resume_companion_to_hand_payment(state, player, cost, events)

@@ -20,7 +20,7 @@ use crate::types::format::FormatConfig;
 use crate::types::game_state::PostReplacementDrainStack;
 use crate::types::game_state::{
     ActionResult, CastPaymentMode, CastingVariant, PendingCast, ProductionOverride,
-    TargetSelectionProgress, WaitingFor,
+    TapsForManaOccurrence, TargetSelectionProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, TriggerFiring};
 use crate::types::log::{GameLogEntry, LogCategory, LogSegment};
@@ -6893,8 +6893,12 @@ fn inline_taps_for_mana_overrides_bind_each_live_trigger_occurrence() {
     }
 }
 
+/// CR 605.4a + CR 608.2d: a stored tap selection belongs to one occurrence,
+/// keyed by the trigger definition and the tapped source. The inline pass
+/// over an unrelated tap leaves every entry, and releasing one tap's event
+/// range removes only that tap's selection.
 #[test]
-fn inline_taps_for_mana_overrides_clear_when_no_trigger_matches() {
+fn tap_selections_are_released_only_with_their_own_tap() {
     let mut state = setup_game_at_main_phase();
     let source = create_object(
         &mut state,
@@ -6918,10 +6922,17 @@ fn inline_taps_for_mana_overrides_clear_when_no_trigger_matches() {
     .next()
     .expect("the test trigger is active")
     .definition_ref;
-    state.pending_taps_for_mana_overrides.insert(
-        definition_ref,
-        ProductionOverride::SingleColor(ManaType::Blue),
-    );
+    let first_land = ObjectId(90_001);
+    let second_land = ObjectId(90_002);
+    for (tapped_source, color) in [(first_land, ManaType::Blue), (second_land, ManaType::Red)] {
+        state.pending_taps_for_mana_overrides.insert(
+            TapsForManaOccurrence {
+                definition: definition_ref.clone(),
+                tapped_source,
+            },
+            ProductionOverride::SingleColor(color),
+        );
+    }
     let serialized_with_override =
         serde_json::to_value(&state).expect("game state with a transient override serializes");
     let mut without_override = state.clone();
@@ -6939,18 +6950,33 @@ fn inline_taps_for_mana_overrides_clear_when_no_trigger_matches() {
         "a restored game state must not retain transient overrides"
     );
 
-    let mut events = vec![GameEvent::TappedForMana {
+    let tap = |source_id| GameEvent::TappedForMana {
         player_id: PlayerId(0),
-        source_id: ObjectId(99_999),
+        source_id,
         produced: vec![ManaType::Green],
         tap_state: ManaTapState::FromTap,
-    }];
+    };
+    let mut events = vec![tap(ObjectId(99_999))];
     super::triggers::resolve_tap_mana_triggers_inline(&mut state, &mut events, 0);
-
-    assert!(
-        state.pending_taps_for_mana_overrides.is_empty(),
-        "the transient override map must clear even when the event has zero matches"
+    assert_eq!(
+        state.pending_taps_for_mana_overrides.len(),
+        2,
+        "an unrelated tap neither consumes nor clears another tap's selection"
     );
+
+    super::triggers::release_tap_selections(&mut state, &[tap(first_land)]);
+    assert_eq!(
+        state
+            .pending_taps_for_mana_overrides
+            .keys()
+            .map(|occurrence| occurrence.tapped_source)
+            .collect::<Vec<_>>(),
+        vec![second_land],
+        "releasing the first land's tap keeps the second land's selection"
+    );
+
+    super::triggers::release_tap_selections(&mut state, &[tap(second_land)]);
+    assert!(state.pending_taps_for_mana_overrides.is_empty());
 }
 
 #[test]
