@@ -2,12 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PairingView, SeatPublicView } from "../../adapter/draft-adapter";
-import {
-  isDraftPodWorkspacePhase,
-  publishedSeatOccupancy,
-  useMultiplayerDraftStore,
-  type MultiplayerDraftPhase,
-} from "../../stores/multiplayerDraftStore";
+import { isDraftPodWorkspacePhase, useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import type { DraftShellTopAction } from "../chrome/ShellContext";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { PodIcon } from "./PodIcon";
@@ -136,17 +131,8 @@ function OverrideResultList({
 /** Where a native host's panel sits: the floating panel, or the page's compact mount. */
 export type HostControlsPlacement = "floating" | "compact";
 
-/** Every phase in which a native host is offered Replace with Bot here; the lobby offers its own. */
-const NATIVE_REPLACE_PHASES: readonly MultiplayerDraftPhase[] = [
-  "drafting",
-  "review",
-  "deckbuilding",
-  "pairing",
-  "matchInProgress",
-  "roundComplete",
-];
-
 const NO_PUBLISHED_SEATS: readonly SeatPublicView[] = [];
+const NO_PAIRINGS: readonly PairingView[] = [];
 
 const PANEL_CLASS =
   "fixed bottom-[calc(env(safe-area-inset-bottom)+5.25rem)] right-3 z-50 flex min-w-[180px] flex-col gap-2 rounded-[18px] border border-white/10 bg-black/18 p-3 shadow-[0_18px_54px_rgba(0,0,0,0.22)] backdrop-blur-md";
@@ -156,12 +142,14 @@ const SEAT_BUTTON_CLASS =
 
 /**
  * A native host's controls: only the commands its server serves. Replace
- * with Bot for every seat but the host's own and a published bot's, behind a
- * disclosure over the drafting and deck-building workspace (an open list
- * there would cover the host's own controls) and open between matches; the
- * result override on a Casual pod, and on any pod for a pairing that holds a
- * bot seat; Advance Round on a Casual pod's completed round. Never Kick and
- * never End Draft: the native server serves neither.
+ * with Bot and the result override offer exactly the host offers the store
+ * holds beside its view, on both placements; the lobby's Replace offers sit
+ * on its seat cards instead, and the store holds no offers once the
+ * attachment that published them has ended. Replace sits behind a disclosure
+ * over the drafting and deck-building workspace (an open list there would
+ * cover the host's own controls) and is open between matches; Advance Round
+ * on a Casual pod's completed round. Never Kick and never End Draft: the
+ * native server serves neither.
  */
 function NativeHostControls({
   draftTopActions,
@@ -172,10 +160,11 @@ function NativeHostControls({
 }) {
   const { t } = useTranslation("draft");
   const phase = useMultiplayerDraftStore((s) => s.phase);
-  const seatIndex = useMultiplayerDraftStore((s) => s.seatIndex);
   const podPolicy = useMultiplayerDraftStore((s) => s.view?.pod_policy);
   const seats = useMultiplayerDraftStore((s) => s.view?.seats ?? NO_PUBLISHED_SEATS);
-  const pairings = useMultiplayerDraftStore((s) => s.pairings);
+  // The pairings of the same view the offers arrived with.
+  const pairings = useMultiplayerDraftStore((s) => s.view?.pairings ?? NO_PAIRINGS);
+  const offers = useMultiplayerDraftStore((s) => s.nativeReadings?.host_offers ?? null);
   const advanceRound = useMultiplayerDraftStore((s) => s.advanceRound);
   const overrideMatchResult = useMultiplayerDraftStore((s) => s.overrideMatchResult);
   const replaceSeatWithBot = useMultiplayerDraftStore((s) => s.replaceSeatWithBot);
@@ -196,19 +185,15 @@ function NativeHostControls({
     setOpen((current) => !current);
   };
 
-  const replaceable = NATIVE_REPLACE_PHASES.includes(phase)
-    ? seats.filter((seat) => publishedSeatOccupancy(seat).kind !== "bot" && seat.seat_index !== seatIndex)
-    : [];
-  const overWorkspace = isDraftPodWorkspacePhase(phase) || phase === "deckbuilding";
-  const betweenRounds = phase === "matchInProgress" || phase === "roundComplete";
-  const botSeats = new Set(
-    seats.filter((seat) => publishedSeatOccupancy(seat).kind === "bot").map((seat) => seat.seat_index),
-  );
-  const overridable = !betweenRounds
+  // The lobby's seat cards carry its Replace offers; this panel shows them on
+  // every other screen, in published seat order.
+  const replaceable = offers === null || phase === "lobby"
     ? []
-    : podPolicy === "Casual"
-      ? pairings
-      : pairings.filter((p) => botSeats.has(p.seat_a) || botSeats.has(p.seat_b));
+    : seats.filter((seat) => offers.replace_seats.includes(seat.seat_index));
+  const overWorkspace = isDraftPodWorkspacePhase(phase) || phase === "deckbuilding";
+  const overridable = offers === null
+    ? []
+    : pairings.filter((p) => offers.override_matches.includes(p.match_id));
   const showAdvanceRound = podPolicy === "Casual" && phase === "roundComplete";
 
   if (

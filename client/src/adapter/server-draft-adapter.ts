@@ -140,9 +140,41 @@ export interface NativeFifoPolicyIntent {
  */
 // @sync-with: crates/server-core/src/protocol.rs
 export type PendingCommandOutcome =
-  | { type: "Committed"; data: { prompt_id: FifoPromptId | null; view: DraftPlayerView } }
+  | {
+    type: "Committed";
+    data: { prompt_id: FifoPromptId | null; view: DraftPlayerView; readings?: NativeDraftReadings };
+  }
   | { type: "NotCommitted" }
   | { type: "ReceiptExpired" };
+
+/** Every answer a start can get, in the server's spelling. */
+const START_ADMISSIONS = ["Admitted", "WaitsForSeats", "PastLobby"] as const;
+
+/** The answer a start gets from the pod's current state. */
+// @sync-with: crates/server-core/src/protocol.rs `StartAdmission`
+export type StartAdmission = (typeof START_ADMISSIONS)[number];
+
+/** The lobby's start readiness: the reading the server's start check refuses on. */
+// @sync-with: crates/server-core/src/protocol.rs `StartReadiness`
+export interface StartReadiness {
+  /** Every seat the server publishes as filled, ascending. */
+  filled_seats: number[];
+  start: StartAdmission;
+}
+
+/** What the host may do now, as the server serves it. */
+// @sync-with: crates/server-core/src/protocol.rs `HostOffers`
+export interface HostOffers {
+  replace_seats: number[];
+  override_matches: string[];
+}
+
+/** What the server publishes beside a native seat's view: the start readiness, and the host's offers on the host's seat alone. */
+// @sync-with: crates/server-core/src/protocol.rs `NativeDraftReadings`
+export interface NativeDraftReadings {
+  start: StartReadiness;
+  host_offers?: HostOffers;
+}
 
 /** What an accepted native draft command produced (`DraftCommandAccepted.result`). */
 // @sync-with: crates/server-core/src/protocol.rs
@@ -158,14 +190,23 @@ export type DraftCommandResult =
       player_token: string;
       seat_index: number;
       view: DraftPlayerView;
+      readings?: NativeDraftReadings;
       stream_generation?: number;
     };
   }
   | {
     type: "Reconnected";
-    data: { view: DraftPlayerView; stream_generation?: number; pending_command?: PendingCommandOutcome };
+    data: {
+      view: DraftPlayerView;
+      readings?: NativeDraftReadings;
+      stream_generation?: number;
+      pending_command?: PendingCommandOutcome;
+    };
   }
-  | { type: "Applied"; data: { prompt_id: FifoPromptId | null; view: DraftPlayerView } };
+  | {
+    type: "Applied";
+    data: { prompt_id: FifoPromptId | null; view: DraftPlayerView; readings?: NativeDraftReadings };
+  };
 
 /** Why a native draft command was refused (`DraftCommandRefused.refusal`). */
 // @sync-with: crates/server-core/src/protocol.rs
@@ -476,6 +517,90 @@ function admitNativeDraftView(raw: DraftPlayerView, seat: number | null): Native
   return admission.ok ? { ok: true, view: structuredClone(raw) } : admission;
 }
 
+/** Whether a received value is a list of seat indexes. */
+function isSeatIndexList(value: unknown): value is number[] {
+  return Array.isArray(value)
+    && value.every((seat) => typeof seat === "number" && Number.isSafeInteger(seat) && seat >= 0);
+}
+
+/** Whether a received value is one of the server's start answers. */
+function isStartAdmission(value: unknown): value is StartAdmission {
+  return START_ADMISSIONS.some((admission) => admission === value);
+}
+
+/**
+ * The readings a carrier holds beside its view, as a fresh copy, when they
+ * have the server's shape; null when they are absent or have any other shape.
+ * Readings never refuse their frame: a view keeps its own admission, and
+ * readings that are not the server's read as absent, so nothing opens.
+ */
+function admitNativeDraftReadings(raw: unknown): NativeDraftReadings | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { start, host_offers: offers } = raw as { start?: unknown; host_offers?: unknown };
+  if (typeof start !== "object" || start === null) return null;
+  const { filled_seats: filled, start: admission } = start as { filled_seats?: unknown; start?: unknown };
+  if (!isSeatIndexList(filled) || !isStartAdmission(admission)) return null;
+  const readiness: StartReadiness = { filled_seats: [...filled], start: admission };
+  if (offers === undefined) return { start: readiness };
+  if (typeof offers !== "object" || offers === null) return null;
+  const { replace_seats: replace, override_matches: overrides } = offers as {
+    replace_seats?: unknown;
+    override_matches?: unknown;
+  };
+  if (!isSeatIndexList(replace) || !Array.isArray(overrides)
+    || !overrides.every((matchId) => typeof matchId === "string")) {
+    return null;
+  }
+  return { start: readiness, host_offers: { replace_seats: [...replace], override_matches: [...overrides] } };
+}
+
+/** Whether the seat attachment that admitted a view has ended. */
+interface NativeSeatAttachment {
+  ended: boolean;
+}
+
+/** Each admitted view's one clone, with the readings it arrived with and the attachment that admitted it. */
+const admittedViews = new WeakMap<
+  DraftPlayerView,
+  { readonly readings: NativeDraftReadings | null; readonly attachment: NativeSeatAttachment }
+>();
+
+/**
+ * The readings the server published beside `view`, when `view` is a clone this
+ * route admitted with them and the seat attachment that admitted it has not
+ * ended; null for any other view, a P2P view included.
+ */
+export function nativeDraftReadingsOf(view: DraftPlayerView): NativeDraftReadings | null {
+  const admitted = admittedViews.get(view);
+  return admitted !== undefined && !admitted.attachment.ended ? admitted.readings : null;
+}
+
+/**
+ * Whether `view` is a clone this route admitted under a seat attachment that
+ * has since ended: its seat's socket closed, so the connection-lost screen
+ * stands until a later attachment's view arrives.
+ */
+export function nativeDraftAttachmentEnded(view: DraftPlayerView): boolean {
+  return admittedViews.get(view)?.attachment.ended ?? false;
+}
+
+/**
+ * A carrier's view through the route's one door (`admitNativeDraftView`),
+ * recorded with the readings it arrived with and the attachment that admitted
+ * it. A refused view has no clone, so nothing is recorded for it.
+ */
+function admitNativeDraftPublication(
+  rawView: DraftPlayerView,
+  rawReadings: unknown,
+  seat: number | null,
+  attachment: NativeSeatAttachment,
+): NativeViewAdmission {
+  const admission = admitNativeDraftView(rawView, seat);
+  if (!admission.ok) return admission;
+  admittedViews.set(admission.view, { readings: admitNativeDraftReadings(rawReadings), attachment });
+  return admission;
+}
+
 /**
  * A legacy status's place in core's transitions within one round: a pick or a
  * pause inside `Drafting`, then deckbuilding, the round's match, its results,
@@ -642,9 +767,8 @@ export class ServerDraftAdapter implements EngineAdapter {
    * built, with the prompt it was sent for (`null` for every action but `Select`)
    * and, on a seat holding a granted stream, the command saved before its send.
    * `unsaved` records the view displayed at the command's first `ResultUnsaved`
-   * answer, and is never overwritten: on a seat whose views carry no revision,
-   * the original result a resend is answered with is not displayed over a view
-   * received after that answer.
+   * answer, and is never overwritten: the original result a resend is answered
+   * with is not displayed over a view received after that answer.
    */
   private draftActionCommand: {
     requestId: number;
@@ -655,6 +779,12 @@ export class ServerDraftAdapter implements EngineAdapter {
   } | null = null;
   /** The seat's command stream as this adapter last heard it. */
   private seatStream: NativeSeatStream = { kind: "unattached" };
+  /**
+   * The seat attachment views are admitted under. It ends where the seat's
+   * current socket closes (the `disconnected` event), and a later attachment
+   * of this adapter takes a new one.
+   */
+  private seatAttachment: NativeSeatAttachment = { ended: false };
   /** The canonical form of the server URL, under which this seat's commands are saved. */
   private readonly commandEndpoint: string | null;
   /** The pending resend of a durable action answered `ResultUnsaved`. */
@@ -1644,8 +1774,8 @@ export class ServerDraftAdapter implements EngineAdapter {
   /**
    * An owned command's accepted result. An `Applied` for a `Select` must echo
    * the prompt that selection was sent for, or the command is rejected and
-   * nothing is written. A view a result carries is admitted
-   * (`admitNativeDraftView`, for the authenticated seat) before any credential,
+   * nothing is written. A view a result carries is admitted with its readings
+   * (`admitNativeDraftPublication`, for the authenticated seat) before any credential,
    * view or phase is written; from the current socket the display then takes
    * whichever of it and the displayed view is later (`laterNativeDraftView`).
    * The command settles with its own admitted view either way, so its caller
@@ -1690,7 +1820,7 @@ export class ServerDraftAdapter implements EngineAdapter {
           return;
         }
         const seat = result.type === "Joined" ? result.data.seat_index : this.seatIndex;
-        const admission = admitNativeDraftView(result.data.view, seat);
+        const admission = admitNativeDraftPublication(result.data.view, result.data.readings, seat, this.seatAttachment);
         if (!admission.ok) {
           this.refuseView(admission.error, sourceSocket, owner);
           return;
@@ -1707,7 +1837,12 @@ export class ServerDraftAdapter implements EngineAdapter {
         let refusedRecovery: Draft27CompatibilityError | null = null;
         if (asked !== null && outcome?.type === "Committed"
           && sameDraftPrompt(outcome.data.prompt_id ?? null, savedFramePrompt(asked.frame))) {
-          const recovery = admitNativeDraftView(outcome.data.view, seat);
+          const recovery = admitNativeDraftPublication(
+            outcome.data.view,
+            outcome.data.readings,
+            seat,
+            this.seatAttachment,
+          );
           if (recovery.ok) recovered = recovery.view;
           else refusedRecovery = recovery.error;
         }
@@ -1718,11 +1853,12 @@ export class ServerDraftAdapter implements EngineAdapter {
             this.seatIndex = result.data.seat_index;
           }
           if (stream !== undefined) this.seatStream = stream;
-          // On a seat whose views carry no revision, a resend's original
-          // result settles its command but is never displayed over a view
-          // received after the command's unsaved answer.
+          // On either flow, a resend's original result settles its command
+          // but is never displayed over a view received after the command's
+          // unsaved answer: it carries the readings of its staging, and a
+          // later view of the same revision may carry newer ones.
           const superseded = result.type === "Applied" && owner.kind === "action" && owner.unsaved !== null
-            && view.flow !== "FifoAsync" && this.draftView !== owner.unsaved.displayed;
+            && this.draftView !== owner.unsaved.displayed;
           if (!superseded) {
             // The recovered result is folded before the reattach's own view, the
             // newest the server holds, so it never displaces that view.
@@ -2227,6 +2363,12 @@ export class ServerDraftAdapter implements EngineAdapter {
         try {
           this.settleSocketClose(sourceSocket);
           if (current && !settledOwn && this.pendingInit === null && this.draftToken && !this.disposed) {
+            // The seat's attachment ends here, before any continuation of a
+            // command this close rejected can run: every view admitted under
+            // it reads no readings from now on, and a later attachment takes
+            // a new one.
+            this.seatAttachment.ended = true;
+            this.seatAttachment = { ended: false };
             this.emit({ type: "disconnected" });
           }
         } finally {
@@ -2530,8 +2672,8 @@ export class ServerDraftAdapter implements EngineAdapter {
         // Unsolicited: the pod's fan-out after a change, or the view that
         // follows a refused match attachment. It settles no command, and is
         // announced only when it became the displayed view.
-        const data = msg.data as { view: DraftPlayerView };
-        const admission = admitNativeDraftView(data.view, this.seatIndex);
+        const data = msg.data as { view: DraftPlayerView; readings?: unknown };
+        const admission = admitNativeDraftPublication(data.view, data.readings, this.seatIndex, this.seatAttachment);
         if (!admission.ok) {
           this.refuseView(admission.error, sourceSocket, null);
           break;

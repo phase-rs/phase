@@ -19,6 +19,7 @@ import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PairingView, SeatPublicView } from "../../../adapter/draft-adapter";
+import type { NativeDraftReadings } from "../../../adapter/server-draft-adapter";
 import type { DraftShellTopAction } from "../../chrome/ShellContext";
 import { HostControls, useHostDraftTopActions } from "../HostControls";
 
@@ -37,6 +38,7 @@ const { draftState } = vi.hoisted(() => ({
       timerMs: 0,
     } as unknown,
     playDrawPrompt: null as unknown,
+    nativeReadings: null as NativeDraftReadings | null,
     view: {
       pod_policy: "Casual",
       seats: [
@@ -337,6 +339,7 @@ describe("HostControls on a native pod", () => {
     seatIndex: draftState.seatIndex,
     phase: draftState.phase,
     view: draftState.view,
+    nativeReadings: draftState.nativeReadings,
     pairings: draftState.pairings,
     sideboardPrompt: draftState.sideboardPrompt,
   };
@@ -368,6 +371,17 @@ describe("HostControls on a native pod", () => {
     };
   }
 
+  /** The readings the server publishes beside a host's view after the lobby, with the host's offers. */
+  function offers(replace: number[], override: string[] = []): NativeDraftReadings {
+    return {
+      start: { filled_seats: [], start: "PastLobby" },
+      host_offers: { replace_seats: replace, override_matches: override },
+    };
+  }
+
+  /** Readings with no host offers: a guest's shape. */
+  const START_ONLY: NativeDraftReadings = { start: { filled_seats: [], start: "PastLobby" } };
+
   const HOST = seat(0, "Host");
   const ALICE = seat(1, "Alice");
   /** Host, Alice, a bot, and an open seat. */
@@ -377,14 +391,22 @@ describe("HostControls on a native pod", () => {
     return {
       pod_policy: options.podPolicy ?? "Competitive",
       seats: options.seats ?? SEATS,
+      pairings: [] as PairingView[],
       ...(options.flow ? { flow: options.flow } : {}),
     };
   }
 
-  function show(phase: string, view: ReturnType<typeof nativeView>, placement?: "floating" | "compact", pairings: PairingView[] = []) {
+  function show(
+    phase: string,
+    view: ReturnType<typeof nativeView>,
+    published: NativeDraftReadings | null,
+    placement?: "floating" | "compact",
+    pairings: PairingView[] = [],
+  ) {
     draftState.phase = phase;
-    draftState.view = view;
+    draftState.view = { ...view, pairings };
     draftState.pairings = pairings as typeof draftState.pairings;
+    draftState.nativeReadings = published;
     cleanup();
     return render(<HostControls draftTopActions={[]} endDraftAction={defaultEndDraftAction} placement={placement} />);
   }
@@ -398,6 +420,7 @@ describe("HostControls on a native pod", () => {
     draftState.seatIndex = 0;
     draftState.sideboardPrompt = null;
     draftState.paused = false;
+    draftState.nativeReadings = null;
     draftState.replaceSeatWithBot.mockClear();
     draftState.overrideMatchResult.mockClear();
     draftState.advanceRound.mockClear();
@@ -435,7 +458,7 @@ describe("HostControls on a native pod", () => {
     draftState.paused = false;
 
     // Floating over the drafting workspace: the seat list behind the disclosure.
-    show("drafting", nativeView({ flow: "FifoAsync" }));
+    show("drafting", nativeView({ flow: "FifoAsync" }), offers([1, 3]));
     expect(disclosure()).toHaveAttribute("aria-expanded", "false");
     expect(replaceButtons()).toEqual([]);
     fireEvent.click(disclosure());
@@ -447,14 +470,14 @@ describe("HostControls on a native pod", () => {
     expect(replaceButtons()).toHaveLength(2);
 
     // Deckbuilding: the same disclosure, then the seat's replacement.
-    show("deckbuilding", nativeView());
+    show("deckbuilding", nativeView(), offers([1, 3]));
     expect(replaceButtons()).toEqual([]);
     fireEvent.click(disclosure());
     fireEvent.click(screen.getByRole("button", { name: "Replace Alice with Bot" }));
     expect(draftState.replaceSeatWithBot).toHaveBeenLastCalledWith(1);
 
     // The compact mount: one 44 px button, collapsed, then the list.
-    show("drafting", nativeView({ flow: "FifoAsync" }), "compact");
+    show("drafting", nativeView({ flow: "FifoAsync" }), offers([1, 3]), "compact");
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(disclosure()).toHaveAttribute("aria-expanded", "false");
     expect(disclosure().className).toContain("h-11 w-11");
@@ -462,16 +485,16 @@ describe("HostControls on a native pod", () => {
     expect(disclosure()).toHaveAttribute("aria-expanded", "true");
     expect(replaceButtons()).toEqual(["Replace Alice with Bot", "Replace Seat 4 with Bot"]);
 
-    // With no replaceable seat, the compact mount renders nothing; one human seat brings it back.
-    const allBots = show("drafting", nativeView({ seats: [HOST, bot(1), bot(2)] }), "compact");
+    // With no offered seat, the compact mount renders nothing; one offered seat brings it back.
+    const allBots = show("drafting", nativeView({ seats: [HOST, bot(1), bot(2)] }), offers([]), "compact");
     expect(allBots.container).toBeEmptyDOMElement();
-    show("drafting", nativeView({ seats: [HOST, bot(1), seat(2, "Cara")] }), "compact");
+    show("drafting", nativeView({ seats: [HOST, bot(1), seat(2, "Cara")] }), offers([2]), "compact");
     expect(disclosure()).toBeInTheDocument();
 
     // Between matches on a Competitive pod: the list open with no disclosure,
-    // and the override only for the pairing that holds a bot seat.
+    // and the override only for the pairing the server offers.
     const seats = [HOST, ALICE, bot(2), seat(3, "Bob")];
-    show("matchInProgress", nativeView({ seats }), undefined, [
+    show("matchInProgress", nativeView({ seats }), offers([1, 3], ["m2"]), undefined, [
       pairing("m1", HOST, ALICE, "Complete"),
       pairing("m2", seats[2]!, seats[3]!),
     ]);
@@ -486,14 +509,14 @@ describe("HostControls on a native pod", () => {
     expect(draftState.overrideMatchResult).toHaveBeenCalledWith("m2", 3);
     expect(screen.queryByRole("button", { name: "Start Next Round" })).toBeNull();
 
-    // Casual: every pairing's override, and Advance Round once the round is complete.
-    show("matchInProgress", nativeView({ seats, podPolicy: "Casual" }), undefined, [
+    // Casual: every offered pairing's override, and Advance Round once the round is complete.
+    show("matchInProgress", nativeView({ seats, podPolicy: "Casual" }), offers([1, 3], ["m1", "m2"]), undefined, [
       pairing("m1", HOST, ALICE),
       pairing("m2", seats[2]!, seats[3]!),
     ]);
     expect(screen.getByText("m1 - Pending")).toBeInTheDocument();
     expect(screen.getByText("m2 - Pending")).toBeInTheDocument();
-    show("roundComplete", nativeView({ seats, podPolicy: "Casual" }), undefined, [
+    show("roundComplete", nativeView({ seats, podPolicy: "Casual" }), offers([1, 3], ["m1", "m2"]), undefined, [
       pairing("m1", HOST, ALICE, "Complete"),
       pairing("m2", seats[2]!, seats[3]!, "Complete"),
     ]);
@@ -501,17 +524,18 @@ describe("HostControls on a native pod", () => {
     expect(draftState.advanceRound).toHaveBeenCalledOnce();
 
     // Pairing: the list.
-    show("pairing", nativeView({ seats }));
+    show("pairing", nativeView({ seats }), offers([1, 3]));
     expect(replaceButtons()).toEqual(["Replace Alice with Bot", "Replace Bob with Bot"]);
 
-    // Complete and the lobby: nothing here (the lobby offers its own).
-    expect(show("complete", nativeView({ seats })).container).toBeEmptyDOMElement();
-    expect(show("lobby", nativeView({ seats })).container).toBeEmptyDOMElement();
+    // Complete, where the server offers nothing, and the lobby, whose seat
+    // cards carry its offers: nothing here.
+    expect(show("complete", nativeView({ seats }), offers([])).container).toBeEmptyDOMElement();
+    expect(show("lobby", nativeView({ seats }), offers([1, 3])).container).toBeEmptyDOMElement();
   });
 
   it("collapses the native disclosure again after a phase or placement change", () => {
     const view = nativeView({ flow: "FifoAsync" });
-    const { rerender } = show("drafting", view);
+    const { rerender } = show("drafting", view, offers([1, 3]));
     fireEvent.click(disclosure());
     // Reach: the list opened while drafting.
     expect(disclosure()).toHaveAttribute("aria-expanded", "true");
@@ -532,7 +556,7 @@ describe("HostControls on a native pod", () => {
   });
 
   it("keeps keyboard focus on the compact disclosure as it opens and closes", () => {
-    show("drafting", nativeView({ flow: "FifoAsync" }), "compact");
+    show("drafting", nativeView({ flow: "FifoAsync" }), offers([1, 3]), "compact");
     const collapsed = disclosure();
     collapsed.focus();
     expect(document.activeElement).toBe(collapsed);
@@ -554,7 +578,7 @@ describe("HostControls on a native pod", () => {
   });
 
   it("keeps keyboard focus on the floating disclosure, the same element open and closed", () => {
-    show("drafting", nativeView({ flow: "FifoAsync" }));
+    show("drafting", nativeView({ flow: "FifoAsync" }), offers([1, 3]));
     const heading = disclosure();
     heading.focus();
 
@@ -571,6 +595,7 @@ describe("HostControls on a native pod", () => {
   it("leaves focus where it was when the native panel mounts", () => {
     draftState.phase = "drafting";
     draftState.view = nativeView({ flow: "FifoAsync" });
+    draftState.nativeReadings = offers([1, 3]);
     for (const placement of ["floating", "compact"] as const) {
       cleanup();
       const { rerender } = render(<button type="button">Elsewhere</button>);
@@ -590,7 +615,7 @@ describe("HostControls on a native pod", () => {
   });
 
   it("names the pressed seat when two seats share a name", () => {
-    show("pairing", nativeView({ seats: [HOST, ALICE, bot(2), seat(3, "Alice")] }));
+    show("pairing", nativeView({ seats: [HOST, ALICE, bot(2), seat(3, "Alice")] }), offers([1, 3]));
     const alices = screen.getAllByRole("button", { name: "Replace Alice with Bot" });
     expect(alices).toHaveLength(2);
     fireEvent.click(alices[1]!);
@@ -600,7 +625,7 @@ describe("HostControls on a native pod", () => {
   it("offers a native host neither Kick nor End Draft, and a native guest nothing", () => {
     const view = nativeView({ seats: [HOST, ALICE, seat(2, "Bob")] });
     for (const phase of ["drafting", "deckbuilding", "pairing", "matchInProgress", "roundComplete"]) {
-      show(phase, view);
+      show(phase, view, offers([1, 2]));
       // Reach: the panel rendered in each phase.
       expect(screen.getByText("Host Controls")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "End Draft" })).toBeNull();
@@ -608,13 +633,89 @@ describe("HostControls on a native pod", () => {
       expect(screen.queryByRole("button", { name: "Replace Host with Bot" })).toBeNull();
     }
     draftState.role = "guest";
-    expect(show("matchInProgress", view).container).toBeEmptyDOMElement();
+    expect(show("matchInProgress", view, offers([1, 2])).container).toBeEmptyDOMElement();
+  });
+
+  it("offers Replace with Bot for exactly the seats the server publishes, on every screen after the lobby", () => {
+    // Alice's game still runs, so the server does not offer her seat; the
+    // host's own seat and the bot seat are offered here only to prove the
+    // panel renders what is published rather than a rule of its own.
+    const seats = [HOST, ALICE, bot(2), seat(3, "Bob"), seat(4, "Cara")];
+    const published = offers([0, 2, 3]);
+    const expected = ["Replace Host with Bot", "Replace Seat 3 with Bot", "Replace Bob with Bot"];
+
+    show("drafting", nativeView({ seats }), published);
+    expect(screen.getByText("Host Controls")).toBeInTheDocument();
+    fireEvent.click(disclosure());
+    expect(replaceButtons()).toEqual(expected);
+    fireEvent.click(screen.getByRole("button", { name: "Replace Host with Bot" }));
+    expect(draftState.replaceSeatWithBot).toHaveBeenLastCalledWith(0);
+
+    show("deckbuilding", nativeView({ seats }), published, "compact");
+    fireEvent.click(disclosure());
+    expect(screen.getByText("Host Controls")).toBeInTheDocument();
+    expect(replaceButtons()).toEqual(expected);
+    fireEvent.click(screen.getByRole("button", { name: "Replace Seat 3 with Bot" }));
+    expect(draftState.replaceSeatWithBot).toHaveBeenLastCalledWith(2);
+
+    for (const phase of ["pairing", "matchInProgress", "roundComplete"]) {
+      show(phase, nativeView({ seats }), published);
+      expect(screen.getByText("Host Controls")).toBeInTheDocument();
+      expect(replaceButtons()).toEqual(expected);
+      fireEvent.click(screen.getByRole("button", { name: "Replace Bob with Bot" }));
+      expect(draftState.replaceSeatWithBot).toHaveBeenLastCalledWith(3);
+    }
+  });
+
+  it("offers the override for exactly the pairings the server publishes", () => {
+    const seats = [HOST, ALICE, seat(2, "Bob"), seat(3, "Cara")];
+    const past = { ...pairing("m0", HOST, seats[2]!, "Complete"), round: 0 };
+    const pairings = [past, pairing("m1", HOST, ALICE), pairing("m2", seats[2]!, seats[3]!)];
+
+    show("matchInProgress", nativeView({ seats, podPolicy: "Casual" }), offers([], ["m1", "m2"]), undefined, pairings);
+    expect(screen.getByText("Override Result")).toBeInTheDocument();
+    expect(screen.getByText("m1 - Pending")).toBeInTheDocument();
+    expect(screen.getByText("m2 - Pending")).toBeInTheDocument();
+    expect(screen.queryByText(/^m0 - /)).toBeNull();
+
+    // A Competitive pod's human pairing, offered by the server.
+    show("matchInProgress", nativeView({ seats }), offers([], ["m1"]), undefined, pairings);
+    expect(screen.getByText("Override Result")).toBeInTheDocument();
+    expect(screen.getByText("m1 - Pending")).toBeInTheDocument();
+    expect(screen.queryByText(/^m0 - /)).toBeNull();
+    expect(screen.queryByText(/^m2 - /)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Alice" }));
+    expect(draftState.overrideMatchResult).toHaveBeenCalledWith("m1", 1);
+  });
+
+  it("leaves the lobby's offers to its seat cards", () => {
+    expect(show("lobby", nativeView(), offers([1, 3])).container).toBeEmptyDOMElement();
+    // The same offers after the lobby render the panel.
+    show("pairing", nativeView(), offers([1, 3]));
+    expect(screen.getByText("Host Controls")).toBeInTheDocument();
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot", "Replace Seat 4 with Bot"]);
+  });
+
+  it("offers nothing without the host's offers", () => {
+    expect(show("pairing", nativeView(), null).container).toBeEmptyDOMElement();
+    expect(show("pairing", nativeView(), START_ONLY).container).toBeEmptyDOMElement();
+    // The same screen with offers renders the panel.
+    show("pairing", nativeView(), offers([1]));
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot"]);
+  });
+
+  it("renders a native guest no panel, whatever its readings hold", () => {
+    draftState.role = "guest";
+    expect(show("pairing", nativeView(), offers([1, 3], ["m1"])).container).toBeEmptyDOMElement();
+    draftState.role = "host";
+    show("pairing", nativeView(), offers([1, 3], ["m1"]));
+    expect(screen.getByText("Host Controls")).toBeInTheDocument();
   });
 
   it("keeps a P2P host's Kick, End Draft and own-seat replacement", () => {
     draftState.transport = "p2p";
     const view = nativeView({ seats: [HOST, ALICE], podPolicy: "Casual" });
-    show("matchInProgress", view, "compact", [pairing("m1", HOST, ALICE)]);
+    show("matchInProgress", view, null, "compact", [pairing("m1", HOST, ALICE)]);
     expect(screen.getByText("Kick + Replace")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Replace Host with Bot" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "End Draft" })).toBeInTheDocument();

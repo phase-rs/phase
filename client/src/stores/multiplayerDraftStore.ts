@@ -82,8 +82,11 @@ import {
 import type { DraftGuestRecoveryFailure, DraftGuestRecoveryPointer } from "../adapter/p2p-draft-guest";
 import {
   ServerDraftAdapter,
+  nativeDraftAttachmentEnded,
+  nativeDraftReadingsOf,
   type CreateDraftSettings,
   type NativeDraftMatchIdentity,
+  type NativeDraftReadings,
   type ServerDraftAdapterEvent,
 } from "../adapter/server-draft-adapter";
 import type { FullSessionKey } from "../adapter/ws-adapter";
@@ -147,42 +150,10 @@ export type DraftRole = "host" | "guest";
 /** Which transport carries the published session: a P2P pod or a server-hosted draft. */
 export type DraftTransport = "p2p" | "native";
 
-/**
- * What a seat holds, read from its published projection exactly as the
- * server's start check reads it.
- */
-// @sync-with: crates/server-core/src/draft_session.rs `SeatOccupancy`
-export type PublishedSeatOccupancy =
-  | { readonly kind: "open" }
-  | { readonly kind: "human"; readonly connected: boolean }
-  | { readonly kind: "bot" };
-
-/** A published bot seat is a bot; an unnamed seat is open; any other seat is its human, connected or not. */
-export function publishedSeatOccupancy(seat: SeatPublicView): PublishedSeatOccupancy {
-  if (seat.is_bot) return { kind: "bot" };
-  if (seat.display_name === "") return { kind: "open" };
-  return { kind: "human", connected: seat.connected };
-}
-
-/** A bot seat, or a claimed human seat that is connected. */
-export function isPublishedSeatFilled(seat: SeatPublicView): boolean {
-  const occupancy = publishedSeatOccupancy(seat);
-  switch (occupancy.kind) {
-    case "bot":
-      return true;
-    case "human":
-      return occupancy.connected;
-    case "open":
-      return false;
-    default:
-      return assertNever(occupancy);
-  }
-}
-
 export const DRAFT_OFFLINE_ERROR = "offline.startUnavailable";
 /**
- * A native start the server refused while the displayed view holds a seat
- * that is not filled: the lobby reads it as the published seat count.
+ * A native start the server refused while the readings beside the displayed
+ * view say it waits for seats: the lobby reads it as the published filled count.
  */
 export const DRAFT_START_SEATS_UNFILLED = "lobby.seatsFilled";
 /** The pod store's error key for a saved pod the draft engine refuses. */
@@ -411,6 +382,12 @@ interface MultiplayerDraftState {
   draftCode: string | null;
   seatIndex: number | null;
   view: DraftPlayerView | null;
+  /**
+   * The readings the server published beside `view`, written with it; null
+   * for a view that arrived without them, for every P2P view, and once the
+   * native attachment that published them has ended or its view was refused.
+   */
+  nativeReadings: NativeDraftReadings | null;
   seats: SeatPublicView[];
   joined: number;
   total: number;
@@ -1134,6 +1111,7 @@ function installWorkspace(input: {
     ...input.patch,
     ...workspaceFacades(workspace, input.view),
     view: input.view,
+    nativeReadings: nativeDraftReadingsOf(input.view),
     workspaceState: workspace,
     ...(promptMoved
       ? {
@@ -1292,6 +1270,13 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
     if (!valid) {
       cleanup();
       return settled({ status: "rejected", reason: "unacknowledged" });
+    }
+    // An answer the transport delivers together with its socket's close
+    // settles after the close: the connection-lost screen stands and nothing
+    // of the answer is installed (`installNativeDraftView`).
+    if (nativeDraftAttachmentEnded(acknowledgedView)) {
+      cleanup();
+      return settled({ status: "acknowledged" });
     }
     // Sorted placement for a pick that resolved no hint of its own. The pod page
     // resolves one in `handleConfirmPick` and `handleAutoPick`, but
@@ -1493,6 +1478,11 @@ async function performSharedStackDecision(
     if (!applied) {
       cleanup();
       return settled({ status: "rejected", reason: "unacknowledged" });
+    }
+    // As `performPick`'s: an answer settled after its socket's close installs nothing.
+    if (nativeDraftAttachmentEnded(acknowledgedView)) {
+      cleanup();
+      return settled({ status: "acknowledged" });
     }
     exclusivePickToken = null;
     pendingGuestPick = null;
@@ -2269,6 +2259,7 @@ const initialState: MultiplayerDraftState = {
   draftCode: null,
   seatIndex: null,
   view: null,
+  nativeReadings: null,
   seats: [],
   joined: 0,
   total: 0,
@@ -2527,9 +2518,11 @@ async function openNativeOwner(
     if (start.kind === "create") {
       await adapter.createDraft(start.settings);
     } else {
-      // A join's admitted view arrives only as its result.
+      // A join's admitted view arrives only as its result. One delivered
+      // together with its socket's close is not installed: the connection-lost
+      // screen stands, and the capability saved below lets a resume reattach.
       const view = await adapter.joinDraft(start.draftCode, start.displayName, start.password);
-      if (isCurrentOwner()) installEventView(view);
+      if (isCurrentOwner() && !nativeDraftAttachmentEnded(view)) installEventView(view);
     }
     if (!isCurrentOwner()) {
       void disposeNativeAdapter(adapter);
@@ -3414,12 +3407,13 @@ export const useMultiplayerDraftStore = create<
         await native.adapter.startDraft();
       } catch (error) {
         // The server publishes a departure before it refuses the start that
-        // departure stops, so a refused start whose view holds an unfilled
-        // seat reads as the seat count; the view, not the reason's text, decides.
+        // departure stops, so a refused start whose readings say it waits for
+        // seats reads as the published filled count; the server's readiness,
+        // not the reason's text, decides.
         if (isCurrentNativeOwner(native)) {
           const unfilled = error instanceof AdapterError
             && error.code === AdapterErrorCode.ACTION_REJECTED
-            && (get().view?.seats.some((seat) => !isPublishedSeatFilled(seat)) ?? false);
+            && get().nativeReadings?.start.start === "WaitsForSeats";
           set({ error: unfilled ? DRAFT_START_SEATS_UNFILLED : error instanceof Error ? error.message : String(error) });
         }
       }
@@ -4885,10 +4879,13 @@ type SetFn = (
  * settles: `installEventView`'s (placement, phase, the legacy clock,
  * standings, round, pairings, companion), and on a FIFO view the pause it
  * publishes. While a pick holds the token it installs nothing, as
- * `installEventView` does.
+ * `installEventView` does. A view admitted under a seat attachment that has
+ * ended is never installed: the connection-lost screen the `disconnected`
+ * event wrote stands until a later attachment's view arrives, whatever
+ * command settles after the close.
  */
 function installNativeDraftView(view: DraftPlayerView): void {
-  if (exclusivePickToken) return;
+  if (exclusivePickToken || nativeDraftAttachmentEnded(view)) return;
   installEventView(view);
   // The adapter admits a FIFO view only whole, so its record is the engine's.
   if (view.flow === "FifoAsync") {
@@ -4902,8 +4899,10 @@ function installNativeDraftView(view: DraftPlayerView): void {
 /**
  * After a native command settles, accepted, refused or rejected: the view the
  * adapter displays, when it is not the store's, installed as its event would
- * have installed it. A view pushed while a pick held the token reaches the
- * store here; a later displayed view is never replaced by an older result.
+ * have installed it, unless the displayed view's attachment has ended
+ * (`installNativeDraftView`). A view pushed while a pick held the token
+ * reaches the store here; a later displayed view is never replaced by an
+ * older result.
  */
 function installSettledNativeView(owner: InstalledNativeOwner): void {
   if (!isCurrentNativeOwner(owner)) return;
@@ -5370,10 +5369,11 @@ function handleNativeEvent(event: ServerDraftAdapterEvent, set: SetFn, owner: In
         phase: "error",
         error: event.failure.message,
         guestRecoveryFailure: { kind: "incompatible", message: event.failure.message, code: event.failure.code },
+        nativeReadings: null,
       });
       break;
     case "disconnected":
-      set({ phase: "error" });
+      set({ phase: "error", nativeReadings: null });
       break;
     case "error":
       set({ error: event.message });

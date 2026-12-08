@@ -91,6 +91,7 @@ import type {
 } from "../../adapter/draft-adapter";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
 import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
+import type { NativeDraftReadings } from "../../adapter/server-draft-adapter";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import { AppShell } from "../../components/chrome/AppShell";
 import { getDraftStore } from "../../services/draftPersistence";
@@ -135,8 +136,13 @@ function accept(ws: MockWebSocket, type: string, result: unknown): void {
   receive(ws, "DraftCommandAccepted", { request_id: lastRequestId(ws, type), result });
 }
 
-function applied(ws: MockWebSocket, view: DraftPlayerView): void {
-  accept(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view } });
+function applied(
+  ws: MockWebSocket,
+  view: DraftPlayerView,
+  readings?: NativeDraftReadings,
+  promptId: FifoPromptId | null = null,
+): void {
+  accept(ws, "DraftAction", { type: "Applied", data: { prompt_id: promptId, view, ...(readings ? { readings } : {}) } });
 }
 
 function refused(ws: MockWebSocket, reason: string): void {
@@ -146,8 +152,26 @@ function refused(ws: MockWebSocket, reason: string): void {
   });
 }
 
-function push(ws: MockWebSocket, view: DraftPlayerView): void {
-  receive(ws, "DraftStateUpdate", { view });
+function push(ws: MockWebSocket, view: DraftPlayerView, readings?: NativeDraftReadings): void {
+  receive(ws, "DraftStateUpdate", { view, ...(readings ? { readings } : {}) });
+}
+
+/** Readings as the server publishes them beside a view: offers on the host's seat alone. */
+function readingsOf(
+  filled: number[],
+  start: NativeDraftReadings["start"]["start"],
+  replace?: number[],
+  override: string[] = [],
+): NativeDraftReadings {
+  return {
+    start: { filled_seats: filled, start },
+    ...(replace === undefined ? {} : { host_offers: { replace_seats: replace, override_matches: override } }),
+  };
+}
+
+/** The host's offers after the lobby. */
+function offers(replace: number[], override: string[] = []): NativeDraftReadings {
+  return readingsOf([], "PastLobby", replace, override);
 }
 
 async function openSocket(setupType: string): Promise<MockWebSocket> {
@@ -313,6 +337,7 @@ async function joinedSeat(seats: SeatPublicView[]): Promise<MockWebSocket> {
     data: {
       draft_code: "NAT001", player_token: "tok-seat-3", seat_index: 3,
       view: fifoView({ revision: 1, viewer: 3, seats, status: "Lobby", generation: null }),
+      readings: readingsOf([0, 1, 2, 3], "Admitted"),
     },
   });
   await expect(opening).resolves.toEqual({ status: "opened" });
@@ -383,7 +408,11 @@ describe("the native host's lobby", () => {
     const ws = await createdSeat();
     // Bot fill is on in the pod store: the native lobby neither reads nor sends it.
     useDraftPodStore.setState({ botFillEnabled: true });
-    push(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, seat(2, ""), seat(3, "Bob", { connected: false })] }));
+    push(
+      ws,
+      legacyView({ status: "Lobby", seats: [HOST, ALICE, seat(2, ""), seat(3, "Bob", { connected: false })] }),
+      readingsOf([0, 1], "WaitsForSeats", [1, 2, 3]),
+    );
     await renderPage();
 
     expect(screen.getByText("2 / 4 seats filled")).toBeInTheDocument();
@@ -395,10 +424,18 @@ describe("the native host's lobby", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Replace Seat 3 with Bot" }));
     expect(draftActions(ws)).toEqual([{ type: "ReplaceSeatWithBot", data: { seat: 2 } }]);
-    applied(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob", { connected: false })] }));
+    applied(
+      ws,
+      legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob", { connected: false })] }),
+      readingsOf([0, 1, 2], "WaitsForSeats", [1, 3]),
+    );
     await waitFor(() => expect(screen.getByText("3 / 4 seats filled")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Start Draft" })).toBeDisabled();
-    push(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob")] }));
+    push(
+      ws,
+      legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob")] }),
+      readingsOf([0, 1, 2, 3], "Admitted", [1, 3]),
+    );
     expect(screen.getByText("4 / 4 seats filled")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Start Draft" }));
@@ -409,14 +446,22 @@ describe("the native host's lobby", () => {
   it("shows a start refused for a departed seat as the seat count", async () => {
     const reason = serverReason("START_NEEDS_EVERY_SEAT_FILLED");
     const ws = await createdSeat();
-    push(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob")] }));
+    push(
+      ws,
+      legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob")] }),
+      readingsOf([0, 1, 2, 3], "Admitted", [1, 3]),
+    );
     await renderPage();
 
     fireEvent.click(screen.getByRole("button", { name: "Start Draft" }));
     // Reach: the frame.
     await waitFor(() => expect(draftActions(ws)).toEqual([{ type: "StartDraft" }]));
     // The server publishes the departure, then refuses the start.
-    push(ws, legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob", { connected: false })] }));
+    push(
+      ws,
+      legacyView({ status: "Lobby", seats: [HOST, ALICE, bot(2), seat(3, "Bob", { connected: false })] }),
+      readingsOf([0, 1, 2], "WaitsForSeats", [1, 3]),
+    );
     refused(ws, reason);
     // The count line and the error box both read the published count.
     await waitFor(() => expect(screen.getAllByText("3 / 4 seats filled")).toHaveLength(2));
@@ -436,10 +481,12 @@ describe("the native host between matches", () => {
     const BOB = seat(3, "Bob");
     const seats = [HOST, ALICE, bot(2), BOB];
     const ws = await createdSeat();
-    push(ws, legacyView({
+    const matchView = legacyView({
       status: "MatchInProgress", current_round: 1, seats,
       pairings: [pairing("m1", HOST, ALICE), pairing("m2", seats[2]!, BOB)],
-    }));
+    });
+    // Published before the round's games were recorded: Alice's seat is still offered.
+    push(ws, matchView, offers([1, 3], ["m2"]));
     await renderPage();
 
     const panel = () => screen.getByText("Host Controls").parentElement!;
@@ -455,7 +502,12 @@ describe("the native host between matches", () => {
     expect(within(banner).getByText("Waiting for match results...")).toBeInTheDocument();
     expect(screen.queryByText(reason)).toBeNull();
 
-    // The override, on a Competitive pod, for the pairing that holds a bot seat only.
+    // The server republishes at the same key once the record is read: Alice's
+    // seat waits for her game, and the panel offers Bob alone.
+    push(ws, matchView, offers([3], ["m2"]));
+    await waitFor(() => expect(replaceButtons()).toEqual(["Replace Bob with Bot"]));
+
+    // The override, for the pairing the server offers.
     expect(within(panel()).queryByText(/^m1 - /)).toBeNull();
     expect(within(panel()).getByText("m2 - Pending")).toBeInTheDocument();
     fireEvent.click(within(panel()).getByRole("button", { name: "Bob" }));
@@ -473,7 +525,7 @@ describe("the native host's workspace on desktop", () => {
   it("offers a native host pause and replacement while drafting", async () => {
     const seats = [HOST, ALICE, bot(2)];
     const ws = await createdSeat();
-    push(ws, fifoView({ revision: 2, viewer: 0, seats }));
+    push(ws, fifoView({ revision: 2, viewer: 0, seats }), offers([1]));
     await renderPage();
     await enterDrafting();
 
@@ -481,10 +533,10 @@ describe("the native host's workspace on desktop", () => {
     expect(draftActions(ws)).toEqual([{ type: "Control", data: { control: { type: "Pause", reason: "PausedByHost" } } }]);
     applied(ws, fifoView({
       revision: 3, viewer: 0, seats, status: "Paused", paused: { phase: "Drafting", reason: "PausedByHost" },
-    }));
+    }), offers([1]));
     fireEvent.click(await screen.findByRole("button", { name: "Resume Draft" }));
     expect(draftActions(ws)[1]).toEqual({ type: "Control", data: { control: { type: "Resume" } } });
-    applied(ws, fifoView({ revision: 4, viewer: 0, seats }));
+    applied(ws, fifoView({ revision: 4, viewer: 0, seats }), offers([1]));
     await screen.findByRole("button", { name: "Pause Draft" });
 
     const disclosure = screen.getByRole("button", { name: "Host Controls" });
@@ -499,7 +551,7 @@ describe("the native host's workspace on desktop", () => {
 
   it("offers no pause on a legacy view", async () => {
     const ws = await createdSeat();
-    push(ws, legacyView({ seats: [HOST, ALICE], current_pack: [ALPHA, BETA], required_pick_count: 1 }));
+    push(ws, legacyView({ seats: [HOST, ALICE], current_pack: [ALPHA, BETA], required_pick_count: 1 }), offers([1]));
     await renderPage();
     await enterDrafting();
     // Reach: the disclosure and its list.
@@ -514,7 +566,7 @@ describe("the native host's workspace on desktop", () => {
     const ws = await createdSeat();
     push(ws, legacyView({
       status: "Deckbuilding", seats: [HOST, ALICE, bot(2)], pool: [ALPHA], deck_submission_open: true,
-    }));
+    }), offers([1]));
     await renderPage();
     // Reach: the deck builder rendered.
     expect(await screen.findByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
@@ -540,7 +592,8 @@ describe("the native host on compact layouts", () => {
     const ws = await createdSeat();
     push(ws, status === "Drafting"
       ? fifoView({ revision: 2, viewer: 0, seats: SEATS })
-      : fifoView({ revision: 2, viewer: 0, seats: SEATS, status: "Deckbuilding", generation: null, pool: [ALPHA] }));
+      : fifoView({ revision: 2, viewer: 0, seats: SEATS, status: "Deckbuilding", generation: null, pool: [ALPHA] }),
+    offers([1, 2, 4]));
     await renderPage({ shell: true });
     if (status === "Drafting") await enterDrafting();
     else expect(await screen.findAllByRole("button", { name: "Submit Deck" })).not.toHaveLength(0);
@@ -565,7 +618,7 @@ describe("the native host on compact layouts", () => {
   it("shows the seat list collapsed again once the pod moves on to deck building", async () => {
     setViewport(390, 768);
     const ws = await createdSeat();
-    push(ws, fifoView({ revision: 2, viewer: 0, seats: SEATS }));
+    push(ws, fifoView({ revision: 2, viewer: 0, seats: SEATS }), offers([1, 2, 4]));
     await renderPage({ shell: true });
     await enterDrafting();
     fireEvent.click(screen.getByRole("button", { name: "Host Controls" }));
@@ -573,7 +626,11 @@ describe("the native host on compact layouts", () => {
     expect(screen.getByRole("button", { name: "Host Controls" })).toHaveAttribute("aria-expanded", "true");
     expect(replaceButtons()).toEqual(["Replace Alice with Bot", "Replace Bob with Bot", "Replace Cara with Bot"]);
 
-    push(ws, fifoView({ revision: 3, viewer: 0, seats: SEATS, status: "Deckbuilding", generation: null, pool: [ALPHA] }));
+    push(
+      ws,
+      fifoView({ revision: 3, viewer: 0, seats: SEATS, status: "Deckbuilding", generation: null, pool: [ALPHA] }),
+      offers([1, 2, 4]),
+    );
     // Reach: the deck builder rendered and the store moved on.
     expect(await screen.findAllByRole("button", { name: "Submit Deck" })).not.toHaveLength(0);
     expect(store().phase).toBe("deckbuilding");
@@ -585,12 +642,204 @@ describe("the native host on compact layouts", () => {
     setViewport(390, 768);
     const seats = [HOST, ALICE, seat(2, "Bob"), seat(3, "Cara")];
     const ws = await joinedSeat(seats);
-    push(ws, fifoView({ revision: 2, viewer: 3, seats }));
+    // A guest's readings carry no host offers.
+    push(ws, fifoView({ revision: 2, viewer: 3, seats }), readingsOf([0, 1, 2, 3], "PastLobby"));
     await renderPage({ shell: true });
     await enterDrafting();
     // Reach: the guest's pack is shown.
     expect(screen.getAllByText("Alpha Card").length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: "Host Controls" })).toBeNull();
     expect(topActionIds()).toEqual([]);
+  });
+});
+
+describe("the native host renders the server's readings", () => {
+  beforeEach(() => setViewport(1440, 900));
+
+  /** Lets a settled command's continuation and the page's effects run. */
+  async function tick(): Promise<void> {
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+  }
+
+  const latestAdapter = () => recorded.adapters.at(-1) as { currentDraftView: DraftPlayerView | null };
+  const panelShown = () => screen.queryAllByText("Host Controls").length
+    + screen.queryAllByRole("button", { name: "Host Controls" }).length > 0;
+
+  it("shows the lobby's Start, count and each offered Replace once, from the readings", async () => {
+    const seats = [HOST, ALICE, seat(2, "")];
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "Lobby", seats }), readingsOf([0, 1], "WaitsForSeats", [1, 2]));
+    await renderPage();
+
+    expect(screen.getByText("2 / 3 seats filled")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start Draft" })).toBeDisabled();
+    expect(screen.getAllByRole("button", { name: "Replace Alice with Bot" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Replace Seat 3 with Bot" })).toHaveLength(1);
+    expect(panelShown()).toBe(false);
+
+    // No readings: no count, no Start, no Replace.
+    push(ws, legacyView({ status: "Lobby", seats }));
+    await waitFor(() => expect(screen.queryByText(/seats filled/)).toBeNull());
+    expect(screen.getByRole("button", { name: "Start Draft" })).toBeDisabled();
+    expect(replaceButtons()).toEqual([]);
+
+    push(ws, legacyView({ status: "Lobby", seats }), readingsOf([0, 1, 2], "Admitted", [1, 2]));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start Draft" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Start Draft" }));
+    await waitFor(() => expect(draftActions(ws)).toEqual([{ type: "StartDraft" }]));
+  });
+
+  it("keeps the readings a host's pick was answered with", async () => {
+    const seats = [HOST, ALICE, bot(2)];
+    const hostPrompt = (generation: number): FifoPromptId => ({ session_id: SESSION, seat: 0, generation });
+    const ws = await createdSeat();
+    push(ws, fifoView({ revision: 2, viewer: 0, seats }), offers([1]));
+    await renderPage();
+    await enterDrafting();
+
+    const answer = offers([]);
+    const picking = store().submitPick("alpha");
+    await waitFor(() => expect(draftActions(ws)).toHaveLength(1));
+    applied(ws, fifoView({ revision: 3, viewer: 0, seats, generation: 4, pool: [ALPHA] }), answer, hostPrompt(3));
+    // Reach: the pick was acknowledged and its view installed.
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+    await tick();
+    const installed = store().view;
+    expect(installed?.flow === "FifoAsync" ? installed.fifo.state.revision : null).toBe(3);
+    expect(store().nativeReadings).toEqual(answer);
+    expect(replaceButtons()).toEqual([]);
+  });
+
+  it("offers nothing on the connection-lost screen, and a resume's reattach offers again", async () => {
+    const seats = [HOST, ALICE, bot(2)];
+    const drafting = legacyView({ seats, current_pack: [ALPHA, BETA], required_pick_count: 1 });
+    const ws = await createdSeat();
+    push(ws, drafting, offers([1]));
+    await renderPage();
+    await enterDrafting();
+    fireEvent.click(screen.getByRole("button", { name: "Host Controls" }));
+    // Reach: the offer is shown before the close.
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot"]);
+
+    act(() => { ws.onclose?.(); });
+    await tick();
+    expect(store().phase).toBe("error");
+    expect(store().role).toBe("host");
+    expect(screen.getByRole("button", { name: "Return to Menu" })).toBeInTheDocument();
+    expect(panelShown()).toBe(false);
+    expect(replaceButtons()).toEqual([]);
+
+    // A resume reattaches on a new socket, and the reattach's offers return.
+    MockWebSocket.last = null;
+    const resuming = store().resumeNativeDraft();
+    const next = await openSocket("ReconnectDraft");
+    accept(next, "ReconnectDraft", { type: "Reconnected", data: { view: drafting, readings: offers([1]) } });
+    await expect(resuming).resolves.toEqual({ status: "resumed" });
+    await tick();
+    const disclosure = screen.getByRole("button", { name: "Host Controls" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(disclosure);
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot"]);
+  });
+
+  it("offers nothing on the connection-lost screen between matches", async () => {
+    const BOB = seat(3, "Bob");
+    const seats = [HOST, ALICE, bot(2), BOB];
+    const ws = await createdSeat();
+    push(ws, legacyView({
+      status: "MatchInProgress", current_round: 1, seats,
+      pairings: [pairing("m1", HOST, ALICE), pairing("m2", seats[2]!, BOB)],
+    }), offers([3], ["m2"]));
+    await renderPage();
+    // Reach: the offers are shown before the close.
+    expect(replaceButtons()).toEqual(["Replace Bob with Bot"]);
+    expect(screen.getByText("m2 - Pending")).toBeInTheDocument();
+
+    act(() => { ws.onclose?.(); });
+    await tick();
+    expect(store().phase).toBe("error");
+    expect(store().role).toBe("host");
+    expect(screen.getByRole("button", { name: "Return to Menu" })).toBeInTheDocument();
+    expect(panelShown()).toBe(false);
+    expect(replaceButtons()).toEqual([]);
+    expect(screen.queryByText("m2 - Pending")).toBeNull();
+  });
+
+  it("offers nothing once a frame is refused", async () => {
+    const seats = [HOST, ALICE, bot(2)];
+    const ws = await createdSeat();
+    push(ws, legacyView({ seats, current_pack: [ALPHA, BETA], required_pick_count: 1 }), offers([1]));
+    await renderPage();
+    await enterDrafting();
+    fireEvent.click(screen.getByRole("button", { name: "Host Controls" }));
+    // Reach: the offer is shown before the refused frame.
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot"]);
+
+    // A FIFO frame whose prompt names another seat: the classifier refuses it.
+    push(ws, fifoView({ revision: 2, viewer: 1, seats }), offers([1]));
+    await tick();
+    expect(store().phase).toBe("error");
+    expect(screen.getByRole("button", { name: "Return to Menu" })).toBeInTheDocument();
+    expect(panelShown()).toBe(false);
+    expect(replaceButtons()).toEqual([]);
+  });
+
+  /** A host drafting on a legacy frame, its pick in flight, a later frame held back, then the socket's close and the pick's settle. */
+  async function pickRejectedByTheClose() {
+    const seats = [HOST, ALICE, bot(2)];
+    const ws = await createdSeat();
+    push(ws, legacyView({ seats, current_pack: [ALPHA, BETA], required_pick_count: 1 }), offers([1]));
+    await renderPage();
+    await enterDrafting();
+    // Reach: the panel is there before the close.
+    expect(screen.getByRole("button", { name: "Host Controls" })).toBeInTheDocument();
+
+    const picking = store().submitPick("alpha");
+    await waitFor(() => expect(draftActions(ws)).toHaveLength(1));
+    const later = legacyView({ seats, current_pack: [BETA], required_pick_count: 1, pick_number: 1 });
+    push(ws, later, offers([1]));
+    // Reach: the pick's token held the frame back from the store.
+    expect(latestAdapter().currentDraftView).not.toBe(store().view);
+
+    act(() => { ws.onclose?.(); });
+    // Reach: the close rejected the pick, so its settle ran.
+    await expect(picking).resolves.toEqual({ status: "rejected", reason: "adapter" });
+    await tick();
+    return { later };
+  }
+
+  it("keeps the connection-lost screen when a pick the close rejected settles", async () => {
+    await pickRejectedByTheClose();
+    expect(store().phase).toBe("error");
+    expect(screen.getByRole("button", { name: "Return to Menu" })).toBeInTheDocument();
+    expect(panelShown()).toBe(false);
+    expect(replaceButtons()).toEqual([]);
+    expect(store().nativeReadings).toBeNull();
+    // The late install was refused: the adapter's displayed view is still not the store's.
+    expect(latestAdapter().currentDraftView).not.toBe(store().view);
+  });
+
+  it("reattaches from that screen when the seat resumes", async () => {
+    const { later } = await pickRejectedByTheClose();
+    const built = recorded.adapters.length;
+    MockWebSocket.last = null;
+    const resuming = store().resumeNativeDraft();
+    // The resume waits for a new attachment rather than settling at once.
+    const early = await Promise.race([resuming, new Promise((done) => setTimeout(() => done("pending"), 50))]);
+    expect(early).toBe("pending");
+    const next = await openSocket("ReconnectDraft");
+    // Reach: a new adapter wrote the reattach on its own socket.
+    expect(recorded.adapters.length).toBe(built + 1);
+    expect(frames(next).map(({ type }) => type)).toContain("ReconnectDraft");
+    accept(next, "ReconnectDraft", { type: "Reconnected", data: { view: later, readings: offers([1]) } });
+    await expect(resuming).resolves.toEqual({ status: "resumed" });
+    await tick();
+    expect(store().phase).toBe("drafting");
+    expect(store().nativeReadings).toEqual(offers([1]));
+    expect(screen.queryByRole("button", { name: "Return to Menu" })).toBeNull();
+    const disclosure = screen.getByRole("button", { name: "Host Controls" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(disclosure);
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot"]);
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DraftPlayerView, PackDistribution, SeatPublicView } from "../../../adapter/draft-adapter";
+import type { NativeDraftReadings, StartAdmission } from "../../../adapter/server-draft-adapter";
 import { useConnectivityStore } from "../../../stores/connectivityStore";
 import { DRAFT_OFFLINE_ERROR, DRAFT_START_SEATS_UNFILLED, type DraftTransport } from "../../../stores/multiplayerDraftStore";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -31,6 +32,7 @@ const mocks = vi.hoisted(() => ({
     error: null as string | null,
     transport: "p2p" as DraftTransport | null,
     view: null as DraftPlayerView | null,
+    nativeReadings: null as NativeDraftReadings | null,
   },
   podState: {
     botFillEnabled: true,
@@ -497,8 +499,17 @@ describe("DraftPodLobby on a native pod", () => {
     return { status: "Lobby", seats } as DraftPlayerView;
   }
 
-  function show(seats: SeatPublicView[] | null) {
+  /** The readings the server publishes beside a lobby view; offers only on the host's seat. */
+  function readings(filled: number[], start: StartAdmission, replace?: number[]): NativeDraftReadings {
+    return {
+      start: { filled_seats: filled, start },
+      ...(replace === undefined ? {} : { host_offers: { replace_seats: replace, override_matches: [] } }),
+    };
+  }
+
+  function show(seats: SeatPublicView[] | null, published: NativeDraftReadings | null = null) {
     mocks.multiplayerState.view = seats === null ? null : lobbyView(seats);
+    mocks.multiplayerState.nativeReadings = published;
     cleanup();
     render(<DraftPodLobby onLeave={vi.fn()} />);
   }
@@ -535,7 +546,10 @@ describe("DraftPodLobby on a native pod", () => {
   it("shows a native pod's published seats and starts it only when every seat is filled", () => {
     // An open seat and a named seat that is not connected (a restored guest's
     // shape): neither is filled, though bot fill is on in the pod store.
-    show([seat(0, "Host"), seat(1, "Alice"), seat(2, ""), seat(3, "Bob", { connected: false })]);
+    show(
+      [seat(0, "Host"), seat(1, "Alice"), seat(2, ""), seat(3, "Bob", { connected: false })],
+      readings([0, 1], "WaitsForSeats", [1, 2, 3]),
+    );
     expect(seatCards()).toHaveLength(4);
     expect(screen.getByText("2 / 4 seats filled")).toBeInTheDocument();
     expect(startButton()).toBeDisabled();
@@ -546,7 +560,7 @@ describe("DraftPodLobby on a native pod", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Kick" })).toBeNull();
 
-    // Every seat but the host's own is replaceable; the open seat goes by its number.
+    // Every seat the server offers is replaceable; the open seat goes by its number.
     expect(screen.queryByRole("button", { name: "Replace Host with Bot" })).toBeNull();
     expect(screen.getByRole("button", { name: "Replace Alice with Bot" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Replace Bob with Bot" })).toBeInTheDocument();
@@ -554,7 +568,10 @@ describe("DraftPodLobby on a native pod", () => {
     expect(mocks.replaceSeatWithBot).toHaveBeenCalledWith(2);
 
     // The open seat published as a bot, the departed seat still disconnected.
-    show([seat(0, "Host"), seat(1, "Alice"), bot(2), seat(3, "Bob", { connected: false })]);
+    show(
+      [seat(0, "Host"), seat(1, "Alice"), bot(2), seat(3, "Bob", { connected: false })],
+      readings([0, 1, 2], "WaitsForSeats", [1, 3]),
+    );
     expect(screen.getByText("3 / 4 seats filled")).toBeInTheDocument();
     expect(startButton()).toBeDisabled();
     expect(screen.queryAllByTitle("Bot")).toHaveLength(1);
@@ -563,7 +580,10 @@ describe("DraftPodLobby on a native pod", () => {
     expect(screen.queryByRole("button", { name: "Replace Seat 3 with Bot" })).toBeNull();
 
     // Every seat filled: Start opens and reaches the pod store's start.
-    show([seat(0, "Host"), seat(1, "Alice"), bot(2), seat(3, "Bob")]);
+    show(
+      [seat(0, "Host"), seat(1, "Alice"), bot(2), seat(3, "Bob")],
+      readings([0, 1, 2, 3], "Admitted", [1, 3]),
+    );
     expect(screen.getByText("4 / 4 seats filled")).toBeInTheDocument();
     expect(startButton()).toBeEnabled();
     fireEvent.click(startButton());
@@ -579,7 +599,10 @@ describe("DraftPodLobby on a native pod", () => {
   });
 
   it("replaces the seat the host pressed when two seats share a name", () => {
-    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara"), seat(3, "Alice")]);
+    show(
+      [seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara"), seat(3, "Alice")],
+      readings([0, 1, 2, 3], "Admitted", [1, 2, 3]),
+    );
     const alices = screen.getAllByRole("button", { name: "Replace Alice with Bot" });
     expect(alices).toHaveLength(2);
     fireEvent.click(alices[1]!);
@@ -588,15 +611,20 @@ describe("DraftPodLobby on a native pod", () => {
 
   it("keeps a full native pod's Start closed while offline", () => {
     useConnectivityStore.setState({ forcedOffline: true });
-    show([seat(0, "Host"), seat(1, "Alice")]);
+    show([seat(0, "Host"), seat(1, "Alice")], readings([0, 1], "Admitted", [1]));
     expect(screen.getByText("2 / 2 seats filled")).toBeInTheDocument();
     expect(startButton()).toBeDisabled();
+
+    // The same readings online open it: offline alone closed it.
+    useConnectivityStore.setState({ forcedOffline: false });
+    show([seat(0, "Host"), seat(1, "Alice")], readings([0, 1], "Admitted", [1]));
+    expect(startButton()).toBeEnabled();
   });
 
   it("offers a native guest no host control", () => {
     mocks.multiplayerState.role = "guest";
     mocks.multiplayerState.seatIndex = 1;
-    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "")]);
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "")], readings([0, 1], "WaitsForSeats"));
     expect(screen.getByText("Waiting for host to start the draft...")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Leave" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Replace / })).toBeNull();
@@ -605,14 +633,17 @@ describe("DraftPodLobby on a native pod", () => {
 
   it("reads a refused native start as the seat count", () => {
     mocks.multiplayerState.error = DRAFT_START_SEATS_UNFILLED;
-    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara"), seat(3, "Bob", { connected: false })]);
+    show(
+      [seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara"), seat(3, "Bob", { connected: false })],
+      readings([0, 1, 2], "WaitsForSeats", [1, 2, 3]),
+    );
     // The count line and the error box both read the published count.
     expect(screen.getAllByText("3 / 4 seats filled")).toHaveLength(2);
     expect(screen.queryByText(DRAFT_START_SEATS_UNFILLED)).toBeNull();
   });
 
   it("labels a seat a bot only once a view publishes it", () => {
-    show([seat(0, "Host"), seat(1, ""), seat(2, "Cara")]);
+    show([seat(0, "Host"), seat(1, ""), seat(2, "Cara")], readings([0, 2], "WaitsForSeats", [1, 2]));
     fireEvent.click(screen.getByRole("button", { name: "Replace Seat 2 with Bot" }));
     expect(mocks.replaceSeatWithBot).toHaveBeenCalledWith(1);
     // Pressed, with no view since: no bot label.
@@ -620,12 +651,84 @@ describe("DraftPodLobby on a native pod", () => {
     expect(screen.getByText("Waiting...")).toBeInTheDocument();
 
     // A join claims the seat first, then the replacement's result shows it a bot.
-    show([seat(0, "Host"), seat(1, "Dana"), seat(2, "Cara")]);
+    show([seat(0, "Host"), seat(1, "Dana"), seat(2, "Cara")], readings([0, 1, 2], "Admitted", [1, 2]));
     expect(screen.getByText("Dana")).toBeInTheDocument();
     expect(screen.queryAllByTitle("Bot")).toHaveLength(0);
-    show([seat(0, "Host"), bot(1), seat(2, "Cara")]);
+    show([seat(0, "Host"), bot(1), seat(2, "Cara")], readings([0, 1, 2], "Admitted", [2]));
     expect(screen.queryAllByTitle("Bot")).toHaveLength(1);
     expect(screen.queryByText("Dana")).toBeNull();
+  });
+
+  it("opens Start from the published start readiness alone", () => {
+    // Every seat reads filled, but the server says the pod still waits for seats.
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara")], readings([0, 1], "WaitsForSeats"));
+    expect(startButton()).toBeDisabled();
+
+    // A seat reads open, but the server admits a start.
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "")], readings([0, 1, 2], "Admitted"));
+    expect(startButton()).toBeEnabled();
+    fireEvent.click(startButton());
+    expect(mocks.startDraft).toHaveBeenCalledTimes(1);
+
+    // Past the lobby, and with no readings at all, Start stays closed.
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara")], readings([0, 1, 2], "PastLobby"));
+    expect(startButton()).toBeDisabled();
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara")], null);
+    expect(startButton()).toBeDisabled();
+  });
+
+  it("counts the seats the server publishes as filled", () => {
+    const seats = [seat(0, "Host"), seat(1, "Alice"), seat(2, ""), seat(3, "Bob")];
+    show(seats, readings([0, 2], "WaitsForSeats"));
+    expect(seatCards()).toHaveLength(4);
+    expect(screen.getByText("2 / 4 seats filled")).toBeInTheDocument();
+
+    show(seats, null);
+    expect(seatCards()).toHaveLength(4);
+    expect(screen.queryByText(/seats filled/)).toBeNull();
+  });
+
+  it("words a refused start from the published count, and never as its raw key", () => {
+    const seats = [seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara"), seat(3, "Bob")];
+    mocks.multiplayerState.error = "The server refused it";
+    show(seats, readings([0, 1, 2], "WaitsForSeats"));
+    // The error box renders with these readings.
+    expect(screen.getByText("The server refused it")).toBeInTheDocument();
+
+    mocks.multiplayerState.error = DRAFT_START_SEATS_UNFILLED;
+    show(seats, readings([0, 1, 2], "WaitsForSeats"));
+    expect(screen.getAllByText("3 / 4 seats filled")).toHaveLength(2);
+
+    show(seats, null);
+    expect(screen.queryByText(/seats filled/)).toBeNull();
+    expect(screen.queryByText(DRAFT_START_SEATS_UNFILLED)).toBeNull();
+  });
+
+  it("offers Replace with Bot for exactly the seats the server publishes", () => {
+    const seats = [seat(0, "Host"), seat(1, "Alice"), seat(2, ""), seat(3, "Bob", { connected: false })];
+    show(seats, readings([0, 1], "WaitsForSeats", [2]));
+    expect(seatCards()).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: /^Replace / }).map((button) => button.textContent))
+      .toEqual(["Replace Seat 3 with Bot"]);
+    fireEvent.click(screen.getByRole("button", { name: "Replace Seat 3 with Bot" }));
+    expect(mocks.replaceSeatWithBot).toHaveBeenCalledWith(2);
+
+    show(seats, readings([0, 1], "WaitsForSeats", []));
+    expect(seatCards()).toHaveLength(4);
+    expect(screen.queryByRole("button", { name: /^Replace / })).toBeNull();
+
+    show(seats, readings([0, 1], "WaitsForSeats"));
+    expect(seatCards()).toHaveLength(4);
+    expect(screen.queryByRole("button", { name: /^Replace / })).toBeNull();
+  });
+
+  it("renders a guest no host offer, whatever its readings hold", () => {
+    mocks.multiplayerState.role = "guest";
+    mocks.multiplayerState.seatIndex = 1;
+    show([seat(0, "Host"), seat(1, "Alice"), seat(2, "Cara")], readings([0, 1, 2], "Admitted", [1, 2]));
+    expect(screen.getByText("Waiting for host to start the draft...")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Replace / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start Draft" })).toBeNull();
   });
 
   it("keeps the P2P lobby's bot fill, Kick and seat-count gate", () => {

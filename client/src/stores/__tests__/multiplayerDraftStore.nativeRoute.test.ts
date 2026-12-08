@@ -85,7 +85,7 @@ vi.stubGlobal("WebSocket", MockWebSocket);
 import type { DraftCardInstance, DraftPlayerView, FifoPlayerView, FifoPromptId, SeatPublicView } from "../../adapter/draft-adapter";
 import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
-import type { ServerDraftAdapter } from "../../adapter/server-draft-adapter";
+import type { NativeDraftReadings, ServerDraftAdapter } from "../../adapter/server-draft-adapter";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import {
   getDraftStore,
@@ -94,7 +94,12 @@ import {
   saveNativeDraftCapability,
   savePendingNativeDraftCommand,
 } from "../../services/draftPersistence";
-import { currentDraftOwnerGeneration, DRAFT_START_SEATS_UNFILLED, useMultiplayerDraftStore } from "../multiplayerDraftStore";
+import {
+  currentDraftOwnerGeneration,
+  DRAFT_START_SEATS_UNFILLED,
+  isMultiplayerDraftPodLive,
+  useMultiplayerDraftStore,
+} from "../multiplayerDraftStore";
 import { useGameStore } from "../gameStore";
 
 const ENDPOINT = "wss://native.example/ws";
@@ -145,8 +150,13 @@ function accept(ws: MockWebSocket, type: string, result: unknown): void {
   receive(ws, "DraftCommandAccepted", { request_id: lastRequestId(ws, type), result });
 }
 
-function applied(ws: MockWebSocket, view: DraftPlayerView, promptId: FifoPromptId | null = null): void {
-  accept(ws, "DraftAction", { type: "Applied", data: { prompt_id: promptId, view } });
+function applied(
+  ws: MockWebSocket,
+  view: DraftPlayerView,
+  promptId: FifoPromptId | null = null,
+  readings?: NativeDraftReadings,
+): void {
+  accept(ws, "DraftAction", { type: "Applied", data: { prompt_id: promptId, view, ...(readings ? { readings } : {}) } });
 }
 
 function refused(ws: MockWebSocket, reason = "refused by core"): void {
@@ -156,8 +166,21 @@ function refused(ws: MockWebSocket, reason = "refused by core"): void {
   });
 }
 
-function push(ws: MockWebSocket, view: DraftPlayerView): void {
-  receive(ws, "DraftStateUpdate", { view });
+function push(ws: MockWebSocket, view: DraftPlayerView, readings?: NativeDraftReadings): void {
+  receive(ws, "DraftStateUpdate", { view, ...(readings ? { readings } : {}) });
+}
+
+/** Readings as the server publishes them beside a view: offers on the host's seat alone. */
+function readingsOf(
+  filled: number[],
+  start: NativeDraftReadings["start"]["start"],
+  replace?: number[],
+  override: string[] = [],
+): NativeDraftReadings {
+  return {
+    start: { filled_seats: filled, start },
+    ...(replace === undefined ? {} : { host_offers: { replace_seats: replace, override_matches: override } }),
+  };
 }
 
 async function openSocket(setupType: string): Promise<MockWebSocket> {
@@ -331,6 +354,20 @@ async function fifoSeatAtG3(): Promise<MockWebSocket> {
   expect(store().phase).toBe("drafting");
   expect(store().workspaceState?.placements.cheap).toBeDefined();
   return ws;
+}
+
+/**
+ * A resume from the connection-lost screen: a new adapter writes
+ * `ReconnectDraft` on its own socket, and its answer is installed.
+ */
+async function resumeReattaches(view: DraftPlayerView, readings?: NativeDraftReadings): Promise<void> {
+  const built = recorded.adapters.length;
+  MockWebSocket.last = null;
+  const resuming = store().resumeNativeDraft();
+  const ws = await openSocket("ReconnectDraft");
+  expect(recorded.adapters.length).toBe(built + 1);
+  accept(ws, "ReconnectDraft", { type: "Reconnected", data: { view, ...(readings ? { readings } : {}) } });
+  await expect(resuming).resolves.toEqual({ status: "resumed" });
 }
 
 beforeEach(async () => {
@@ -667,6 +704,44 @@ describe("native shared-stack decisions", () => {
     const placements = store().workspaceState!.placements;
     expect(placements.costly.column).toBeGreaterThan(placements.cheap.column);
   });
+
+  it("keeps the connection-lost screen when a decision the close rejected settles", async () => {
+    const ws = await createdSeat();
+    push(ws, winstonView({ decisions: 4, activeSeat: 0, pool: [card("cheap", 1)] }));
+    const deciding = store().submitSharedStackDecision(0, "Take");
+    expect(actionTypes(ws)).toEqual(["SharedStackDecision"]);
+    push(ws, winstonView({ decisions: 5, activeSeat: 1, pool: [card("cheap", 1), card("costly", 5)] }));
+    // Reach: the adapter displays the frame the decision held back.
+    expect(nativeAdapter().currentDraftView?.shared_stack?.active_seat).toBe(1);
+    ws.onclose?.();
+    expect(store().phase).toBe("error");
+    // Reach: the close rejected the decision, so its settle ran.
+    await expect(deciding).resolves.toEqual({ status: "rejected", reason: "adapter" });
+    expect(store().phase).toBe("error");
+    expect(store().view?.shared_stack?.active_seat).toBe(0);
+  });
+
+  it("keeps the connection-lost screen when an accepted decision arrives with the close, and a resume reattaches", async () => {
+    const ws = await createdSeat();
+    push(ws, winstonView({ decisions: 4, activeSeat: 0, pool: [card("cheap", 1)] }));
+    const deciding = store().submitSharedStackDecision(0, "Take");
+    expect(actionTypes(ws)).toEqual(["SharedStackDecision"]);
+    const answered = winstonView({ decisions: 5, activeSeat: 1, pool: [card("cheap", 1), card("taken", 3)] });
+    // The answer and the close in one task, before the decision's continuation
+    // runs: the order a compressed answer and a close held during its inflate arrive in.
+    applied(ws, answered);
+    ws.onclose?.();
+    expect(store().phase).toBe("error");
+    // Reach: the accepted answer settled the decision.
+    await expect(deciding).resolves.toEqual({ status: "acknowledged" });
+    expect(store().phase).toBe("error");
+    expect(isMultiplayerDraftPodLive(store())).toBe(false);
+    expect(store().view?.shared_stack?.active_seat).toBe(0);
+    expect(store().pickInteractionLocked).toBe(false);
+    await resumeReattaches(answered);
+    expect(store().phase).toBe("drafting");
+    expect(store().view?.shared_stack?.active_seat).toBe(1);
+  });
 });
 
 describe("native FIFO pause publication", () => {
@@ -973,7 +1048,7 @@ describe("the native host's controls", () => {
 
     // A published open seat: the refusal reads as the seat count.
     const ws = await createdSeat();
-    push(ws, lobby(WITH_OPEN));
+    push(ws, lobby(WITH_OPEN), readingsOf([0, 1, 3], "WaitsForSeats", [1, 2]));
     const starting = store().startDraft();
     expect(actionTypes(ws)).toEqual(["StartDraft"]);
     refused(ws, reason);
@@ -981,7 +1056,7 @@ describe("the native host's controls", () => {
     expect(store().error).toBe(DRAFT_START_SEATS_UNFILLED);
 
     // Every published seat filled: the refusal's own message.
-    push(ws, lobby(FILLED));
+    push(ws, lobby(FILLED), readingsOf([0, 1, 2, 3], "Admitted", [1, 2]));
     const filled = store().startDraft();
     refused(ws, reason);
     await filled;
@@ -990,7 +1065,11 @@ describe("the native host's controls", () => {
     // The server's order: the departure is published, then the start refused.
     const departing = store().startDraft();
     expect(actionTypes(ws)).toEqual(["StartDraft", "StartDraft", "StartDraft"]);
-    push(ws, lobby([seat(0, "Host"), seat(1, "Alice"), seat(2, "Bob", { connected: false }), seat(3, "Seat 4", { is_bot: true })]));
+    push(
+      ws,
+      lobby([seat(0, "Host"), seat(1, "Alice"), seat(2, "Bob", { connected: false }), seat(3, "Seat 4", { is_bot: true })]),
+      readingsOf([0, 1, 3], "WaitsForSeats", [1, 2]),
+    );
     refused(ws, reason);
     await departing;
     expect(store().error).toBe(DRAFT_START_SEATS_UNFILLED);
@@ -1080,5 +1159,240 @@ describe("the native host's controls", () => {
     expect(store().error).toBe("This socket's draft session identity is no longer current");
     expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
     expect(store().view).toBe(before);
+  });
+});
+
+describe("the readings the server publishes beside a native view", () => {
+  /** Lets a settled command's continuation run. */
+  async function settle(): Promise<void> {
+    await new Promise((done) => setTimeout(done, 0));
+  }
+
+  const hostPrompt = (generation: number): FifoPromptId => ({ session_id: SESSION, seat: 0, generation });
+
+  it("keeps the readings of the view it installs, on every native path", async () => {
+    const READ_A = readingsOf([0], "WaitsForSeats", [1]);
+    const READ_B = readingsOf([0, 1], "Admitted", []);
+    const READ_C = readingsOf([0, 1], "Admitted", [1]);
+    const READ_D = readingsOf([0, 1], "PastLobby", []);
+    const ws = await createdSeat();
+    const lobbyAt = (revision: number) => fifoView({ revision, status: "Lobby", prompt: null, pack: null });
+
+    // An event's view.
+    push(ws, lobbyAt(2), READ_A);
+    expect(store().nativeReadings).toEqual(READ_A);
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+
+    // A host command's settle.
+    store().replaceSeatWithBot(1);
+    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    applied(ws, lobbyAt(3), null, READ_B);
+    await settle();
+    expect(store().nativeReadings).toEqual(READ_B);
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+
+    // An equal revision's newer readings.
+    push(ws, lobbyAt(3), READ_C);
+    expect(store().nativeReadings).toEqual(READ_C);
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+
+    // A pick's acknowledgement.
+    push(ws, fifoView({ revision: 4, prompt: hostPrompt(3) }), READ_C);
+    const picking = store().submitPick("a");
+    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot", "Select"]);
+    applied(ws, fifoView({ revision: 5, prompt: hostPrompt(4), pool: [card("a")] }), hostPrompt(3), READ_D);
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+    expect(store().nativeReadings).toEqual(READ_D);
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+  });
+
+  it("holds none for a view without readings, and none once its owner leaves", async () => {
+    const READ_A = readingsOf([0], "WaitsForSeats", [1]);
+    const ws = await createdSeat();
+    const lobby = legacyView({ status: "Lobby" });
+    push(ws, lobby, READ_A);
+    expect(store().nativeReadings).toEqual(READ_A);
+    push(ws, lobby);
+    expect(store().nativeReadings).toBeNull();
+    push(ws, lobby, READ_A);
+    expect(store().nativeReadings).toEqual(READ_A);
+
+    await store().leave(true);
+    // Reach: the leave reset the store.
+    expect(store().transport).toBeNull();
+    expect(store().nativeReadings).toBeNull();
+  });
+
+  it("reads a refused start from the published readiness, not from the seats", async () => {
+    const reason = "refused by core";
+    const seat = (index: number, name: string, connected = name !== "") => ({
+      seat_index: index, display_name: name, is_bot: false, connected, has_submitted_deck: false,
+      pick_status: "NotDrafting" as const, active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [],
+    });
+    const ws = await createdSeat();
+
+    // Every seat reads filled, but the server says the pod waits for seats.
+    push(ws, legacyView({ status: "Lobby", seats: [seat(0, "Host"), seat(1, "Alice")] }), readingsOf([0], "WaitsForSeats"));
+    const waiting = store().startDraft();
+    refused(ws, reason);
+    await waiting;
+    expect(store().error).toBe(DRAFT_START_SEATS_UNFILLED);
+
+    // A seat reads open, but the server admitted the start it then refused.
+    push(ws, legacyView({ status: "Lobby", seats: [seat(0, "Host"), seat(1, "")] }), readingsOf([0, 1], "Admitted"));
+    const admitted = store().startDraft();
+    refused(ws, reason);
+    await admitted;
+    expect(store().error).toBe(reason);
+    // Reach: both StartDraft frames were written.
+    expect(actionTypes(ws)).toEqual(["StartDraft", "StartDraft"]);
+  });
+
+  it("drops its readings when the attachment ends or its view is refused, and keeps the view", async () => {
+    const READ_A = readingsOf([0, 1], "PastLobby", [1]);
+    const READ_B = readingsOf([0, 1], "PastLobby", [1, 2]);
+    const ws = await createdSeat();
+    push(ws, legacyView({ current_pack: [card("a")], required_pick_count: 1 }), READ_A);
+    expect(store().nativeReadings).toEqual(READ_A);
+
+    // A FIFO view whose prompt names another seat: the classifier refuses it.
+    push(ws, fifoView({ revision: 2 }), READ_B);
+    expect(store().phase).toBe("error");
+    expect(store().view).not.toBeNull();
+    expect(store().nativeReadings).toBeNull();
+
+    // The attachment is live: a later compatible view installs with its readings.
+    push(ws, legacyView({ pick_number: 1, current_pack: [card("b")], required_pick_count: 1 }), READ_B);
+    expect(store().phase).toBe("drafting");
+    expect(store().nativeReadings).toEqual(READ_B);
+
+    ws.onclose?.();
+    expect(store().phase).toBe("error");
+    expect(store().view).not.toBeNull();
+    expect(store().nativeReadings).toBeNull();
+  });
+
+  it("keeps a FIFO seat on the connection-lost screen when a selection the close rejected settles", async () => {
+    const ws = await fifoSeatAtG3();
+    store().selectCard("a");
+    const picking = store().submitPick("a");
+    expect(actionTypes(ws)).toEqual(["Select"]);
+    push(ws, fifoView({ revision: 3, prompt: prompt(4), pool: [card("cheap", 1)] }), readingsOf([0, 1, 2, 3], "PastLobby"));
+    // Reach: the token held the frame back from the store.
+    expect(nativeAdapter().currentDraftView).not.toBe(store().view);
+    ws.onclose?.();
+    expect(store().phase).toBe("error");
+    // Reach: the close rejected the selection, so its settle ran.
+    await expect(picking).resolves.toEqual({ status: "rejected", reason: "adapter" });
+    expect(store().phase).toBe("error");
+    expect(store().view).not.toBe(nativeAdapter().currentDraftView);
+    expect(revisionOf(store().view)).toBe(2);
+    expect(store().nativeReadings).toBeNull();
+  });
+
+  it("keeps a legacy seat on the connection-lost screen when a pick the close rejected settles", async () => {
+    const READ_A = readingsOf([0, 1], "PastLobby", [1]);
+    const ws = await createdSeat();
+    push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1 }), READ_A);
+    const picking = store().submitPick("a");
+    expect(actionTypes(ws)).toEqual(["Pick"]);
+    push(ws, legacyView({ pick_number: 1, current_pack: [card("b")], required_pick_count: 1 }), READ_A);
+    // Reach: the token held the frame back from the store.
+    expect(nativeAdapter().currentDraftView).not.toBe(store().view);
+    ws.onclose?.();
+    expect(store().phase).toBe("error");
+    await expect(picking).resolves.toEqual({ status: "rejected", reason: "adapter" });
+    expect(store().phase).toBe("error");
+    expect(store().view).not.toBe(nativeAdapter().currentDraftView);
+    expect(store().view?.pick_number).toBe(0);
+    expect(store().nativeReadings).toBeNull();
+  });
+
+  it("revives no readings when the workspace is edited after the close", async () => {
+    const READ_A = readingsOf([0, 1], "PastLobby", [1]);
+    const ws = await createdSeat();
+    push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1, pool: [card("cheap", 1)] }), READ_A);
+    expect(store().nativeReadings).toEqual(READ_A);
+    ws.onclose?.();
+    const held = store().workspaceState!;
+    store().setWorkspaceState({ ...held });
+    // Reach: the edit installed a new workspace.
+    expect(store().workspaceState).not.toBe(held);
+    expect(store().phase).toBe("error");
+    expect(store().nativeReadings).toBeNull();
+  });
+});
+
+// The answer and the close in one task, before the command's continuation
+// runs: the order a compressed answer and a close held during its inflate arrive in.
+describe("an accepted answer that arrives with its socket's close", () => {
+  it("keeps a legacy host on the connection-lost screen after its accepted pick, and a resume reattaches", async () => {
+    const READ_A = readingsOf([0, 1], "PastLobby", [1]);
+    const ws = await createdSeat();
+    push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1 }), READ_A);
+    const picking = store().submitPick("a");
+    expect(actionTypes(ws)).toEqual(["Pick"]);
+    const answered = legacyView({ pick_number: 1, current_pack: [card("b")], required_pick_count: 1, pool: [card("a")] });
+    applied(ws, answered, null, READ_A);
+    ws.onclose?.();
+    expect(store().phase).toBe("error");
+    // Reach: the accepted answer settled the pick.
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+    expect(store().phase).toBe("error");
+    expect(isMultiplayerDraftPodLive(store())).toBe(false);
+    expect(store().view?.pick_number).toBe(0);
+    expect(store().nativeReadings).toBeNull();
+    expect(store().pickInteractionLocked).toBe(false);
+    await resumeReattaches(answered, READ_A);
+    expect(store().phase).toBe("drafting");
+    expect(store().view?.pick_number).toBe(1);
+    expect(store().nativeReadings).toEqual(READ_A);
+  });
+
+  it("keeps a FIFO guest on the connection-lost screen after its accepted selection, and a resume reattaches", async () => {
+    const READ = readingsOf([0, 1, 2, 3], "PastLobby");
+    const ws = await fifoSeatAtG3();
+    store().selectCard("a");
+    const picking = store().submitPick("a");
+    expect(actionTypes(ws)).toEqual(["Select"]);
+    const answered = fifoView({ revision: 3, prompt: prompt(4), pool: [card("cheap", 1), card("a")] });
+    applied(ws, answered, prompt(3), READ);
+    ws.onclose?.();
+    expect(store().phase).toBe("error");
+    // Reach: the accepted answer settled the selection.
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+    expect(store().phase).toBe("error");
+    expect(isMultiplayerDraftPodLive(store())).toBe(false);
+    expect(revisionOf(store().view)).toBe(2);
+    expect(store().nativeReadings).toBeNull();
+    expect(store().pickInteractionLocked).toBe(false);
+    await resumeReattaches(answered, READ);
+    expect(store().phase).toBe("drafting");
+    expect(revisionOf(store().view)).toBe(3);
+    expect(store().nativeReadings).toEqual(READ);
+  });
+
+  it("keeps a joining guest on the connection-lost screen after its accepted join, and a resume reattaches", async () => {
+    const READ = readingsOf([0, 3], "WaitsForSeats");
+    const lobby = fifoView({ revision: 1, status: "Lobby", prompt: null, pack: null });
+    MockWebSocket.last = null;
+    const opening = store().joinNativeDraft({ endpoint: ENDPOINT, draftCode: "NAT001", displayName: "Cara" });
+    const ws = await openSocket("JoinDraftWithPassword");
+    accept(ws, "JoinDraftWithPassword", {
+      type: "Joined",
+      data: { draft_code: "NAT001", player_token: "tok-seat-3", seat_index: SEAT, view: lobby, readings: READ },
+    });
+    ws.onclose?.();
+    expect(store().phase).toBe("error");
+    // Reach: the accepted answer settled the join, and its seat was saved.
+    await expect(opening).resolves.toEqual({ status: "opened" });
+    expect(store().phase).toBe("error");
+    expect(isMultiplayerDraftPodLive(store())).toBe(false);
+    expect(store().view).toBeNull();
+    expect(store().nativeReadings).toBeNull();
+    await resumeReattaches(lobby, READ);
+    expect(store().phase).toBe("lobby");
+    expect(revisionOf(store().view)).toBe(1);
+    expect(store().nativeReadings).toEqual(READ);
   });
 });

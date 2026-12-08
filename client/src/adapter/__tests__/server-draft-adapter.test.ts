@@ -13,8 +13,11 @@ import { EMPTY_DRAFT_POOL_GROUPS } from "../draft-adapter";
 import {
   REPLACE_WAITS_FOR_THE_SEATS_GAME,
   ServerDraftAdapter,
+  nativeDraftAttachmentEnded,
+  nativeDraftReadingsOf,
   type DraftCommandRefusal,
   type DraftCommandResult,
+  type NativeDraftReadings,
   type ServerDraftAdapterEvent,
 } from "../server-draft-adapter";
 import { Draft27IncompatibilityError } from "../draft-compatibility";
@@ -9882,10 +9885,14 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
     return ws;
   }
 
-  /** An adapter holding seat 2, joined on Q; `generation` is the stream its join was granted, or none. */
+  /**
+   * An adapter holding seat 2, joined on Q; `generation` is the stream its join
+   * was granted, or none, and `readings` what the server published beside the view.
+   */
   async function joined(
     generation: number | undefined,
     view: DraftPlayerView = Q,
+    readings?: NativeDraftReadings,
   ): Promise<{ adapter: ServerDraftAdapter; ws: MockWebSocket }> {
     MockWebSocket.last = null;
     const adapter = fresh();
@@ -9895,6 +9902,7 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
       type: "Joined",
       data: {
         draft_code: CODE, player_token: TOKEN, seat_index: 2, view,
+        ...(readings !== undefined ? { readings } : {}),
         ...(generation !== undefined ? { stream_generation: generation } : {}),
       },
     });
@@ -10859,5 +10867,255 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
     expect(record).toMatchObject({ generation: 3 });
     expect(sockets.flatMap(actionTexts)).toEqual([record?.frame]);
     void selecting;
+  });
+
+  describe("the readings the server publishes beside a view", () => {
+    /** Readings as the server publishes them: offers on the host's seat alone. */
+    function readings(filled: number[], start: string, replace?: number[], override: string[] = []): NativeDraftReadings {
+      return {
+        start: { filled_seats: filled, start },
+        ...(replace === undefined ? {} : { host_offers: { replace_seats: replace, override_matches: override } }),
+      } as NativeDraftReadings;
+    }
+
+    const READ_A = readings([0, 1], "WaitsForSeats", [1]);
+    const READ_B = readings([0, 1, 2], "Admitted", [1, 2]);
+    const READ_E = readings([0, 1, 2, 3], "PastLobby", [3], ["m1"]);
+
+    function update(ws: MockWebSocket, view: DraftPlayerView, published?: unknown): void {
+      receive(ws, "DraftStateUpdate", { view, ...(published === undefined ? {} : { readings: published }) });
+    }
+
+    function announced(adapter: ServerDraftAdapter): { views: DraftPlayerView[]; events: ServerDraftAdapterEvent[] } {
+      const views: DraftPlayerView[] = [];
+      const events: ServerDraftAdapterEvent[] = [];
+      adapter.onEvent((event) => {
+        events.push(event);
+        if (event.type === "draftViewUpdated") views.push(event.view);
+      });
+      return { views, events };
+    }
+
+    /** A legacy adapter holding seat 0 of `CODE`, created and answered. */
+    async function createdSeat(): Promise<{ adapter: ServerDraftAdapter; ws: MockWebSocket }> {
+      MockWebSocket.last = null;
+      const adapter = fresh();
+      const creating = adapter.createDraft({
+        displayName: "Host", setCodes: ["MKM"], kind: "Premier", public: false,
+        tournamentFormat: "Swiss", podPolicy: "Competitive", podSize: 4,
+      });
+      const ws = await openUntilSetup("CreateDraftWithSettings");
+      answerCreated(ws, { draft_code: CODE, player_token: "tok-host", seat_index: 0 });
+      await creating;
+      return { adapter, ws };
+    }
+
+    it("admits an update's readings with its view", async () => {
+      const { adapter, ws } = await joined(3);
+      const { views } = announced(adapter);
+      update(ws, W, READ_E);
+      // Reach: the update was displayed and announced.
+      expect(views).toHaveLength(1);
+      expect(adapter.currentDraftView).toBe(views[0]);
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(READ_E);
+      expect(nativeDraftReadingsOf(views[0]!)).toEqual(READ_E);
+    });
+
+    it("admits a join's readings with its view", async () => {
+      const guest = readings([0, 2], "WaitsForSeats");
+      const { adapter } = await joined(3, Q, guest);
+      // Reach: the join's seat is held.
+      expect(adapter.credential?.seatIndex).toBe(2);
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(guest);
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)?.host_offers).toBeUndefined();
+    });
+
+    it("admits a reattach's readings with its view", async () => {
+      const { adapter, ws, reconnecting, views } = await freshReattach();
+      acceptCommand(ws, "ReconnectDraft", { type: "Reconnected", data: { view: W, stream_generation: 4, readings: READ_E } });
+      // Reach: the reattach settled, granted.
+      await expect(reconnecting).resolves.toBeUndefined();
+      expect(views).toHaveLength(1);
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(READ_E);
+      expect(nativeDraftReadingsOf(views[0]!)).toEqual(READ_E);
+    });
+
+    it("admits an applied command's readings with its view", async () => {
+      const { adapter, ws } = await joined(undefined, lobbyView(false));
+      const replacing = adapter.replaceSeatWithBot(2);
+      // Reach: the frame was written.
+      expect(JSON.parse(actionTexts(ws)[0]!)).toMatchObject({ data: { action: { type: "ReplaceSeatWithBot", data: { seat: 2 } } } });
+      acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view: lobbyView(true), readings: READ_B } });
+      const view = await replacing;
+      expect(nativeDraftReadingsOf(view)).toEqual(READ_B);
+      expect(adapter.currentDraftView).toBe(view);
+    });
+
+    it("shows the reattach's own readings over a recovered result's", async () => {
+      const RQ = readings([0, 1], "PastLobby", [1]);
+      const RW = readings([0, 1, 2], "PastLobby", [2]);
+      for (const arm of ["realistic", "hostile"] as const) {
+        const { adapter, ws } = await joined(3);
+        const { outcome } = await sentSelection(adapter, ws);
+        lose(ws);
+        await outcome();
+
+        const { adapter: reattached, ws: next, reconnecting } = await freshReattach();
+        // Labelled hostile: the server never recovers a view newer than the reattach's own.
+        const [recovered, own] = arm === "realistic" ? [[Q, RQ], [W, RW]] as const : [[W, RW], [Q, RQ]] as const;
+        acceptCommand(next, "ReconnectDraft", {
+          type: "Reconnected",
+          data: {
+            view: own[0], readings: own[1], stream_generation: 4,
+            pending_command: { type: "Committed", data: { prompt_id: Q_PROMPT, view: recovered[0], readings: recovered[1] } },
+          },
+        });
+        await expect(reconnecting).resolves.toBeUndefined();
+        // Reach: the outcome's prompt matched, so Committed cleared the record.
+        await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+        expect(reattached.currentDraftView).toEqual(W);
+        expect(nativeDraftReadingsOf(reattached.currentDraftView!)).toEqual(RW);
+      }
+    });
+
+    it("shows an equal revision's newer readings, on either flow", async () => {
+      const { adapter, ws } = await joined(3);
+      const fifo = announced(adapter);
+      update(ws, Q, READ_A);
+      // Reach: the first frame was displayed.
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(READ_A);
+      update(ws, Q, READ_B);
+      expect(fifo.views).toHaveLength(2);
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(READ_B);
+
+      const drafting = createMockDraftView({ pick_number: 1 });
+      const { adapter: legacy, ws: legacyWs } = await joined(undefined, drafting);
+      const shown = announced(legacy);
+      update(legacyWs, drafting, READ_A);
+      expect(nativeDraftReadingsOf(legacy.currentDraftView!)).toEqual(READ_A);
+      update(legacyWs, drafting, READ_B);
+      expect(shown.views).toHaveLength(2);
+      expect(nativeDraftReadingsOf(legacy.currentDraftView!)).toEqual(READ_B);
+    });
+
+    it("never shows an older frame's readings with the displayed view", async () => {
+      const { adapter, ws } = await joined(3);
+      const { events } = announced(adapter);
+      update(ws, W, READ_E);
+      update(ws, Q, READ_A);
+      // Reach: the older frame was admitted, not refused.
+      expect(events.map(({ type }) => type)).not.toContain("incompatible");
+      expect(adapter.currentDraftView).toEqual(W);
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(READ_E);
+    });
+
+    it("shows no readings for a frame without them or with readings not in the server's shape", async () => {
+      const { adapter, ws } = await joined(3);
+      const { views } = announced(adapter);
+      update(ws, W, READ_E);
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(READ_E);
+      const frames: [string, unknown][] = [
+        ["none", undefined],
+        ["an unknown start", { start: { filled_seats: [0], start: "Started" } }],
+        ["a negative seat", { start: { filled_seats: [-1], start: "Admitted" } }],
+      ];
+      for (const [index, [_label, published]] of frames.entries()) {
+        update(ws, W, published);
+        // Reach: each frame was displayed.
+        expect(views).toHaveLength(index + 2);
+        expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toBeNull();
+      }
+    });
+
+    it("never displays a resent action's original readings over a later frame's", async () => {
+      const { adapter, ws } = await joined(3);
+      const { outcome } = await sentSelection(adapter, ws);
+      refuseCommand(ws, "DraftAction", { type: "ResultUnsaved" });
+      // Another seat's operation released the held result: a later frame arrives.
+      update(ws, W, READ_E);
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(READ_E);
+
+      acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: Q_PROMPT, view: W, readings: READ_A } });
+      expect(await outcome()).toEqual({ resolvedWith: W });
+      expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(READ_E);
+      // Reach: the durable path ran, so the answer cleared the saved record.
+      await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+
+      // With nothing between, the original result's readings show.
+      const { adapter: quiet, ws: quietWs } = await joined(3);
+      const sent = await sentSelection(quiet, quietWs);
+      refuseCommand(quietWs, "DraftAction", { type: "ResultUnsaved" });
+      acceptCommand(quietWs, "DraftAction", { type: "Applied", data: { prompt_id: Q_PROMPT, view: W, readings: READ_A } });
+      expect(await sent.outcome()).toEqual({ resolvedWith: W });
+      expect(nativeDraftReadingsOf(quiet.currentDraftView!)).toEqual(READ_A);
+    });
+
+    it("keeps each view's readings with that view", async () => {
+      const { adapter, ws } = await joined(3);
+      const { views } = announced(adapter);
+      update(ws, Q, READ_A);
+      update(ws, Q, READ_B);
+      // Reach: both views were announced.
+      expect(views).toHaveLength(2);
+      expect(nativeDraftReadingsOf(views[0]!)).toEqual(READ_A);
+      expect(nativeDraftReadingsOf(views[1]!)).toEqual(READ_B);
+    });
+
+    it("admits exactly the server's pinned readings", async () => {
+      const source = readFileSync(resolve(repoRoot(), "crates/server-core/src/protocol.rs"), "utf8");
+      const literal = (name: string) => new RegExp(`let ${name} = r#"(.*)"#;`).exec(source)?.[1];
+      const guestJson = literal("guest_json");
+      const hostJson = literal("host_json");
+      const pastLobby = /r#"("PastLobby")"#/.exec(source)?.[1];
+      // Reach: each literal was found.
+      expect(guestJson).toBeDefined();
+      expect(hostJson).toBeDefined();
+      expect(pastLobby).toBeDefined();
+      const pinned = [
+        JSON.parse(guestJson!) as unknown,
+        JSON.parse(hostJson!) as unknown,
+        { start: { filled_seats: [0, 1], start: JSON.parse(pastLobby!) as unknown } },
+      ];
+
+      const { adapter, ws } = await joined(3);
+      for (const published of pinned) {
+        update(ws, Q, published);
+        expect(nativeDraftReadingsOf(adapter.currentDraftView!)).toEqual(published);
+      }
+    });
+
+    it("ends a view's readings with the attachment that admitted it, and a later attachment's views read their own", async () => {
+      const { adapter, ws } = await createdSeat();
+      const { views, events } = announced(adapter);
+      const lobby = lobbyView(false);
+      update(ws, lobby, READ_A);
+      update(ws, lobby);
+      const [withReadings, without] = views;
+      expect(nativeDraftReadingsOf(withReadings!)).toEqual(READ_A);
+      expect(nativeDraftReadingsOf(without!)).toBeNull();
+      expect(nativeDraftAttachmentEnded(withReadings!)).toBe(false);
+      expect(nativeDraftAttachmentEnded(without!)).toBe(false);
+
+      lose(ws);
+      // Reach: the close ended the seat's attachment, and the last view stays displayed.
+      expect(events.map(({ type }) => type)).toContain("disconnected");
+      expect(adapter.currentDraftView).toBe(without);
+      expect(nativeDraftReadingsOf(withReadings!)).toBeNull();
+      expect(nativeDraftAttachmentEnded(withReadings!)).toBe(true);
+      expect(nativeDraftAttachmentEnded(without!)).toBe(true);
+
+      MockWebSocket.last = null;
+      const reconnecting = adapter.reconnectDraft();
+      const next = await openUntilSetup("ReconnectDraft");
+      acceptCommand(next, "ReconnectDraft", { type: "Reconnected", data: { view: lobbyView(true), readings: READ_B } });
+      await reconnecting;
+      const reattached = adapter.currentDraftView!;
+      expect(reattached).toBe(views.at(-1));
+      expect(nativeDraftReadingsOf(reattached)).toEqual(READ_B);
+      expect(nativeDraftAttachmentEnded(reattached)).toBe(false);
+      expect(nativeDraftReadingsOf(withReadings!)).toBeNull();
+      expect(nativeDraftAttachmentEnded(withReadings!)).toBe(true);
+      expect(nativeDraftAttachmentEnded(without!)).toBe(true);
+    });
   });
 });
