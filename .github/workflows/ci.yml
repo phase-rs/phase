@@ -147,6 +147,12 @@ jobs:
       - name: Localized card image fallback tests
         run: python3 scripts/lib/localized_image_fallback_tests.py
 
+      - name: R2 data upload helper tests
+        # The bounded-parallel manifest upload deploy.yml and release.yml share:
+        # every entry uploaded once, at most DATA_UPLOAD_JOBS at a time, and a
+        # missing required file or failed put fails the run.
+        run: python3 scripts/lib/upload_data_files_tests.py
+
       - name: Integration card fixture shard tests
         # The committed shards must equal the writer's output (sorted, one record
         # per line, each in its first-letter shard); needs no card-data export.

@@ -465,8 +465,9 @@ jobs:
         run: command -v brotli >/dev/null || { sudo apt-get update && sudo apt-get install -y brotli; }
 
       - name: Upload data to R2
-        # Single source of truth: data-files.json at the repo root drives this
-        # loop, the verify step below, and vite.config.ts URL defines.
+        # Single source of truth: data-files.json at the repo root. This step
+        # uploads its entries through scripts/lib/upload-data-files.sh; it also
+        # drives the verify step below and vite.config.ts URL defines.
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -493,25 +494,10 @@ jobs:
           brotli -q 9 -c client/public/draft-pools.json > "$BRDIR/draft-pools.br"
           wrangler r2 object put "phase-rs-data/$DRAFT_POOLS_FILENAME" --file "$BRDIR/draft-pools.br" --remote --content-type application/json --content-encoding br --cache-control "public, max-age=31536000, immutable"
 
-          # Mutable shared JSONs. Loop over the manifest.
-          is_best_effort() {
-            case " $BEST_EFFORT_DATA_FILES " in
-              *" $1 "*) return 0 ;;
-              *) return 1 ;;
-            esac
-          }
-          while IFS= read -r f; do
-            if [ ! -f "client/public/$f" ]; then
-              if is_best_effort "$f"; then
-                echo "::warning::Best-effort data file client/public/$f was not generated; skipping upload"
-                continue
-              fi
-              echo "::error::Expected data file client/public/$f was not generated"
-              exit 1
-            fi
-            brotli -q 9 -c "client/public/$f" > "$BRDIR/$f.br"
-            wrangler r2 object put "phase-rs-data/$f" --file "$BRDIR/$f.br" --remote --content-type application/json --content-encoding br --cache-control "public, max-age=60, must-revalidate"
-          done < <(jq -r '.[]' data-files.json)
+          # Mutable shared JSONs: every manifest entry, uploaded bounded-parallel
+          # by the helper deploy.yml also calls (see its header for the time
+          # budget and fail-closed contract).
+          bash scripts/lib/upload-data-files.sh data-files.json client/public "phase-rs-data" "$BRDIR" wrangler
 
       - name: Verify R2 uploads landed
         env:
