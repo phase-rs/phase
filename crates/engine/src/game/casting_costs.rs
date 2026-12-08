@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::functioning_abilities::static_kind_present;
@@ -23,10 +24,11 @@ use crate::types::game_state::{
     CastingVariant, ConvokeMode, CostResume, CounterCostChoice, CounterRemoveChoice,
     DeferredHandDiscardCost, DeferredLifeGainCost, DeferredSpellSacrifice, DistributionUnit,
     FinalizePrePaymentChecks, GameState, ManaAbilityCostParent, ManaAbilityResume,
-    PausedCounterCostRemoval, PayCostKind, PendingCast, PendingCostMoveCompletion,
-    PendingCostMoveResume, PendingCounterRemoval, PendingDiscardForCostResume,
-    PendingSacrificeCostCompletion, PrepaidSpellFinalization, SpellCostSource, StackEntry,
-    StackEntryKind, StackPaidSnapshot, StagedLifeGains, TargetSelectionSlot, WaitingFor,
+    ManaTriggerFixedPointResume, PausedCounterCostRemoval, PayCostKind, PendingCast,
+    PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterRemoval,
+    PendingDiscardForCostResume, PendingSacrificeCostCompletion, PrepaidSpellFinalization,
+    SpellCostSource, StackEntry, StackEntryKind, StackPaidSnapshot, StagedLifeGains,
+    TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
@@ -17674,34 +17676,53 @@ pub(super) fn pay_and_push_adventure(
 
     state.pending_cast = Some(Box::new(pending));
     if payment_mode == CastPaymentMode::AutoExceptSacrificialMana {
-        let keep_untapped = sacrificial_tap_sources_to_keep(state, player, cost, object_id);
-        auto_tap_non_sacrificial_mana_sources(
-            state,
-            player,
-            cost,
-            events,
-            object_id,
-            &keep_untapped,
-        );
-        if pending_cost_is_payable_from_pool(state, player) {
-            return finalize_automatic_mana_payment(state, player, events);
-        }
-        let options = super::mana_sources::activatable_mana_source_selections(state, player)
-            .into_iter()
-            .filter(|selection| {
-                selection.penalty == super::mana_sources::ManaSourcePenalty::Sacrifices
-            })
-            .collect::<Vec<_>>();
-        if options.is_empty() {
-            return enter_payment_step(state, player, None, events);
-        }
-        return Ok(WaitingFor::ManaSourceSelection {
-            player,
-            options,
-            convoke_mode: None,
-        });
+        return continue_except_sacrificial_mana_payment(state, player, cost, object_id, events);
     }
     finalize_automatic_mana_payment(state, player, events)
+}
+
+/// CR 601.2g + CR 601.2h + CR 605.4a: the `AutoExceptSacrificialMana` spell
+/// payment: auto-tap every non-sacrificial source, then finish from the
+/// pool, or offer the sacrificial sources explicitly, or open the payment
+/// step. A pause in the auto-tap (Overabundance's order question) resumes
+/// here, through `resume_pending_automatic_mana_payment`.
+fn continue_except_sacrificial_mana_payment(
+    state: &mut GameState,
+    player: PlayerId,
+    cost: &ManaCost,
+    object_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let keep_untapped = sacrificial_tap_sources_to_keep(state, player, cost, object_id);
+    auto_tap_non_sacrificial_mana_sources(
+        state,
+        player,
+        cost,
+        events,
+        object_id,
+        &keep_untapped,
+        Some(&ManaAbilityResume::FinalizePendingManaPayment { player }),
+    );
+    if super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
+        || super::casting::mana_ability_cost_payment_is_paused(state)
+    {
+        return Ok(state.waiting_for.clone());
+    }
+    if pending_cost_is_payable_from_pool(state, player) {
+        return finalize_automatic_mana_payment(state, player, events);
+    }
+    let options = super::mana_sources::activatable_mana_source_selections(state, player)
+        .into_iter()
+        .filter(|selection| selection.penalty == super::mana_sources::ManaSourcePenalty::Sacrifices)
+        .collect::<Vec<_>>();
+    if options.is_empty() {
+        return enter_payment_step(state, player, None, events);
+    }
+    Ok(WaitingFor::ManaSourceSelection {
+        player,
+        options,
+        convoke_mode: None,
+    })
 }
 
 /// CR 601.2i: Finalize a spell cast.
@@ -20144,6 +20165,7 @@ pub(super) fn auto_tap_non_sacrificial_mana_sources(
     events: &mut Vec<GameEvent>,
     source_id: ObjectId,
     excluded: &HashSet<ObjectId>,
+    resume: Option<&ManaAbilityResume>,
 ) {
     let spell_meta = super::casting::build_spell_meta(state, player, source_id);
     let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
@@ -20158,7 +20180,7 @@ pub(super) fn auto_tap_non_sacrificial_mana_sources(
         spell_ctx.as_ref(),
         None,
         None,
-        None,
+        resume,
         None,
         AutoTapRowPolicy::Choose,
     );
@@ -20183,7 +20205,10 @@ pub(crate) fn spell_cost_is_payable_after_non_sacrificial_auto_tap(
         &mut events,
         source_id,
         &HashSet::new(),
+        None,
     );
+    // CR 605.4a: count the triggered mana the live payment receives.
+    super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &events);
     spell_cost_is_payable_from_pool(&simulated, player, source_id, cost)
 }
 
@@ -20199,14 +20224,18 @@ fn sacrificial_tap_sources_to_keep(
     source_id: ObjectId,
 ) -> HashSet<ObjectId> {
     let mut simulated = state.clone();
+    let mut events = Vec::new();
     auto_tap_non_sacrificial_mana_sources(
         &mut simulated,
         player,
         cost,
-        &mut Vec::new(),
+        &mut events,
         source_id,
         &HashSet::new(),
+        None,
     );
+    // CR 605.4a: count the triggered mana the live payment receives.
+    super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &events);
     if super::casting::can_feasibly_pay_mana_cost(&simulated, player, Some(source_id), cost) {
         return HashSet::new();
     }
@@ -20912,12 +20941,39 @@ fn auto_tap_mana_sources_inner(
                     excluded_sources
                 };
                 if unsettled_start < events.len() {
-                    super::triggers::resolve_tap_mana_triggers_inline(
-                        state,
-                        events,
-                        unsettled_start,
-                    );
+                    // CR 605.4a + CR 603.3b: a costed activation inside a
+                    // resumable payment settles every earlier sibling first,
+                    // so a pause inside its pre-fund never strands one in an
+                    // action buffer the resumed payment does not rescan.
+                    let settled = if sub_cost.is_some() && (resume.is_some() || parent.is_some()) {
+                        super::triggers::resolve_tap_mana_triggers_inline(
+                            state,
+                            events,
+                            unsettled_start,
+                        );
+                        settle_auto_tap_frame(
+                            state,
+                            player,
+                            events,
+                            unsettled_start,
+                            resume,
+                            parent,
+                        )
+                    } else {
+                        settle_auto_tap_activation_boundary(
+                            state,
+                            player,
+                            events,
+                            unsettled_start,
+                            resume,
+                            parent,
+                        )
+                    };
                     unsettled_start = events.len();
+                    if settled.is_break() {
+                        state.active_auto_tap_row_policy = enclosing_row_policy;
+                        return;
+                    }
                 }
                 let resolved = super::ability_utils::build_resolved_from_def(
                     &ability_def,
@@ -20967,6 +21023,18 @@ fn auto_tap_mana_sources_inner(
                         nested_row_policy,
                     );
                     if super::casting::mana_ability_cost_payment_is_paused(state) {
+                        state.active_auto_tap_row_policy = enclosing_row_policy;
+                        return;
+                    }
+                    // CR 605.3b + CR 605.4a: a triggered mana ability set off
+                    // inside the pre-fund paused (an order question for
+                    // Overabundance's damage). Park this activation at its
+                    // cursor; the carrier's Parent resume continues it once
+                    // that occurrence finishes.
+                    if super::triggers::triggered_mana_carrier_owns_interrupted_payment(state) {
+                        mana_abilities::park_prepared_mana_ability_for_triggered_mana(
+                            state, prepared,
+                        );
                         state.active_auto_tap_row_policy = enclosing_row_policy;
                         return;
                     }
@@ -21026,7 +21094,7 @@ fn auto_tap_mana_sources_inner(
         } else {
             state
                 .pending_taps_for_mana_overrides
-                .extend(option.taps_for_mana_overrides.iter().cloned());
+                .extend(option.taps_for_mana_occurrence_selections());
             completed_sources.insert(option.object_id);
             // Basic-land-subtype fallback — no explicit ability, just tap + produce.
             let node = state.begin_activated_mana_journal_node(option.object_id);
@@ -21098,7 +21166,19 @@ fn auto_tap_mana_sources_inner(
         // CR 605.3b + CR 605.3c + CR 605.4a: finish this activation and its
         // immediate mana triggers before planning another activation.
         if refresh {
-            super::triggers::resolve_tap_mana_triggers_inline(state, events, unsettled_start);
+            if settle_auto_tap_activation_boundary(
+                state,
+                player,
+                events,
+                unsettled_start,
+                resume,
+                parent,
+            )
+            .is_break()
+            {
+                state.active_auto_tap_row_policy = enclosing_row_policy;
+                return;
+            }
             // CR 106.4 + CR 601.2g + CR 601.2h: retain actual pool mana and
             // plan only its unpaid residual. Completed sources stay excluded;
             // the discarded suffix's unused reservations belong to the old plan.
@@ -21131,6 +21211,77 @@ fn auto_tap_mana_sources_inner(
         }
     }
     state.active_auto_tap_row_policy = enclosing_row_policy;
+}
+
+/// CR 605.4a: the auto-tap loop's activation boundary. Resolve the coupled
+/// triggered mana abilities of the activations whose events are
+/// `events[start..]`; when one is left (a chain that does more than add mana,
+/// like Overabundance's damage, or an echo that owes a type), it resolves now,
+/// immediately after the mana ability that triggered it, so a later life
+/// payment (CR 119.4) or sub-cost spend (CR 605.3a) sees its result. Breaks
+/// when that resolution paused the payment.
+fn settle_auto_tap_activation_boundary(
+    state: &mut GameState,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+    start: usize,
+    resume: Option<&ManaAbilityResume>,
+    parent: Option<&ManaAbilityCostParent>,
+) -> ControlFlow<()> {
+    super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
+    if !super::triggers::tap_mana_frame_left_occurrence(state, events, start) {
+        super::triggers::release_tap_selections(state, &events[start..]);
+        return ControlFlow::Continue(());
+    }
+    settle_auto_tap_frame(state, player, events, start, resume, parent)
+}
+
+/// CR 605.4a + CR 603.3b: settle `events[start..]` through the fixed point
+/// rooted in the payment this auto-tap belongs to: the activation whose mana
+/// sub-cost it is paying (`parent`), else the payment's own root (`resume`),
+/// else the rootless choice-free settlement. Breaks when the payment paused.
+fn settle_auto_tap_frame(
+    state: &mut GameState,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+    start: usize,
+    resume: Option<&ManaAbilityResume>,
+    parent: Option<&ManaAbilityCostParent>,
+) -> ControlFlow<()> {
+    let paused = match (parent, resume) {
+        (Some(_), _) => super::triggers::settle_skipped_echo_before_spend(
+            state,
+            events,
+            start,
+            ManaTriggerFixedPointResume::Parent,
+        )
+        .is_some(),
+        (None, Some(resume)) => super::triggers::settle_skipped_echo_before_spend(
+            state,
+            events,
+            start,
+            ManaTriggerFixedPointResume::Root {
+                player,
+                resume: Box::new(resume.clone()),
+            },
+        )
+        .is_some(),
+        // CR 605.4a + CR 616.1: a payment with no root cannot suspend. A
+        // refused interaction restores the state, and the occurrence stays
+        // with the payment's own settlement.
+        (None, None) => {
+            let _refused = super::triggers::settle_choice_free_mana(state, events, start);
+            false
+        }
+    };
+    if paused
+        || super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
+        || super::casting::mana_ability_cost_payment_is_paused(state)
+    {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
 }
 
 /// One colored-shard requirement of an auto-tap plan: the acceptable mana
@@ -23314,6 +23465,37 @@ pub fn finalize_mana_payment(
     finalize_mana_payment_with_resume(state, player, mana_resume, events)
 }
 
+/// CR 601.2h + CR 605.3b: a paused automatic payment resumes into the payment
+/// its live `PendingCast` chose: an `AutoExceptSacrificialMana` spell cast
+/// re-enters that mode's own leg, so its sacrificial sources are still offered
+/// rather than spent; every other cast or activation keeps the shared
+/// finalizer.
+pub(super) fn resume_pending_automatic_mana_payment(
+    state: &mut GameState,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let except_sacrificial_spell = state
+        .pending_cast
+        .as_deref()
+        .and_then(|pending| match pending.payment_mode {
+            CastPaymentMode::AutoExceptSacrificialMana
+                if pending.activation_ability_index.is_none() =>
+            {
+                Some((pending.cost.clone(), pending.object_id))
+            }
+            CastPaymentMode::AutoExceptSacrificialMana
+            | CastPaymentMode::Auto
+            | CastPaymentMode::Manual => None,
+        });
+    match except_sacrificial_spell {
+        Some((cost, object_id)) => {
+            continue_except_sacrificial_mana_payment(state, player, &cost, object_id, events)
+        }
+        None => finalize_automatic_mana_payment(state, player, events),
+    }
+}
+
 /// CR 601.2h + CR 602.2b + CR 605.3b + CR 616.1: Complete an automatic spell
 /// cast or mana-leg activation from its already-established `PendingCast` root.
 /// A costed auto-tapped source can pause before payment completes; its cursor
@@ -24420,7 +24602,12 @@ pub(super) fn maybe_pause_for_phyrexian_choice(
     // CR 605.3b + CR 616.1: A costed mana source can suspend auto-tap on a
     // replacement choice. Preserve that live choice; computing Phyrexian
     // shards here would overwrite its typed payment root.
-    if super::casting::mana_ability_cost_payment_is_paused(&preview) {
+    // CR 605.4a: so can a triggered mana ability the preview's activation
+    // boundary resolved (an order question for Overabundance's damage); the
+    // preview ran with the live `resume`, so its carrier is the live payment's.
+    if super::casting::mana_ability_cost_payment_is_paused(&preview)
+        || super::triggers::triggered_mana_carrier_owns_interrupted_payment(&preview)
+    {
         *state = preview;
         events.extend(preview_events);
         return Some(state.waiting_for.clone());
@@ -24428,6 +24615,10 @@ pub(super) fn maybe_pause_for_phyrexian_choice(
     // CR 605.4a: Resolve coupled `TapsForMana` triggered mana abilities inline so
     // the bonus mana is in the pool before Phyrexian shard options are computed.
     super::triggers::resolve_tap_mana_triggers_inline(&mut preview, &mut preview_events, 0);
+    // CR 605.4a + CR 107.4f: count the choice-free bonuses the live payment
+    // settles before the spend, as the affordability preview does;
+    // choice-owing bonuses are not counted here.
+    super::triggers::settle_echo_bonuses_for_preview(&mut preview, &preview_events);
 
     let spell_meta = payment_context
         .is_none()

@@ -38,7 +38,13 @@ function painted(amount: string) {
   };
 }
 
-function play(events: GameEvent[], readoutOnHud: boolean, panelOpen = false, advanceMs = CARD_SLAM_FLIGHT_MS + 20) {
+function play(
+  events: GameEvent[],
+  readoutOnHud: boolean,
+  panelOpen = false,
+  advanceMs = CARD_SLAM_FLIGHT_MS + 20,
+  seat = 1,
+) {
   render(
     <>
       <AnimationOverlay containerRef={containerRef} />
@@ -46,12 +52,12 @@ function play(events: GameEvent[], readoutOnHud: boolean, panelOpen = false, adv
           life-correction panel mounts. */}
       {panelOpen ? <LifeTotal playerId={1} hideLabel /> : null}
       {readoutOnHud ? (
-        <div data-player-hud="1">
-          <LifeTotal playerId={1} hideLabel pop />
+        <div data-player-hud={seat}>
+          <LifeTotal playerId={seat} hideLabel pop />
         </div>
       ) : (
         // An opponent tab: the seat's HUD with its own number and no readout.
-        <button type="button" data-player-hud="1">20</button>
+        <button type="button" data-player-hud={seat}>20</button>
       )}
     </>,
   );
@@ -201,28 +207,60 @@ const remedied: GameEvent[] = [
 /** Orcish Artillery aimed at its controller: 2 damage, then 3, from one source. */
 const artillery: GameEvent[] = [lose(2, 18, 11), burnFrom(11, 2), lose(3, 15, 11), burnFrom(11, 3)];
 
-/** Twelve hits of 1, then a gain of 3 and whatever follows it, then a combat aggregate that
- *  names one source, so the adjacent run collapses. A synthetic batch, built to reach the
- *  run's trailing window. */
-const flurryThen = (...after: GameEvent[]): GameEvent[] => [
+/** A combat aggregate (CR 510.2) on seat 1: one entry per source that hit it.
+ *  The batch's lifelink results are reported ahead of it. */
+const aggregate = (amounts: [number, number][]): GameEvent => ({
+  type: "CombatDamageDealtToPlayer",
+  data: {
+    player_id: 1,
+    source_amounts: amounts,
+    total_damage: amounts.reduce((sum, [, amount]) => sum + amount, 0),
+  },
+});
+
+/** Twelve Warrior tokens hit seat 1, and its own lifelink blocker of another attacker gains it 3. */
+const flurryThenGain: GameEvent[] = [
   ...Array.from({ length: 12 }, (_, i) => [lose(1, 19 - i, 20 + i), strikeFrom(20 + i, 1)]).flat(),
   change(3, 11),
-  ...after,
+  aggregate(Array.from({ length: 12 }, (_, i): [number, number] => [20 + i, 1])),
 ];
-const oneSourceAggregate: GameEvent = {
-  type: "CombatDamageDealtToPlayer",
-  data: { player_id: 1, source_amounts: [[20, 1]], total_damage: 12 },
-};
+
+/** A change on seat 0, the attacking seat, that is no hit's. */
+const attackerChange = (amount: number, newTotal: number): GameEvent =>
+  ({ type: "LifeChanged", data: { player_id: 0, amount, new_total: { total: newTotal } } });
+
+/** Child of Night (2/1, lifelink) attacks seat 1 unblocked. */
+const childOfNight: GameEvent[] = [lose(2, 18, 11), strikeFrom(11, 2), attackerChange(2, 22)];
+
+/** Child of Night blocked by a 1/1: damage both ways, then its controller's gain. */
+const blockedChildOfNight: GameEvent[] = [
+  { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 2, is_combat: true } },
+  { type: "DamageDealt", data: { source_id: 12, target: { Object: 11 }, amount: 1, is_combat: true } },
+  attackerChange(2, 22),
+];
+
+/** Child of Night and eleven Warriors attack a Tainted Remedy controller: the
+ *  lifelink gain becomes the attacker's loss (CR 614.1a). */
+const remediedAttackFlurry: GameEvent[] = [
+  lose(2, 18, 20),
+  strikeFrom(20, 2),
+  ...Array.from({ length: 11 }, (_, i) => [lose(1, 17 - i, 21 + i), strikeFrom(21 + i, 1)]).flat(),
+  { type: "ReplacementApplied", data: { source_id: 99, event_type: "GainLife" } },
+  attackerChange(-2, 18),
+  aggregate(Array.from({ length: 12 }, (_, i): [number, number] => [20 + i, i === 0 ? 2 : 1])),
+];
 
 /** Plays `events` to the end, recording when each painted amount first appeared
  *  and what the seat had landed on at that moment. */
-function record(events: GameEvent[], amounts: string[], readoutOnHud = true) {
+function record(events: GameEvent[], amounts: string[], readoutOnHud = true, seat = 1) {
   const steps = normalizeEvents(events);
+  let landedAt: number | undefined;
   const seen = new Map<Element, { amount: string; at: number; total: number | undefined }>();
-  play(events, readoutOnHud, false, 0);
+  play(events, readoutOnHud, false, 0, seat);
   const end = steps.reduce((sum, step) => sum + step.duration, 0) + 200;
   for (let at = 0; at <= end; at += 10) {
-    const total = useAnimationStore.getState().displayedLife?.totals.get(1)?.total;
+    const total = useAnimationStore.getState().displayedLife?.totals.get(seat)?.total;
+    if (total !== undefined) landedAt ??= at;
     for (const amount of amounts) {
       for (const node of [...screen.queryAllByText(amount), ...document.querySelectorAll(`[data-pop="${amount}"]`)]) {
         if (!seen.has(node)) seen.set(node, { amount, at, total });
@@ -232,7 +270,7 @@ function record(events: GameEvent[], amounts: string[], readoutOnHud = true) {
       vi.advanceTimersByTime(10);
     });
   }
-  return { steps, paints: [...seen.values()] };
+  return { steps, paints: [...seen.values()], landedAt };
 }
 
 describe("each hit paints its own amount at its own impact", () => {
@@ -307,22 +345,32 @@ describe("each hit paints its own amount at its own impact", () => {
       });
 
       it("a gain collected into a flurry is not netted against the hits' loss", () => {
-        const { paints } = record([...flurryThen(), oneSourceAggregate], ["-12", "+3", "-9"]);
+        const { paints } = record(flurryThenGain, ["-12", "+3", "-9"]);
         expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-12"]);
         expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(11);
       });
 
-      it("a loss collected into a flurry keeps its own number", () => {
-        const events = [...flurryThen(change(-2, 9)), oneSourceAggregate];
-        const { paints } = record(events, ["-12", "+3", "-2"]);
-        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-12", "-2"]);
-        expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(9);
-      });
-
-      it("a gain after a flurry with no aggregate paints beside it", () => {
-        const { paints } = record(flurryThen(), ["-12", "+3"]);
-        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-12"]);
-      });
+      // Seat 0 gains or loses beside damage to another seat or to creatures.
+      for (const [name, events, amount, total, impact] of [
+        ["Child of Night's gain", childOfNight, "+2", 22, CARD_SLAM_FLIGHT_MS],
+        ["a blocked Child of Night's gain", blockedChildOfNight, "+2", 22, CARD_SLAM_FLIGHT_MS],
+        ["a remedied lifelink loss in a flurry", remediedAttackFlurry, "-2", 18, GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS],
+      ] as const) {
+        for (const readoutOnHud of [true, false]) {
+          for (const reduced of [false, true]) {
+            it(`${name} waits for the damage, ${readoutOnHud ? "with" : "without"} a readout, ${reduced ? "reduced" : "full"} motion`, () => {
+              motionPreference.reduced = reduced;
+              const { paints, landedAt } = record([...events], [amount], readoutOnHud, 0);
+              expect(paints.map((paint) => paint.amount)).toEqual([amount]);
+              // With the damage: not before it, nor a frame or two after.
+              expect(paints[0].at).toBeGreaterThanOrEqual(impact);
+              expect(paints[0].at).toBeLessThan(impact + 40);
+              expect(paints[0].total).toBe(total);
+              expect(landedAt).toBeGreaterThanOrEqual(impact);
+            });
+          }
+        }
+      }
 
       // Each card is aimed at its own controller.
       for (const [card, amount] of [["Lightning Helix", 3], ["a kicked Archangel of Wrath", 2]] as const) {

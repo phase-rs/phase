@@ -2199,6 +2199,11 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, 
       expect(reach.height).toBeGreaterThanOrEqual(44);
       expect(reach.misses).toEqual([]);
       expect(overlaps(targetsBox, await rectangle(bolt))).toBe(false);
+      // Paid chips start below the targets row, beside the bolt's lower corners. They must
+      // stay clear geometrically too, rather than relying on a stand-in covering their text.
+      const paidChips = await shock.getByTestId("stack-paid-chip").all();
+      expect(paidChips.length).toBeGreaterThan(0);
+      for (const paid of paidChips) expect(overlaps(await rectangle(paid), await rectangle(bolt))).toBe(false);
       // However long its chip, the targets button never reaches the bolt's box: the row it sits
       // in ends short of it (docked left) or starts past it (docked right).
       const row = await targets.evaluate((element) => {
@@ -2300,6 +2305,55 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }])
       }
     });
   }
+}
+
+// Focus can scroll the board despite its hidden overflow. The bubble's containing block
+// moves with that scroll on both axes; its panel gap and card anchor must stay unchanged.
+for (const dock of ["left", "right"] as const) {
+  test(`bolt tab: the bubble stays beside the panel on a scrolled board, docked ${dock}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+    const panel = page.getByTestId("stack-panel");
+    await waitForStill(panel);
+    const callout = page.locator("[data-stack-callout]");
+    await expect(callout).toHaveCount(1);
+    const top = page.locator('[data-stack-entry="202"]');
+    // Scroll both axes; make room if the board has none.
+    const scrolled = await panel.evaluate((element) => {
+      const board = element.closest<HTMLElement>(".contain-paint")!;
+      if (board.scrollWidth <= board.clientWidth + 16 || board.scrollHeight <= board.clientHeight + 32) {
+        const room = document.createElement("div");
+        room.style.cssText = "position:absolute;left:0;top:0;width:calc(100% + 64px);height:calc(100% + 64px);pointer-events:none";
+        board.appendChild(room);
+      }
+      board.scrollLeft = 16;
+      board.scrollTop = 32;
+      return { left: board.scrollLeft, top: board.scrollTop };
+    });
+    // Reach guard: both requested scrolls really took.
+    expect(scrolled).toEqual({ left: 16, top: 32 });
+    await waitForStill(panel);
+    await waitForStill(callout);
+    await expect.poll(async () => {
+      const [bubble, box] = [await rectangle(callout), await rectangle(panel)];
+      const gap = dock === "left" ? bubble.x - (box.x + box.width) : box.x - (bubble.x + bubble.width);
+      // StackCallout uses the same 10px gap on either side, rounded to whole pixels.
+      return Math.abs(gap - 10);
+    }).toBeLessThanOrEqual(0.75);
+    await expect(top).toHaveAttribute("aria-describedby", await callout.getAttribute("id") ?? "");
+    const area = await top.evaluate((element) => {
+      const board = element.closest<HTMLElement>(".contain-paint")!.getBoundingClientRect();
+      return { top: Math.max(8, board.top + 8), bottom: Math.min(innerHeight, board.bottom) - 8 };
+    });
+    const [bubble, card] = [await rectangle(callout), await rectangle(top)];
+    // The top card anchors at round(height / 4); the bubble starts 14 + 8px above that.
+    const expectedTop = Math.round(card.y + Math.round(card.height / 4) - 14 - 8);
+    // No board/viewport clamp, even for the 32px-upward scrollTop regression.
+    expect(expectedTop - scrolled.top).toBeGreaterThan(area.top + 1);
+    expect(expectedTop + bubble.height).toBeLessThan(area.bottom - 1);
+    expect(Math.abs(bubble.y - expectedTop)).toBeLessThanOrEqual(0.75);
+    expect((await boltReach(top.getByTestId("stack-callout-toggle"), 202)).misses).toEqual([]);
+  });
 }
 
 // The room rule is for touch screens up to an iPad's width only. A mouse, at a width the touch
@@ -2776,3 +2830,66 @@ test("sixth review F1: menu-anchored short stack keeps screen position across bo
   expect(await savedOffset()).toEqual(expectedDrop);
   await expectBoundedHeader(page);
 });
+
+// CR 117.1 + CR 117.4: Full Control is never auto-passed, so the player's own
+// Resolve All stops at each of their windows for their explicit pass. The
+// engine publishes that pause (`derived.stack_run_pause`), and the action
+// button shows Resolve beside "Resolving Stack..." until the stack is empty;
+// then the run and its overlay end. Before the fix the button showed only the
+// cancel, with no on-screen control that passes. The seat on Full Control is
+// seat 0, its team's representative in Two-Headed Giant: a teammate's own
+// Resolve All is a seat-local request, not this run.
+function landfallTable(table: "two seats" | "three-seat free-for-all" | "two-headed giant, representative") {
+  const base = landfallBoardState("hellkites");
+  if (table === "two seats") return base;
+  const seats = table === "two-headed giant, representative" ? 4 : 3;
+  const life = table === "two-headed giant, representative" ? 30 : 20;
+  // The contract save's own format, re-pointed at the table's variant.
+  const { format_config: standard } = contract.data.state as unknown as { format_config: Record<string, unknown> };
+  const format_config = table === "two-headed giant, representative"
+    ? { ...standard, format: "TwoHeadedGiant", starting_life: 30, min_players: 4, max_players: 4, team_based: true }
+    : { ...standard, format: "FreeForAll", min_players: 2, max_players: 6 };
+  return {
+    ...base,
+    format_config,
+    players: Array.from({ length: seats }, (_, id) => ({ ...base.players[0], id, life })),
+    seat_order: Array.from({ length: seats }, (_, id) => id),
+  };
+}
+
+for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, representative"] as const) {
+  for (const { device, viewport } of [
+    { device: "phone", viewport: { width: 390, height: 740 } },
+    { device: "desktop", viewport: { width: 1440, height: 900 } },
+  ]) {
+    test(`Full Control Resolve All steps the stack to empty: ${table}, ${device}`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await loadBoard(page, { custom: { state: landfallTable(table), count: 3 } });
+      const resolvingStack = page.getByRole("button", { name: "Resolving Stack...", exact: true });
+      const resolve = page.getByRole("button", { name: "Resolve", exact: true });
+
+      await page.getByRole("button", { name: /^Resolve All/ }).click();
+      for (const remaining of [3, 2, 1]) {
+        // The run waits on this player's own pass: both controls are offered.
+        await expect(page.locator("[data-stack-entry]")).toHaveCount(remaining);
+        await expect(resolvingStack).toBeVisible();
+        await expect(resolve).toBeEnabled();
+        // Both controls sit whole inside the viewport and never overlap,
+        // so the run's cancel stays reachable beside Resolve.
+        const [resolveBox, cancelBox] = [await resolve.boundingBox(), await resolvingStack.boundingBox()];
+        for (const box of [resolveBox!, cancelBox!]) {
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.y).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+          expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+        }
+        const apart = resolveBox!.x + resolveBox!.width <= cancelBox!.x || cancelBox!.x + cancelBox!.width <= resolveBox!.x
+          || resolveBox!.y + resolveBox!.height <= cancelBox!.y || cancelBox!.y + cancelBox!.height <= resolveBox!.y;
+        expect(apart).toBe(true);
+        await resolve.click();
+      }
+      await expect(page.locator("[data-stack-entry]")).toHaveCount(0);
+      await expect(resolvingStack).toHaveCount(0);
+    });
+  }
+}

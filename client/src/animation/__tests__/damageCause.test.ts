@@ -9,6 +9,7 @@ import {
   CARD_SLAM_FLIGHT_MS,
   DAMAGE_CAUSE_IMPACT_MS,
   impactDelayMsForAnimationEvent,
+  lifeChangeImpactDelayMs,
 } from "../types.ts";
 
 const SPELL = 20;
@@ -87,5 +88,18 @@ describe("impactDelayMsForAnimationEvent", () => {
     expect(impactDelayMsForAnimationEvent(damage(SPELL), null)).toBe(CARD_SLAM_FLIGHT_MS);
     expect(impactDelayMsForAnimationEvent(damage(PINGER), pre)).toBe(CARD_SLAM_FLIGHT_MS);
     expect(impactDelayMsForAnimationEvent(damage(SPELL, { Object: PINGER }), pre)).toBe(0);
+  });
+});
+
+describe("a gain beside a struck permanent", () => {
+  // CR 120.3f: lifelink's gain follows the damage, whatever was struck.
+  const gain: AnimationEvent = { type: "LifeChanged", data: { player_id: 0, amount: 2 } };
+  const hit = damage(SPELL, { Object: PINGER });
+  const effects = [{ event: hit, duration: 800 }, { event: gain, duration: 300 }];
+
+  it("waits for the strike a spell's damage throws, else for a slam", () => {
+    const pre = state([shock.build(), pinger.build()], [castShock]);
+    expect(lifeChangeImpactDelayMs(effects[1], effects, 0, pre)).toBe(DAMAGE_CAUSE_IMPACT_MS);
+    expect(lifeChangeImpactDelayMs(effects[1], effects, 0)).toBe(CARD_SLAM_FLIGHT_MS);
   });
 });

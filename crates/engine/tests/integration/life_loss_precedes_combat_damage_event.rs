@@ -405,7 +405,8 @@ fn a_gain_turned_into_a_loss_names_no_damage_source() {
 
 /// Bloodletter of Aclazotz: "Flying\nIf an opponent would lose life during your turn, they
 /// lose twice that much life instead. (Damage causes loss of life.)" A doubled loss is still
-/// its hit's (CR 614.1a), and Child of Night's lifelink gain (CR 702.15e) is no hit's.
+/// its hit's (CR 614.1a), and Child of Night's separate lifelink gain (CR 120.3f) leaves the
+/// loss-only `damage_source` field unset.
 #[test]
 fn a_doubled_loss_keeps_its_damage_source_and_lifelink_stays_unnamed() {
     let db = shared_card_db().expect("required integration fixture");

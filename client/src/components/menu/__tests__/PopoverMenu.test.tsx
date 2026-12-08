@@ -229,7 +229,7 @@ describe("PopoverMenu", () => {
       act(() => { from.dispatchEvent(event); });
       return event;
     };
-    const openMenu = (between: ReactNode = null) => {
+    const openMenu = (between: ReactNode = null, after: ReactNode = null) => {
       render(
         <>
           <button type="button">Before</button>
@@ -243,6 +243,7 @@ describe("PopoverMenu", () => {
           </PopoverMenu>
           {between}
           <button type="button">Later control</button>
+          {after}
         </>,
       );
       const trigger = screen.getByRole("button", { name: "Auto-pass" });
@@ -272,6 +273,17 @@ describe("PopoverMenu", () => {
       expect(tab(last).defaultPrevented).toBe(true);
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Programmatic only" })).not.toHaveFocus();
+      expect(screen.getByRole("button", { name: "Later control" })).toHaveFocus();
+    });
+
+    // Tab goes on in tab order, not document order: a positive tabIndex control later in the
+    // page comes first in that order, so it is not the stop after the trigger.
+    it("tab_from_the_last_option_goes_on_in_tab_order_past_a_positive_tabindex", () => {
+      openMenu(null, <button type="button" tabIndex={1}>First stop</button>);
+      const last = screen.getByRole("menuitem", { name: "All copies" });
+      act(() => last.focus());
+      expect(tab(last).defaultPrevented).toBe(true);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Later control" })).toHaveFocus();
     });
 

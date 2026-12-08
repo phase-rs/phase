@@ -1995,7 +1995,6 @@ face = [
   { key = "soldevi machinist", class = "dropped_qualifier", clauses = ["Spend this mana only to activate abilities of artifacts."] },
   { key = "soldier of fortune", class = "target_wrong", clauses = ["{R}, {T}: Target player shuffles their library."] },
   { key = "soldiers of the watch", class = "extra_effect", clauses = ["Double team"] },
-  { key = "solid ground", class = "wrong_player", clauses = ["When this enchantment enters, earthbend 3."] },
   { key = "solitary sanctuary", class = "dropped_qualifier", clauses = ["Whenever you tap an untapped creature an opponent controls, put a +1/+1 counter on target creature you control."] },
   { key = "soltari guerrillas", class = "wrong_duration", clauses = ["{0}: The next time this creature would deal combat damage to an opponent this turn, it deals that damage to target creature instead."] },
   { key = "sonar strike", class = "target_wrong", clauses = ["Sonar Strike deals 4 damage to target attacking, blocking, or tapped creature."] },
