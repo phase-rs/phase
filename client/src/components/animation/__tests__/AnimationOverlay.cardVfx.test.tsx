@@ -409,7 +409,7 @@ describe("AnimationOverlay combat blows", () => {
 
     const impactDelayMs = GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS;
     expect(layer.present.mock.calls.map(([spec]) => spec)).toEqual([
-      { kind: "blow", sourceId: null, target: { Player: 1 }, amount: 9, pace: 1, startMs: expect.any(Number), impactDelayMs },
+      { kind: "blow", sourceId: null, target: { Player: 1 }, amount: 9, pace: 1, startMs: expect.any(Number), impactDelayMs, awaited: expect.any(Function) },
     ]);
     advance(impactDelayMs + 10);
     expect(particles.playerDamage).toHaveBeenCalledTimes(1);
