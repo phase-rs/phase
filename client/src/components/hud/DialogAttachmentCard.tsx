@@ -26,6 +26,8 @@ interface Props {
    *  ratio. Caller controls so the dialog can pick a size that suits its
    *  available width budget without DialogAttachmentCard guessing. */
   widthPx: number;
+  /** Display-only cards keep their cues but omit click, focus and key handlers. */
+  readOnly?: boolean;
   /** Close the enclosing AttachmentsDialog. Called after any interaction that
    *  advances engine state to a prompt the player resolves on the BOARD rather
    *  than in this dialog — target-select (the enchant/equip target is a
@@ -34,8 +36,8 @@ interface Props {
    *  multi-ability picker is the one exception: it floats above independently,
    *  so the dialog closes only after the picker itself dispatches.
    *
-   *  Optional: the non-interactive `AurasHoverPreview` (a `pointer-events-none`
-   *  glance panel) renders these cards purely for display, so no interaction —
+   *  Optional: the inert, read-only `AurasHoverPreview` renders these cards
+   *  purely for display, so no interaction —
    *  hence no dismiss — is ever possible there and it omits the callback. */
   onDismiss?: () => void;
 }
@@ -61,7 +63,7 @@ interface Props {
  *     would be blank anyway. Reading directly from gameStore.waitingFor /
  *     legalActionsByObject is the right source here.
  */
-export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
+export function DialogAttachmentCard({ objectId, widthPx, readOnly = false, onDismiss }: Props) {
   const { t } = useTranslation("game");
   const canActForWaitingState = useCanActForWaitingState();
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
@@ -182,7 +184,8 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
         ? "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]"
         : "";
 
-  const interactive = isValidTarget || isActivatable;
+  // A read-only card keeps its cue but takes no click, focus or key.
+  const interactive = !readOnly && (isValidTarget || isActivatable);
 
   return (
     <div
