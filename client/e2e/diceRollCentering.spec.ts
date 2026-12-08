@@ -41,17 +41,15 @@ async function openContest(page: Page, log: "open" | "closed") {
   await expect(page.getByText(/won the roll/i)).toBeVisible({ timeout: 60_000 });
 }
 
-const placement = (page: Page) => page.evaluate(() => {
+/** How far the roll's winner caption sits from the board column's centre. */
+const offCentre = (page: Page) => page.evaluate(() => {
   const caption = [...document.querySelectorAll("[role=status] *")]
-    .find((element) => element.children.length === 0 && /won the roll/i.test(element.textContent ?? ""))!;
+    .find((element) => element.children.length === 0 && /won the roll/i.test(element.textContent ?? ""));
+  const board = document.querySelector("[data-game-board-column]");
+  if (!caption || !board) return Number.POSITIVE_INFINITY;
   const text = caption.getBoundingClientRect();
-  const board = document.querySelector("[data-focus-fallback]")!.getBoundingClientRect();
-  return {
-    captionCentre: Math.round(text.left + text.width / 2),
-    boardCentre: Math.round(board.left + board.width / 2),
-    boardRight: Math.round(board.right),
-    viewport: window.innerWidth,
-  };
+  const column = board.getBoundingClientRect();
+  return Math.abs((text.left + text.width / 2) - (column.left + column.width / 2));
 });
 
 for (const { width, height } of SIZES) {
@@ -59,11 +57,11 @@ for (const { width, height } of SIZES) {
     test(`the starting-player roll centres on the board at ${width}x${height}, log ${log}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height });
       await openContest(page, log);
+      const logPanel = page.getByRole("region", { name: "Game log panel", exact: true });
+      if (log === "open") await expect(logPanel).toBeVisible();
+      else await expect(logPanel).toHaveCount(0);
       await page.screenshot({ path: info.outputPath(`dice-${width}x${height}-log-${log}.png`) });
-      const where = await placement(page);
-      // With the log docked open the board is narrower than the window.
-      expect(where.boardRight < where.viewport).toBe(log === "open");
-      expect(Math.abs(where.captionCentre - where.boardCentre)).toBeLessThanOrEqual(2);
+      await expect.poll(() => offCentre(page)).toBeLessThanOrEqual(2);
     });
   }
 }

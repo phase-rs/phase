@@ -28,14 +28,18 @@ function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
-/** A board column whose box is `right` px wide from the left edge, full height. */
-function boardColumn(right: () => number) {
+/** A board column whose box is `right` px wide from the left edge and `bottom`
+ *  px tall from the top (full height unless a log docks below it), drawn
+ *  `shift` px to the right of its layout by a transform. */
+function boardColumn(right: () => number, bottom = () => window.innerHeight, shift = () => 0) {
   const board = document.createElement("div");
   document.body.appendChild(board);
   vi.spyOn(board, "getBoundingClientRect").mockImplementation(() => {
     const width = right();
-    return { left: 0, top: 0, right: width, bottom: window.innerHeight, width, height: window.innerHeight,
-      x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    const height = bottom();
+    const left = shift();
+    return { left, top: 0, right: left + width, bottom: height, width, height,
+      x: left, y: 0, toJSON: () => ({}) } as DOMRect;
   });
   const ref = createRef<HTMLElement>();
   (ref as { current: HTMLElement | null }).current = board;
@@ -63,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   useUiStore.getState().resetDiceRoll();
   document.body.innerHTML = "";
   if (widthDescriptor) Object.defineProperty(window, "innerWidth", widthDescriptor);
@@ -88,6 +93,70 @@ describe("DiceRollOverlay centres the starting-player roll on the board", () => 
     logOpen = false;
     await act(async () => { window.dispatchEvent(new Event("resize")); });
     expect(rollCentre()).toEqual({ x: width / 2, y: height / 2 });
+  });
+
+  it("follows the board when the log docks while the roll is up, with no window resize", async () => {
+    setViewport(1920, 1080);
+    const observed: ResizeObserverCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: ResizeObserverCallback) { observed.push(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    let logOpen = false;
+    const { ref } = boardColumn(() => window.innerWidth - (logOpen ? DOCKED_LOG_PX : 0));
+    render(<DiceRollOverlay boardRef={ref} />);
+    await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });
+    expect(rollCentre().x).toBe(960);
+
+    // Opening the log narrows the board column; only its observer reports it.
+    logOpen = true;
+    await act(async () => { observed.forEach((callback) => callback([], {} as ResizeObserver)); });
+    expect(rollCentre().x).toBe(800);
+  });
+
+  it("keeps the board's layout centre while a screen shake moves the board", async () => {
+    setViewport(1920, 1080);
+    let shake = 0;
+    const { board, ref } = boardColumn(() => window.innerWidth - DOCKED_LOG_PX, undefined, () => shake);
+    const computed = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => (element === board
+      ? { transform: shake === 0 ? "none" : `matrix(1, 0, 0, 1, ${shake}, 0)` } as CSSStyleDeclaration
+      : computed(element, pseudo)));
+    vi.stubGlobal("DOMMatrixReadOnly", class {
+      m41: number;
+      constructor(transform: string) { this.m41 = Number(/matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+)/.exec(transform)![1]); }
+    });
+    render(<DiceRollOverlay boardRef={ref} />);
+    // The roll starts mid-shake: the board is drawn 12 px right of its layout.
+    shake = 12;
+    await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });
+    expect(rollCentre().x).toBe(800);
+  });
+
+  it("keeps the viewport's height when a log docked below leaves a short board", async () => {
+    // A 568x320 phone in landscape with the log open under the board.
+    setViewport(568, 320);
+    const { ref } = boardColumn(() => window.innerWidth, () => 160);
+    render(<DiceRollOverlay boardRef={ref} />);
+    await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });
+    expect(rollCentre()).toEqual({ x: 284, y: 160 });
+  });
+
+  it("centres on the board once its element attaches after the roll has started", async () => {
+    setViewport(1920, 1080);
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
+    const { board } = boardColumn(() => window.innerWidth - DOCKED_LOG_PX);
+    const ref = createRef<HTMLElement>();
+    render(<DiceRollOverlay boardRef={ref} />);
+    await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });
+    expect(rollCentre().x).toBeNull();
+
+    (ref as { current: HTMLElement | null }).current = board;
+    await act(async () => { frames.splice(0).forEach((callback) => callback(0)); });
+    expect(rollCentre().x).toBe(800);
   });
 
   it("dims the whole screen, the docked log included, while the roll sits over the board", async () => {
