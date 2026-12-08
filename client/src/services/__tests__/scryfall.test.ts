@@ -2080,11 +2080,10 @@ describe("shard family building blocks", () => {
       .filter((f) => !f.startsWith("scryfall-images.v2.zh.shard-"))
       .concat(shardFamilyPrefixes(2).map((p) => `scryfall-images.v2.zh.shard-${p}.json`));
     expect(localeArtShardFamilies(zhAtWidth2)).toBeNull();
-    // Only the whole per-locale maps: no shard family. The filter removed only
-    // locale shards, since the printings family is still complete.
-    const wholeMapsOnly = manifest.filter((f) => !localeShardFile.test(f));
-    expect(localeArtShardFamilies(wholeMapsOnly)).toBeNull();
-    expect(printingsShardFamilyWidth(wholeMapsOnly)).toBe(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__);
+    // Without the locale shards (a whole-map name present): no locale family, while the printings family stays complete.
+    const withoutLocaleShards = manifest.filter((f) => !localeShardFile.test(f)).concat(["scryfall-images.v2.de.json"]);
+    expect(localeArtShardFamilies(withoutLocaleShards)).toBeNull();
+    expect(printingsShardFamilyWidth(withoutLocaleShards)).toBe(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__);
 
     const everyLocaleAtWidth2 = ["de", "fr"].flatMap((l) =>
       shardFamilyPrefixes(2).map((p) => `scryfall-images.v2.${l}.shard-${p}.json`));
