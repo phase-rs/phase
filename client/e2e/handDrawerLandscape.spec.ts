@@ -126,14 +126,18 @@ for (const { name, viewport, hasTouch, isMobile } of SCREENS) {
 test.describe("keyboard", () => {
   test.use({ viewport: { width: 1024, height: 768 } });
 
-  test("Enter opens the drawer on Close, Escape returns focus to the opener", async ({ page }) => {
+  // The game claims Enter on board buttons, so the drawer is opened by a click,
+  // which is also what a screen reader sends.
+  test("focus lands on Close, Enter and Escape close, focus returns to the opener", async ({ page }) => {
     await loadHand(page, 2);
     const open = page.getByRole("button", { name: /^View full hand/ }).first();
-    await open.focus();
-    await page.keyboard.press("Enter");
-    await expect(page.getByRole("dialog").getByRole("button", { name: "Close", exact: true })).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(open).toBeFocused();
+    const dialog = page.getByRole("dialog");
+    for (const key of ["Enter", "Escape"]) {
+      await open.click();
+      await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+      await page.keyboard.press(key);
+      await expect(dialog).toHaveCount(0);
+      await expect(open).toBeFocused();
+    }
   });
 });
