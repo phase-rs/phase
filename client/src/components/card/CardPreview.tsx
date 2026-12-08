@@ -135,7 +135,7 @@ interface HandPreviewOrigin {
   centerX: number;
   rotation: number;
   width: number;
-  /** The game session this was measured in. */
+  /** The game session the inspection of this card began in. */
   sessionGeneration: number;
 }
 
@@ -190,6 +190,12 @@ export function CardPreview({
     objectId: number;
     origin: HandPreviewOrigin | null;
   } | null>(null);
+  // An in-place import keeps the inspection open on a reused id, so the session is
+  // taken when the inspected card changes, not each time it is measured again.
+  const inspectionRef = useRef({ objectId: handSourceObjectId, generation: useGameStore.getState().gameSessionGeneration });
+  if (inspectionRef.current.objectId !== handSourceObjectId) {
+    inspectionRef.current = { objectId: handSourceObjectId, generation: useGameStore.getState().gameSessionGeneration };
+  }
 
   useLayoutEffect(() => {
     // Same question as the render gate below, spelled the same way: an empty
@@ -207,7 +213,7 @@ export function CardPreview({
         objectId: handSourceObjectId,
         origin: {
           objectId: handSourceObjectId,
-          sessionGeneration: useGameStore.getState().gameSessionGeneration,
+          sessionGeneration: inspectionRef.current.generation,
           ...heldSourceOrigin,
         },
       });
@@ -239,7 +245,7 @@ export function CardPreview({
         centerX: rect.left + rect.width / 2,
         rotation: Number.isFinite(rotation) ? rotation : 0,
         width: source.offsetWidth || rect.width,
-        sessionGeneration: useGameStore.getState().gameSessionGeneration,
+        sessionGeneration: inspectionRef.current.generation,
       },
     });
   }, [cardName, handSourceObjectId, heldSourceOrigin]);

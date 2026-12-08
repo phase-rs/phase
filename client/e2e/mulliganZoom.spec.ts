@@ -133,13 +133,12 @@ for (const seats of [2, 4]) {
       await loadMulligan(page, seats);
       const centres = await cardCentres(page);
       expect(centres.length).toBe(HAND.length);
-      await page.mouse.move(centres[0].x, centres[0].y);
-      await expect.poll(() => zooms(page)).toEqual([1]);
-      for (const { x, y } of centres.slice(1, 5)) {
-        await page.mouse.move(x, y, { steps: 12 });
+      for (const [i, { x, y }] of centres.entries()) {
+        await page.mouse.move(x, y, { steps: i === 0 ? 1 : 12 });
         // Long enough for the previous zoom to finish leaving.
         await page.waitForTimeout(900);
         await expect.poll(() => zooms(page)).toEqual([1]);
+        await expect(page.locator("[data-card-preview]")).toContainText(database[HAND[i]].name);
       }
     });
 

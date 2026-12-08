@@ -297,7 +297,7 @@ describe("PlayerHand zoom source with the real preview", () => {
     expect(zoom.querySelector('[data-testid="unimplemented-mechanics-badge"]')).not.toBeNull();
   });
 
-  it("does not carry the zoom's claim into a replacement game that reuses the id", async () => {
+  it.each(["Card 402", "Counterspell"])("does not carry the zoom's claim into a replacement game that reuses the id for %s", async (name) => {
     setHand(2);
     const { container } = render(
       <>
@@ -309,12 +309,17 @@ describe("PlayerHand zoom source with the real preview", () => {
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
 
     // An in-place import: a new session whose hand reuses the same ids, zoom still open.
-    act(() => useGameStore.setState({
-      gameSessionGeneration: session() + 1,
-      gameState: structuredClone(useGameStore.getState().gameState!),
-    }));
+    const replacement = structuredClone(useGameStore.getState().gameState!);
+    replacement.objects[402].name = name;
+    act(() => useGameStore.setState({ gameSessionGeneration: session() + 1, gameState: replacement }));
     expect(container.querySelector("[data-card-preview]")).not.toBeNull();
     expect(face(container, 402)).not.toHaveClass("opacity-0");
+
+    // Looking again, in the new game, takes the card as usual.
+    act(() => useUiStore.getState().dismissPreview());
+    await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
+    hoverCard(container, 402);
+    await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
   });
 
   it("double-clicking the hovered card with several actions closes the zoom so the chooser ring shows", async () => {
