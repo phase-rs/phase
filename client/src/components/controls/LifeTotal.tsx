@@ -42,6 +42,10 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   const activeStep = useAnimationStore((s) => s.activeStep);
   const [flashColor, setFlashColor] = useState<"red" | "green" | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Contact listeners outlive their step: a slam can land after the Director
+  // has moved on. Each stops when its hit lands, a later total supersedes it,
+  // or the readout unmounts.
+  const contactListenersRef = useRef(new Set<() => void>());
 
   const pace = usePresentationPace();
   const effectMultiplier = usePreferencesStore((s) => s.pacingMultipliers.effects);
@@ -57,6 +61,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   useEffect(
     () => () => {
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+      for (const stop of [...contactListenersRef.current]) stop();
     },
     [],
   );
@@ -89,15 +94,25 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
       if (lifeEvent.data.new_total !== undefined
           && lifeChangeImpactEffect(effect, activeStep.effects, playerId)?.event.type === "DamageDealt") {
         // Subscribe before the overlay presents. The damage contact publishes
-        // this specific life event with its number, including on a late frame.
-        return useAnimationStore.subscribe((next, previous) => {
-          if (next.activeStep !== activeStep || next.displayedLife === previous.displayedLife) return;
+        // this specific life event with its number, including on a late frame
+        // after the next step has started.
+        const batch = activeStep.snapshotSeq;
+        const order = effect.sourceEventOrder ?? 0;
+        const listeners = contactListenersRef.current;
+        const unsubscribe = useAnimationStore.subscribe((next, previous) => {
+          if (next.displayedLife === previous.displayedLife) return;
           const landed = next.displayedLife?.eventOrders.get(playerId);
-          if (landed && landed !== previous.displayedLife?.eventOrders.get(playerId)
-              && landed.batch === activeStep.snapshotSeq && landed.order === (effect.sourceEventOrder ?? 0)) {
-            flashLifeChange();
-          }
+          if (!landed || landed === previous.displayedLife?.eventOrders.get(playerId)) return;
+          if (landed.batch === batch && landed.order === order) flashLifeChange();
+          // This hit landed, or a later one did and this one can no longer.
+          if (landed.batch > batch || (landed.batch === batch && landed.order >= order)) stop();
         });
+        const stop = () => {
+          unsubscribe();
+          listeners.delete(stop);
+        };
+        listeners.add(stop);
+        return;
       }
 
       // Standalone changes, flurries and old peers without new_total use the
