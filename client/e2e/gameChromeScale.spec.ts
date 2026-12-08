@@ -2277,21 +2277,32 @@ for (const seats of [2, 4] as const) {
         // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
         // 20% step is required.
         const step = seats === 4 && viewport.width === 1920 && cardSize === "large" ? 1.1 : 1.2;
-        // One reading of both faces and their row, taken in one frame; settled means two readings 1200ms apart agree. The row
-        // measures once more 900ms after the last change (OpponentPaintRow), so a shorter wait could accept the width before that.
-        const read = () => area.evaluate((element) => {
+        // The rows measure once more 900ms after the last change to them (OpponentPaintRow), and changes keep arriving while cards
+        // load: read only after longer than that without one, so no re-measure is still to come.
+        await area.evaluate((element) => new Promise<void>((resolve) => {
+          let timer = 0;
+          const quiet = () => {
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+              sizes.disconnect();
+              mutations.disconnect();
+              resolve();
+            }, 1500);
+          };
+          const sizes = new ResizeObserver(quiet);
+          const mutations = new MutationObserver(quiet);
+          for (const node of [element, ...element.querySelectorAll('[data-opponent-paint-row], [data-opponent-paint-row] > *, [data-battlefield-row], [data-debug-label="Middle Row"]')]) {
+            sizes.observe(node);
+          }
+          mutations.observe(element, { childList: true, subtree: true });
+          quiet();
+        }));
+        // One reading of both faces and their row, taken in one frame.
+        const settled = await area.evaluate((element) => {
           const box = (selector: string) => { const r = element.querySelector(selector)!.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
           const row = element.querySelector('[data-debug-label="Middle Row"]')!.parentElement!.parentElement!.getBoundingClientRect();
           return { land: box('[data-permanent-card="111"]'), support: box('[data-permanent-card="121"]'), row: { y: row.y, height: row.height } };
         });
-        let settled = await read();
-        await expect.poll(async () => {
-          await page.waitForTimeout(1200);
-          const now = await read();
-          const same = JSON.stringify(now) === JSON.stringify(settled);
-          settled = now;
-          return same;
-        }, { message: "the opponent's rows settle" }).toBe(true);
         const { land: landBox, support: supportBox, row: rowBox } = settled;
         expect(landBox.width, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * step);
         expect(supportBox.width, `support at ${cardSize}`).toBeGreaterThanOrEqual(previousSupportWidth * step);
