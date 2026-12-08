@@ -18319,9 +18319,11 @@ fn apply_non_priority_pass_action(
             },
             GameAction::ChooseTarget { target },
         ) => {
-            if turn_control::authorized_submitter(state) != Some(*player) {
-                return Err(EngineError::WrongPlayer);
-            }
+            // CR 723.5: a player's controller makes that player's decisions.
+            // CR 303.4f: the player under whose control the Aura enters chooses
+            // its host. check_actor_authorization checks authority once at the public
+            // boundary; admitted internal replay (apply_admitted_recorded_action,
+            // payment_transaction) deliberately re-runs admitted transcript entries.
             let chosen = match target {
                 Some(target) if legal_targets.contains(&target) => target.clone(),
                 _ => {

@@ -8,6 +8,7 @@ import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/us
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { lifeBarModel } from "../../viewmodel/lifeBar.ts";
 import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
+import { useHasActionableAura } from "../../hooks/useHasActionableAura.ts";
 import { useTurnStatus } from "../../hooks/useTurnStatus.ts";
 import { usePlayerDesignations } from "../../hooks/usePlayerDesignations.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
@@ -703,6 +704,7 @@ function OpponentTab({
   const auraIds = useGameStore(
     (s) => s.gameState?.derived?.auras_attached_to_player?.[String(playerId)] ?? EMPTY_OBJECT_IDS,
   );
+  const hasActionableAura = useHasActionableAura(auraIds);
   const setEnchantmentsDialogPlayer = useUiStore((s) => s.setEnchantmentsDialogPlayer);
   const auraBadgeRef = useRef<HTMLSpanElement>(null);
   const [auraHoverOpen, setAuraHoverOpen] = useState(false);
@@ -1003,6 +1005,7 @@ function OpponentTab({
           role="button"
           tabIndex={0}
           data-testid={`opponent-aura-badge-${playerId}`}
+          data-actionable={hasActionableAura || undefined}
           aria-label={t("enchantmentsBadge.ariaLabel", { count: auraIds.length })}
           title={t("enchantmentsBadge.tooltip", { count: auraIds.length })}
           onClick={(e) => {
@@ -1020,7 +1023,11 @@ function OpponentTab({
           onMouseLeave={isMobile ? undefined : onAuraLeave}
           onFocus={isMobile ? undefined : onAuraEnter}
           onBlur={isMobile ? undefined : onAuraLeave}
-          className="absolute -right-1.5 -bottom-1.5 z-10 flex h-5 min-w-5 cursor-pointer items-center justify-center rounded-full bg-gradient-to-b from-violet-500 to-violet-700 px-1 text-[10px] font-bold text-violet-50 shadow ring-2 ring-violet-300/70 transition-all hover:from-violet-400 hover:to-violet-600"
+          className={`absolute -right-1.5 -bottom-1.5 z-10 flex h-5 min-w-5 cursor-pointer items-center justify-center rounded-full bg-gradient-to-b from-violet-500 to-violet-700 px-1 text-[10px] font-bold text-violet-50 ring-2 transition-all hover:from-violet-400 hover:to-violet-600 ${
+            hasActionableAura
+              ? "ring-lime-300 shadow-[0_0_16px_5px_rgba(190,242,100,0.7)]"
+              : "shadow ring-violet-300/70"
+          }`}
         >
           <span aria-hidden className="text-[11px] leading-none">✧</span>
           {auraIds.length > 1 ? <span className="ml-0.5 tabular-nums">×{auraIds.length}</span> : null}
