@@ -791,7 +791,7 @@ fn springheart_realdb_restores_gated_landfall_after_both_departures() {
     assert!(departure(&murder, delver, Zone::Graveyard).transformed_permanent);
     assert_eq!(assert_pending_trigger(&runner, nantuko), trigger);
     let mut save = capture_save(&mut runner);
-    assert_eq!(save["state"]["resolution_state_version"], 23);
+    assert_eq!(save["state"]["resolution_state_version"], 24);
     set_departure_observation(&mut save["state"], delver, None);
     let mut runner = checked_restore(save).expect("restore gated landfall");
     assert_eq!(assert_pending_trigger(&runner, nantuko), trigger);
@@ -1270,7 +1270,7 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
         | MirrorAnswer::RestoreUnavailable
         | MirrorAnswer::RestoreReplacement = answer
         {
-            assert_eq!(wire["resolution_state_version"], 23);
+            assert_eq!(wire["resolution_state_version"], 24);
             let unavailable = matches!(answer, MirrorAnswer::RestoreUnavailable);
             set_departure_observation(wire, delver, unavailable.then(|| serde_json::json!({})));
         }
@@ -2357,7 +2357,7 @@ fn project_v0140(
     // v0.140.0 exports the trusted envelope with ResolutionStateWire v21.
     // Its ZoneChangeRecordWire carries the exact context and per-incarnation
     // LKI cache, without a departure_copy on turn or journal records.
-    assert_eq!(wire["resolution_state_version"], 23);
+    assert_eq!(wire["resolution_state_version"], 24);
     let reference = serde_json::to_value(donor).unwrap();
     let record = wire["zone_changes_this_turn"]
         .as_array()

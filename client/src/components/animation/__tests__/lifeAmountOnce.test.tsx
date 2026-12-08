@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
-import { CARD_SLAM_FLIGHT_MS } from "../../../animation/types.ts";
+import { CARD_SLAM_FLIGHT_MS, GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS } from "../../../animation/types.ts";
 import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -26,7 +26,7 @@ const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
 const gain: GameEvent[] = [{ type: "LifeChanged", data: { player_id: 1, amount: 3, new_total: { total: 23 } } }];
 const hit: GameEvent[] = [
-  { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: { total: 17 } } },
+  { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: { total: 17 }, damage_source: 11 } },
   { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: true } },
 ];
 
@@ -134,17 +134,23 @@ describe("a life change paints its amount once", () => {
 
 // The engine reports each source's life loss just before its damage; the order
 // is pinned by `life_loss_precedes_combat_damage_event.rs`.
-const lose = (amount: number, newTotal: number): GameEvent =>
-  ({ type: "LifeChanged", data: { player_id: 1, amount: -amount, new_total: { total: newTotal } } });
+/** The loss `source`'s damage causes (CR 120.3a). */
+const lose = (amount: number, newTotal: number, source: number): GameEvent => ({
+  type: "LifeChanged",
+  data: { player_id: 1, amount: -amount, new_total: { total: newTotal }, damage_source: source },
+});
+/** A change that is no hit's: a gain, or a loss nothing's damage causes. */
+const change = (amount: number, newTotal: number): GameEvent =>
+  ({ type: "LifeChanged", data: { player_id: 1, amount, new_total: { total: newTotal } } });
 const strikeFrom = (source: number, amount: number): GameEvent =>
   ({ type: "DamageDealt", data: { source_id: source, target: { Player: 1 }, amount, is_combat: true } });
 
 /** Flying Men (1/1) and Wind Drake (2/2), both unblocked. */
-const unequalHits: GameEvent[] = [lose(1, 19), strikeFrom(11, 1), lose(2, 17), strikeFrom(12, 2)];
+const unequalHits: GameEvent[] = [lose(1, 19, 11), strikeFrom(11, 1), lose(2, 17, 12), strikeFrom(12, 2)];
 
 /** Eleven Warrior tokens and Glistener Elf: 12 damage, 11 life lost, 1 poison. */
 const flurry: GameEvent[] = [
-  ...Array.from({ length: 11 }, (_, i) => [lose(1, 19 - i), strikeFrom(20 + i, 1)]).flat(),
+  ...Array.from({ length: 11 }, (_, i) => [lose(1, 19 - i, 20 + i), strikeFrom(20 + i, 1)]).flat(),
   { type: "PlayerCounterChanged", data: { player: 1, counter_kind: "Poison", delta: 1 } },
   strikeFrom(31, 1),
   {
@@ -157,22 +163,63 @@ const flurry: GameEvent[] = [
   },
 ];
 
-/** The same flurry where a replacement adds the last hit's poison (CR 614.1a)
- *  between that hit's life loss and its damage. */
+/** Eleven Warriors and Bilious Skulldweller (toxic 1) attacking beside a
+ *  Vorinclex, Monstrous Raider that stays home: 12 life lost, 2 poison. The
+ *  replacement (CR 614.1a) lands between the last hit's life loss and its
+ *  damage. */
 const replacedFlurry: GameEvent[] = [
   ...flurry.slice(0, 22),
-  lose(1, 8),
+  lose(1, 8, 31),
   { type: "ReplacementApplied", data: { source_id: 99, event_type: "AddCounter" } },
   { type: "PlayerCounterChanged", data: { player: 1, counter_kind: "Poison", delta: 2 } },
   ...flurry.slice(23),
 ];
 
+/** A lifelink-style exchange on one seat: damage to itself, then the same gain
+ *  (CR 120.3a, CR 120.3f). The order is pinned by
+ *  `life_loss_precedes_combat_damage_event.rs`. */
+const selfDamageThenGain = (amount: number): GameEvent[] => [
+  lose(amount, 20 - amount, 11),
+  { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount, is_combat: false } },
+  { type: "LifeChanged", data: { player_id: 1, amount, new_total: { total: 20 } } },
+];
+
+/** A noncombat hit on seat 1. */
+const burnFrom = (source: number, amount: number): GameEvent =>
+  ({ type: "DamageDealt", data: { source_id: source, target: { Player: 1 }, amount, is_combat: false } });
+
+/** A kicked Archangel of Wrath aimed at its controller while an opponent has Tainted Remedy:
+ *  the lifelink gain becomes a second loss of the same size on the same seat (CR 614.1a),
+ *  which is no hit's. */
+const remedied: GameEvent[] = [
+  lose(2, 18, 11),
+  burnFrom(11, 2),
+  { type: "ReplacementApplied", data: { source_id: 99, event_type: "GainLife" } },
+  change(-2, 16),
+];
+
+/** Orcish Artillery aimed at its controller: 2 damage, then 3, from one source. */
+const artillery: GameEvent[] = [lose(2, 18, 11), burnFrom(11, 2), lose(3, 15, 11), burnFrom(11, 3)];
+
+/** Twelve hits of 1, then a gain of 3 and whatever follows it, then a combat aggregate that
+ *  names one source, so the adjacent run collapses. A synthetic batch, built to reach the
+ *  run's trailing window. */
+const flurryThen = (...after: GameEvent[]): GameEvent[] => [
+  ...Array.from({ length: 12 }, (_, i) => [lose(1, 19 - i, 20 + i), strikeFrom(20 + i, 1)]).flat(),
+  change(3, 11),
+  ...after,
+];
+const oneSourceAggregate: GameEvent = {
+  type: "CombatDamageDealtToPlayer",
+  data: { player_id: 1, source_amounts: [[20, 1]], total_damage: 12 },
+};
+
 /** Plays `events` to the end, recording when each painted amount first appeared
  *  and what the seat had landed on at that moment. */
-function record(events: GameEvent[], amounts: string[]) {
+function record(events: GameEvent[], amounts: string[], readoutOnHud = true) {
   const steps = normalizeEvents(events);
   const seen = new Map<Element, { amount: string; at: number; total: number | undefined }>();
-  play(events, true, false, 0);
+  play(events, readoutOnHud, false, 0);
   const end = steps.reduce((sum, step) => sum + step.duration, 0) + 200;
   for (let at = 0; at <= end; at += 10) {
     const total = useAnimationStore.getState().displayedLife?.totals.get(1)?.total;
@@ -198,6 +245,7 @@ describe("each hit paints its own amount at its own impact", () => {
   afterEach(() => {
     cleanup();
     useAnimationStore.getState().clearQueue();
+    motionPreference.reduced = false;
     useGameStore.getState().reset();
     currentSnapshot.clear();
     vi.clearAllTimers();
@@ -230,8 +278,72 @@ describe("each hit paints its own amount at its own impact", () => {
       it("a grouped flurry lands a loss that a replaced result separates from its hit", () => {
         const { paints } = record(replacedFlurry, ["-1", "-12"]);
         expect(paints.map(({ amount }) => amount)).toEqual(["-12"]);
+        // The seat lands on 8 on the flurry's impact, with its number.
+        expect(paints[0].at).toBeGreaterThanOrEqual(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS);
+        expect(paints[0].total).toBe(8);
         expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(8);
       });
+
+      for (const readoutOnHud of [true, false]) {
+        for (const reduced of [false, true]) {
+          it(`a gain turned into a loss paints its own -2 beside the hit's, ${readoutOnHud ? "with" : "without"} a readout, ${reduced ? "reduced" : "full"} motion`, () => {
+            motionPreference.reduced = reduced;
+            const { paints } = record(remedied, ["-2"], readoutOnHud);
+            expect(paints.map(({ amount }) => amount)).toEqual(["-2", "-2"]);
+            expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(16);
+          });
+        }
+      }
+
+      it("a hit with no loss of its own does not stand for an equal loss beside it", () => {
+        const { paints } = record([burnFrom(11, 2), change(-2, 18)], ["-2"]);
+        expect(paints.map(({ amount }) => amount)).toEqual(["-2", "-2"]);
+      });
+
+      it("two hits of one source show -2 then -3, once each, landing 18 then 15", () => {
+        const { paints } = record(artillery, ["-2", "-3"]);
+        expect(paints.map(({ amount }) => amount)).toEqual(["-2", "-3"]);
+        expect(paints.map(({ total }) => total)).toEqual([18, 15]);
+      });
+
+      it("a gain collected into a flurry is not netted against the hits' loss", () => {
+        const { paints } = record([...flurryThen(), oneSourceAggregate], ["-12", "+3", "-9"]);
+        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-12"]);
+        expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(11);
+      });
+
+      it("a loss collected into a flurry keeps its own number", () => {
+        const events = [...flurryThen(change(-2, 9)), oneSourceAggregate];
+        const { paints } = record(events, ["-12", "+3", "-2"]);
+        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-12", "-2"]);
+        expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(9);
+      });
+
+      it("a gain after a flurry with no aggregate paints beside it", () => {
+        const { paints } = record(flurryThen(), ["-12", "+3"]);
+        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-12"]);
+      });
+
+      // Each card is aimed at its own controller.
+      for (const [card, amount] of [["Lightning Helix", 3], ["a kicked Archangel of Wrath", 2]] as const) {
+        for (const readoutOnHud of [true, false]) {
+          for (const reduced of [false, true]) {
+            it(`${card} on yourself paints -${amount}, then +${amount} when the hit lands, ${readoutOnHud ? "with" : "without"} a readout, ${reduced ? "reduced" : "full"} motion`, () => {
+              motionPreference.reduced = reduced;
+              const { paints } = record(selfDamageThenGain(amount), [`-${amount}`, `+${amount}`], readoutOnHud);
+              expect(paints.map((paint) => paint.amount).sort()).toEqual([`+${amount}`, `-${amount}`]);
+              const loss = paints.find((paint) => paint.amount === `-${amount}`)!;
+              const gain = paints.find((paint) => paint.amount === `+${amount}`)!;
+              expect(gain.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
+              expect(loss.at).toBeLessThanOrEqual(gain.at);
+              // No card slams here: the damage number shows at once, or with the
+              // landed total under reduced motion.
+              if (reduced) expect(loss.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
+              expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
+            });
+          }
+        }
+      }
     });
   }
 });

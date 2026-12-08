@@ -160,6 +160,17 @@ export function isPlayerDamageAnimationEvent(event: AnimationEvent, playerId: nu
   return event.type === "DamageDealt" && "Player" in event.data.target && event.data.target.Player === playerId;
 }
 
+/** CR 120.3a: whether `hit` is the damage whose life loss `life` reports. The
+ *  engine names that damage's source on the loss (`damage_source`); a change it
+ *  does not name is no hit's. */
+export function isLossOfHit(life: AnimationEvent, hit: AnimationEvent): boolean {
+  if (life.type !== "LifeChanged") return false;
+  const { player_id, damage_source } = life.data;
+  if (damage_source === undefined || !isPlayerDamageAnimationEvent(hit, player_id)) return false;
+  if (hit.type === "GroupedDamageFlurry") return hit.data.source_ids.includes(damage_source);
+  return hit.type === "DamageDealt" && hit.data.source_id === damage_source;
+}
+
 /** How long a card VFX damage cause (a thrown fireball, a lightning strike)
  *  takes to reach its target (ms, before speed multiplier). */
 export const DAMAGE_CAUSE_IMPACT_MS = 440;
@@ -193,10 +204,11 @@ export function impactDelayMsForAnimationEvent(
  *
  * A life change is presented by whatever hit caused it — a card slam or damage
  * cause for direct player damage, the flurry for a collapsed swarm — so the delay comes from that
- * impact event, and is zero when the change has no hit behind it (a drain, a
- * paid cost). The displayed total, its flash, and the impact VFX must land
- * together, so every one of them resolves the delay here rather than each
- * picking its own impact event out of the step.
+ * impact event: a hit's own loss (`isLossOfHit`) takes that hit's delay, and any
+ * other change waits for the seat's first hit in the step. It is zero when the
+ * step has no hit on the seat (a drain, a paid cost). The displayed total, its
+ * flash, and the impact VFX must land together, so every one of them resolves the
+ * delay here rather than each picking its own impact event out of the step.
  */
 export function lifeChangeImpactDelayMs(
   lifeEffect: StepEffect,
@@ -204,9 +216,9 @@ export function lifeChangeImpactDelayMs(
   playerId: number,
   causeState: GameState | null = null,
 ): number {
-  const playerDamageEffect = effects.find(
-    (effect) => isPlayerDamageAnimationEvent(effect.event, playerId),
-  );
+  const playerDamageEffect =
+    effects.find((effect) => isLossOfHit(lifeEffect.event, effect.event))
+    ?? effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId));
   const groupedDamageEffect = lifeEffect.displayOnly
     ? effects.find((effect) => effect.event.type === "GroupedDamageFlurry")
     : undefined;

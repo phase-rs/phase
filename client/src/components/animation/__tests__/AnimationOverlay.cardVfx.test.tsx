@@ -455,7 +455,7 @@ describe("AnimationOverlay life changes", () => {
   it("V13-5: a loss damage already shows is not presented again", () => {
     layer.supported = true;
     const hit = { type: "DamageDealt", data: { source_id: X, target: { Player: 1 }, amount: 2, is_combat: false } } as const;
-    const lost = { type: "LifeChanged", data: { player_id: 1, amount: -2 } } as const;
+    const lost = { type: "LifeChanged", data: { player_id: 1, amount: -2, damage_source: X } } as const;
     seedLife([
       { event: hit, duration: 500 },
       { event: lost, duration: 500 },
@@ -467,18 +467,26 @@ describe("AnimationOverlay life changes", () => {
   });
 
   it("V13-5: a gain in a step where damage hits the same player is still the layer's", () => {
+    vi.useFakeTimers();
     layer.supported = true;
     const hit = { type: "DamageDealt", data: { source_id: X, target: { Player: 1 }, amount: 2, is_combat: false } } as const;
     seedLife([
       { event: hit, duration: 500 },
       { event: gained, duration: 500 },
     ]);
+    const presentedLife = () => layer.present.mock.calls.map(([spec]) => spec).filter((spec) => spec.kind === "life");
 
     renderOverlay();
 
-    expect(layer.present.mock.calls.map(([spec]) => spec).filter((spec) => spec.kind === "life")).toEqual([
-      { kind: "life", playerId: 1, amount: 3, pace: 1 },
-    ]);
+    // The gain waits for the hit beside it to land.
+    act(() => {
+      vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS - 1);
+    });
+    expect(presentedLife()).toEqual([]);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(presentedLife()).toEqual([{ kind: "life", playerId: 1, amount: 3, pace: 1 }]);
   });
 
   it("V13-5: the Classic style keeps the heal particles", () => {
