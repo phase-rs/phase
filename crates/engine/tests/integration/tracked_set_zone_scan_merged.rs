@@ -618,13 +618,13 @@ fn fortune_offers_its_saddler_after_an_unrelated_merged_sacrifice() {
 /// instead (CR 614.1a, CR 730.3). The set holds only the token.
 ///
 /// CR 730.3c + CR 608.2c: "the exiled card" is what the library exile
-/// produced; the line has two publishers (`ExileTop`, `Sacrifice`), so the
-/// grant's chain rung refuses the finding (D7, B1) and Gemrazer, an exiled
-/// card the trigger never exiled from the library, gains no permission.
+/// produced; the grant binds the Exiled-caused members of the chain set, and
+/// Gemrazer's member (the token) is stamped `Sacrificed`, so the component
+/// inherits that stamp (D4) and Gemrazer, an exiled card the trigger never
+/// exiled from the library, gains no permission.
 ///
-/// Before this change: Gemrazer has no `PlayFromExile` (raw grant).
-/// Mutation (a grant reader skips the chain rung and the
-/// publisher count and keeps only the stamp veto): Gemrazer gains `PlayFromExile`.
+/// Mutation (the grant's component lookup drops the D4 stamp check): Gemrazer
+/// gains `PlayFromExile`.
 ///
 /// SYNTHETIC STEPS: the token is a plain creature flagged as a token, the merge
 /// is staged with `merge_object_onto`, and Reno and Rude's summoning sickness is
@@ -720,7 +720,7 @@ fn reno_and_rude_grant_does_not_reach_a_sacrificed_tokens_component() {
         !gem.casting_permissions
             .iter()
             .any(|p| matches!(p, CastingPermission::PlayFromExile { .. })),
-        "CR 730.3c + CR 608.2c: two publishers, so the grant does not find Gemrazer: {:?}",
+        "CR 730.3c + CR 608.2c: Gemrazer's member was sacrificed, not exiled, so the grant does not find it: {:?}",
         gem.casting_permissions
     );
 }
