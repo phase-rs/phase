@@ -390,7 +390,8 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
 });
 
 test("a hand card ignores a pointer passing across it", async ({ page }) => {
-  await load(page, 1440, 900, "closed", 7, 2, "no-preference");
+  // With a preview delay, which the store skips once a preview is open.
+  await load(page, 1440, 900, "closed", 7, 2, "no-preference", 0, 300);
   await page.waitForTimeout(1000);
   const card = page.locator("[data-hand-card]").nth(3);
   const box = (await card.boundingBox())!;
@@ -423,6 +424,38 @@ test("a hand card ignores a pointer passing across it", async ({ page }) => {
   await expect.poll(async () => box.y - (await card.boundingBox())!.y).toBeGreaterThan(4);
   await expect(page.locator("[data-card-preview]")).toBeVisible();
 
+  // With that preview open, cross the last card (a Forest) without stopping.
+  const preview = () => page.evaluate(() => {
+    const node = document.querySelector("[data-card-preview]");
+    return [node?.textContent ?? "", ...Array.from(node?.querySelectorAll("img") ?? [], (image) => image.alt)].join(" ");
+  });
+  await expect.poll(preview).toContain("Island");
+  const other = page.locator("[data-hand-card]").last();
+  const whilePassing = await other.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const fire = (type: string, y: number) => node.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, {
+      bubbles: true, pointerType: "mouse", clientX: box.x + box.width / 2, clientY: y,
+    } as PointerEventInit));
+    fire("pointerover", box.top + 4);
+    fire("mouseover", box.top + 4);
+    return new Promise<string>((done) => {
+      let step = 0;
+      const tick = () => {
+        fire("pointermove", box.top + 4 + 30 * ++step);
+        if (step < 3) return void setTimeout(tick, 12);
+        // Read before the pointer has been still long enough to count as resting.
+        setTimeout(() => {
+          const shown = document.querySelector("[data-card-preview]");
+          done([shown?.textContent ?? "", ...Array.from(shown?.querySelectorAll("img") ?? [], (image) => image.alt)].join(" "));
+        }, 10);
+      };
+      setTimeout(tick, 12);
+    });
+  });
+  expect(whilePassing).toContain("Island");
+  expect(whilePassing).not.toContain("Forest");
+  // Left still on it, the same pointer switches the preview.
+  await expect.poll(preview).toContain("Forest");
 });
 
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {
