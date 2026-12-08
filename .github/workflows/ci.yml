@@ -150,8 +150,15 @@ jobs:
       - name: R2 data upload helper tests
         # The bounded-parallel manifest upload deploy.yml and release.yml share:
         # every entry uploaded once, at most DATA_UPLOAD_JOBS at a time, and a
-        # missing required file or failed put fails the run.
+        # missing required file, a duplicate entry, or a failed put fails the run.
         run: python3 scripts/lib/upload_data_files_tests.py
+
+      - name: Localized card image shard tests
+        # The per-oracle locale art shards: manifest family, partition,
+        # all-or-nothing publish, and the generator's skip gate (skip when
+        # current, re-project without the bulk source, regenerate unstamped
+        # maps) and cold run.
+        run: python3 scripts/lib/localized_image_shards_tests.py
 
       - name: Integration card fixture shard tests
         # The committed shards must equal the writer's output (sorted, one record

@@ -417,15 +417,20 @@ jobs:
         uses: ./.github/actions/mtgjson-cache-key
 
       - name: Restore locale card-art maps
-        # Caches the OUTPUT (five small JSON maps), not the ~169 MB AllSetFiles
-        # input the generator downloads to build them. Folding that input into
-        # the `data/mtgjson` entry is not an option: that cache is saved far
-        # earlier (it is complete before this step runs) and GitHub caches are
-        # immutable, so a later hit could never contain it — and the extracted
-        # set files would add ~1 GB to an entry shared with release.yml.
+        # Caches the OUTPUT (the seven locale maps and their per-oracle shards),
+        # not the ~169 MB AllSetFiles input the generator downloads to build
+        # them. Folding that input into the `data/mtgjson` entry is not an
+        # option: that cache is saved far earlier (it is complete before this
+        # step runs) and GitHub caches are immutable, so a later hit could never
+        # contain it — and the extracted set files would add ~1 GB to an entry
+        # shared with release.yml.
         #
         # Same `mtgjson-` prefix as the draft-pools pair (so /clear-caches
-        # mtgjson sweeps it) and the same published-data suffix. The generator's
+        # mtgjson sweeps it) and the same published-data suffix. The hashes of
+        # the scripts that determine the output join the key: LOCALE_MAP lives
+        # in the generator, so a locale added there must rebuild, and the
+        # fallback pass and the shard projector shape every entry and shard; the
+        # data-version suffix alone cannot see a source change.
         # The v2 schema name prevents an old ID-only cache entry from reaching a
         # client that expects exact face URLs. The Scryfall bulk cache rolls
         # daily, so its day belongs in this output cache key too: exact face
@@ -437,16 +442,17 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: client/public/scryfall-images.v2.*.json
-          key: mtgjson-locale-images-v2-${{ steps.mtgjson-key.outputs.suffix }}-${{ steps.cache-keys.outputs.day }}-${{ hashFiles('scripts/gen-scryfall-locale-images.sh', 'scripts/lib/localized-image-fallback.py') }}
+          key: mtgjson-locale-images-v2-${{ steps.mtgjson-key.outputs.suffix }}-${{ steps.cache-keys.outputs.day }}-${{ hashFiles('scripts/gen-scryfall-locale-images.sh', 'scripts/lib/localized-image-fallback.py', 'scripts/lib/localized-image-shards.py') }}
 
       # Separate from the Scryfall step: this reads MTGJSON set files, not the
       # Scryfall bulk exports, so it is not covered by the data/scryfall cache.
       #
-      # The generator no-ops when all five maps are already present, so a cache
-      # hit skips the AllSetFiles download entirely. It gates on the files
-      # themselves rather than `cache-hit` (same reasoning as "Generate draft
-      # pools"): a poisoned or partial entry reports a hit with nothing on disk,
-      # and regenerating on an absent file lets the cache self-heal.
+      # The generator no-ops when all seven locale maps and their shards are
+      # already present, so a cache hit skips the AllSetFiles download entirely.
+      # It gates on the files themselves rather than `cache-hit` (same reasoning
+      # as "Generate draft pools"): a poisoned or partial entry reports a hit
+      # with nothing on disk, and regenerating on an absent file lets the cache
+      # self-heal.
       - name: Generate locale card-art maps
         run: ./scripts/gen-scryfall-locale-images.sh
 
@@ -457,7 +463,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: client/public/scryfall-images.v2.*.json
-          key: mtgjson-locale-images-v2-${{ steps.mtgjson-key.outputs.suffix }}-${{ steps.cache-keys.outputs.day }}-${{ hashFiles('scripts/gen-scryfall-locale-images.sh', 'scripts/lib/localized-image-fallback.py') }}
+          key: mtgjson-locale-images-v2-${{ steps.mtgjson-key.outputs.suffix }}-${{ steps.cache-keys.outputs.day }}-${{ hashFiles('scripts/gen-scryfall-locale-images.sh', 'scripts/lib/localized-image-fallback.py', 'scripts/lib/localized-image-shards.py') }}
 
       - name: Save Scryfall bulk data
         # data/scryfall is complete once the four generators have run. Banking

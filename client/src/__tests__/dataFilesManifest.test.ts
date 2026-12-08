@@ -43,4 +43,30 @@ describe("runtime data-file manifest", () => {
     expect(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__).toBe(width);
     expect(__SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__).toBe("/scryfall-printings-shard-{prefix}.json");
   });
+
+  it("declares one complete locale image shard family per card-content locale, beside the whole maps", () => {
+    const manifest = JSON.parse(
+      readFileSync(resolve(process.cwd(), "..", "data-files.json"), "utf8"),
+    ) as string[];
+    const capture = (pattern: RegExp) => manifest
+      .map((filename) => pattern.exec(filename))
+      .filter((match): match is RegExpExecArray => match !== null);
+    const contentLocales = capture(/^card-data\.([a-z]{2})\.json$/).map((m) => m[1]).sort();
+    const family = new Map<string, string[]>();
+    for (const [, locale, prefix] of capture(/^scryfall-images\.v2\.([a-z]{2})\.shard-([0-9a-f]+)\.json$/)) {
+      family.set(locale, [...(family.get(locale) ?? []), prefix]);
+    }
+    const width = family.get(contentLocales[0])?.[0]?.length ?? 0;
+
+    expect(contentLocales.length).toBeGreaterThan(0);
+    expect(width).toBeGreaterThanOrEqual(1);
+    expect([...family.keys()].sort()).toEqual(contentLocales);
+    for (const locale of contentLocales) {
+      expect(family.get(locale)!.sort()).toEqual(
+        Array.from({ length: 16 ** width }, (_, i) => i.toString(16).padStart(width, "0")),
+      );
+    }
+    // The client still reads the whole per-locale maps; the shards are published beside them.
+    expect(capture(/^scryfall-images\.v2\.([a-z]{2})\.json$/).map((m) => m[1]).sort()).toEqual(contentLocales);
+  });
 });
