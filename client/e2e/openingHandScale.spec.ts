@@ -102,7 +102,8 @@ async function checkLayouts(page: Page, dialog: Locator, action: string, stage: 
     if (process.env.OPENING_HAND_SCALE_FRAMES && (height === 1440 || height === 2160)) {
       await page.screenshot({ path: join(process.env.OPENING_HAND_SCALE_FRAMES, `${label}.png`) });
     }
-    expect.soft(layout, label).toMatchObject({ fitsViewport: true, fullRow: true, hitTestable: true });
+    // mcheck reads a custom assertion message as an error, so the case is named in the values.
+    expect.soft({ label, ...layout }).toMatchObject({ label, fitsViewport: true, fullRow: true, hitTestable: true });
     if (!baseline) {
       baseline = layout;
       expect(layout).toMatchObject({ faceWidth: 257, faceHeight: 360 });
@@ -110,13 +111,13 @@ async function checkLayouts(page: Page, dialog: Locator, action: string, stage: 
       continue;
     }
     if (scale === 1) {
-      expect(layout, label).toEqual(baseline);
+      expect({ label, ...layout }).toEqual({ label, ...baseline });
       continue;
     }
     // Fractional zoom snaps borders and font metrics to physical pixels.
-    for (const key of ["dialogWidth", "dialogHeight", "faceWidth", "faceHeight", "overlap", "titleHeight", "actionHeight"] as const) {
-      expect.soft(Math.abs(layout[key] - baseline[key] * scale), `${label}: ${key} scales by ${scale}`).toBeLessThan(4);
-    }
+    const keys = ["dialogWidth", "dialogHeight", "faceWidth", "faceHeight", "overlap", "titleHeight", "actionHeight"] as const;
+    const unscaled = keys.filter((key) => Math.abs(layout[key] - baseline![key] * scale) >= 4);
+    expect.soft({ label, unscaled }).toEqual({ label, unscaled: [] });
   }
 }
 
