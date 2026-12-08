@@ -440,6 +440,62 @@ describe("GamePage opening turn position", () => {
       expect(dispatchMock).toHaveBeenCalledTimes(1);
     });
 
+    it("locks the bottom-card prompt for a card a sandbox draw adds, until that card lands", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      expect((openingCards()[0] as HTMLButtonElement).disabled).toBe(false);
+
+      // Sandbox Tools → Draw Cards appends a card; the bottom-cards prompt stays pending.
+      const state = useGameStore.getState().gameState!;
+      const drawn = { ...state.objects[106], id: 107 };
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 107: drawn },
+        players: state.players.map((player) => player.id === 0
+          ? { ...player, hand: [...player.hand, 107] }
+          : player),
+      } }));
+      expect(openingCards()).toHaveLength(8);
+      expect(openingCards().every((card) => (card as HTMLButtonElement).disabled)).toBe(true);
+
+      // Only the drawn card deals; the seven kept cards do not play again.
+      finishDeal(7, 8);
+      const cards = openingCards();
+      expect(cards.every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+      fireEvent.click(cards[0]);
+      const confirm = screen.queryByRole("button", { name: "Confirm Selection" }) as HTMLButtonElement | null;
+      expect(confirm).not.toBeNull();
+      expect(confirm!.disabled).toBe(false);
+      fireEvent.click(confirm!);
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps review actions hidden when the hand returns to an earlier order mid-deal", () => {
+      dealOpeningHand(OPEN_ROUND);
+      renderGamePage();
+      finishDeal();
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).not.toBeNull();
+
+      const reorder = (hand: (ids: number[]) => number[]) => {
+        const state = useGameStore.getState().gameState!;
+        act(() => useGameStore.setState({ gameState: {
+          ...state,
+          players: state.players.map((player) => player.id === 0 ? { ...player, hand: hand(player.hand) } : player),
+        } }));
+      };
+      // A → B (a fresh deal), then back to A before B's last card lands.
+      reorder((ids) => [ids[1], ids[0], ...ids.slice(2)]);
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+      finishDeal(0, 6);
+      reorder((ids) => [ids[1], ids[0], ...ids.slice(2)]);
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+      expect(openingCards()[0].closest("[inert]")).not.toBeNull();
+
+      finishDeal();
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).not.toBeNull();
+    });
+
     it("locks a replacement hand immediately even when its mulligan count is unchanged", () => {
       dealOpeningHand(OPEN_ROUND);
       renderGamePage();
