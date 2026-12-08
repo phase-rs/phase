@@ -7,7 +7,7 @@ const GAP_PX = 8;
 // spend more, while the lands, support and command tracks keep this much, so a
 // rail the player scaled up is only shrunk where it cannot fit beside them.
 const RIGHT_DOCK_SHARE = 0.42;
-const MIN_ROWS_PX = 600;
+const MIN_ROWS_PX = 500;
 
 /** The scale the docked rail is drawn at. Fitting may only take back an
  * enlargement: the rail is never drawn under its own size (or under a smaller
