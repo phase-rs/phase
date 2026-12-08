@@ -33,7 +33,7 @@ test.beforeAll(async () => {
   // Generate the save using the shipped engine, not a hand-authored waiting
   // state. Node and the browser each load their own WASM instance.
   await engine.default({ module_or_path: readFileSync(new URL("../src/wasm/engine_wasm_bg.wasm", import.meta.url)) });
-  engine.load_card_database(JSON.stringify(database));
+  engine.load_card_database(new TextEncoder().encode(JSON.stringify(database)));
   const formats = engine.getFormatRegistry() as FormatMetadata[];
   const legacy = formats.find((format) => format.format === "Legacy");
   expect(legacy).toBeDefined();
