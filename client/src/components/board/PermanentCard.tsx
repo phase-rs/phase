@@ -146,7 +146,7 @@ const unsubscribeTapEdges = useGameStore.subscribe((state, previous) => {
     publishedTaps.clear();
     return;
   }
-  if (state.events === previous.events) return;
+  if (state.events === previous.events || !state.eventsPresented) return;
   const publishedAt = performance.now();
   for (const event of state.events) {
     if (event.type !== "PermanentTapped" && event.type !== "PermanentUntapped") continue;
