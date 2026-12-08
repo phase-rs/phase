@@ -79,7 +79,7 @@ export function MobilePhaseChip({
         aria-label={t("phaseStop.chipAria", { phase: phaseLabel })}
         aria-haspopup="dialog"
         aria-expanded={sheetOpen}
-        className={`relative flex items-center justify-center gap-1.5 rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl transition-all duration-200 hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 ${compact ? "px-2 tracking-wide" : "px-3 uppercase tracking-[0.18em]"} ${className ?? ""}`}
+        className={`relative flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl transition-all duration-200 hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 ${compact ? "px-2 tracking-wide" : "px-3 uppercase tracking-[0.18em]"} ${className ?? ""}`}
       >
         {/* Seat-color dot: whose turn it is, mirroring the HUD plate's
             dot+label identity convention. */}
@@ -91,7 +91,7 @@ export function MobilePhaseChip({
         <span aria-hidden className="text-cyan-300 [&>svg]:h-3 [&>svg]:w-3">
           <PhaseIconFor phase={phase} />
         </span>
-        <span className="truncate">{phaseLabel}</span>
+        <span>{phaseLabel}</span>
         {currentStop && (
           <span
             aria-hidden

@@ -4,6 +4,7 @@ import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
+import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { HandBadge } from "../hand/HandBadge.tsx";
 import { DayNightBadge } from "../hud/HudBadges.tsx";
 import { TurnStatusLine } from "../hud/TurnStatusLine.tsx";
@@ -24,7 +25,7 @@ interface ActionRailStatusRowProps {
  * hand, day/night, and the standing yield and auto-choice summaries. Portrait docks the same chips on the rail's left instead.
  *
  * On short landscape screens the rail and the player HUD share the bottom edge,
- * and a row with no bound grew left over Undo, Manual and the life total. There
+ * and a row with no bound grew left over Undo and the life total. There
  * the chips go compact, the row is bounded to the room right of the HUD cluster,
  * and it wraps upward (`flex-wrap-reverse`) instead of sliding left. The rail and
  * the HUD are both draggable Flex Layout widgets, so the bound is measured from
@@ -51,7 +52,10 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
           PlayerHud, which are hidden on mobile. */}
-      <MobilePhaseChip className="lg:hidden" compact={compact} />
+      <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+        <MobilePhaseChip compact={isMobile} />
+        {isMobile && <PriorityModeChip />}
+      </div>
       {/* One width on the desktop, so a longer name moves no chip. */}
       <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
       <HandBadge compact={compact} />
@@ -163,7 +167,7 @@ function useHudClearanceWidth(
   return maxWidth;
 }
 
-/** The plate plus the Manual / Undo column, which hangs off the plate's right
+/** The plate plus the Undo column, which hangs off the plate's right
  *  edge outside the HUD root's own box. */
 function measureHudCluster(
   playerHud: HTMLElement,

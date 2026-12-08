@@ -3183,7 +3183,6 @@
     "more": "他に{{n}}件"
   },
   "priorityControl": {
-    "info": "各優先権モードの説明",
     "label": "優先権の設定",
     "FullControl": "フル操作",
     "Standard": "通常",

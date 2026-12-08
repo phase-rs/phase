@@ -17,6 +17,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
+import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
 import {
@@ -438,12 +439,10 @@ export function PlayerBar({
               />
             ) : null}
           </span>
-          {/* One fixed width for the life block at every name length, so the
-              bar inside it is always the same length. The turn owner sits above
-              it, truncating within that width; its full line stays the
-              accessible name and the tooltip. `collapsed` keeps the same width
-              (it is entered only when this row's content cannot fit). */}
-          <div className="flex w-[104px] min-w-[104px] flex-col items-start">
+          {/* One life-block width at every name length. Only the final,
+              collapsed layout shortens it to reserve the persistent mode and
+              Manual chips; the turn owner's full name remains its tooltip. */}
+          <div className={`flex flex-col items-start ${tight ? "w-[76px] min-w-[76px]" : "w-[104px] min-w-[104px]"}`}>
             <span className="flex max-w-full items-center gap-1">
               <span
                 data-testid="bar-turn-owner"
@@ -478,7 +477,7 @@ export function PlayerBar({
         <div
           className={`${layout === "full" ? "hidden" : "flex"} ${
             tight ? "min-w-0 shrink" : "shrink-0"
-          } items-center gap-[6px]`}
+          } items-center gap-[6px] touch-tablet:mr-[10px]`}
         >
           {stepChip}
           {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
@@ -563,6 +562,9 @@ export function PlayerBar({
             {trailing}
           </div>
         )}
+        <div className={`ml-auto flex shrink-0 items-center ${tight ? "touch-tablet:pl-0.5" : ""}`}>
+          <PriorityModeChip />
+        </div>
         </div>
       </div>
     </div>

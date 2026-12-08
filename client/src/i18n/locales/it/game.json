@@ -3183,7 +3183,6 @@
     "more": "+{{n}} altri"
   },
   "priorityControl": {
-    "info": "Cosa fanno le modalità di priorità",
     "label": "Controllo della priorità",
     "FullControl": "Controllo totale",
     "Standard": "Normale",

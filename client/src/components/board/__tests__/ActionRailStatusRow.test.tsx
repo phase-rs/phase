@@ -245,6 +245,9 @@ describe("ActionRailStatusRow", () => {
     expect(phaseChip).not.toHaveTextContent("Main Phase 1");
     expect(screen.getByRole("button", { name: "View full hand (5 cards)" })).toHaveTextContent(/^5$/);
     expect(screen.getByRole("status")).toHaveTextContent("Waiting for Giada");
+    expect(screen.getByRole("button", { name: /^Priority control:/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Manual", exact: true })).toBeInTheDocument();
+    expect(phaseChip.parentElement).toContainElement(screen.getByTestId("bar-mode-chip"));
   });
 
   it("bounds the row to the room right of the docked plate, Manual and Undo", () => {

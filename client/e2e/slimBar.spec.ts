@@ -3,6 +3,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { expectReach44 } from "./hitTargetReach";
 
 // The docked desktop bar against what shares its edge: the game log, the action
 // rail and a carried hand card. Loaded through the shipped Load Game State UI.
@@ -158,11 +159,11 @@ for (const [width, height, log, seats] of [
       const box = node.getBoundingClientRect();
       return [0.2, 0.5, 0.8].every((at) => node.contains(document.elementFromPoint(box.left + box.width * at, box.top + box.height / 2)));
     }));
-    await expect.poll(clickable).toEqual([true]);
-    // Passing priority once is undoable, which brings up the second button.
+    await expect(buttons).toHaveCount(0);
+    // Passing priority once makes Undo available; Manual now lives on the bar.
     await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
-    await expect(buttons).toHaveCount(2);
-    await expect.poll(clickable).toEqual([true, true]);
+    await expect(buttons).toHaveCount(1);
+    await expect.poll(clickable).toEqual([true]);
     // Nor may making room for them squeeze the bar: a tight table gives up the
     // centring first.
     expect((await page.locator("[data-player-bar-layout]").boundingBox())!.width).toBeGreaterThan(220);
@@ -188,11 +189,9 @@ test.describe("on a touch tablet", () => {
       });
       const targets = {
         actions: rail.getByRole("button", { name: /^(To Begin Combat|Pass)/ }),
-        modes: rail.getByTestId("priority-control").getByRole("group").getByRole("button"),
         hand: rail.getByRole("button", { name: /hand/i }),
       };
       await expect(targets.actions).toHaveCount(2);
-      await expect(targets.modes).toHaveCount(4);
       await expect(targets.hand).toHaveCount(1);
       for (const [name, locator] of Object.entries(targets)) {
         const short = (await locator.evaluateAll(tapHeights)).filter((read) => !read.endsWith(": ok"));
@@ -260,24 +259,6 @@ test("a life change amount rising out of the bar is not clipped", async ({ page 
   expect(drawn).toEqual({ aboveBar: true, inView: true, painted: [true, true, true] });
 });
 
-/** The controls whose tap area, which may reach past what they draw, is under
- *  `min` wide or tall through their centre. */
-function smallTargets(nodes: Element[], min: { width: number; height: number }) {
-  return nodes.filter((node) => node.getBoundingClientRect().width > 0).flatMap((node) => {
-    const box = node.getBoundingClientRect();
-    const [cx, cy] = [box.left + box.width / 2, box.top + box.height / 2];
-    const run = (dx: number, dy: number) => {
-      let steps = 0;
-      while (steps < 80 && node.contains(document.elementFromPoint(cx + dx * (steps + 0.5), cy + dy * (steps + 0.5)))) steps += 1;
-      return steps;
-    };
-    const width = run(-1, 0) + run(1, 0);
-    const height = run(0, -1) + run(0, 1);
-    return width >= min.width && height >= min.height
-      ? []
-      : [`${node.getAttribute("aria-label") || node.textContent?.trim()}: ${width}x${height}`];
-  });
-}
 
 test.describe("the bar's controls on a touch tablet", () => {
   test.use({ hasTouch: true });
@@ -288,10 +269,10 @@ test.describe("the bar's controls on a touch tablet", () => {
         await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
         const bar = page.locator("[data-player-bar-layout]");
         const side = page.locator("[data-player-hud-side-controls] button");
-        await expect(side).toHaveCount(2);
-        // 44px both ways for every control, Manual and Undo included.
-        const finger = { width: 44, height: 44 };
-        await expect.poll(() => side.evaluateAll(smallTargets, finger)).toEqual([]);
+        await expect(side).toHaveCount(1);
+        await expectReach44(side);
+        await expectReach44(bar.getByTestId("bar-mode-chip"));
+        await expectReach44(bar.getByTestId("bar-manual"));
         // The step the click moved to has reached the bar, and its row fits once
         // the slot has settled: the row is read after the change, not during it.
         await expect(bar.locator("[data-phase-current]:visible")).toHaveAttribute("aria-label", /combat/i);
@@ -299,23 +280,22 @@ test.describe("the bar's controls on a touch tablet", () => {
         expect(await bar.locator("[data-hud-bar-content]").evaluate(
           (node) => node.scrollWidth - node.clientWidth,
         )).toBeLessThanOrEqual(0);
-        const tiles = bar.locator("button[aria-pressed]:visible");
-        expect(await tiles.count()).toBeGreaterThan(0);
-        expect(await tiles.evaluateAll(smallTargets, finger)).toEqual([]);
-        const triggers = bar.locator('button[aria-haspopup]:visible');
-        expect(await triggers.evaluateAll(smallTargets, finger)).toEqual([]);
+        const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
+        await expectReach44(tiles);
+        const triggers = bar.getByRole("button", { name: /^(Open phase stop settings|Show more bar details)/ }).filter({ visible: true });
         if (await triggers.count()) {
+          await expectReach44(triggers);
           await triggers.first().click();
           const stops = page.getByTestId("bar-phase-stops").getByRole("button");
           await expect(stops).toHaveCount(11);
-          expect(await stops.evaluateAll(smallTargets, finger)).toEqual([]);
+          await expectReach44(stops);
         }
       });
     }
   }
 });
 
-// Portrait tablets keep Manual and Undo beside the stacked plate.
+// Portrait tablets keep Undo beside the plate; Manual sits beside the phase.
 test.describe("beside the plate on a portrait touch tablet", () => {
   test.use({ hasTouch: true });
   for (const [width, height] of [[744, 1133], [820, 1180]] as const) {
@@ -323,8 +303,9 @@ test.describe("beside the plate on a portrait touch tablet", () => {
       await load(page, width, height, "closed");
       await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "To Begin Combat" }).click();
       const side = page.locator("[data-player-hud-side-controls] button");
-      await expect(side).toHaveCount(2);
-      await expect.poll(() => side.evaluateAll(smallTargets, { width: 44, height: 44 })).toEqual([]);
+      await expect(side).toHaveCount(1);
+      await expectReach44(side);
+      await expectReach44(page.getByTestId("bar-manual").filter({ visible: true }));
     });
   }
 });
@@ -361,10 +342,10 @@ test("a card dragged from the lifted hand is drawn over the bar", async ({ page 
 // Under 1024 wide the plate carries no step line, so the action panel's phase
 // chip is what names the step on portrait tablets and phones.
 for (const [width, height, name] of [
-  [744, 1133, "Main Phase 1"],
-  [768, 1024, "Main Phase 1"],
-  [820, 1180, "Main Phase 1"],
-  [390, 844, "Main Phase 1"],
+  [744, 1133, "Main 1"],
+  [768, 1024, "Main 1"],
+  [820, 1180, "Main 1"],
+  [390, 844, "Main 1"],
   [844, 390, "Main 1"],
 ] as const) {
   test(`the phase chip names the step at ${width}x${height}`, async ({ page }) => {
@@ -379,19 +360,18 @@ for (const [width, height, name] of [
   });
 }
 
-// The narrowed desktop panel wraps the mode tiles to two rows, as a portrait
-// tablet does, but is wide enough to keep each mode's name.
-test("the narrowed panel keeps the mode names", async ({ page }) => {
+test("the narrowed desktop keeps mode names and explanations in the menu", async ({ page }) => {
   await load(page, 1024, 768, "open");
-  const tiles = page.getByTestId("priority-control").getByRole("group").getByRole("button");
-  await expect(tiles).toHaveCount(4);
-  expect(await tiles.evaluateAll((buttons) => buttons.map((button) => {
-    const name = button.querySelector("span")!;
-    return {
-      text: name.getBoundingClientRect().width > 0 && button.scrollWidth <= button.clientWidth,
-      glyph: button.querySelector("svg")!.getBoundingClientRect().width > 0,
-    };
-  }))).toEqual(Array(4).fill({ text: true, glyph: false }));
+  await page.getByTestId("bar-mode-chip").click();
+  const menu = page.getByRole("menu", { name: "Priority control" });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const modes = menu.getByRole("menuitemradio");
+  await expect(modes).toHaveCount(4);
+  for (const name of ["Full control", "Normal", "Fewer stops", "Auto-pass"]) {
+    const mode = menu.getByRole("menuitemradio", { name, exact: true });
+    await expect(mode).toBeVisible();
+    await expect(mode).toHaveAccessibleDescription(/\S/);
+  }
 });
 
 // The hand reaches up over the bottom of its own board area, where the table
@@ -469,6 +449,9 @@ for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 
   test(`nothing moves as a four-player turn goes on, ${width}x${height} with the log ${log}`, async ({ page }) => {
     test.setTimeout(120_000);
     await load(page, width, height, log, 4, 4, "reduce", 12);
+    // Measure the stable HUD once the first undoable action exposes Undo.
+    await page.getByTestId("action-column").getByRole("button", { name: "To Begin Combat", exact: true }).click();
+    await expect(page.locator("[data-undo-button]")).toBeVisible();
     const action = page.getByTestId("action-column").locator("> :last-child");
 
     const read = () => page.evaluate(() => {
@@ -486,7 +469,7 @@ for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 
           sideControls: box(document.querySelector("[data-player-hud-side-controls]")!),
           status: box(status),
           column: box(document.querySelector('[data-testid="action-column"]')!),
-          mode: box(document.querySelector('[data-testid="priority-control"]')!),
+          mode: box(document.querySelector('[data-testid="bar-mode-chip"]')!),
         },
       };
     });

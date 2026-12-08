@@ -3183,7 +3183,6 @@
     "more": "另有{{n}}个"
   },
   "priorityControl": {
-    "info": "各优先权模式的说明",
     "label": "优先权设置",
     "FullControl": "完全控制",
     "Standard": "普通",

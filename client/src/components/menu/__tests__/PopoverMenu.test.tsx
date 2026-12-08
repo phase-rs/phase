@@ -317,4 +317,32 @@ describe("PopoverMenu", () => {
     if (originalWidth === undefined) delete (window as { innerWidth?: number }).innerWidth;
     else Object.defineProperty(window, "innerWidth", originalWidth);
   });
+
+  it.each([300, 700])("matches a scaled HUD trigger and clamps the panel in a %spx viewport", (width) => {
+    const originalWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const originalHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 200 });
+    const offset = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(28);
+    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 100, 56, 56));
+    try {
+      render(
+        <PopoverMenu ariaLabel="HUD modes" menuWidthPx={224} matchTriggerScale>
+          {() => <button type="button" role="menuitem">Mode</button>}
+        </PopoverMenu>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "HUD modes" }));
+      expect(screen.getByRole("menu", { name: "HUD modes" })).toHaveStyle({
+        left: "8px", width: `${Math.min(448, width - 16)}px`, bottom: "104px", maxHeight: "88px",
+      });
+      expect(screen.getByRole("menuitem").parentElement?.style.zoom).toBe("2");
+    } finally {
+      bounds.mockRestore();
+      offset.mockRestore();
+      if (originalWidth) Object.defineProperty(window, "innerWidth", originalWidth);
+      else Reflect.deleteProperty(window, "innerWidth");
+      if (originalHeight) Object.defineProperty(window, "innerHeight", originalHeight);
+      else Reflect.deleteProperty(window, "innerHeight");
+    }
+  });
 });

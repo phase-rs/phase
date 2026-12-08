@@ -13,7 +13,6 @@ import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { getWaitingForPlayerChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { ScoreBadge } from "../draft/ScoreBadge.tsx";
-import { ManualManaToggle } from "../board/ManualManaToggle.tsx";
 import { SandboxLifeCorrection } from "../board/SandboxLifeCorrection.tsx";
 import { UndoButton } from "../board/UndoButton.tsx";
 import { LifeBarTrack } from "../controls/LifeBar.tsx";
@@ -33,7 +32,7 @@ import { useTurnStepText } from "./turnStepText.ts";
 interface PlayerHudProps {
   /** The HUD's root node. The action rail measures it, together with the
    *  `data-player-hud-side-controls` column, to keep its status row clear of
-   *  the plate, Manual and Undo on short landscape screens. */
+   *  the plate and Undo on short landscape screens. */
   ref?: Ref<HTMLDivElement>;
 }
 
@@ -182,20 +181,16 @@ export function PlayerHud({ ref }: PlayerHudProps) {
     </>
   );
   const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
-  // On a touch tablet the buttons stay 4px apart and their tap areas meet half
-  // way: the upper ones reach 44px upward, and Undo down to the screen edge.
+  // Keep tablet hit boxes 44px tall without growing the drawn buttons. The
+  // column reserves their rightward extension as well as their visible width.
   const sideControls = (
     <div
       ref={slimBar ? reserveSideControls : undefined}
       data-player-hud-side-controls=""
-      // On a touch tablet each button takes a tap 44px tall and 44px wide: the
-      // two are spaced so those areas meet without overlapping, and the docked
-      // column sits clear of the screen edge.
-      className={`pointer-events-none absolute left-full z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:[&>button]:relative touch-tablet:[&>button]:before:absolute touch-tablet:[&>button]:before:left-0 touch-tablet:[&>button]:before:-right-2 touch-tablet:[&>button]:before:top-1/2 touch-tablet:[&>button]:before:h-11 touch-tablet:[&>button]:before:-translate-y-1/2 touch-tablet:[&>button]:before:content-[''] ${
+      className={`pointer-events-none absolute left-full z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
         slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"
       }`}
     >
-      <ManualManaToggle />
       <SandboxLifeCorrection />
       <UndoButton />
     </div>

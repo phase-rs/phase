@@ -28,6 +28,7 @@ interface PopoverMenuStyle {
   left: number;
   width: number;
   maxHeight: number;
+  contentScale: number;
 }
 
 interface PopoverMenuTriggerArgs {
@@ -35,7 +36,7 @@ interface PopoverMenuTriggerArgs {
   ref: RefObject<HTMLButtonElement | null>;
   open: boolean;
   /** Toggle the menu; stops propagation so a card/list-row click doesn't fire. */
-  toggle: (event: MouseEvent) => void;
+  toggle: (event: Pick<MouseEvent, "stopPropagation">) => void;
 }
 
 interface PopoverMenuProps {
@@ -48,6 +49,8 @@ interface PopoverMenuProps {
   ownsActivationKeys?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
+  /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
+  matchTriggerScale?: boolean;
   /** Extra classes on the default kebab trigger button (ignored when
    *  `renderTrigger` is supplied). */
   triggerClassName?: string;
@@ -80,6 +83,7 @@ export function PopoverMenu({
   ownsActivationKeys = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
+  matchTriggerScale = false,
   triggerClassName,
   renderTrigger,
   onOpenChange,
@@ -95,6 +99,7 @@ export function PopoverMenu({
     left: 0,
     width: menuWidthPx,
     maxHeight: 320,
+    contentScale: 1,
   });
 
   // Single authority for open transitions so `onOpenChange` fires on every
@@ -114,7 +119,7 @@ export function PopoverMenu({
     if (triggerRef.current?.isConnected) triggerRef.current.focus();
   }, []);
   const toggle = useCallback(
-    (event: MouseEvent) => {
+    (event: Pick<MouseEvent, "stopPropagation">) => {
       event.stopPropagation();
       if (open) close();
       else changeOpen(true);
@@ -126,8 +131,11 @@ export function PopoverMenu({
     const trigger = triggerRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
+    const contentScale = matchTriggerScale && trigger.offsetWidth > 0
+      ? rect.width / trigger.offsetWidth
+      : 1;
     const width = Math.min(
-      menuWidthPx,
+      menuWidthPx * contentScale,
       Math.max(0, window.innerWidth - MENU_VIEWPORT_PADDING_PX * 2),
     );
     const left = Math.max(
@@ -145,9 +153,10 @@ export function PopoverMenu({
       bottom: openUp ? window.innerHeight - rect.top + MENU_GAP_PX : "auto",
       left,
       width,
-      maxHeight: Math.max(120, openUp ? spaceAbove : spaceBelow),
+      maxHeight: Math.max(0, openUp ? spaceAbove : spaceBelow),
+      contentScale,
     });
-  }, [menuWidthPx]);
+  }, [matchTriggerScale, menuWidthPx]);
 
   useLayoutEffect(() => {
     if (open) position();
@@ -265,7 +274,11 @@ export function PopoverMenu({
             }}
             className="fixed z-[120] flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar"
           >
-            {children(close, focusTrigger)}
+            {matchTriggerScale ? (
+              <div className="shrink-0" style={{ zoom: style.contentScale }}>
+                {children(close, focusTrigger)}
+              </div>
+            ) : children(close, focusTrigger)}
           </div>,
           document.body,
         )}

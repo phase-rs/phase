@@ -66,7 +66,7 @@ describe("PlayerHud", () => {
     expect(screen.queryByText("Speed")).toBeNull();
   });
 
-  it("hands its root to a ref and marks the Manual / Undo column for the action rail", () => {
+  it("hands its root to a ref and marks the Undo column for the action rail", () => {
     // ActionRailStatusRow measures this root and this column to keep its
     // status chips clear of the plate on short landscape screens (#11010).
     const ref = createRef<HTMLDivElement>();
@@ -74,6 +74,15 @@ describe("PlayerHud", () => {
 
     expect(ref.current).toHaveAttribute("data-player-hud", "0");
     expect(ref.current?.querySelector("[data-player-hud-side-controls]")).not.toBeNull();
+  });
+
+  it("keeps the mode and Manual chips on the slim bar, not in its side controls", () => {
+    render(<PlayerHud />);
+    const bar = document.querySelector<HTMLElement>("[data-player-bar-layout]")!;
+    expect(within(bar).getByRole("button", { name: /^Priority control:/ })).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Manual", exact: true })).toBeInTheDocument();
+    const side = document.querySelector<HTMLElement>("[data-player-hud-side-controls]")!;
+    expect(within(side).queryByRole("button", { name: "Manual", exact: true })).toBeNull();
   });
 
   describe("turn mark (CR 805.4a, CR 800.4j)", () => {
