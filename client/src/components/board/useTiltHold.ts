@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useEffect, useState } from "react";
 
 /** Longer than the permanent tap spring takes to settle. */
 const TILT_SETTLE_MS = 900;
@@ -38,3 +38,6 @@ export function useHeldTapIds(tapped: readonly number[]): readonly number[] {
   }, [key, held]);
   return arrived.length > 0 ? [...held, ...arrived] : held;
 }
+
+/** True while a row has room for every card's tilt: each card then keeps its tap room untapped, so a tap moves nothing. */
+export const TapRoomContext = createContext(false);

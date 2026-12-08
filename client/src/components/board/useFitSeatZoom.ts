@@ -4,10 +4,24 @@ import { type RefObject, useLayoutEffect } from "react";
 const MIN_SEAT_ZOOM = 0.35;
 /** Rows may not overlap at all; this is only the layout engine's sub-pixel rounding. */
 const ROW_OVERLAP_PX = 0.25;
+/** The most a seat gives up to keep a tilted card's corner off another row's card. */
+const TILT_SHRINK_FLOOR = 0.85;
 
-/** Whether every card of the seat is inside its row and the seat, and no card of one row lies over a card of another. A card
- *  inside a scrollport that really overflows is reached by scrolling and does not count. */
-function seatFits(content: HTMLElement): boolean {
+/** Whether every card's place in the layout is inside its row and the seat, and no place in one row lies over one of another. A
+ *  tilt, an attacker's slide and a card still travelling are left out (index.css, data-seat-fit-probe): they move or grow with
+ *  the zoom, so counting them would drive the seat to the smallest zoom without ever fitting. */
+function seatFits(content: HTMLElement, countTiltedCorners = false): boolean {
+  content.setAttribute("data-seat-fit-probe", "");
+  try {
+    return placesFit(content, countTiltedCorners);
+  } finally {
+    content.removeAttribute("data-seat-fit-probe");
+  }
+}
+
+/** A card inside a scrollport that really overflows is reached by scrolling and does not count. */
+function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
+  const zoom = Number(content.style.zoom || 1);
   const seat = content.parentElement?.getBoundingClientRect();
   if (!seat) return true;
   const placed: { rect: DOMRect; row: Element | null }[] = [];
@@ -21,8 +35,12 @@ function seatFits(content: HTMLElement): boolean {
     }
     const row = card.closest("[data-battlefield-row]");
     const rowRect = row?.getBoundingClientRect();
-    // Sideways overflow is never scrollable here, so a card must be inside its row either way.
-    if (rowRect && (rect.left < rowRect.left - 0.5 || rect.right > rowRect.right + 0.5)) return false;
+    // Sideways overflow is never scrollable here, so a card must be inside its row either way, with the room beside it that its
+    // tilt paints into (its margins).
+    const margins = getComputedStyle(card);
+    const left = rect.left - (parseFloat(margins.marginLeft) || 0) * zoom;
+    const right = rect.right + (parseFloat(margins.marginRight) || 0) * zoom;
+    if (rowRect && (left < rowRect.left - 0.5 || right > rowRect.right + 0.5)) return false;
     // Inside an overflowing scrollport the card is reached by scrolling: the scrollport is what has to fit.
     const frame = scroller ? scroller.getBoundingClientRect() : rect;
     if (frame.left < seat.left - 0.5 || frame.right > seat.right + 0.5 || frame.top < seat.top - 0.5 || frame.bottom > seat.bottom + 0.5) return false;
@@ -30,7 +48,10 @@ function seatFits(content: HTMLElement): boolean {
     const visible = scroller
       ? new DOMRect(rect.x, Math.max(rect.top, frame.top), rect.width, Math.max(0, Math.min(rect.bottom, frame.bottom) - Math.max(rect.top, frame.top)))
       : rect;
-    placed.push({ rect: visible, row });
+    // How far the tilted corners reach above and below the card's place.
+    const angle = countTiltedCorners ? (Number(card.dataset.tapAngle || 0) * Math.PI) / 180 : 0;
+    const reach = Math.max(0, (card.offsetWidth * Math.sin(angle) + card.offsetHeight * (Math.cos(angle) - 1)) / 2) * zoom;
+    placed.push({ rect: reach > 0 ? new DOMRect(visible.x, visible.y - reach, visible.width, visible.height + 2 * reach) : visible, row });
   }
   return !placed.some((a, index) => placed.slice(index + 1).some((b) => a.row !== b.row
     && Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left) > ROW_OVERLAP_PX
@@ -53,13 +74,18 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
     const fit = () => {
       setZoom("");
-      if (seatFits(content)) return;
-      let low = MIN_SEAT_ZOOM;
+      if (seatFits(content, true)) return;
+      // A tilted corner on another row's card is worth a little size, never much: beyond the floor, fit the places alone.
+      setZoom(String(TILT_SHRINK_FLOOR));
+      const corners = seatFits(content, true);
+      setZoom("");
+      if (!corners && seatFits(content)) return;
+      let low = corners ? TILT_SHRINK_FLOOR : MIN_SEAT_ZOOM;
       let high = 1;
       for (let step = 0; step < 7; step++) {
         const mid = (low + high) / 2;
         setZoom(String(mid));
-        if (seatFits(content)) low = mid;
+        if (seatFits(content, corners)) low = mid;
         else high = mid;
       }
       setZoom(String(low));
@@ -78,10 +104,22 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // that would fit at full size can look as if it did not. Try full size for real: drop the zoom, let the rows re-solve, and keep
     // it if the seat fits. A seat that still does not fit goes back to its zoom and is fitted from there as before.
     let relook = 0;
+    // The rows re-solve over several renders: wait until no card has moved for three frames (a second at most).
     const afterRowsResolve = (then: () => void) => {
-      relook = requestAnimationFrame(() => {
-        relook = requestAnimationFrame(then);
-      });
+      let last = "";
+      let still = 0;
+      let frames = 60;
+      const look = () => {
+        const now = Array.from(content.querySelectorAll("[data-permanent-card]"), (card) => {
+          const { x, y, width } = card.getBoundingClientRect();
+          return `${x},${y},${width}`;
+        }).join();
+        still = now === last ? still + 1 : 0;
+        last = now;
+        if (still >= 3 || --frames === 0) then();
+        else relook = requestAnimationFrame(look);
+      };
+      relook = requestAnimationFrame(look);
     };
     // Rows can still be re-solving or cards still sliding when a size is chosen, and nothing renders here when they stop: look again
     // after the spring. A seat that no longer fits steps down from where it is, a few times at most, so it cannot swing back.
@@ -107,7 +145,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       }
       setZoom("");
       afterRowsResolve(() => {
-        if (seatFits(content)) {
+        if (seatFits(content, true)) {
           confirm();
           return;
         }

@@ -11,7 +11,7 @@ import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
 import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
-import { useHeldTapIds } from "./useTiltHold.ts";
+import { TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   getGroupRenderMode,
@@ -64,6 +64,10 @@ const ROW_JUSTIFY: Record<string, string> = {
 const ART_CROP_AR = 4 / 3;
 /** The split pane's mini-card height. */
 const MINI_CARD_H = 44;
+/** The narrowest a creature row closes its 8px gaps to make room for tapped cards before it shrinks them. */
+const TIGHT_GAP_PX = 2;
+/** The row's own gap (Tailwind gap-2). */
+const ROW_GAP_PX = 8;
 const FULL_CARD_AR = 5 / 7;
 
 /**
@@ -119,7 +123,7 @@ export function BattlefieldRow({
   useEffect(() => {
     // fixedSize inherits its card dimensions from the parent's CSS vars and lets
     // the parent scroll, so the measure-based sizing observer is unnecessary.
-    if (rowType !== "creatures" || !hasGroups || fixedSize) return;
+    if (!hasGroups || fixedSize) return;
     const el = containerRef.current?.parentElement;
     if (!el) return;
     const observer = new ResizeObserver(([entry]) => {
@@ -167,6 +171,28 @@ export function BattlefieldRow({
     return () => observer.disconnect();
   }, [hasGroups]);
 
+  // A row of lands, support or planeswalkers has room for tapping when every slot's tilt fits beside its siblings at the size it
+  // is drawn. (The creature row answers this in its size solve below.)
+  const [lineHasRoom, setLineHasRoom] = useState(false);
+  const lineRef = useRef({ slots: 0, extraPx: 0, angle: 0, artCrop: false });
+  useLayoutEffect(() => {
+    const row = containerRef.current;
+    const parent = row?.parentElement;
+    const face = row?.querySelector<HTMLElement>("[data-permanent-card]");
+    if (rowType === "creatures" || !row || !parent || !face || face.offsetWidth === 0) return;
+    const { slots, extraPx, angle, artCrop } = lineRef.current;
+    const aspect = face.offsetWidth / face.offsetHeight;
+    const perSide = tapRestOverhang(aspect, angle).inline * face.offsetHeight + tapRestOverhangFixedPx(artCrop, aspect, angle);
+    const css = getComputedStyle(parent);
+    // Only siblings on the same line take width from the row; in a column parent the others sit above or below it.
+    const beside = (child: Element): child is HTMLElement => child !== row && child instanceof HTMLElement && getComputedStyle(child).position !== "absolute"
+      && child.offsetTop < row.offsetTop + row.offsetHeight && child.offsetTop + child.offsetHeight > row.offsetTop;
+    const available = Array.from(parent.children).filter(beside).reduce(
+      (width, child) => width - child.offsetWidth,
+      parent.clientWidth - parseFloat(css.paddingLeft || "0") - parseFloat(css.paddingRight || "0"),
+    );
+    setLineHasRoom(slots * (face.offsetWidth + 2 * perSide) + Math.max(0, slots - 1) * ROW_GAP_PX + extraPx + fanPx <= available);
+  });
 
   const tapAngleNow = permanentTapAngle(isCompactHeight, tapRotation);
   // A quarter turn reserves its own height, so classic taps never need the nudge.
@@ -241,10 +267,17 @@ export function BattlefieldRow({
   const blockPerHeight = needsTiltRoom && tapAngleNow <= 45 ? restSpill : overhang.block;
   // How far a small tilt paints above (and below) its box, per unit of card height, when no room is reserved for it.
   const spillPerHeight = anyTapped && tapAngleNow <= 45 ? restSpill : 0;
+  // How many tilts can reach into one gap between wrapped lines: one tapped card has nothing tilting back at it.
+  const facingTilts = Math.min(2, tappedFaces);
   const totalVisibleStagger = renderedGroups.reduce(
     (total, { group, renderMode }) => total + visibleStaggerCount(renderMode, group) * groupStaggerPx(rowType),
     0,
   );
+
+  // The divider between two kinds in one row is 1px, with 4px margins and one more gap.
+  const dividerPx = dividerBeforeIndex != null && dividerBeforeIndex > 0 && dividerBeforeIndex < groups.length ? 9 + ROW_GAP_PX : 0;
+  lineRef.current = { slots: totalVisibleCardSlots, extraPx: totalVisibleStagger + dividerPx, angle: tapAngleNow, artCrop: isArtCrop };
+  let tapRoom = rowType !== "creatures" && lineHasRoom;
 
   if (rowType === "creatures" && fixedSize) {
     // Inherit card size from the parent's CSS vars; wrap top-down and let the
@@ -254,7 +287,11 @@ export function BattlefieldRow({
     if (containerSize && containerSize.height > 0) {
       // Measure-based sizing: fill available space
       const { width: cw, height: ch } = containerSize;
-      const gap = 8; // gap-2
+      const gap = ROW_GAP_PX;
+      // A tapped card's room comes out of the gaps first: cards shrink only once the gaps are down to TIGHT_GAP_PX. An expanded
+      // group spaces its own cards, so those gaps cannot close and its row keeps them all.
+      const closesGaps = anyTapped && !renderedGroups.some(({ renderMode }) => renderMode === "expanded");
+      const tapGap = closesGaps ? TIGHT_GAP_PX : gap;
       const n = totalVisibleCardSlots;
       const activeAr = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
 
@@ -264,8 +301,11 @@ export function BattlefieldRow({
       // Only the rendered height is clamped up to MIN_CARD_H, keeping the
       // decision independent of the clamp.
       // Overhang reserve: (n - 1) gaps and both row edges each add `overhang.inline` per unit card height; top and bottom add `overhang.block`.
-      const availableForCards = cw - Math.max(0, n - 1) * gap - totalVisibleStagger - 2 * tappedFaces * overhangFixedPx - fanPx;
-      const heightFromWidth = n > 0 ? availableForCards / (totalVisibleSlotWidth * activeAr + 2 * tappedSlots * overhang.inline) : cw;
+      const availableForCards = cw - Math.max(0, n - 1) * tapGap - totalVisibleStagger - 2 * tappedFaces * overhangFixedPx - fanPx;
+      const slotsPerHeight = totalVisibleSlotWidth * activeAr + 2 * tappedSlots * overhang.inline;
+      // Never larger than the same row untapped: tapping must not grow cards out of the gaps it closed.
+      const untappedFromWidth = (cw - Math.max(0, n - 1) * gap - totalVisibleStagger - fanPx) / (totalVisibleSlotWidth * activeAr);
+      const heightFromWidth = n > 0 ? Math.min(availableForCards / slotsPerHeight, untappedFromWidth) : cw;
       // A melded card (tallestCardScale > 1) tilts its whole oversized face, so its block overhang scales with it.
       const blockSolve = anyTapped ? blockPerHeight * tiltedCardScale : 0;
       const naturalCardH = Math.min(ch / (tallestCardScale + 2 * blockSolve), heightFromWidth, MAX_CARD_H);
@@ -273,7 +313,13 @@ export function BattlefieldRow({
 
       if (naturalCardH >= MIN_CARD_H) {
         // Single row — cards fit at readable size
+        // Room for every card's tilt at the size the untapped row takes: judged without the tapped state, so tapping never flips it.
+        const restingH = Math.max(MIN_CARD_H, Math.min(ch / tallestCardScale, untappedFromWidth, MAX_CARD_H));
+        tapRoom = n > 0 && restingH * totalVisibleSlotWidth * (activeAr + 2 * overhang.inline) + 2 * n * overhangFixedPx
+          + (n - 1) * gap + totalVisibleStagger + fanPx <= cw;
+        const spare = cw - totalVisibleStagger - fanPx - 2 * tappedFaces * overhangFixedPx - singleRowCardH * slotsPerHeight;
         rowStyle = {
+          ...(closesGaps && !tapRoom && n > 1 ? { columnGap: `${Math.max(TIGHT_GAP_PX, Math.min(gap, spare / (n - 1)))}px` } : {}),
           "--art-crop-w": `${singleRowCardH * ART_CROP_AR}px`,
           "--art-crop-h": `${singleRowCardH}px`,
           "--card-w": `${singleRowCardH * FULL_CARD_AR}px`,
@@ -292,12 +338,13 @@ export function BattlefieldRow({
         const wrapFloor = Math.min(MIN_CARD_H, MINI_CARD_H);
         let bestH = wrapFloor;
         let bestRows = 4;
+        let bestGap = gap;
         // One line is a candidate too: below the readability floor it can still be the largest size that fits.
         for (let rows = 1; rows <= 4; rows++) {
           // Lines of tapped cards also keep the tilt's reach between them (see the row's `rowGap`).
           const cardHFromHeight = Math.min(
             (ch - (rows - 1) * rowGap) / (rows * tallestCardScale + (anyTapped ? 2 * rows * blockPerHeight * tiltedCardScale : 0)),
-            ch / (tallestCardScale * rows + (rows - 1) * 2 * spillPerHeight * tiltedCardScale),
+            ch / (tallestCardScale * rows + (rows - 1) * facingTilts * spillPerHeight * tiltedCardScale),
           );
           const groupsPerRow = Math.ceil(n / rows);
           const staggerPerRow = totalVisibleStagger / rows; // approximate
@@ -306,20 +353,28 @@ export function BattlefieldRow({
           // Conservatively assume the tapped cards, oversized ones included, land in one line.
           const facesInLine = Math.min(tappedFaces, groupsPerRow);
           const slotsInLine = facesInLine + (tappedSlots - tappedFaces);
-          const cardHFromWidth = (cw - (groupsPerRow - 1) * gap - staggerPerRow - fanPx - 2 * facesInLine * overhangFixedPx) / (slotWidthPerRow * activeAr + 2 * slotsInLine * overhang.inline);
+          const lineSlotsPerHeight = slotWidthPerRow * activeAr + 2 * slotsInLine * overhang.inline;
+          const lineRoom = cw - staggerPerRow - fanPx - 2 * facesInLine * overhangFixedPx;
+          const cardHFromWidth = Math.min(
+            (lineRoom - (groupsPerRow - 1) * tapGap) / lineSlotsPerHeight,
+            (cw - (groupsPerRow - 1) * gap - staggerPerRow - fanPx) / (slotWidthPerRow * activeAr),
+          );
           const cardH = Math.max(wrapFloor, Math.min(cardHFromHeight, cardHFromWidth, MAX_CARD_H));
           if (cardH > bestH) {
             bestH = cardH;
             bestRows = rows;
+            // Half a pixel spare, so rounding never pushes a line's last card onto the next one.
+            bestGap = groupsPerRow > 1 ? Math.max(TIGHT_GAP_PX, Math.min(gap, (lineRoom - 0.5 - cardH * lineSlotsPerHeight) / (groupsPerRow - 1))) : gap;
           }
         }
         // Below the legibility floor the wrapped rows no longer fit the band. Never let them spill into the row beside them: cap
         // the row at the band and scroll it (the opponent's rows scroll the same way). Only a row that really overflows gets a
         // scrollport, so hover lifts, lunges and badges of an ordinary row are never clipped.
-        const facesHeight = bestRows * tallestCardScale * bestH + (bestRows - 1) * Math.max(rowGap, 2 * spillPerHeight * tiltedCardScale * bestH) + (anyTapped ? 2 * bestRows * blockPerHeight * tiltedCardScale * bestH : 0);
+        const facesHeight = bestRows * tallestCardScale * bestH + (bestRows - 1) * Math.max(rowGap, facingTilts * spillPerHeight * tiltedCardScale * bestH) + (anyTapped ? 2 * bestRows * blockPerHeight * tiltedCardScale * bestH : 0);
         if (facesHeight > ch + 0.5) creatureScrolls = { maxHeight: ch };
 
         rowStyle = {
+          ...(closesGaps ? { columnGap: `${bestGap}px` } : {}),
           "--art-crop-w": `${bestH * ART_CROP_AR}px`,
           "--art-crop-h": `${bestH}px`,
           "--card-w": `${bestH * FULL_CARD_AR}px`,
@@ -353,6 +408,7 @@ export function BattlefieldRow({
     : "flex-wrap items-center gap-2";
 
   return (
+    <TapRoomContext.Provider value={tapRoom}>
     <div
       ref={containerRef}
       data-battlefield-row={rowType}
@@ -378,7 +434,7 @@ export function BattlefieldRow({
           : {}),
         // Wrapped lines of tapped cards keep the tilt's reach between them, so one line never touches the next.
         ...(anyTapped && tapAngleNow <= 45
-          ? { rowGap: `max(${rowType === "creatures" ? "0.75rem" : "0.5rem"}, 2 * ${tapSpillCss(isArtCrop ? "--art-crop" : "--card", tapAngleNow, tiltedCardScale)})` }
+          ? { rowGap: `max(${rowType === "creatures" ? "0.75rem" : "0.5rem"}, ${facingTilts} * ${tapSpillCss(isArtCrop ? "--art-crop" : "--card", tapAngleNow, tiltedCardScale)})` }
           : {}),
         ...(creatureScrolls ? { maxHeight: `${creatureScrolls.maxHeight}px`, overflowY: "auto" as const, overscrollBehavior: "contain" as const } : {}),
         // A scrollport (this row's own, or the crowded overview around a fixed-size row) clips what is outside it, so tilted
@@ -435,5 +491,6 @@ export function BattlefieldRow({
       ))}
       </LayoutGroup>
     </div>
+    </TapRoomContext.Provider>
   );
 }

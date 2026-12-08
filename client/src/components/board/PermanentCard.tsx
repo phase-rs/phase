@@ -2,7 +2,7 @@ import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { motion, useReducedMotion, type Easing } from "framer-motion";
 import type React from "react";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
@@ -60,7 +60,7 @@ import {
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
-import { useTiltHold } from "./useTiltHold.ts";
+import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -487,6 +487,8 @@ export const PermanentCard = memo(function PermanentCard({
   const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
   // Keeps the tilt's room until the untap spring has settled.
   const reservesTilt = useTiltHold(obj?.tapped ? 1 : 0) > 0;
+  // A roomy row holds the same room for an untapped card.
+  const holdsTapRoom = useContext(TapRoomContext) || reservesTilt;
   const useArtCropFace = battlefieldCardDisplay === "art_crop";
 
   const exileLinks = useGameStore(
@@ -1045,14 +1047,14 @@ export const PermanentCard = memo(function PermanentCard({
         // A tapped permanent on the board takes the room its tilt paints into on the inline axis (its own slot grows, untapped cards
         // keep theirs); the row reserves the block axis once for all its cards so tapped and untapped cards keep one baseline.
         // Attachments are positioned by their host.
-        ...(reservesTilt && attachmentRenderPath.length === 0
+        ...(holdsTapRoom && attachmentRenderPath.length === 0
           ? { marginInline: tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline }
           : {}),
         // A host whose attachments were fanned out on demand (selected, or a choice among them) also takes the room the fan
         // peeks into past its right edge, so it cannot cover the next permanent.
         ...(fanReserve > 0
           ? {
-            marginRight: reservesTilt
+            marginRight: holdsTapRoom
               ? `calc(${fanReserve}px + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
               : `${fanReserve}px`,
           }

@@ -1,4 +1,5 @@
 import {
+  useContext,
   memo,
   useCallback,
   useEffect,
@@ -31,7 +32,7 @@ import { blockersByAttacker, blockTargetSelection, partitionBlockTargets } from 
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { MeldedCardFrame } from "./MeldedCardFrame.tsx";
 import { permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
-import { useTiltHold } from "./useTiltHold.ts";
+import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { PermanentCard } from "./PermanentCard.tsx";
 import { type GroupRenderMode, groupStaggerPx, type BattlefieldRowType } from "./groupRenderMode.ts";
@@ -110,6 +111,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const isCompactHeight = useIsCompactHeight();
   const groupTilted = useTiltHold(group.representative?.tapped ? 1 : 0) > 0;
+  const groupHoldsTapRoom = useContext(TapRoomContext) || groupTilted;
   const combatMode = useUiStore((s) => s.combatMode);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const setGroupSelectedAttackers = useUiStore((s) => s.setGroupSelectedAttackers);
@@ -374,7 +376,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
       style={{
         // Reserve width for staggered cards beyond the first. A tapped pile (its members share the tapped state) also reserves the
         // tilt overhang of its first and last card: each card is inset by one overhang (PermanentCard) and paints one past that.
-        paddingRight: groupTilted
+        paddingRight: groupHoldsTapRoom
           ? `calc(${(group.count - 1) * staggerPx}px + 2 * ${tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), 1).inline})`
           : `${(group.count - 1) * staggerPx}px`,
       }}

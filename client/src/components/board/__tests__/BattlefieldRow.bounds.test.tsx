@@ -113,14 +113,19 @@ function rowCardHeight(objects: ReturnType<typeof creature>[], width: number, ex
 const singles = () => [creature("Savannah Lions", 101, 2, 1), creature("Grizzly Bears", 102), creature("Isamaru, Hound of Konda", 103)];
 const elves = (count: number) => Array.from({ length: count }, (_, i) => creature("Llanowar Elves", 201 + i, 1, 1).tapped());
 // Art crop at 8 degrees: each tapped face adds 0.0631 of its height and 1px on each side; a staggered pile adds 20px per extra card.
+// The 8px gaps close to 2px before any card shrinks, and tapping never makes a card larger than the untapped row draws it.
 const solved = (width: number, slots: number, gaps: number, faces: number, scaled = faces, stagger = 0) =>
-  (width - gaps * 8 - stagger - 2 * faces) / (slots * (4 / 3) + 2 * scaled * 0.0631);
+  Math.min(
+    (width - gaps * 2 - stagger - 2 * faces) / (slots * (4 / 3) + 2 * scaled * 0.0631),
+    (width - gaps * 8 - stagger) / (slots * (4 / 3)),
+  );
 
 describe("BattlefieldRow tilt room", () => {
   it("keeps room for one tilted face in a staggered tapped pile", () => {
     const height = rowCardHeight([...singles(), ...elves(3)], 558);
     expect(height).toBeCloseTo(solved(558, 4, 3, 1, 1, 40), 1);
-    expect(height).toBeCloseTo(90.1, 1);
+    // One face's room fits in the gaps: the untapped size.
+    expect(height).toBeCloseTo(92.6, 1);
   });
 
   it("keeps room for one tilted face in a collapsed tapped pile, however many it holds", () => {
@@ -135,6 +140,16 @@ describe("BattlefieldRow tilt room", () => {
     // Brisela renders 1.4 cards wide and is not tapped; the tapped Grizzly Bears pays for its own face only.
     const brisela = creature("Brisela, Voice of Nightmares", 301, 9, 10).melded([302, 303]);
     expect(rowCardHeight([brisela, creature("Grizzly Bears", 102).tapped()], 400)).toBeCloseTo(solved(400, 2.4, 1, 1), 1);
+  });
+});
+
+describe("BattlefieldRow tap gaps", () => {
+  it("closes the gaps before it shrinks any card", () => {
+    // 4 faces, 3 gaps: one tilt takes about 16px of the 18px the gaps can give, two do not fit.
+    const untapped = (600 - 24) / (4 * (4 / 3));
+    expect(rowCardHeight([...singles(), creature("Elvish Mystic", 104).tapped()], 600)).toBeCloseTo(untapped, 1);
+    const two = rowCardHeight([...singles().slice(0, 2), creature("Elvish Mystic", 104).tapped(), creature("Birds of Paradise", 105, 0, 1).tapped()], 600);
+    expect(two).toBeLessThan(untapped);
   });
 });
 

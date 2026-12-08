@@ -94,6 +94,7 @@ type Setup = {
   seats: number; layout: Layout; display: "art_crop" | "full_card"; tapRotation: "mtga" | "classic";
   /** Creatures per seat (every second one tapped, a Thopter token among them). */
   creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
+  /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
 };
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
@@ -113,7 +114,7 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {} }: Setup) {
+function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat }: Setup) {
   const isTapped = (alternate: boolean) => (tappedCreatures ? false : mode === "all" ? true : mode === "none" ? false : alternate);
   const objects: ReturnType<typeof boardObject>[] = [];
   let nextId = 100;
@@ -155,6 +156,8 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
       }
     }
   }
+  const attackers = attackingSeat === undefined ? [] : objects.filter((object) => object.controller === attackingSeat && object.card_types.core_types.includes("Creature")).slice(0, 3);
+  for (const attacker of attackers) attacker.tapped = attacker.name !== "Serra Angel";
   // Isamaru as every seat's commander, in the command zone.
   const commanders = extras.commander ? Array.from({ length: seats }, (_, seat) => boardObject("isamaru", nextId++, seat, { zone: "Command", is_commander: true })) : [];
   const stackObjects = extras.stack ? [boardObject("serra angel", nextId++, 0, { zone: "Stack" }), boardObject("grizzly bears", nextId++, 0, { zone: "Stack" })] : [];
@@ -174,6 +177,15 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     priority_passing_modes: { 0: "FullControl" },
+    // CR 508.1: the attacking player's creatures are tapped and attacking a player during their combat.
+    ...(attackers.length === 0 ? {} : {
+      active_player: attackingSeat, phase: "DeclareBlockers",
+      combat: {
+        attackers: attackers.map((attacker) => ({ object_id: attacker.id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })),
+        blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
+        damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+      },
+    }),
   };
 }
 
@@ -638,20 +650,68 @@ for (const scenario of sampled(cases, (entry) => entry.name, boardPicks)) {
   });
 }
 
-// Untapped boards are laid out exactly as before the tilt fix: only a tapped card's own slot grows. Same board all untapped: the gap
-// between neighbouring creature cards is the row's 8px (gap-2), at every size, so nothing is sparser than it was.
+// A row with space leaves each card the room it needs to tap, so tapping moves nothing; a full row keeps its 8px gaps.
+const creatureGaps = (page: Page) => page.evaluate(() => Array.from(document.querySelectorAll('[data-debug-label="Creatures"], [data-debug-label="Opp Creatures"]')).map((row) => {
+  const cards = Array.from(row.querySelectorAll("[data-permanent-card]")).map((card) => card.getBoundingClientRect()).sort((a, b) => a.left - b.left);
+  return cards.slice(1).map((rect, index) => Math.round((rect.left - cards[index].right) * 10) / 10);
+}));
 for (const [name, viewport, seats, layout] of sampled([
   ["desktop 2 seats", sizes.desktop, 2, "focused"], ["ipad 3 seats", sizes.ipad, 3, "focused"], ["wide 2 seats", sizes.wide, 2, "focused"],
 ] as const, (entry) => entry[0], ["desktop 2 seats"])) {
-  test(`${name}: an untapped creature row keeps its 8px gaps`, async ({ page }) => {
+  test(`${name}: a roomy row leaves tap room between cards, and a tap moves no card`, async ({ page }) => {
     await page.setViewportSize(viewport);
-    await loadBoard(page, { seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none" });
-    const gaps = await page.evaluate(() => Array.from(document.querySelectorAll('[data-debug-label="Creatures"], [data-debug-label="Opp Creatures"]')).map((row) => {
-      const cards = Array.from(row.querySelectorAll("[data-permanent-card]")).map((card) => card.getBoundingClientRect()).sort((a, b) => a.left - b.left);
-      return cards.slice(1).map((rect, index) => Math.round((rect.left - cards[index].right) * 10) / 10);
+    const places = () => page.evaluate(() => Object.fromEntries(Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => {
+      const rect = card.getBoundingClientRect();
+      return [`${card.closest('[data-testid^="player-area-"]')?.getAttribute("data-testid")} ${card.dataset.permanentCard}`, [rect.left + rect.width / 2, rect.top + rect.height / 2]];
+    })));
+    const board = { seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 3 } as const;
+    await loadBoard(page, { ...board, tappedCreatures: [] });
+    await page.waitForTimeout(1500);
+    const gaps = (await creatureGaps(page)).flat();
+    expect(gaps.length).toBeGreaterThan(0);
+    for (const gap of gaps) expect(gap).toBeGreaterThan(15);
+    const before = await places();
+    await loadBoard(page, { ...board, tappedCreatures: [1] });
+    await page.waitForTimeout(1500);
+    await expect(page.locator("[data-tap-angle]")).not.toHaveCount(0);
+    const after = await places();
+    expect(Object.keys(after)).toEqual(Object.keys(before));
+    for (const [card, [x, y]] of Object.entries(after)) {
+      expect(Math.abs(x - before[card][0]), `${card} moved sideways`).toBeLessThanOrEqual(1);
+      // Where tapped creatures of both sides face each other, your creature row drops a few pixels, never more than 24.
+      expect(Math.abs(y - before[card][1]), `${card} moved up or down`).toBeLessThanOrEqual(card.startsWith("player-area-0 ") ? 24 : 1);
+    }
+  });
+}
+
+// One tapped card, or an opponent's attack, must never shrink a board: every seat draws its cards at the size it draws them untapped.
+const shrinkCases = [[3, 1440, 900], [4, 1440, 900], [4, 2560, 1440], [8, 1440, 900], [8, 2560, 1440], [3, 2560, 1440]] as const;
+const changes: [string, Partial<Setup>][] = [["one tapped creature", { tappedCreatures: [2] }], ["an attacking opponent", { attackingSeat: 1 }]];
+for (const [seats, width, height] of shrinkCases) for (const [what, change] of changes) {
+  test(`${seats} seats split ${width}x${height}: ${what} shrinks no seat`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const drawn = () => page.evaluate(() => Array.from(document.querySelectorAll('[data-testid^="player-area-"]'), (area) => {
+      const widths = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => {
+        let zoom = 1;
+        for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+        return card.offsetWidth * zoom;
+      });
+      return { seat: area.getAttribute("data-testid"), cards: widths.length, largest: Math.max(...widths), smallest: Math.min(...widths) };
     }));
-    expect(gaps.flat().length).toBeGreaterThan(0);
-    for (const gap of gaps.flat()) expect(gap).toBeCloseTo(8, 0);
+    const board = { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 8 } as const;
+    await loadBoard(page, { ...board, tappedCreatures: [] });
+    await page.waitForTimeout(4000);
+    const untapped = await drawn();
+    await loadBoard(page, { ...board, tappedCreatures: [], ...change });
+    await page.waitForTimeout(4000);
+    await expect(page.locator("[data-tap-angle]")).toHaveCount(what === "one tapped creature" ? seats : 2);
+    const tapped = await drawn();
+    expect(tapped.map((seat) => [seat.seat, seat.cards])).toEqual(untapped.map((seat) => [seat.seat, seat.cards]));
+    tapped.forEach((seat, index) => {
+      // 4%: tapped cards on two wrapped lines of an opponent's pane take a few pixels to keep their tilts apart.
+      expect(seat.largest, `${seat.seat} largest card`).toBeGreaterThanOrEqual(untapped[index].largest * 0.96);
+      expect(seat.smallest, `${seat.seat} smallest card`).toBeGreaterThanOrEqual(untapped[index].smallest * 0.96);
+    });
   });
 }
 
@@ -995,9 +1055,9 @@ for (const [tapped, battles] of [["alternate", 8], ["all", 6]] as const) {
 const seatZoom = (page: Page, seat: number) => page.getByTestId(`player-area-${seat}`).evaluate((area) => Number(area.querySelector<HTMLElement>(":scope > [style*=zoom]")?.style.zoom || 1));
 
 // Expanding or regrouping a pile changes what a split pane holds without resizing it: the seat is fitted again in both directions.
-test("1024x768 split: expanding and regrouping a pile refits the settled seat", async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 768 });
-  await loadBoard(page, { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
+test("768x1024 split: expanding and regrouping a pile refits the settled seat", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await loadBoard(page, { seats: 6, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
   await page.waitForTimeout(1500);
   const grouped = await seatZoom(page, 1);
   expect(grouped, "the grouped seat is zoomed to fit").toBeLessThan(1);

@@ -1664,3 +1664,8 @@ select.select-dark option {
     transform: none;
   }
 }
+
+/* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
+[data-seat-fit-probe] [data-permanent-card] {
+  transform: none !important;
+}
