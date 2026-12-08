@@ -612,7 +612,9 @@ export class P2PDraftHost {
   private picksThisRound = new Set<number>();
 
   private draftStarted = false;
-  private draftCode = "";
+  // Admission and every later launch bind to the same pod, including after a
+  // failed start. Generate its public identity before the lobby admits guests.
+  private draftCode = hostDraftCode();
   private draftSeed: number | null = null;
   private activePodSize: number;
   private hostConnectionUnsub: (() => void) | null = null;
@@ -1021,7 +1023,7 @@ export class P2PDraftHost {
       draftToken: token,
       seatIndex: seat,
       view: emptyView,
-      draftCode: this.draftCode || "pending",
+      draftCode: this.draftCode,
       workspaceState: null,
       ...this.ownerProjection(seat),
     });
@@ -1406,7 +1408,6 @@ export class P2PDraftHost {
 
     const seed = hostDraftSeed();
     this.draftSeed = seed;
-    const draftCode = hostDraftCode();
     // Bot fill is the HOST'S choice and nothing else. Every distribution the
     // engine ships now admits a bot seat — a shared-stack pod included, where
     // `resolve_shared_stack_bot_turns` drives the seat the reducer used to
@@ -1461,7 +1462,7 @@ export class P2PDraftHost {
       seats,
       this.kind,
       seed,
-      draftCode,
+      this.draftCode,
       this.tournamentFormat,
       this.podPolicy,
       this.botDifficulty,
@@ -1477,7 +1478,6 @@ export class P2PDraftHost {
     // a second time.
     const previousPodSize = this.activePodSize;
     this.draftStarted = true;
-    this.draftCode = draftCode;
     this.activePodSize = seats.length;
     this.picksThisRound.clear();
     try {
@@ -1507,7 +1507,6 @@ export class P2PDraftHost {
       await this.persistSessionStrict({ retainFailedDraftSnapshot: false, forceBackupUpload: true });
     } catch (err) {
       this.draftStarted = false;
-      this.draftCode = "";
       this.activePodSize = previousPodSize;
       this.picksThisRound.clear();
       // Belt to the braces above: the option stops THIS failure from queueing a
@@ -4065,7 +4064,7 @@ export class P2PDraftHost {
       // queued lobby save cannot consume it.
       if (forceBackupUpload) this.picksSinceLastBackup = P2PDraftHost.BACKUP_INTERVAL_PICKS;
       this.picksSinceLastBackup++;
-      if (this.backupEndpoint && this.picksSinceLastBackup >= P2PDraftHost.BACKUP_INTERVAL_PICKS) {
+      if (this.backupEndpoint && snapshot.draftStarted && this.picksSinceLastBackup >= P2PDraftHost.BACKUP_INTERVAL_PICKS) {
         this.picksSinceLastBackup = 0;
         void this.uploadBackupSnapshot(snapshot);
       }
@@ -4121,7 +4120,7 @@ export class P2PDraftHost {
    * Failures are silently logged — P2P works without server backup.
    */
   private async uploadBackupSnapshot(snapshot: PersistedDraftHostSession): Promise<void> {
-    if (!this.backupEndpoint || !this.draftCode) return;
+    if (!this.backupEndpoint) return;
     try {
       const publicSnapshot = sanitizePublicBackup(snapshot);
       await fetch(`${this.backupEndpoint}/p2p-draft-backup`, {
@@ -4142,7 +4141,7 @@ export class P2PDraftHost {
    * Delete the server backup on clean draft completion (best-effort).
    */
   private async cleanupServerBackup(): Promise<void> {
-    if (!this.backupEndpoint || !this.draftCode) return;
+    if (!this.backupEndpoint || !this.draftStarted) return;
     try {
       const params = new URLSearchParams({ host_peer_id: this.hostPeer.id });
       await fetch(
@@ -4179,7 +4178,7 @@ export class P2PDraftHost {
     }
     this.draftStarted = session.draftStarted;
     this.manualPause = session.manualPause ?? false;
-    this.draftCode = session.draftCode;
+    this.draftCode = session.draftCode || this.draftCode;
     this.draftSeed = hashStringToSeed(session.draftCode || this.roomCode || "draft");
     for (const binding of session.matchBindings ?? []) {
       this.matchBindings.set(binding.matchId, binding);

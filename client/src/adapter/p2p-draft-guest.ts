@@ -1040,7 +1040,10 @@ export class P2PDraftGuest {
         const launch = msg.launch;
         if (launch.type !== "Bot" && launch.roomAdmission
           && (this.session !== session || this.seatIndex === null || launch.binding.podId !== this.draftCode
-            || !isDraftRoomLaunchForSeat(launch, this.seatIndex))) break;
+            || !isDraftRoomLaunchForSeat(launch, this.seatIndex))) {
+          console.warn("[P2PDraftGuest] Reserved launch refused for the current pod or seat");
+          break;
+        }
         this.emit({
           type: "matchStart",
           launch: msg.launch,

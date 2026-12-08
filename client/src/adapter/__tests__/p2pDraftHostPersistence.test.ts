@@ -1088,6 +1088,7 @@ describe("P2PDraftHost persistence disposal", () => {
           .find((message) => message.type === "draft_welcome");
         if (!welcome || welcome.type !== "draft_welcome") throw new Error("Guest was not admitted");
         expect(welcome.seatIndex).toBe(1);
+        expect(welcome.draftCode).toMatch(/^[A-Z0-9]{6}$/);
         expect(events).toHaveBeenCalledWith({ type: "seatJoined", seatIndex: 2, displayName: "Bea" });
         const session = privateHost.guestSessions.get(1);
         if (!session) throw new Error("Admitted guest has no session");
@@ -1097,6 +1098,7 @@ describe("P2PDraftHost persistence disposal", () => {
           draftView = { ...await host.getHostView(), status: "Drafting" };
           await host.startDraft(false);
           expect(privateHost.adapter.createMultiplayerDraft).toHaveBeenCalledOnce();
+          expect(privateHost.adapter.createMultiplayerDraft.mock.calls[0][4]).toBe(welcome.draftCode);
           expect(privateHost.timerContext).toBe("pick");
           expect(privateHost.timerInterval).not.toBeNull();
           expect(privateHost.paused).toBe(false);

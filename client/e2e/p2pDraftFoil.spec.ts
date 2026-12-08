@@ -51,9 +51,20 @@ for (const kind of ["Premier", "Sealed"] as const) {
       const peers = new Map<string, Page>();
       const connections = new Map<string, Map<Page, Page>>();
       const cards = await proofCards();
+      const diagnostics = pages.map(() => new Set<string>());
+      const readStatuses = () => Promise.all(pages.map(async (endpoint, index) => ({
+        ...await call<PodStatus>(endpoint, "status"),
+        refusals: [...diagnostics[index]],
+      })));
 
       let renderArt = false;
-      await Promise.all(pages.map(async (endpoint) => {
+      await Promise.all(pages.map(async (endpoint, index) => {
+        endpoint.on("console", (message) => {
+          const warning = message.text();
+          if (warning.startsWith("[DraftPeerSession]") || warning.startsWith("[P2PDraftGuest] Reserved launch refused")) {
+            diagnostics[index].add(warning);
+          }
+        });
         await endpoint.route("**/card-data.json", (route) => route.fulfill({ json: cards }));
         await endpoint.route(/\/scryfall-[^/]+\.json(?:\?|$)/, async (route) => {
           const name = new URL(route.request().url()).pathname.split("/").pop();
@@ -118,10 +129,13 @@ for (const kind of ["Premier", "Sealed"] as const) {
       for (const endpoint of pages) {
         expect(await call<number>(endpoint, "submit")).toBeGreaterThanOrEqual(34);
       }
-      await expect.poll(async () => (await Promise.all(pages.map((endpoint) => call<PodStatus>(endpoint, "status"))))
-        .filter(({ launch }) => Boolean(launch))).toHaveLength(4);
+      await expect.poll(readStatuses).toEqual(pages.map(() => expect.objectContaining({
+        error: null,
+        refusals: [],
+        launch: expect.objectContaining({ reserved: true }),
+      })));
 
-      const statuses = await Promise.all(pages.map((endpoint) => call<PodStatus>(endpoint, "status")));
+      const statuses = await readStatuses();
       const launch = statuses.map(({ launch }) => launch).find((launch) =>
         launch?.type === "HumanHost" && launch.localSeat > 0);
       if (!launch || launch.opponentSeat === null) throw new Error("Expected a human match outside the coordinator's seat");
