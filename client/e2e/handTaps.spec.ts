@@ -344,7 +344,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
   test("a rail control that covers a hand card keeps its own tap", async ({ page }) => {
     await loadBoard(page, 12);
     // Every enabled rail button that shares area with a fanned card, at a point inside both.
-    const shared = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-flex-zone="actionRail"] button'))
+    const readShared = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-flex-zone="actionRail"] button'))
       .filter((button) => button.checkVisibility() && !button.disabled)
       .flatMap((button) => {
         const b = button.getBoundingClientRect();
@@ -357,6 +357,13 @@ test.describe("the hand's own gestures, iPad portrait", () => {
         }
         return [];
       }));
+    // A control can be disabled or relabelled for a moment after the board loads: read once all four that act are there.
+    const acting = [/^Current phase/, /^View full hand/, /^Fewer stops$/, /^Pass$/];
+    let shared = await readShared();
+    await expect.poll(async () => {
+      shared = await readShared();
+      return acting.filter((pattern) => !shared.some((entry) => pattern.test(entry.name))).map(String);
+    }, { message: "rail controls that act, covering the fan" }).toEqual([]);
     expect(shared.length, "a rail control covers the fan").toBeGreaterThan(0);
     expect(shared.filter((entry) => !entry.own)).toEqual([]);
 
