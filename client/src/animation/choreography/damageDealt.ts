@@ -30,13 +30,16 @@ export const presentDamageDealt: Choreography = (effect, context) => {
 
   // A player's hit keeps the total and LifeTotal's flash on the same contact
   // clock even without travel (reduced motion, Minimal VFX, or a missing/busy
-  // source card). Skipping a slam must not show its number early.
+  // source card). Skipping a slam must not show its number early. A contact
+  // that falls after the step ends (a short combat pacing on a non-combat hit,
+  // which has no strike floor) lands at once: a step timeout past the step's
+  // end is cancelled with it, and the hit's sound and number would be lost.
   const scheduleHit = (land: () => void) => {
     const delayMs =
       ("Player" in target
         ? lifeChangeImpactDelayMs(effect, stepEffects, target.Player, damageCauseState())
         : impactDelayMsForAnimationEvent(event, damageCauseState(), effect.strikeBand)) * pace;
-    if (delayMs > 0) {
+    if (delayMs > 0 && delayMs < owningStepMs) {
       classic.scheduleStepTimeout(land, delayMs);
     } else {
       land();
