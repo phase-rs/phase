@@ -1501,16 +1501,10 @@ class FakeWebSocketAdapter extends WebSocketAdapter {
 }
 
 describe("GamePage — the priority control mount", () => {
-  it("keeps the seated player's F shortcut without the rail's mode tiles", () => {
+  it("mounts the one priority control for a seated player", () => {
     renderGamePage("/game/test-game-123?mode=ai");
 
-    expect(screen.getByTestId("action-column")).toBeInTheDocument();
-    expect(screen.queryByTestId("priority-control")).toBeNull();
-    act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
-    fireEvent.keyDown(document.body, { key: "f" });
-    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
-    fireEvent.keyDown(document.body, { key: "f" });
-    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+    expect(screen.getByTestId("priority-control")).toBeInTheDocument();
   });
 
   it("withholds it from a spectator, who has no priority to pass", () => {

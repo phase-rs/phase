@@ -1778,7 +1778,7 @@ for (const { viewport, logOpen } of [
         expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.6);
         expect(box.y).toBeGreaterThanOrEqual(bounds.y - 0.6);
         expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height + 0.6);
-        expect(box.height).toBe(28);
+        expect(box.height).toBe(48);
         expect(box.y).toBeCloseTo(boxes[0].y, 1);
       }
       if (scene === "attackers") {
@@ -1789,7 +1789,7 @@ for (const { viewport, logOpen } of [
           const selected = (await box.boundingBox())!;
           expect(selected.x).toBeGreaterThanOrEqual(bounds.x - 0.6);
           expect(selected.x + selected.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.6);
-          expect(selected.height).toBe(28);
+          expect(selected.height).toBe(48);
         }
         expectSeparated(await controls.evaluateAll((buttons) => buttons.map((button) => {
           const { x, width } = button.getBoundingClientRect();

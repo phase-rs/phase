@@ -188,21 +188,16 @@ test.describe("on a touch tablet", () => {
       });
       const targets = {
         actions: rail.getByRole("button", { name: /^(Begin Combat|Pass)/ }),
-        modeTrigger: page.getByRole("button", { name: "Priority control", exact: true }),
+        modes: rail.getByTestId("priority-control").getByRole("group").getByRole("button"),
         hand: rail.getByRole("button", { name: /hand/i }),
       };
       await expect(targets.actions).toHaveCount(2);
-      await expect(targets.modeTrigger).toHaveCount(1);
+      await expect(targets.modes).toHaveCount(4);
       await expect(targets.hand).toHaveCount(1);
       for (const [name, locator] of Object.entries(targets)) {
         const short = (await locator.evaluateAll(tapHeights)).filter((read) => !read.endsWith(": ok"));
         expect(short, name).toEqual([]);
       }
-      await expect(rail.getByTestId("priority-control")).toHaveCount(0);
-      await targets.modeTrigger.click();
-      const modes = page.getByTestId("priority-control").getByRole("group").getByRole("button");
-      await expect(modes).toHaveCount(4);
-      expect((await modes.evaluateAll(tapHeights)).filter((read) => !read.endsWith(": ok"))).toEqual([]);
     });
   }
 });
@@ -309,9 +304,8 @@ test.describe("the bar's controls on a touch tablet", () => {
         expect(await tiles.evaluateAll(smallTargets, finger)).toEqual([]);
         const triggers = bar.locator('button[aria-haspopup]:visible');
         expect(await triggers.evaluateAll(smallTargets, finger)).toEqual([]);
-        const stopTriggers = bar.getByRole("button", { name: /^(Open phase stop settings|Show more bar details)/ }).filter({ visible: true });
-        if (await stopTriggers.count()) {
-          await stopTriggers.first().click();
+        if (await triggers.count()) {
+          await triggers.first().click();
           const stops = page.getByTestId("bar-phase-stops").getByRole("button");
           await expect(stops).toHaveCount(11);
           expect(await stops.evaluateAll(smallTargets, finger)).toEqual([]);
@@ -385,11 +379,10 @@ for (const [width, height, name] of [
   });
 }
 
-// The narrowed table keeps the mode names in the bar's menu rather than rail tiles.
-test("the narrowed table keeps the mode names in its menu", async ({ page }) => {
+// The narrowed desktop panel wraps the mode tiles to two rows, as a portrait
+// tablet does, but is wide enough to keep each mode's name.
+test("the narrowed panel keeps the mode names", async ({ page }) => {
   await load(page, 1024, 768, "open");
-  await expect(page.locator('[data-flex-zone="actionRail"]').getByTestId("priority-control")).toHaveCount(0);
-  await page.getByRole("button", { name: "Priority control", exact: true }).click();
   const tiles = page.getByTestId("priority-control").getByRole("group").getByRole("button");
   await expect(tiles).toHaveCount(4);
   expect(await tiles.evaluateAll((buttons) => buttons.map((button) => {
@@ -457,7 +450,7 @@ test("the compact stop popover closes when the bar widens past it", async ({ pag
     await page.waitForTimeout(200);
   }
   await expect(bar).toHaveAttribute("data-player-bar-layout", "compact");
-  await bar.getByRole("button", { name: /^Open phase stop settings/ }).filter({ visible: true }).click();
+  await bar.locator("button[aria-haspopup]:visible").click();
   await expect(page.getByRole("menu")).toBeVisible();
   const stop = page.getByRole("menu").getByRole("button").nth(4);
   const name = (await stop.getAttribute("aria-label"))!;
@@ -493,7 +486,7 @@ for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 
           sideControls: box(document.querySelector("[data-player-hud-side-controls]")!),
           status: box(status),
           column: box(document.querySelector('[data-testid="action-column"]')!),
-          mode: box(document.querySelector('button[aria-label="Priority control"]')!),
+          mode: box(document.querySelector('[data-testid="priority-control"]')!),
         },
       };
     });

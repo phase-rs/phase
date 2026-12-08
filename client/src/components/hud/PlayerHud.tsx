@@ -19,7 +19,6 @@ import { UndoButton } from "../board/UndoButton.tsx";
 import { LifeBarTrack } from "../controls/LifeBar.tsx";
 import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
-import { PriorityModeMenu } from "../controls/PriorityModeMenu.tsx";
 import { ManaPoolSummary } from "./ManaPoolSummary.tsx";
 import { PhaseIndicatorLeft, PhaseIndicatorRight, CombatPhaseIndicator } from "../controls/PhaseStopBar.tsx";
 import { CityBlessingBadge, ConditionBadge, CounterBadge, DungeonBadge, EnduringStoryBadge, InitiativeBadge, MonarchBadge, PendingSpellBadge, PoisonCounterBadge, RingBenefitsBadge, StatusBadge, UnboundedBadge } from "./HudBadges.tsx";
@@ -268,7 +267,6 @@ export function PlayerHud({ ref }: PlayerHudProps) {
           >
             {mana}
           </HudPlate>
-          <div className="ml-2"><PriorityModeMenu /></div>
           {sideControls}
         </>
       )}

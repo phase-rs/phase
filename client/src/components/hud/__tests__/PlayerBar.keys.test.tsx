@@ -10,7 +10,6 @@ import { dispatchAction } from "../../../game/dispatch.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
-import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { PlayerHud } from "../PlayerHud.tsx";
 
@@ -33,14 +32,12 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
     const gameState = buildGameState();
     useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, gameMode: null });
-    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   });
 
   afterEach(() => {
     cleanup();
     vi.mocked(dispatchAction).mockClear();
     vi.restoreAllMocks();
-    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   });
 
   it("passes priority on Space pressed on the page itself", () => {
@@ -52,7 +49,6 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
   it.each([
     ["phase stop", /Open phase stop settings/],
     ["more details", "Show more bar details"],
-    ["priority mode", "Priority control"],
   ])("keeps Enter and Space on the %s trigger for the trigger", (_, name) => {
     render(<Table />);
     const trigger = screen.getByRole("button", { name });
@@ -67,7 +63,6 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
   it.each([
     ["phase stop", /Open phase stop settings/],
     ["more details", "Show more bar details"],
-    ["priority mode", "Priority control"],
   ])("keeps an armed auto-pass when Escape closes the %s menu", (_, name) => {
     const gameState = buildGameState({ auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
@@ -91,21 +86,5 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
       // The keyboard keeps its place, on the trigger now in the bar.
       expect(screen.getByRole("button", { name }), from).toHaveFocus();
     }
-  });
-  it("changes the saved passing mode from the bar's menu without passing priority", () => {
-    render(<Table />);
-    expect(screen.queryByTestId("priority-control")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Priority control" }));
-    fireEvent.click(within(screen.getByRole("menu")).getByRole("button", { name: "Fewer stops" }));
-    expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
-    expect(within(screen.getByRole("menu")).getByRole("button", { name: "Fewer stops" })).toHaveAttribute("aria-pressed", "true");
-    expect(dispatchAction).not.toHaveBeenCalled();
-  });
-  it.each(["flag", "mode"] as const)("withholds the mode menu from a spectator identified by %s", (source) => {
-    if (source === "flag") useMultiplayerStore.setState({ isSpectator: true });
-    else useGameStore.setState({ gameMode: "spectate" });
-    render(<Table />);
-    expect(screen.getByText("20")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Priority control" })).toBeNull();
   });
 });

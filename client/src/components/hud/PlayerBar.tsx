@@ -17,7 +17,6 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
-import { PriorityModeMenu } from "../controls/PriorityModeMenu.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
 import {
@@ -465,7 +464,6 @@ export function PlayerBar({
             </div>
           </div>
         </TargetCluster>
-        <PriorityModeMenu />
         {!tight && <span aria-hidden className="h-[30px] w-px shrink-0 bg-white/14" />}
         {/* Wide: every step tile, in three groups. */}
         <div
