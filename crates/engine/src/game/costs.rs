@@ -169,6 +169,29 @@ pub(super) fn find_eligible_exile_targets(
     }
 }
 
+/// CR 118.3 + CR 701.26a + CR 101.2: whether `id` can be tapped by `payer` to pay
+/// a resolution-time tap cost — controlled by the payer, untapped, not under a
+/// "can't become tapped" restriction (`restrictions::object_cant_tap`, the single
+/// authority; Ood Sphere's Red-Eye), and matching the cost's filter. A permanent
+/// that can't become tapped is not a resource for a tap cost, so it is never
+/// offered: a `Resolution` PayCost prompt holding only such a permanent could not
+/// be answered. Shared by the single-payer and team eligibility functions so the
+/// two cannot drift.
+fn resolution_tap_cost_eligible(
+    state: &GameState,
+    id: ObjectId,
+    payer: PlayerId,
+    filter: &TargetFilter,
+    ctx: &FilterContext,
+) -> bool {
+    state
+        .objects
+        .get(&id)
+        .is_some_and(|obj| obj.controller == payer && !obj.tapped)
+        && !super::restrictions::object_cant_tap(state, id)
+        && super::filter::matches_target_filter(state, id, filter, ctx)
+}
+
 fn find_eligible_tap_creatures_targets(
     state: &GameState,
     player: PlayerId,
@@ -180,13 +203,7 @@ fn find_eligible_tap_creatures_targets(
         .battlefield
         .iter()
         .copied()
-        .filter(|id| {
-            state.objects.get(id).is_some_and(|obj| {
-                obj.controller == player
-                    && !obj.tapped
-                    && super::filter::matches_target_filter(state, obj.id, filter, &ctx)
-            })
-        })
+        .filter(|&id| resolution_tap_cost_eligible(state, id, player, filter, &ctx))
         .collect()
 }
 
@@ -206,13 +223,13 @@ fn find_eligible_team_tap_creatures_targets(
     let mut eligible = Vec::new();
     for &member in members {
         let ctx = FilterContext::from_ability_with_controller(ability, member);
-        eligible.extend(state.battlefield.iter().copied().filter(|id| {
-            state.objects.get(id).is_some_and(|obj| {
-                obj.controller == member
-                    && !obj.tapped
-                    && super::filter::matches_target_filter(state, obj.id, filter, &ctx)
-            })
-        }));
+        eligible.extend(
+            state
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|&id| resolution_tap_cost_eligible(state, id, member, filter, &ctx)),
+        );
     }
     eligible
 }
@@ -2134,19 +2151,49 @@ fn pay_ability_cost_inner(
             if eligible.len() < count_num {
                 return Ok(payment_failed("Not enough eligible cards in hand to discard"));
             }
-            state.waiting_for = WaitingFor::PayCost {
+            let waiting_for = match super::casting::DiscardCostSelection::new(
+                state,
                 player,
-                kind: PayCostKind::Discard,
-                choices: eligible,
-                count: count_num,
-                // CR 118.3: the turn-face-up handler requires exactly `count`.
-                min_count: count_num,
-                resume: CostResume::TurnFaceUp {
-                    source: *source,
-                    cost_source: *cost_source,
-                    remaining_cost: None,
-                },
+                source.object_id,
+                count_num,
+                eligible,
+                super::casting::DiscardCostRoute::TurnFaceUp,
+            ) {
+                // CR 702.37e + CR 701.9b + CR 404.3 + CR 400.2: nothing to choose or arrange.
+                // The selection handler pays the card and finishes the special action exactly
+                // as answering the prompt would. A turn-face-up cost is a single leaf
+                // (`supported_for_turn_face_up` refuses `Composite`), so no suffix remains.
+                super::casting::DiscardCostSelection::Forced(cards) => {
+                    super::morph::handle_turn_face_up_cost_selection(
+                        state,
+                        player,
+                        &PayCostKind::Discard,
+                        &cards,
+                        cards.len(),
+                        &cards,
+                        *source,
+                        *cost_source,
+                        None,
+                        events,
+                    )?
+                }
+                super::casting::DiscardCostSelection::Prompt { count, eligible } => {
+                    WaitingFor::PayCost {
+                        player,
+                        kind: PayCostKind::Discard,
+                        choices: eligible,
+                        count,
+                        // CR 118.3: the turn-face-up handler requires exactly `count`.
+                        min_count: count,
+                        resume: CostResume::TurnFaceUp {
+                            source: *source,
+                            cost_source: *cost_source,
+                            remaining_cost: None,
+                        },
+                    }
+                }
             };
+            state.waiting_for = waiting_for;
             return Ok(PaymentOutcome::Paused {
                 remaining_cost: None,
             });
@@ -2210,6 +2257,9 @@ fn pay_ability_cost_inner(
                     up_to: false,
                     unless_filter: None,
                     discard_frame: None,
+                    // CR 118.12: a cost discard belongs to the payment, never
+                    // to a standalone discard instruction.
+                    occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
                 };
             }
         }
@@ -4439,8 +4489,9 @@ fn can_pay_resolution(
         )
         .is_empty(),
         // CR 118.12 + CR 701.26a: Resolution-time optional tap-creatures costs
-        // are payable when enough currently untapped matching creatures can be
-        // selected. The concrete selection is surfaced through WaitingFor::PayCost.
+        // are payable when enough untapped matching permanents that can become
+        // tapped (CR 101.2) can be selected. The concrete selection is surfaced
+        // through WaitingFor::PayCost.
         AbilityCost::TapCreatures {
             requirement,
             filter,
@@ -4604,6 +4655,9 @@ fn can_pay_resolution(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::filter::matches_target_filter;
+    use crate::game::layers::evaluate_layers;
+    use crate::game::restrictions::object_cant_tap;
     use crate::game::scenario::GameScenario;
     use crate::types::ability::{
         BeholdCostAction, CardSelectionMode, CostObjectCount, DiscardSelfScope, Effect,
@@ -7686,6 +7740,71 @@ mod tests {
                 &ability,
             ),
             "CR 601.2h: a fixed `count: 1` tap cost is NOT payable with zero eligible creatures"
+        );
+    }
+
+    /// CR 118.3 + CR 701.26a + CR 101.2: a permanent that can't become tapped
+    /// (Ood Sphere's Red-Eye grants exactly this `CantTap` static to the goaded
+    /// creature) is not a resource for a resolution-time tap cost. Both
+    /// eligibility functions share `resolution_tap_cost_eligible`, so the
+    /// single-payer offer (Redcap Raiders' "you may tap an untapped non-Human
+    /// creature you control"), the payability probe, and the collective team
+    /// payment (Bow to My Command's "they may tap any number of untapped
+    /// creatures they control") all exclude it.
+    ///
+    /// Reverting the `object_cant_tap` conjunct puts the wall back in every set
+    /// (`[wall, a]`, `count(2)` payable, `[wall, a, b]`); reverting only one
+    /// caller to an inline closure fails that caller's assertion.
+    #[test]
+    fn resolution_tap_eligibility_excludes_a_permanent_that_cant_become_tapped() {
+        let mut scenario = GameScenario::new();
+        // A noncreature source added first, so the creature filter never
+        // admits it and the eligible sets hold only the creatures below.
+        let src = scenario.add_artifact_from_oracle(P0, "Powerstone", "").id();
+        let wall = scenario
+            .add_creature(P0, "Wall of Wood", 0, 3)
+            .with_static_definition(
+                StaticDefinition::new(StaticMode::CantTap).affected(TargetFilter::SelfRef),
+            )
+            .id();
+        let a = scenario.add_creature(P0, "Vanilla A", 2, 2).id();
+        let b = scenario.add_creature(P1, "Vanilla B", 2, 2).id();
+        // `object_cant_tap`'s fast path reads the layer-maintained static
+        // presence index.
+        evaluate_layers(&mut scenario.state);
+
+        let state = &scenario.state;
+        let ability = tap_cost_stub_ability(src);
+        let filter = TargetFilter::Typed(TypedFilter::creature());
+        let ctx = FilterContext::from_ability(&ability);
+        let tap_cost = |count| AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(count),
+            filter: filter.clone(),
+        };
+
+        // Reach guards: the wall is an untapped creature the filter admits and
+        // only the restriction stands between it and the eligible set; the
+        // source is never a candidate.
+        assert!(!state.objects[&wall].tapped);
+        assert!(matches_target_filter(state, wall, &filter, &ctx));
+        assert!(object_cant_tap(state, wall));
+        assert!(!matches_target_filter(state, src, &filter, &ctx));
+
+        assert_eq!(
+            find_eligible_tap_creatures_targets(state, P0, &ability, &filter),
+            vec![a],
+            "CR 101.2: a permanent that can't become tapped is never offered"
+        );
+        assert!(
+            !can_pay_resolution(state, P0, &tap_cost(2), &ability),
+            "CR 118.3: the restricted wall can't help pay a `count: 2` tap cost"
+        );
+        // Positive sibling: the unrestricted creature still pays `count: 1`.
+        assert!(can_pay_resolution(state, P0, &tap_cost(1), &ability));
+        assert_eq!(
+            find_eligible_team_tap_creatures_targets(state, &[P0, P1], &ability, &filter),
+            vec![a, b],
+            "CR 101.2: the collective team set excludes the restricted wall too"
         );
     }
 

@@ -170,7 +170,7 @@ describe("StackEntry", () => {
     expect(document.querySelector('[data-stack-entry="77"]')).toHaveAttribute("data-grouped-ids", "77 78");
   });
 
-  it("offers Revoke for an AllCopies yield after the source token has ceased", () => {
+  it("offers Revoke for an AllCopies yield after the source token has ceased", async () => {
     // CR 400.7 + CR 704.5d: a ceased token is gone from `objects`, so the entry
     // has no live source object to read a card_id from — the menu must match the
     // standing AllCopies yield via the engine-stamped `source_card_id` instead.
@@ -198,14 +198,320 @@ describe("StackEntry", () => {
     });
 
     render(
-      <StackEntry entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />,
+      <StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />,
     );
 
-    // The always-visible yield button opens the menu on a plain tap — no hidden
-    // long-press. Its label reflects the standing yield ("Auto-passing…").
-    fireEvent.click(screen.getByRole("button", { name: /auto-pass/i }));
+    // The yield button in the ability's open callout opens the menu on a plain tap — no
+    // hidden long-press. Its label reflects the standing yield ("Auto-passing…").
+    fireEvent.click(await screen.findByRole("button", { name: /auto-pass/i }));
 
     expect(screen.getByText("Revoke")).toBeInTheDocument();
+  });
+
+  describe("a covered ability row's strip", () => {
+    const ability: StackEntryType = buildStackEntry({
+      id: 77,
+      source_id: 42,
+      controller: 0,
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 42, ability: { targets: [], source_card_id: 7 }, source_name: "Ophiomancer" },
+      },
+    });
+    const mount = (calloutOpen: boolean, handlers: { onTap?: () => void; onDismissCallout?: () => void; onAskCallout?: () => void; onClaimCallout?: () => void } = {}) => {
+      const gameState = createGameState({ objects: {}, stack: [ability] });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      return render(
+        <StackEntry calloutOpen={calloutOpen} entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} {...handlers} />,
+      );
+    };
+    const card = () => document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
+
+    it("opens its bubble on the first tap, inspecting nothing; the next tap inspects", () => {
+      const onTap = vi.fn();
+      const { rerender } = mount(false, { onTap });
+      fireEvent.pointerDown(card(), { pointerType: "touch" });
+      act(() => card().focus());
+      fireEvent.click(card());
+      expect(onTap).toHaveBeenCalledTimes(1);
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onTap={onTap} />);
+      fireEvent.pointerDown(card(), { pointerType: "touch" });
+      fireEvent.click(card());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+    });
+
+    it("still inspects on a mouse click", () => {
+      mount(false);
+      fireEvent.pointerDown(card(), { pointerType: "mouse" });
+      fireEvent.click(card());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+    });
+
+    // Howard, 2026-12-06: the mock-up's bolt tab on the card shrinks its bubble back into the
+    // card and opens it again.
+    it("has a bolt tab that shuts its open bubble and claims a shut one", () => {
+      const onDismissCallout = vi.fn();
+      const onAskCallout = vi.fn();
+      const onClaimCallout = vi.fn();
+      const onTap = vi.fn();
+      const { rerender } = mount(false, { onDismissCallout, onAskCallout, onClaimCallout, onTap });
+      const tab = () => screen.getByTestId("stack-callout-toggle");
+      expect(tab()).toHaveAccessibleName("Show ability text");
+      expect(tab()).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(tab());
+      expect(onClaimCallout).toHaveBeenCalledTimes(1);
+      expect(onDismissCallout).not.toHaveBeenCalled();
+      rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onDismissCallout={onDismissCallout} onAskCallout={onAskCallout} onClaimCallout={onClaimCallout} onTap={onTap} />);
+      expect(tab()).toHaveAccessibleName("Hide ability text");
+      expect(tab()).toHaveAttribute("aria-expanded", "true");
+      expect(tab()).toHaveAttribute("aria-controls", screen.getByTestId("stack-callout").id);
+      fireEvent.click(tab());
+      expect(onDismissCallout).toHaveBeenCalledTimes(1);
+      expect(onClaimCallout).toHaveBeenCalledTimes(1);
+      // Its own press: not the card's click, inspect or tap.
+      expect(onAskCallout).not.toHaveBeenCalled();
+      expect(onTap).not.toHaveBeenCalled();
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
+    // Sol, 2026-12-06: focus on the tab must not swallow the game's shortcuts. Its keys are
+    // the card's: Enter and Space stay on it (the card keeps a nested control's activation
+    // keys), every other key reaches the window's shortcuts.
+    it("lets keys other than Enter and Space reach the game's shortcuts from its bolt tab", () => {
+      mount(true);
+      const tab = screen.getByTestId("stack-callout-toggle");
+      const reached: string[] = [];
+      const onWindowKey = (event: KeyboardEvent) => reached.push(event.key);
+      window.addEventListener("keydown", onWindowKey);
+      try {
+        act(() => tab.focus());
+        for (const key of ["?", "f", "z", "Enter", " "]) fireEvent.keyDown(tab, { key });
+      } finally {
+        window.removeEventListener("keydown", onWindowKey);
+      }
+      expect(reached).toEqual(["?", "f", "z"]);
+    });
+
+    it("shuts its bubble on Escape from the card, or from inside the bubble back to the card", async () => {
+      const onDismissCallout = vi.fn();
+      mount(true, { onDismissCallout });
+      const bell = await screen.findByRole("button", { name: /auto-pass/i });
+      act(() => card().focus());
+      // Reach guard: focus arriving at the card from outside does open its preview.
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      // Escape on the card shuts the bubble and puts the card's preview away.
+      fireEvent.keyDown(card(), { key: "Escape" });
+      expect(onDismissCallout).toHaveBeenCalledTimes(1);
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      // Focus arrives again (its preview opens), then moves into the bubble: the preview stays.
+      act(() => card().blur());
+      act(() => card().focus());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      act(() => bell.focus());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      // Escape inside the bubble: focus goes back to the live card, and no preview is left open
+      // or opened by that return.
+      fireEvent.keyDown(bell, { key: "Escape" });
+      expect(onDismissCallout).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(card());
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+  });
+
+  // The callout is portaled to the end of <body>, so the browser's own Tab order reaches it
+  // last. Tab bridges card -> callout -> after the card only when focus came from the card;
+  // focus that arrived from the page's last control must leave natively, or Tab loops forever.
+  it("bridges Tab through the callout only when focus came from its card", async () => {
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    const entry: StackEntryType = buildStackEntry({
+      id: 77,
+      source_id: 42,
+      controller: 0,
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 42, ability: { targets: [], source_card_id: 7 }, source_name: "Ophiomancer" },
+      },
+    });
+    const gameState = createGameState({ objects: {}, stack: [entry] });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(
+      <>
+        <StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />
+        <button type="button">After the stack</button>
+      </>,
+    );
+    await screen.findByRole("button", { name: /auto-pass/i });
+    const tabbable = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const card = document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
+    const callout = screen.getByTestId("stack-callout");
+    const after = screen.getByRole("button", { name: "After the stack" });
+    const inCard = [card, ...card.querySelectorAll<HTMLElement>(tabbable)];
+    const inCallout = [...callout.querySelectorAll<HTMLElement>(tabbable)];
+    const lastInCard = inCard[inCard.length - 1];
+    const lastInCallout = inCallout[inCallout.length - 1];
+
+    // From the card: Tab goes into the callout, and out of its last control to after the card.
+    act(() => lastInCard.focus());
+    fireEvent.keyDown(lastInCard, { key: "Tab" });
+    expect(document.activeElement).toBe(inCallout[0]);
+    fireEvent.focusIn(inCallout[0], { relatedTarget: lastInCard });
+    act(() => lastInCallout.focus());
+    fireEvent.keyDown(lastInCallout, { key: "Tab" });
+    expect(document.activeElement).toBe(after);
+
+    // From the page's last control: the browser moves focus on, so nothing is intercepted.
+    act(() => lastInCallout.focus());
+    fireEvent.focusIn(lastInCallout, { relatedTarget: after });
+    expect(fireEvent.keyDown(lastInCallout, { key: "Tab" })).toBe(true);
+    expect(document.activeElement).toBe(lastInCallout);
+    rects.mockRestore();
+  });
+
+  // A row hidden while its card flies (the flight veil hides it with visibility) cannot take
+  // focus, so Tab out of the bubble skips it, as the browser's own Tab would.
+  it("skips a row hidden by a card flight when Tab leaves the callout", async () => {
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    const entry: StackEntryType = buildStackEntry({
+      id: 77,
+      source_id: 42,
+      controller: 0,
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 42, ability: { targets: [], source_card_id: 7 }, source_name: "Ophiomancer" },
+      },
+    });
+    const gameState = createGameState({ objects: {}, stack: [entry] });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(
+      <>
+        <StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />
+        <div style={{ visibility: "hidden" }}>
+          <button type="button">Veiled row</button>
+        </div>
+        <button type="button">After the stack</button>
+      </>,
+    );
+    await screen.findByRole("button", { name: /auto-pass/i });
+    const tabbable = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const card = document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
+    const callout = screen.getByTestId("stack-callout");
+    const inCard = [card, ...card.querySelectorAll<HTMLElement>(tabbable)];
+    const inCallout = [...callout.querySelectorAll<HTMLElement>(tabbable)];
+    const lastInCard = inCard[inCard.length - 1];
+    const lastInCallout = inCallout[inCallout.length - 1];
+
+    act(() => lastInCard.focus());
+    fireEvent.keyDown(lastInCard, { key: "Tab" });
+    // Reach guard: the bridge took focus into the callout.
+    expect(document.activeElement).toBe(inCallout[0]);
+    fireEvent.focusIn(inCallout[0], { relatedTarget: lastInCard });
+    act(() => lastInCallout.focus());
+    fireEvent.keyDown(lastInCallout, { key: "Tab" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "After the stack" }));
+    rects.mockRestore();
+  });
+
+  // An ability's text longer than its 40vh cap scrolls, so the keyboard must reach it: the
+  // card's Tab bridge stops on the text before the bubble's controls, and only when it
+  // overflows (short text adds no tab stop).
+  it("puts overflowing ability text in the Tab bridge, before the bubble's controls", async () => {
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    let overflowing = true;
+    const scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "stack-callout-description" && overflowing ? 900 : 0;
+    });
+    const clientHeight = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "stack-callout-description" ? 300 : 0;
+    });
+    try {
+      const longText = Array.from({ length: 40 }, (_, line) => `Line ${line + 1} of the ability.`).join("\n");
+      const entry: StackEntryType = buildStackEntry({
+        id: 78,
+        source_id: 43,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 43, ability: { targets: [], source_card_id: 8 }, source_name: "Ophiomancer", description: longText },
+        },
+      });
+      const gameState = createGameState({ objects: {}, stack: [entry] });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      const view = render(
+        <StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />,
+      );
+      await screen.findByRole("button", { name: /auto-pass/i });
+      const description = screen.getByTestId("stack-callout-description");
+      expect(description).toHaveAttribute("tabindex", "0");
+      expect(description).toHaveTextContent("Line 40 of the ability.");
+      const card = document.querySelector<HTMLElement>('[data-stack-entry="78"]')!;
+      const tabbable = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      const inCard = [card, ...card.querySelectorAll<HTMLElement>(tabbable)];
+      const lastInCard = inCard[inCard.length - 1];
+      act(() => lastInCard.focus());
+      fireEvent.keyDown(lastInCard, { key: "Tab" });
+      expect(document.activeElement).toBe(description);
+
+      // Text that fits adds no tab stop.
+      overflowing = false;
+      view.rerender(<StackEntry calloutOpen entry={{ ...entry }} index={0} isTop isPending cardSize={{ width: 120, height: 170 }} />);
+      await vi.waitFor(() => expect(screen.getByTestId("stack-callout-description")).not.toHaveAttribute("tabindex"));
+    } finally {
+      rects.mockRestore();
+      scrollHeight.mockRestore();
+      clientHeight.mockRestore();
+    }
+  });
+
+  // A board shorter than the bubble caps the bubble's content, which then scrolls: the card's
+  // Tab bridge stops on that content first, before its text and controls.
+  it("puts a bubble capped by a short board in the Tab bridge, before its controls", async () => {
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    // Far taller than the screen, so no board holds it.
+    const offsetHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "stack-callout" ? 5000 : 0;
+    });
+    try {
+      const entry: StackEntryType = buildStackEntry({
+        id: 79,
+        source_id: 44,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 44, ability: { targets: [], source_card_id: 8 }, source_name: "Ophiomancer", description: "At the beginning of each upkeep, if you control no Snakes, create a 1/1 black Snake creature token with deathtouch." },
+        },
+      });
+      const gameState = createGameState({ objects: {}, stack: [entry] });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      render(<StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />);
+      await screen.findByRole("button", { name: /auto-pass/i });
+      const content = await screen.findByTestId("stack-callout-content");
+      await vi.waitFor(() => expect(content).toHaveAttribute("tabindex", "0"));
+      expect(content.style.maxHeight).not.toBe("");
+      expect(screen.getByTestId("stack-callout-description")).not.toHaveAttribute("tabindex");
+      const card = document.querySelector<HTMLElement>('[data-stack-entry="79"]')!;
+      const tabbable = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      const inCard = [card, ...card.querySelectorAll<HTMLElement>(tabbable)];
+      const lastInCard = inCard[inCard.length - 1];
+      act(() => lastInCard.focus());
+      fireEvent.keyDown(lastInCard, { key: "Tab" });
+      expect(document.activeElement).toBe(content);
+    } finally {
+      rects.mockRestore();
+      offsetHeight.mockRestore();
+    }
   });
 
   it("labels a sourceless rule ability with the engine's name and invents nothing", () => {
@@ -243,7 +549,7 @@ describe("StackEntry", () => {
     expect(screen.queryByAltText("Unknown")).not.toBeInTheDocument();
   });
 
-  it("shows the engine-authored revealed card names for its own entry only", () => {
+  it("shows the engine-authored revealed card names for its own entry only", async () => {
     // CR 701.20a: the card stays revealed while this trigger is on the stack.
     // The engine publishes its name keyed by stack entry; the chip renders it.
     const entry: StackEntryType = buildStackEntry({
@@ -275,11 +581,12 @@ describe("StackEntry", () => {
     });
 
     const { rerender } = render(
-      <StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />,
+      <StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />,
     );
-    expect(screen.getByTestId("stack-revealed-cards")).toHaveTextContent("Revealed: Three Drop");
+    // The bubble is drawn in its board once its card is in, a frame after the card mounts.
+    expect(await screen.findByTestId("stack-revealed-cards")).toHaveTextContent("Revealed: Three Drop");
 
-    rerender(<StackEntry entry={other} index={1} isTop={false} cardSize={{ width: 120, height: 168 }} />);
+    rerender(<StackEntry calloutOpen entry={other} index={1} isTop={false} cardSize={{ width: 120, height: 168 }} />);
     expect(screen.queryByTestId("stack-revealed-cards")).not.toBeInTheDocument();
   });
 
@@ -315,7 +622,7 @@ describe("StackEntry", () => {
     expect(screen.queryByAltText("Unknown")).not.toBeInTheDocument();
   });
 
-  it("shows a discoverable yield button on a triggered ability and opens the menu on tap", () => {
+  it("shows a discoverable yield button on a triggered ability and opens the menu on tap", async () => {
     const entry: StackEntryType = buildStackEntry({
       id: 88,
       source_id: 50,
@@ -340,11 +647,11 @@ describe("StackEntry", () => {
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     });
 
-    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
 
     // Discoverable: the control is present with no hidden gesture, and the menu
     // stays closed until the button is tapped.
-    const button = screen.getByRole("button", { name: /auto-pass/i });
+    const button = await screen.findByRole("button", { name: /auto-pass/i });
     expect(screen.queryByText("Only this one")).not.toBeInTheDocument();
 
     fireEvent.click(button);
@@ -353,7 +660,7 @@ describe("StackEntry", () => {
     expect(screen.getByText("All copies")).toBeInTheDocument();
   });
 
-  it("dispatches a scoped SetPriorityYield when a menu option is chosen", () => {
+  it("dispatches a scoped SetPriorityYield when a menu option is chosen", async () => {
     const entry: StackEntryType = buildStackEntry({
       id: 88,
       source_id: 50,
@@ -378,9 +685,9 @@ describe("StackEntry", () => {
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     });
 
-    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /auto-pass/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /auto-pass/i }));
 
     // Realistic pointer sequence: pointerdown fires PopoverMenu's window-level
     // outside-click listener BEFORE the click. If that listener wrongly treats a
@@ -420,7 +727,7 @@ describe("StackEntry", () => {
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     });
 
-    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
 
     expect(screen.queryByRole("button", { name: /auto-pass/i })).not.toBeInTheDocument();
   });
@@ -465,7 +772,7 @@ describe("StackEntry", () => {
     expect(screen.getAllByText("Brotherhood's End deals 3 damage.")).toHaveLength(2);
 
     rerender(
-      <StackEntry entry={trigger} index={0} isTop cardSize={{ width: 120, height: 168 }} details={details} />,
+      <StackEntry calloutOpen entry={trigger} index={0} isTop cardSize={{ width: 120, height: 168 }} details={details} />,
     );
     expect(screen.queryByRole("region", { name: "Selected modes" })).not.toBeInTheDocument();
 

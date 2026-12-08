@@ -7827,6 +7827,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         keywords: lki.keywords.clone(),
         trigger_definitions: Vec::new(),
         trigger_source_context: None,
+        departure_copy: None,
         power: lki.power,
         toughness: lki.toughness,
         // CR 208.4b + CR 613.4b: Carry base P/T into the synthesized record so
@@ -29356,6 +29357,7 @@ mod tests {
             keywords: vec![Keyword::Changeling],
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
+            departure_copy: None,
             power: Some(2),
             toughness: Some(3),
             base_power: Some(2),
@@ -33426,6 +33428,7 @@ mod attached_set_host_filter_tests {
         let source = creature(&mut state, PlayerId(0), "Trigger source");
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(source, host)],
+            blocker_incarnations: Vec::new(),
         });
         let filter = host_filter(TargetFilter::ParentTarget);
         let mut ability = ability(destroyed(), vec![]);
@@ -33897,6 +33900,7 @@ mod attached_set_host_filter_tests {
         // fire).
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         });
         let source_ctx = FilterContext::from_source_with_controller(blocker, PlayerId(0));
         assert!(matches_target_filter(

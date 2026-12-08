@@ -33,7 +33,7 @@
     "commandZone": "Zona de mando",
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Omitir ventanas de prioridad de poco uso (experimental)",
-    "skipLowUsePriorityWindowsDescription": "Pasa automáticamente tus propias ventanas de prioridad con la pila vacía durante el mantenimiento, el paso de robar y el paso final. Las paradas de fase y el Control total siguen pausando.",
+    "skipLowUsePriorityWindowsDescription": "Pasa el mantenimiento, el robo y el final con la pila vacía en cada turno, aunque pudieras lanzar un instantáneo o usar una habilidad. Las paradas de fase y el Control total siguen pausando.",
     "priorityAlerts": "Alertas de prioridad",
     "priorityAlertVisual": "Brillo",
     "priorityAlertSound": "Sonido",

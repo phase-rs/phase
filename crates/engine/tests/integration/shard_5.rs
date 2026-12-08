@@ -43,6 +43,7 @@ mod reveal_this_way_single_execution;
 mod reveal_until_routed_damage_count;
 mod reveal_until_simultaneous_kept_delivery;
 mod revealed_card_type_disjunction_518;
+mod revealed_not_put_remainder;
 mod revenant_patriarch_skip_combat;
 mod rhys_evermore_remove_counters;
 mod ria_ivor_bane_of_bladehold;
