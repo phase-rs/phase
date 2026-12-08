@@ -5451,8 +5451,9 @@ fn filtered_tracked_set_size(
             // CR 730.2 + CR 730.3: a merged permanent is one permanent, so
             // permanent/object-noun counts collapse its absorbed components
             // (they carry `split_from_merge_survivor`) and count the survivor
-            // once. Card-noun counts ("for each card exiled this way") keep
-            // every component, since each is a card.
+            // once. Card-noun counts ("for each card exiled this way") can
+            // include each component that is a card and matches the count's
+            // filter (CR 108.2b: a token component is not a card).
             if !counts_cards
                 && state
                     .objects
