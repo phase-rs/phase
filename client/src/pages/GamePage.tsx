@@ -2621,6 +2621,7 @@ interface MulliganPanelProps {
   subtitle: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  scale?: "screen";
 }
 
 function MulliganPanel({
@@ -2629,6 +2630,7 @@ function MulliganPanel({
   subtitle,
   children,
   footer,
+  scale,
 }: MulliganPanelProps) {
   // Reuse the DialogHost peek affordance so the player can slide the (large)
   // mulligan modal out of the way to see the table — identical collapse
@@ -2639,8 +2641,11 @@ function MulliganPanel({
   return (
     <>
     <div
-      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto px-2 py-2 lg:px-4 lg:py-6"
-      style={{ pointerEvents: peeked ? "none" : undefined }}
+      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto px-2 py-2 lg:px-[calc(1rem*var(--mulligan-panel-scale))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
+      style={{
+        pointerEvents: peeked ? "none" : undefined,
+        "--mulligan-panel-scale": scale === "screen" ? "var(--screen-scale)" : 1,
+      } as React.CSSProperties}
     >
       <motion.div
         className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(31,41,55,0.55),rgba(2,6,23,0.92)_58%,rgba(2,6,23,0.98))]"
@@ -2649,44 +2654,49 @@ function MulliganPanel({
       />
       <div className="relative flex min-h-full items-center justify-center pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]">
         {/* Grow with the card row so a whole hand shows without scrolling when
-            the viewport fits it; never narrower than 72rem (or the viewport),
-            never wider than the viewport (the row scrolls again below that). */}
+            the viewport fits it, with a minimum of 72rem before scaling.
+            Below that, cap the dialog at the viewport and scroll the row. */}
         {/* A non-modal dialog, so useKeyboardShortcuts leaves Enter/Space to
             the panel's controls; no aria-modal because it can be peeked away. */}
         <motion.div
-          className="card-scale-reset pointer-events-auto relative z-10 w-fit min-w-[min(100%,72rem)] max-w-full"
+          className="card-scale-reset pointer-events-auto relative z-10 w-fit min-w-[min(100%,calc(72rem*var(--mulligan-panel-scale)))] max-w-full"
           role="dialog"
           aria-labelledby={titleId}
           initial={{ opacity: 0, y: 18, scale: 0.98 }}
           animate={{ opacity: 1, scale: 1, ...slideTransform }}
           transition={{ duration: 0.24, ease: "easeOut" }}
         >
-          <div className="flex w-full flex-col overflow-hidden rounded-[12px] border border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)]">
-            <div className="modal-header-compact border-b border-white/10">
-              <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500">
-                {eyebrow}
+          {/* The capped card faces scale with their chrome. Keep the peek
+              transform outside the zoom (it moves in viewport coordinates),
+              and don't zoom nested chrome such as the art fallback twice. */}
+          <div className={`relative [zoom:var(--mulligan-panel-scale)] ${scale === "screen" ? "[--screen-scale:1]" : ""}`}>
+            <div className="flex w-full flex-col overflow-hidden rounded-[12px] border border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)]">
+              <div className="modal-header-compact border-b border-white/10">
+                <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500">
+                  {eyebrow}
+                </div>
+                <h2 id={titleId} className="font-semibold text-white">
+                  {title}
+                </h2>
+                <p className="modal-subtitle max-w-2xl text-slate-400">
+                  {subtitle}
+                </p>
+                <OpeningTurnPosition />
               </div>
-              <h2 id={titleId} className="font-semibold text-white">
-                {title}
-              </h2>
-              <p className="modal-subtitle max-w-2xl text-slate-400">
-                {subtitle}
-              </p>
-              <OpeningTurnPosition />
+
+              <div className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5">{children}</div>
+
+              {footer && (
+                <div className="border-t border-white/10 bg-black/15 px-3 py-2 lg:px-6 lg:py-4">
+                  {footer}
+                </div>
+              )}
             </div>
-
-            <div className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5">{children}</div>
-
-            {footer && (
-              <div className="border-t border-white/10 bg-black/15 px-3 py-2 lg:px-6 lg:py-4">
-                {footer}
-              </div>
-            )}
+            <PeekTab
+              direction={isNarrow ? "bottom" : "right"}
+              onClick={togglePeek}
+            />
           </div>
-          <PeekTab
-            direction={isNarrow ? "bottom" : "right"}
-            onClick={togglePeek}
-          />
         </motion.div>
       </div>
     </div>
@@ -2800,6 +2810,7 @@ function MulliganDecisionPrompt({
   const handObjects = player.hand.map((id) => objects[id]).filter(Boolean);
   return (
     <MulliganPanel
+      scale="screen"
       eyebrow={
         mulliganCount > 0
           ? t("gamePage.mulligan.eyebrowMulligan", { count: mulliganCount })
@@ -3049,6 +3060,7 @@ function MulliganBottomCardsPrompt({
 
   return (
     <MulliganPanel
+      scale="screen"
       eyebrow={
         openingHandBottom
           ? t("gamePage.bottomCards.eyebrowTinyLeaders")
