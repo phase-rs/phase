@@ -10,14 +10,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { tabbableElements } from "../ui/focusTarget.ts";
+import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 
-/** The first element Tab reaches after `anchor` in the page, outside any open menu. */
+/** The element Tab reaches after `anchor` in the page's tab order, outside any open menu. */
 function tabbableAfter(anchor: HTMLElement): HTMLElement | undefined {
-  return tabbableElements(document.body).find((element) =>
-    !element.closest('[role="menu"]')
-    && Boolean(anchor.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)
-    && !anchor.contains(element));
+  return tabStopAfter(anchor, tabbableElements(document.body), (element) => Boolean(element.closest('[role="menu"]')));
 }
 
 const MENU_GAP_PX = 4;

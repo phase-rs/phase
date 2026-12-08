@@ -7691,6 +7691,200 @@ fn an_unanswered_interruption_survives_a_save_and_load() {
     assert!(priority::auto_pass_interrupted(&loaded, PlayerId(0)));
 }
 
+/// CR 117.1 + CR 117.4 + CR 732.2c: the run pause is visibility only and stays
+/// separate from the pass offer. P0 on Full Control begins Resolve All over
+/// three Scute Swarm landfall triggers and is parked at its own window. The
+/// CR 732.2c divergence latch withholds P0's pass, and the pause is still
+/// published beside `pass_destination == None`. The latch is not reachable
+/// through public actions with a committed run (the reducer refuses
+/// `BeginResolveAll` first), so it is seeded here, as the `priority.rs` guard
+/// tests do. `must_diverge` is `pub(crate)`, so this stays in-crate.
+#[test]
+fn a_withheld_pass_keeps_the_full_control_run_pause_published() {
+    use crate::database::card_db::CardDatabase;
+    use crate::game::derived_views::{derive_filtered_views, PassDestination, StackRunPause};
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::game::visibility::filter_state_for_viewer;
+    use crate::types::phase::Phase;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let mut scenario = GameScenario::new_n_player(2, 0x5C07E);
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Scute Swarm", Zone::Battlefield, &db);
+    }
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("a seat may set its own mode");
+    let card_id = runner.state().objects[&forest].card_id;
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::PlayLand {
+            object_id: forest,
+            card_id,
+        },
+    )
+    .expect("playing the Forest is legal");
+    if let WaitingFor::OrderTriggers { triggers, .. } = runner.state().waiting_for.clone() {
+        let order = (0..triggers.len()).collect();
+        apply(runner.state_mut(), P0, GameAction::OrderTriggers { order })
+            .expect("the identity order is legal");
+    }
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("P0 begins Resolve All");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach guard: the run waits on P0, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(!runner.state().stack.is_empty());
+
+    let views = |state: &GameState, seat: PlayerId| {
+        let filtered = filter_state_for_viewer(state, seat);
+        derive_filtered_views(state, &filtered, Some(seat))
+    };
+
+    // Latch-less reach guard: the pause and the pass are both published, so
+    // the withheld case below differs only by the latch.
+    let before = views(runner.state(), P0);
+    assert_eq!(before.stack_run_pause, Some(StackRunPause::FullControl));
+    assert_eq!(before.pass_destination, Some(PassDestination::Resolve));
+
+    // Negative: a latch on another seat leaves P0's pass offered.
+    runner.state_mut().precast_shortcut_runtime.must_diverge = Some(P1);
+    let other_seat = views(runner.state(), P0);
+    assert_eq!(other_seat.stack_run_pause, Some(StackRunPause::FullControl));
+    assert_eq!(other_seat.pass_destination, Some(PassDestination::Resolve));
+
+    // The latch on P0 withholds its pass; the pause stays published.
+    runner.state_mut().precast_shortcut_runtime.must_diverge = Some(P0);
+    let withheld = views(runner.state(), P0);
+    assert_eq!(
+        withheld.stack_run_pause,
+        Some(StackRunPause::FullControl),
+        "visible stays separate from enabled"
+    );
+    assert_eq!(
+        withheld.pass_destination, None,
+        "the latch withholds the pass"
+    );
+}
+
+/// CR 117.3d: an owner whose Auto-pass window was interrupted keeps the window
+/// for a fresh decision, but that is not a Full Control stop, so no run pause
+/// is published. P0 parks a committed Resolve All run at its own window over
+/// three Scute Swarm landfall triggers (reached on Full Control, because a
+/// Standard owner's run does not stay parked there), then drops to Auto-pass
+/// with the interruption latch set, as `an_unanswered_interruption_survives_a_save_and_load`
+/// seeds it. No opposing response sets the latch any more (Auto-pass passes
+/// them), so it reaches a live game only from an older save or replay; it is
+/// `pub(crate)` state, so this stays in-crate.
+#[test]
+fn an_interrupted_auto_pass_owner_publishes_no_run_pause() {
+    use crate::database::card_db::CardDatabase;
+    use crate::game::derived_views::{derive_filtered_views, StackRunPause};
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::game::visibility::filter_state_for_viewer;
+    use crate::types::phase::Phase;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let mut scenario = GameScenario::new_n_player(2, 0x5C07E);
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Scute Swarm", Zone::Battlefield, &db);
+    }
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("a seat may set its own mode");
+    let card_id = runner.state().objects[&forest].card_id;
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::PlayLand {
+            object_id: forest,
+            card_id,
+        },
+    )
+    .expect("playing the Forest is legal");
+    if let WaitingFor::OrderTriggers { triggers, .. } = runner.state().waiting_for.clone() {
+        let order = (0..triggers.len()).collect();
+        apply(runner.state_mut(), P0, GameAction::OrderTriggers { order })
+            .expect("the identity order is legal");
+    }
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("P0 begins Resolve All");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach guard: the run waits on P0, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let views = |state: &GameState, seat: PlayerId| {
+        let filtered = filter_state_for_viewer(state, seat);
+        derive_filtered_views(state, &filtered, Some(seat))
+    };
+    // Reach guard: while P0 holds Full Control the same run publishes its pause.
+    assert_eq!(
+        views(runner.state(), P0).stack_run_pause,
+        Some(StackRunPause::FullControl)
+    );
+
+    // P0 leaves Full Control for Auto-pass and the window is interrupted.
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P0, PriorityPassingMode::AutoPass);
+    runner.state_mut().priority_passing_interrupted.insert(P0);
+
+    // Reach guard: the stop is the interruption, not Full Control, and the run
+    // is still P0's committed run at P0's own window.
+    assert!(!priority::holds_full_control(runner.state(), P0));
+    assert!(session_holder_stop(runner.state(), P0) == Some(SessionHolderStop::Interrupted));
+    assert!(matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert!(runner
+        .state()
+        .stack_resolution_session
+        .as_ref()
+        .is_some_and(|session| session.representatives.contains(&P0)));
+
+    assert_eq!(
+        views(runner.state(), P0).stack_run_pause,
+        None,
+        "an interruption is not a Full Control stop"
+    );
+}
+
 fn arm_end_of_turn() -> GameAction {
     GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {

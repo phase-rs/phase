@@ -589,6 +589,29 @@ pub(super) fn feed_paused_token_clause_after_action(
     }
 }
 
+/// CR 616.1 + CR 616.1f + CR 605.4a: answer an open replacement choice. When the
+/// choice belongs to a paused accepted triggered mana ability, the answer runs in
+/// that occurrence's scope and the occurrence then finishes (its tail runs and the
+/// interrupted tap or payment resumes once). With no live carrier both hooks are no-ops.
+pub(super) fn answer_replacement_choice(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    answer: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
+) -> Result<WaitingFor, EngineError> {
+    let event_start = events.len();
+    let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
+        answer(state, events)
+    })?;
+    if let super::triggers::TriggeredManaReadiness::Resumed { wait, .. } =
+        super::triggers::finish_accepted_triggered_mana_action(state, events, event_start)?
+    {
+        let wait = *wait;
+        state.waiting_for = wait.clone();
+        return Ok(wait);
+    }
+    Ok(produced)
+}
+
 /// CR 616.1 + CR 510.2 + CR 702.15b: the CR 616.1 round trip, plus the one turn-based
 /// action that can be parked waiting on it.
 ///
@@ -1874,9 +1897,11 @@ fn finish_replacement_execute_epilogue(
     // activation cost payment paused during discard or sacrifice. Never
     // under a counter-cost root whose replacement subtree is still live:
     // the common boundary below finishes that subtree and the root first.
+    // CR 605.4a: a live triggered-mana carrier owns the interrupted payment and resumes it itself.
     if matches!(waiting_for, WaitingFor::Priority { .. })
         && (state.pending_cast.is_some() || state.pending_discard_for_cost.is_some())
         && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
+        && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
     {
         // CR 800.4a + CR 701.68a + CR 733.1: losing the recipient abandons
         // the placement. The payer cannot finish casting with that cost unpaid.
@@ -3994,8 +4019,10 @@ fn handle_replacement_choice_inner(
             // cast or activation cost payment resumes through the same authority
             // the delivered arm uses; a prevented event still leaves the cost
             // paid.
+            // CR 605.4a: a live triggered-mana carrier owns the interrupted payment and resumes it itself.
             if (state.pending_cast.is_some() || state.pending_discard_for_cost.is_some())
                 && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
+                && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
             {
                 // CR 614.11a: finish the whole draw instruction (its remaining
                 // units and their substitutes) before the interrupted payer

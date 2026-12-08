@@ -135,3 +135,28 @@ export function tabbableElements(container: HTMLElement): HTMLElement[] {
     })
     .map(({ element }) => element);
 }
+
+/** The stop Tab reaches after `anchor` and everything inside it, in the tab order of `stops`
+ *  (as `tabbableElements` gives it), passing over any stop `skip` names. Where neither `anchor`
+ *  nor anything inside it is a stop, Tab goes on from its place in the document. */
+export function tabStopAfter(
+  anchor: HTMLElement,
+  stops: HTMLElement[],
+  skip: (element: HTMLElement) => boolean = () => false,
+): HTMLElement | undefined {
+  const eligible = (element: HTMLElement) =>
+    !anchor.contains(element) && !skip(element);
+  let last = -1;
+  stops.forEach((element, index) => {
+    if (anchor.contains(element)) last = index;
+  });
+  if (last >= 0) return stops.slice(last + 1).find(eligible);
+  return stops.find(
+    (element) =>
+      eligible(element) &&
+      Boolean(
+        anchor.compareDocumentPosition(element) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+  );
+}
