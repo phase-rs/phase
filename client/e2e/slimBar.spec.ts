@@ -790,3 +790,39 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160]]) {
     }
   });
 }
+
+// Whatever already sits beside the bar stays put when Undo appears. The sandbox
+// life button is one such control, but only exists in a development sandbox, so
+// a stand-in takes its place at the head of the column.
+for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 900, "open", false], [1366, 1024, "open", true], [1920, 1080, "closed", false]] as const) test.describe(`${width}x${height} Undo appearing, log ${log}`, () => {
+  test.use({ hasTouch: touch, isMobile: touch });
+  test(`nothing beside or on the bar moves when Undo appears, ${width}x${height} with the log ${log}`, async ({ page }) => {
+    await load(page, width, height, log, 4, 4, "reduce", 12);
+    await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+    await page.locator("[data-player-hud-side-controls]").evaluate((column) => {
+      const stand = document.createElement("button");
+      stand.setAttribute("data-stand-in", "");
+      stand.textContent = "Life";
+      stand.style.height = "25px";
+      column.prepend(stand);
+    });
+    const read = () => page.evaluate(() => Object.fromEntries(Object.entries({
+      standIn: "[data-stand-in]",
+      bar: "[data-player-bar-layout]",
+      mode: '[data-testid="bar-mode-chip"]',
+      column: '[data-testid="action-column"]',
+      status: '[data-testid="action-rail-status-row"] [role="status"]',
+      hand: "[data-player-hand]",
+    }).map(([name, selector]) => {
+      const rect = document.querySelector(selector)!.getBoundingClientRect();
+      return [name, [rect.x, rect.y, rect.width, rect.height].map(Math.round).join(",")];
+    })));
+
+    await page.waitForTimeout(1500);
+    await expect(page.locator("[data-undo-button]")).toHaveCount(0);
+    const before = await read();
+    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await expect(page.locator("[data-undo-button]")).toBeVisible();
+    await expect.poll(read).toEqual(before);
+  });
+});

@@ -223,6 +223,8 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
     </>
   );
   const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
+  // Over the slim bar the column is bottom-anchored and drawn upward, so Undo
+  // arriving above moves nothing that was already there.
   // The rail copy stays in normal DOM/tab order, before its status/hand chips.
   // Counter the rail's box scale so shrinking it cannot shrink the 44px touch
   // extensions. Padding contains both extensions, including above a hint.
@@ -231,8 +233,8 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
       data-player-hud-side-controls=""
       data-placement={sideControlsDocked ? "rail" : "side"}
       style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / ${railScale})` } : undefined}
-      className={`pointer-events-none z-20 flex w-max flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
-        sideControlsDocked ? "relative touch-tablet:py-[11px]" : `absolute left-full ml-1 ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
+      className={`pointer-events-none z-20 flex w-max ${slimBar ? "flex-col-reverse" : "flex-col"} gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
+        sideControlsDocked ? "relative items-end touch-tablet:py-[11px]" : `absolute left-full ml-1 items-start ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
       }`}
     >
       <SandboxLifeCorrection />

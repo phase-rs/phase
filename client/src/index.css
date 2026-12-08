@@ -590,9 +590,8 @@ select.select-dark option {
 }
 
 .split-seat-band {
-  --seat-header-base: 3.5rem;
   /* The seat header zooms itself; the band grows by what that adds. */
-  flex-basis: calc(60% + var(--seat-header-base) * var(--screen-scale) - var(--seat-header-base));
+  flex-basis: calc(60% + 3.5rem * (var(--split-chrome-scale, var(--screen-scale)) - 1));
 }
 
 @media (min-width: 1200px) {
