@@ -16,6 +16,7 @@ import type {
   DamageKnockbackSpec,
 } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
 import type { StepEffect, VfxQuality } from "../types.ts";
+import type { StepLandings } from "../stepLandings.ts";
 
 export interface Point {
   x: number;
@@ -245,4 +246,4 @@ export interface ChoreographyContext {
 /** One event kind's Classic presentation. The registry only calls it for its
  *  own event type; each module narrows `effect.event` before reading the
  *  payload. */
-export type Choreography = (effect: StepEffect, context: ChoreographyContext) => void;
+export type Choreography = (effect: StepEffect, context: ChoreographyContext & { readonly landings: StepLandings }) => void;

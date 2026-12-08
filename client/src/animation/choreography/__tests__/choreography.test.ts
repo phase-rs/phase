@@ -11,12 +11,13 @@ import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
-import { type AnimationEvent, CARD_SLAM_FLIGHT_MS, type StepEffect } from "../../types.ts";
+import { type AnimationEvent, type StepEffect } from "../../types.ts";
 import type { BatchTiming } from "../../batchTiming.ts";
 import { FLIGHT_BATCH_MAX } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
 import { presentEffect } from "../index.ts";
+import { stepLandings } from "../../stepLandings.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import { formatLifeReadout, useDisplayedLife } from "../../../hooks/useDisplayedLife.ts";
 
@@ -472,7 +473,7 @@ describe("a combat pair's returning hit", () => {
     const afterSlamStart = calls.length;
     presentEffect(back, context);
     sfx.mockRestore();
-    const floats = () => calls.slice(afterSlamStart).filter((call) => call.startsWith("float"));
+    const floats = () => calls.slice(afterSlamStart).filter((call) => call.startsWith("landDamageHit"));
     return { calls, scheduled, floats };
   }
 
@@ -480,10 +481,9 @@ describe("a combat pair's returning hit", () => {
     const { scheduled, floats } = present(() => boardObjectElement());
 
     expect(floats()).toEqual([]);
-    // The heavy band flies 540 ms; at pace 0.5 the return lands at 270 ms.
-    expect(scheduled.map((timer) => timer.delay)).toEqual([270]);
-    scheduled[0].callback();
-    expect(floats()).toEqual(["float:-3:#ef4444"]);
+    expect(scheduled).toEqual([]);
+    slams.impact!();
+    expect(floats()).toEqual(["landDamageHit:3:false", "landDamageHit:3:false"]);
   });
 
   it("a noncombat pair beside a life change waits for the slam too", () => {
@@ -496,14 +496,16 @@ describe("a combat pair's returning hit", () => {
     const { scheduled, floats } = present(() => boardObjectElement(), [fight(X, Y), fight(Y, X), gain]);
 
     expect(floats()).toEqual([]);
-    expect(scheduled.map((timer) => timer.delay)).toEqual([CARD_SLAM_FLIGHT_MS * 0.5]);
+    expect(scheduled).toEqual([]);
+    slams.impact!();
+    expect(floats()).toEqual(["landDamageHit:3:false", "landDamageHit:3:false"]);
   });
 
   it("shows both numbers at once when no card can slam", () => {
     const { calls, scheduled } = present(() => null);
 
     expect(scheduled).toEqual([]);
-    expect(calls.filter((call) => call.startsWith("float"))).toHaveLength(2);
+    expect(calls.filter((call) => call.startsWith("float") || call.startsWith("landDamageHit"))).toHaveLength(2);
   });
 });
 
@@ -575,12 +577,8 @@ describe("DamageDealt under reduced motion", () => {
 
     for (const effect of effects) presentEffect(effect, context);
 
-    // The hit (number, sound and vignette), the life total and the life change's
-    // own presentation each take a timer, all on the hit's landing clock, so
-    // they cannot drift.
-    expect(delays).toHaveLength(3);
-    expect(new Set(delays).size).toBe(1);
-    expect(delays[0]).toBeGreaterThan(0);
+    // Only the still hit owns a timer. Its report lands the total and feedback.
+    expect(delays).toEqual([200]);
 
     vi.runAllTimers();
     expect(calls).toContain("landDamageHit:3:true");
@@ -806,15 +804,23 @@ describe("engine-published shared-life impacts", () => {
       cardVfx: createCardVfxPresenter(() => null),
     };
     const effect = effectFor({ type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: { total: 27 } } });
-    presentEffect(effect, { ...context, stepEffects: [effect] });
+    const hit = effectFor({ type: "DamageDealt", data: { source_id: X, target: { Player: 0 }, amount: 3, is_combat: true } });
+    const effects = [hit, effect];
+    const landings = stepLandings(effects);
+    callbacks.push(landings.registerHit(hit, () => {}));
+    presentEffect(effect, { ...context, stepEffects: effects });
     expect(callbacks).toHaveLength(1);
     // Same-epoch membership is latched, not reselected from a different snapshot.
     useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1, 2, 3).build() });
     callbacks[0]();
     expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, { total: 27 }], [1, { total: 27 }]]);
+    // A different hit is still pending under epoch 4 when epoch 5 commits.
+    const pendingStep = [hit, effect];
+    callbacks.push(stepLandings(pendingStep).registerHit(hit, () => {}));
+    presentEffect(effect, { ...context, stepEffects: pendingStep });
     useGameStore.setState({ engineCommitEpoch: 5 });
     useAnimationStore.getState().recordDisplayedLife([0, 1], { total: 35 }, 5, 0, 1);
-    callbacks[0]();
+    callbacks[1]();
     expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, { total: 35 }], [1, { total: 35 }]]);
   });
 
@@ -835,7 +841,12 @@ describe("engine-published shared-life impacts", () => {
       { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: { total: shared ? 27 : 17 } } },
       { type: "LifeChanged", data: { player_id: shared ? 1 : 0, amount: -1, new_total: { total: shared ? 26 : 16 } } },
     ]).flatMap((step) => step.effects);
-    for (const effect of effects) presentEffect(effect, { ...context, stepEffects: effects });
+    for (const effect of effects) {
+      const hit = effectFor({ type: "DamageDealt", data: { source_id: X, target: { Player: 0 }, amount: 3, is_combat: true } });
+      const step = [hit, effect];
+      callbacks.push(stepLandings(step).registerHit(hit, () => {}));
+      presentEffect(effect, { ...context, stepEffects: step });
+    }
     expect(callbacks).toHaveLength(2);
     act(() => { callbacks[1](); });
     expect(screen.getByTestId("shared-life-0").textContent).toBe(shared ? "26" : "16");

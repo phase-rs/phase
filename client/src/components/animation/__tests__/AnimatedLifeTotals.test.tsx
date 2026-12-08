@@ -20,6 +20,7 @@ import { AnimationOverlay } from "../AnimationOverlay.tsx";
 vi.mock("../ParticleCanvas.tsx", () => ({ ParticleCanvas: () => null }));
 
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
+const sourceCards: HTMLElement[] = [];
 
 /** One attacker connecting with a player: the engine's event pair for that hit,
  *  the loss first (`life_loss_precedes_combat_damage_event.rs`). */
@@ -44,6 +45,18 @@ function setLife(playerId: number, life: number) {
 }
 
 function playSteps(steps: AnimationStep[]) {
+  // These are delayed-impact tests: mount real sources so Classic actually
+  // slams instead of taking its immediate missing-element fallback.
+  for (const step of steps) {
+    for (const { event } of step.effects) {
+      if (event.type !== "DamageDealt") continue;
+      const card = document.createElement("div");
+      card.dataset.objectId = String(event.data.source_id);
+      card.getBoundingClientRect = () => new DOMRect(40, 100, 63, 88);
+      document.body.append(card);
+      sourceCards.push(card);
+    }
+  }
   act(() => {
     useAnimationStore.getState().enqueueSteps(steps, 1);
   });
@@ -56,15 +69,18 @@ function playSteps(steps: AnimationStep[]) {
  */
 describe("life totals during a damage animation", () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
+    });
     currentSnapshot.clear();
     useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
-    usePreferencesStore.setState({ vfxQuality: "full", animationSpeedMultiplier: 1 });
+    usePreferencesStore.setState({ cardAnimationStyle: "classic", vfxQuality: "full", animationSpeedMultiplier: 1 });
     setLife(1, 20);
   });
 
   afterEach(() => {
     cleanup();
+    for (const card of sourceCards.splice(0)) card.remove();
     useAnimationStore.getState().clearQueue();
     useGameStore.getState().reset();
     currentSnapshot.clear();

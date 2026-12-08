@@ -9,6 +9,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
 import { showsDamageNumber } from "../lifePop.ts";
+import { stepLandings } from "../stepLandings.ts";
 import { presentCardsRevealed } from "./cardsRevealed.ts";
 import { presentDamageDealt } from "./damageDealt.ts";
 import { presentDestruction } from "./destruction.ts";
@@ -36,7 +37,7 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   CardsRevealed: presentCardsRevealed,
 };
 
-function presentClassicEffect(effect: StepEffect, context: ChoreographyContext): void {
+function presentClassicEffect(effect: StepEffect, context: Parameters<Choreography>[1]): void {
   CHOREOGRAPHIES[effect.event.type]?.(effect, context);
 }
 
@@ -53,9 +54,28 @@ function stepEventsOf(stepEffects: readonly StepEffect[]): AnimationEvent[] {
  *  each effect is shown exactly once. */
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): void {
   const { event } = effect;
+  const landings = stepLandings(context.stepEffects);
   const offeredAtMs = performance.now();
-  const classic = () =>
-    presentClassicEffect(effect, { ...context, elapsedMs: performance.now() - offeredAtMs });
+  const classic = () => {
+    if (context.presentationLifetime?.aborted) return;
+    if (event.type === "DamageDealt" && !landings.isPending(effect)) return;
+    presentClassicEffect(effect, { ...context, landings, elapsedMs: performance.now() - offeredAtMs });
+  };
+  const onImpact = event.type === "DamageDealt"
+    ? landings.registerHit(effect, () => context.classic.landDamageHit(
+        context.classic.damageTargetPosition(event.data.target),
+        event.data.amount,
+        "Player" in event.data.target,
+        showsDamageNumber(context.stepEffects, event.data.target),
+      ))
+    : undefined;
+  // A pair is one exchange, regardless of which presenter takes its outgoing
+  // hit. Never launch a second flight or guess when the first one will land.
+  const paired = landings.pairedHit(effect);
+  if (paired && onImpact) {
+    landings.whenHit(paired, onImpact);
+    return;
+  }
   const spec = context.cardVfx.available
     ? cardVfxSpecFor(event, {
         pre: useGameStore.getState().gameState,
@@ -66,15 +86,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
         stepEvents: stepEventsOf(context.stepEffects),
       })
     : null;
-  const onImpact =
-    event.type === "DamageDealt"
-      ? () => context.classic.landDamageHit(
-          context.classic.damageTargetPosition(event.data.target),
-          event.data.amount,
-          "Player" in event.data.target,
-          showsDamageNumber(context.stepEffects, event.data.target),
-        )
-      : undefined;
+  // Every damage presenter reports through the same once-only landing.
   if (spec) context.cardVfx.present(spec, classic, onImpact);
   else classic();
 }
