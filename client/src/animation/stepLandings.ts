@@ -16,7 +16,8 @@ export const HIT_LANDING_TIMEOUT_MS = 8000;
 export class StepLandings {
   private readonly hits = new Map<StepEffect, Landing>();
   private readonly lives = new Map<StepEffect, Landing>();
-  private readonly returns = new Map<StepEffect, StepEffect>();
+  /** Both halves of a reciprocal object-damage exchange, in event order. */
+  private readonly pairs = new Map<StepEffect, readonly [StepEffect, StepEffect]>();
   private readonly settled = new Set<Listener>();
   private pending = 0;
   private closed = false;
@@ -32,8 +33,11 @@ export class StepLandings {
         if (event.type === "DamageDealt" && "Object" in event.data.target) {
           const { source_id, target } = event.data;
           const paired = outgoing.get(target.Object)?.get(source_id);
-          if (paired) this.returns.set(effect, paired);
-          else {
+          if (paired) {
+            const pair = [paired, effect] as const;
+            this.pairs.set(paired, pair).set(effect, pair);
+            outgoing.get(target.Object)!.delete(source_id);
+          } else {
             let targets = outgoing.get(source_id);
             if (!targets) outgoing.set(source_id, targets = new Map());
             if (!targets.has(target.Object)) targets.set(target.Object, effect);
@@ -49,7 +53,15 @@ export class StepLandings {
   get complete(): boolean { return this.pending === 0; }
   get cancelled(): boolean { return this.closed; }
 
-  pairedHit(effect: StepEffect): StepEffect | undefined { return this.returns.get(effect); }
+  /** The other half this hit follows, if it follows one. A pair is led by the
+   * half the card effects can strike, in either event order, else the first. */
+  pairLead(effect: StepEffect, strikes: (hit: StepEffect) => boolean): StepEffect | undefined {
+    const pair = this.pairs.get(effect);
+    if (!pair) return undefined;
+    const [first, second] = pair;
+    const lead = !strikes(first) && strikes(second) ? second : first;
+    return effect === lead ? undefined : lead;
+  }
 
   isPending(effect: StepEffect): boolean {
     return !this.closed && this.hits.get(effect)?.landed === false;

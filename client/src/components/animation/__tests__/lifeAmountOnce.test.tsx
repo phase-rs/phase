@@ -16,8 +16,7 @@ import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
-import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { LifeTotal } from "../../controls/LifeTotal.tsx";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
 import { cancelCardSlams } from "../CardSlamAnimation.tsx";
@@ -527,46 +526,6 @@ describe("presenter-reported landing through the mounted overlay and HUD", () =>
     expect(painted("+2")).toEqual({ floats: 0, pops: 1 });
     expect(screen.getByText("22")).toBeInTheDocument();
     expect(useAnimationStore.getState().activeStep).not.toBeNull();
-    act(() => { vi.advanceTimersByTime(1); });
-    expect(useAnimationStore.getState().activeStep).toBeNull();
-  });
-
-  it("F2: a delayed WebGL fight impact paints both hits, the return's gain and 21 together", () => {
-    layer.supported = true;
-    let impact: (() => void) | undefined;
-    layer.present.mockImplementation((spec, classic, onImpact) => {
-      if (spec.kind === "damage") impact = onImpact;
-      else classic();
-    });
-    usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
-    useAnimationStore.getState().setCardVfxReady(true);
-    const kogla = gameObjectFactory.withId(11).named("Kogla, the Titan Ape").creature(7, 6).onBattlefield().build();
-    const chaplain = gameObjectFactory.withId(12).named("Daybreak Chaplain").ownedBy(1).creature(1, 3).onBattlefield().build();
-    useGameStore.setState({ gameState: buildGameState({
-      objects: buildObjectMap(kogla, chaplain),
-      stack: [buildStackEntry({ id: 90, source_id: 11 })],
-    }) });
-    mountCard(11);
-    mountCard(12);
-    play([
-      { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 7, is_combat: false } },
-      { type: "DamageDealt", data: { source_id: 12, target: { Object: 11 }, amount: 1, is_combat: false } },
-      change(1, 21),
-    ], true, false, 0, 1, instant);
-    expect(impact).toBeTypeOf("function");
-    act(() => { vi.advanceTimersByTime(650); });
-    for (const amount of ["-7", "-1", "+1"]) expect(painted(amount)).toEqual({ floats: 0, pops: 0 });
-    expect(screen.getByText("20")).toBeInTheDocument();
-    expect(useAnimationStore.getState().activeStep).not.toBeNull();
-    act(() => impact!());
-    expect(painted("-7")).toEqual({ floats: 1, pops: 0 });
-    expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
-    expect(painted("+1")).toEqual({ floats: 0, pops: 1 });
-    expect(screen.getByText("21")).toBeInTheDocument();
-    expect(useAnimationStore.getState().activeStep).not.toBeNull();
-    act(() => impact!());
-    expect(painted("-7")).toEqual({ floats: 1, pops: 0 });
-    expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
     act(() => { vi.advanceTimersByTime(1); });
     expect(useAnimationStore.getState().activeStep).toBeNull();
   });

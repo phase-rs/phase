@@ -473,7 +473,7 @@ describe("a combat pair's returning hit", () => {
     const afterSlamStart = calls.length;
     presentEffect(back, context);
     sfx.mockRestore();
-    const floats = () => calls.slice(afterSlamStart).filter((call) => call.startsWith("landDamageHit"));
+    const floats = () => calls.slice(afterSlamStart).filter((call) => /^(landDamageHit|float):/.test(call));
     return { calls, scheduled, floats };
   }
 
@@ -483,7 +483,8 @@ describe("a combat pair's returning hit", () => {
     expect(floats()).toEqual([]);
     expect(scheduled).toEqual([]);
     slams.impact!();
-    expect(floats()).toEqual(["landDamageHit:3:false", "landDamageHit:3:false"]);
+    // The return shows its number; only the lead hit shakes the board.
+    expect(floats()).toEqual(["landDamageHit:3:false", "float:-3:#ef4444"]);
   });
 
   it("a noncombat pair beside a life change waits for the slam too", () => {
@@ -498,7 +499,8 @@ describe("a combat pair's returning hit", () => {
     expect(floats()).toEqual([]);
     expect(scheduled).toEqual([]);
     slams.impact!();
-    expect(floats()).toEqual(["landDamageHit:3:false", "landDamageHit:3:false"]);
+    // The return shows its number; only the lead hit shakes the board.
+    expect(floats()).toEqual(["landDamageHit:3:false", "float:-3:#ef4444"]);
   });
 
   it("shows both numbers at once when no card can slam", () => {
