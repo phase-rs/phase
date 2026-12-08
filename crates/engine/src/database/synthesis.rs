@@ -8402,16 +8402,18 @@ fn backup_grant_modifications(face: &CardFace) -> Vec<ContinuousModification> {
 }
 
 /// CR 702 + CR 201.5: Collect the keywords the raw Oracle text grants as standalone
-/// keyword lines (e.g. "Flying" or "Flying, vigilance"). A line counts only when EVERY
-/// comma-separated part parses as a real keyword via `parse_granted_keyword_fragment`, so
-/// ability lines that merely mention a keyword word ("Whenever Storm attacks, ...") are
-/// excluded. Used to corroborate name-colliding MTGJSON keywords before they are kept.
+/// keyword lines (e.g. "Flying", "Flying, vigilance", or "Vigilance; menace"). A line
+/// counts only when EVERY comma- or semicolon-separated part parses as a real keyword
+/// via `parse_granted_keyword_fragment`, so ability lines that merely mention a keyword
+/// word ("Whenever Storm attacks, ...", "Create a token with vigilance", "Enchanted
+/// creature has first strike") are excluded. Used to corroborate MTGJSON keywords
+/// before they are kept.
 fn oracle_corroborated_keywords(raw_oracle_text: &str) -> Vec<Keyword> {
     let mut keywords = Vec::new();
     for line in raw_oracle_text.lines() {
         let without_reminder = strip_reminder_text(line);
         let parts: Vec<&str> = without_reminder
-            .split(',')
+            .split([',', ';'])
             .map(str::trim)
             .filter(|part| !part.is_empty())
             .collect();
@@ -8436,6 +8438,33 @@ fn oracle_corroborated_keywords(raw_oracle_text: &str) -> Vec<Keyword> {
         }
     }
     keywords
+}
+
+/// Bare (parameterless) evergreen and deciduous keywords that MTGJSON's keyword
+/// extractor can falsely emit when the word appears inside prose lists (token
+/// definitions, Aura/lord grants, ability-counting triggers, or search filters).
+fn is_bare_evergreen_keyword(keyword: &Keyword) -> bool {
+    matches!(
+        keyword,
+        Keyword::Flying
+            | Keyword::FirstStrike
+            | Keyword::DoubleStrike
+            | Keyword::Deathtouch
+            | Keyword::Lifelink
+            | Keyword::Vigilance
+            | Keyword::Trample
+            | Keyword::Haste
+            | Keyword::Reach
+            | Keyword::Menace
+            | Keyword::Hexproof
+            | Keyword::Indestructible
+            | Keyword::Defender
+            | Keyword::Flash
+            | Keyword::Shroud
+            | Keyword::Prowess
+            | Keyword::Infect
+            | Keyword::Wither
+    )
 }
 
 /// Lowercased alphanumeric words of one reminder-stripped Oracle line.
@@ -11119,6 +11148,20 @@ fn build_oracle_face_inner(
         })
     });
 
+    // CR 702.1: A card has a bare evergreen/deciduous keyword only when its own
+    // rules text grants it as a standalone keyword line. MTGJSON's upstream
+    // keyword extractor sometimes emits bare evergreen keywords that appear only
+    // in prose (e.g. token creation on Blink / Hungry for More / Rite of Belzenlok,
+    // Aura/lord grants on Asha's Favor / Commander Mustard / Zur, Eternal Schemer,
+    // or ability-list scans on Odric, Blood-Cursed / Mwonvuli Beast Tracker).
+    // When Oracle text is present, require every bare evergreen MTGJSON keyword
+    // to be corroborated by a standalone Oracle keyword line.
+    if !raw_oracle_text.trim().is_empty() {
+        keywords.retain(|kw| {
+            !is_bare_evergreen_keyword(kw) || oracle_corroborated.iter().any(|entry| entry == kw)
+        });
+    }
+
     // Merge keywords extracted from Oracle text with MTGJSON keywords via the
     // shared `merge_extracted_keywords` authority (also used by the scenario test
     // harness so the two pipelines cannot diverge). It reconciles parameterized
@@ -12254,6 +12297,223 @@ mod cycling_synthesis_tests {
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
             face.keywords.contains(&Keyword::Lifelink),
             "corroborated Lifelink beside counter text must be kept"
+        );
+    }
+
+    /// CR 702.1: MTGJSON emits bare evergreen keywords that appear only in
+    /// token-creation prose (Blink's "with first strike, vigilance", Hungry for
+    /// More's "with trample, lifelink, and haste"). None of those are standalone
+    /// keyword lines on the card itself and must be dropped while keeping real
+    /// non-evergreen keywords and parsed abilities/triggers intact.
+    #[test]
+    fn synthesis_drops_uncorroborated_evergreen_from_token_prose() {
+        // Verbatim MTGJSON Oracle text + keywords for Blink (WHO).
+        let mut blink_like = counter_phrase_card(
+            "Token Saga Test",
+            "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, III — Choose target creature. Its owner shuffles it into their library, then investigates. (They create a Clue token.)\nII, IV — Create a 2/2 black Alien Angel artifact creature token with first strike, vigilance, and \"Whenever an opponent casts a creature spell, this token isn't a creature until end of turn.\"",
+            &["Investigate", "Vigilance"],
+        );
+        blink_like.types = vec!["Enchantment".to_string()];
+        blink_like.subtypes = vec!["Saga".to_string()];
+        let blink_face = build_oracle_face(&blink_like, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            !blink_face.keywords.contains(&Keyword::Vigilance),
+            "token-prose Vigilance must be dropped, got {:?}",
+            blink_face.keywords
+        );
+        assert!(
+            !blink_face.triggers.is_empty(),
+            "Blink's Saga chapter triggers must still parse"
+        );
+
+        // Verbatim MTGJSON Oracle text + keywords for Hungry for More (MID).
+        let mut sorcery_like = counter_phrase_card(
+            "Token Sorcery Test",
+            "Create a 3/1 black and red Vampire creature token with trample, lifelink, and haste. Sacrifice it at the beginning of the next end step.\nFlashback {1}{B}{R} (You may cast this card from your graveyard for its flashback cost. Then exile it.)",
+            &["Flashback", "Lifelink"],
+        );
+        sorcery_like.types = vec!["Sorcery".to_string()];
+        let sorcery_face = build_oracle_face(&sorcery_like, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            !sorcery_face.keywords.contains(&Keyword::Lifelink),
+            "token-prose Lifelink must be dropped, got {:?}",
+            sorcery_face.keywords
+        );
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            sorcery_face
+                .keywords
+                .iter()
+                .any(|k| matches!(k, Keyword::Flashback(_))),
+            "Flashback must be preserved, got {:?}",
+            sorcery_face.keywords
+        );
+    }
+
+    /// CR 702.1: MTGJSON emits bare evergreen keywords from Aura grants (Asha's
+    /// Favor), lord grants (Commander Mustard, Zur, Eternal Schemer), and
+    /// ability-list scans (Odric, Blood-Cursed, Mwonvuli Beast Tracker). Keep
+    /// only keywords corroborated by a standalone Oracle keyword line.
+    #[test]
+    fn synthesis_drops_uncorroborated_evergreen_from_grants_and_ability_lists() {
+        // Verbatim MTGJSON Oracle text + keywords for Commander Mustard (MKM).
+        let lord_like = counter_phrase_card(
+            "Lord Grant Test",
+            "Vigilance\nOther Soldiers you control have vigilance, trample, and haste.\n{2}{R}{W}: Until end of turn, Soldiers you control gain \"Whenever this creature attacks, it deals 1 damage to defending player.\"",
+            &["Trample", "Vigilance"],
+        );
+        let lord_face = build_oracle_face(&lord_like, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            lord_face.keywords.contains(&Keyword::Vigilance),
+            "corroborated Vigilance must stay, got {:?}",
+            lord_face.keywords
+        );
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            !lord_face.keywords.contains(&Keyword::Trample),
+            "grant-only Trample must be dropped, got {:?}",
+            lord_face.keywords
+        );
+
+        // Verbatim MTGJSON Oracle text + keywords for Asha's Favor (CON).
+        let mut aura_like = counter_phrase_card(
+            "Aura Grant Test",
+            "Enchant creature\nEnchanted creature has flying, first strike, and vigilance.",
+            &["Enchant", "First strike"],
+        );
+        aura_like.types = vec!["Enchantment".to_string()];
+        aura_like.subtypes = vec!["Aura".to_string()];
+        let aura_face = build_oracle_face(&aura_like, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            !aura_face.keywords.contains(&Keyword::FirstStrike),
+            "Aura-grant FirstStrike must be dropped, got {:?}",
+            aura_face.keywords
+        );
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            aura_face
+                .keywords
+                .iter()
+                .any(|k| matches!(k, Keyword::Enchant(_))),
+            "Aura's Enchant keyword must be preserved, got {:?}",
+            aura_face.keywords
+        );
+
+        // Verbatim MTGJSON Oracle text + keywords for Odric, Blood-Cursed (VOW).
+        let odric_like = counter_phrase_card(
+            "Ability List Test",
+            "When Odric enters, create X Blood tokens, where X is the number of abilities from among flying, first strike, double strike, deathtouch, haste, hexproof, indestructible, lifelink, menace, reach, trample, and vigilance found among creatures you control. (Count each ability only once.)",
+            &[
+                "Deathtouch",
+                "Double strike",
+                "First strike",
+                "Haste",
+                "Hexproof",
+                "Indestructible",
+                "Lifelink",
+                "Menace",
+                "Reach",
+                "Trample",
+            ],
+        );
+        let odric_face = build_oracle_face(&odric_like, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            odric_face.keywords.is_empty(),
+            "ability-list evergreen keywords must all be dropped, got {:?}",
+            odric_face.keywords
+        );
+        assert!(
+            !odric_face.triggers.is_empty(),
+            "Odric's ETB Blood-token trigger must still parse"
+        );
+    }
+
+    /// Negative control: semicolon-separated keyword lines (Giant Solifuge) and
+    /// mixed keyword lines with Protection or Ward (Akroma, Angel of Wrath /
+    /// Dazzling Flameweaver) must keep all real bare evergreen keywords and
+    /// their paired parameterized keywords.
+    #[test]
+    fn synthesis_keeps_semicolon_and_mixed_line_corroborated_evergreen_keywords() {
+        // Verbatim MTGJSON Oracle text + keywords for Giant Solifuge (GPT).
+        let semi_like = counter_phrase_card(
+            "Semicolon Keyword Test",
+            "({R/G} can be paid with either {R} or {G}.)\nTrample; haste; shroud (This creature can't be the target of spells or abilities.)",
+            &["Haste", "Shroud", "Trample"],
+        );
+        let semi_face = build_oracle_face(&semi_like, None);
+        for expected in [Keyword::Trample, Keyword::Haste, Keyword::Shroud] {
+            assert!(
+                // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+                semi_face.keywords.contains(&expected),
+                "semicolon-separated {expected:?} must survive, got {:?}",
+                semi_face.keywords
+            );
+        }
+
+        // Verbatim MTGJSON Oracle text + keywords for Akroma, Angel of Wrath (LGN).
+        let mixed_like = counter_phrase_card(
+            "Mixed Keyword Line Test",
+            "Flying, first strike, vigilance, trample, haste, protection from black and from red",
+            &[
+                "First strike",
+                "Flying",
+                "Haste",
+                "Protection",
+                "Trample",
+                "Vigilance",
+            ],
+        );
+        let mixed_face = build_oracle_face(&mixed_like, None);
+        for expected in [
+            Keyword::Flying,
+            Keyword::FirstStrike,
+            Keyword::Vigilance,
+            Keyword::Trample,
+            Keyword::Haste,
+        ] {
+            assert!(
+                // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+                mixed_face.keywords.contains(&expected),
+                "mixed keyword line {expected:?} must survive, got {:?}",
+                mixed_face.keywords
+            );
+        }
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            mixed_face
+                .keywords
+                .iter()
+                .any(|k| matches!(k, Keyword::Protection(_))),
+            "Protection must be preserved alongside bare evergreen keywords, got {:?}",
+            mixed_face.keywords
+        );
+
+        // Verbatim MTGJSON Oracle text + keywords for Dazzling Flameweaver (YBLB).
+        let ward_like = counter_phrase_card(
+            "Ward Mixed Line Test",
+            "Menace, Ward—Pay 3 life.\nWhenever one or more creatures you control deal combat damage to a player, conjure a random card from Dazzling Flameweaver's spellbook into exile. You may play that card until the end of your next turn.",
+            &["Conjure", "Menace", "Ward"],
+        );
+        let ward_face = build_oracle_face(&ward_like, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            ward_face.keywords.contains(&Keyword::Menace),
+            "Menace beside Ward—Pay 3 life. must survive, got {:?}",
+            ward_face.keywords
+        );
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            ward_face
+                .keywords
+                .iter()
+                .any(|k| matches!(k, Keyword::Ward(_))),
+            "Ward must be preserved alongside Menace, got {:?}",
+            ward_face.keywords
         );
     }
 }
