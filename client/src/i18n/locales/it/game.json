@@ -3199,7 +3199,7 @@
       "FullControl": "Si ferma ogni volta che ricevi la priorità.",
       "Standard": "Si ferma quando puoi agire e alle soste che hai impostato.",
       "SkipLowUseWindows": "Salta anche mantenimento, acquisizione e sottofase finale con la pila vuota, in ogni turno, anche con un istantaneo o un'abilità da usare. Le tue soste restano valide.",
-      "AutoPass": "Passa finché un avversario non mette una magia o abilità in pila, non devi fare una scelta o non disattivi questa modalità."
+      "AutoPass": "Passa in ogni finestra di priorità, comprese le risposte a magie e abilità degli avversari. Si ferma solo per le decisioni che il gioco richiede a te, o finché non lo disattivi."
     }
   },
   "playerBar": {

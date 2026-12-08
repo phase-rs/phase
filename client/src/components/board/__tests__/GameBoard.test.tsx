@@ -8,6 +8,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { loadScryfallData, type PrintingEntry } from "../../../services/scryfall.ts";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 import type * as Platform from "../../../services/platform.ts";
 import type { ResolvedAsset } from "../../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, installedRevision, packId } from "../../../services/visualPacks/types.ts";
@@ -95,8 +96,7 @@ beforeAll(async () => {
     frame_effects: [], full_art: false, faces: [{ normal: `/${id}.jpg`, art_crop: `/${id}-crop.jpg` }],
   })) };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
-    new Response(JSON.stringify(new URL(String(input), "http://localhost").pathname === "/scryfall-printings.json"
-      ? catalog : { [ORACLE]: entry, alpha: entry }))));
+    printingsFixtureResponse(catalog, String(input)) ?? new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry }))));
   for (const id of [A, B, V]) {
     for (const rung of ["small", "normal", "art_crop"] as const) {
       installed.set(encodeCandidateKey("english_printing", [id, 0, rung === "art_crop" ? "art_crop" : "full_card", rung]), [{

@@ -59,7 +59,7 @@ const CORNER_TONE = {
 // hint line start at tablet size.
 const CORNER_SIZE = {
   primary:
-    "flex-col [@media(min-height:501px)_and_(min-width:640px)]:!min-h-14 [@media(min-height:501px)_and_(min-width:640px)]:!text-sm [@media(max-height:500px)]:!min-w-[var(--corner-primary-min,5.5rem)] tight-rail:[@media(max-height:500px)]:flex-1 tight-rail:[@media(max-height:500px)]:!py-0",
+    "flex-col [@media(min-height:501px)_and_(min-width:640px)]:!min-h-14 [@media(min-height:501px)_and_(min-width:640px)]:!text-sm [@media(max-height:500px)]:!min-w-[var(--corner-primary-min,5.5rem)] tight-rail:[@media(max-height:500px)]:flex-auto tight-rail:[@media(max-height:500px)]:!py-0",
   secondary:
     "flex-1 max-lg:portrait:flex-none max-sm:portrait:flex-1 touch-tablet:!min-h-11 [@media(max-height:500px)]:!min-w-[var(--corner-secondary-min,4.5rem)] tight-rail:[@media(max-height:500px)]:flex-none tight-rail:[@media(max-height:500px)]:whitespace-nowrap",
 } as const;
@@ -78,9 +78,9 @@ function cornerButtonClass(
 // primary use the remaining width. Override the width variables, not competing
 // important min-width rules; no other viewport or panel dimension changes.
 const CORNER_STACK =
-  "flex w-full flex-col gap-1.5 max-lg:portrait:gap-1 [@media(max-height:500px)]:w-auto [@media(max-height:500px)]:flex-row-reverse [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:w-full tight-rail:[@media(max-height:500px)]:[--corner-primary-min:0px] tight-rail:[@media(max-height:500px)]:[--corner-secondary-min:0px]";
+  "flex w-full flex-col gap-1.5 max-lg:portrait:gap-1 [@media(max-height:500px)]:w-auto [@media(max-height:500px)]:flex-row-reverse [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:w-full tight-rail:[@media(max-height:500px)]:[--corner-primary-min:min-content] tight-rail:[@media(max-height:500px)]:[--corner-secondary-min:0px]";
 const CORNER_ROW =
-  "flex gap-1.5 max-lg:portrait:flex-col max-lg:portrait:gap-1 max-sm:portrait:flex-row [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:!flex-none";
+  "flex gap-1.5 max-lg:portrait:flex-col max-lg:portrait:gap-1 max-sm:portrait:flex-row [@media(max-height:500px)]:gap-1 tight-rail:[@media(max-height:500px)]:!flex-[0_1_auto] tight-rail:[@media(max-height:500px)]:min-w-0";
 
 export function ActionButton() {
   const { t } = useTranslation("game");
@@ -147,8 +147,11 @@ export function ActionButton() {
   // not offer disables the pass control. The secondary's `SetAutoPass` has its
   // own engine-published refusal.
   const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
+  // CR 117.1 + CR 117.4: the engine publishes when the viewer's own Resolve
+  // All run waits on their explicit pass at this window. It only decides that
+  // Resolve is shown; `passWithheld` still decides whether it can be pressed.
+  const stackRunPause = useGameStore((s) => s.gameState?.derived?.stack_run_pause);
   const passWithheld = useGameStore(isPassWithheld);
-  // CR 732.2c: the engine says when it would reject this viewer's Pass turn.
   const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refusal != null);
   const passLabel =
     destination?.type === "Step"
@@ -346,6 +349,11 @@ export function ActionButton() {
   // passing cancels it (PassPriority keeps the armed request).
   const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
   const isResolvingStack = stateDisplay.autoPass === "stackResolving";
+  // A stack window offers Resolve, and, during the viewer's own run, only when
+  // the engine says that run waits on the viewer's pass; the run's cancel
+  // stays beside it.
+  const showsStackResolve =
+    (mode === "priority-stack" && !isResolvingStack) || stackRunPause != null;
   const canActDuringAutoPass =
     mode === "combat-attackers" || mode === "combat-blockers";
   // The cancel control follows the engine's answer; a viewer it cannot cancel
@@ -407,6 +415,23 @@ export function ActionButton() {
         {t("actionButton.spaceKey")}
       </span>
     </span>
+  );
+
+  const cancelAutoPassButton = (
+    <button
+      disabled={actionBlocked}
+      onClick={() => dispatchAction({ type: "CancelAutoPass" })}
+      className={cornerButtonClass(
+        "stop",
+        showsStackResolve && isResolvingStack ? "secondary" : "primary",
+        actionBlocked,
+        showsStackResolve && isResolvingStack
+          ? "tight-rail:[@media(max-height:500px)]:!flex-[0_1_auto] tight-rail:[@media(max-height:500px)]:!whitespace-normal tight-rail:[@media(max-height:500px)]:!py-0"
+          : "w-full [@media(max-height:500px)]:w-auto",
+      )}
+    >
+      {isResolvingStack ? t("actionButton.resolvingStack") : t("actionButton.stopPassing")}
+    </button>
   );
 
   return (
@@ -495,9 +520,9 @@ export function ActionButton() {
           </>
         )}
 
-        {mode === "priority-stack" && !isResolvingStack && (
+        {showsStackResolve && (
           <>
-            {canCompanionToHand && (
+            {!isResolvingStack && canCompanionToHand && (
               <button
                 disabled={actionBlocked}
                 onClick={() => dispatchAction({ type: "CompanionToHand" })}
@@ -509,7 +534,7 @@ export function ActionButton() {
             {/* CR 116.2c: pay a continuous effect's printed termination cost.
                 No timing gate — the engine offers this at any priority window
                 for as long as the effect lives and the cost is payable. */}
-            {endContinuousEffectOffers.map((offer) => (
+            {!isResolvingStack && endContinuousEffectOffers.map((offer) => (
               <button
                 key={offer.data.group}
                 disabled={actionBlocked}
@@ -530,19 +555,21 @@ export function ActionButton() {
             <div className={CORNER_STACK}>
               <div className={`${CORNER_ROW} [@media(max-height:500px)]:flex-[2]`}>
                 {stackTurnControl}
-                <button
-                  disabled={actionBlocked}
-                  onClick={() => {
-                    void dispatchResolveAll(playerId);
-                  }}
-                  aria-describedby={resolveAllTooltipId}
-                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
-                >
-                  {t("actionButton.resolveAll")}
-                  <GameplayTooltip id={resolveAllTooltipId}>
-                    {t("actionButton.resolveAllTooltip")}
-                  </GameplayTooltip>
-                </button>
+                {isResolvingStack ? cancelAutoPassButton : (
+                  <button
+                    disabled={actionBlocked}
+                    onClick={() => {
+                      void dispatchResolveAll(playerId);
+                    }}
+                    aria-describedby={resolveAllTooltipId}
+                    className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                  >
+                    {t("actionButton.resolveAll")}
+                    <GameplayTooltip id={resolveAllTooltipId}>
+                      {t("actionButton.resolveAllTooltip")}
+                    </GameplayTooltip>
+                  </button>
+                )}
               </div>
               {/* CR 117.4: Resolve is the stack-window pass, so it follows the same
                   engine offer as the empty-stack button: a withheld offer
@@ -639,15 +666,7 @@ export function ActionButton() {
             {t("actionButton.autoPassing")}
           </div>
         )}
-        {showCancelButton && (
-          <button
-            disabled={actionBlocked}
-            onClick={() => dispatchAction({ type: "CancelAutoPass" })}
-            className={cornerButtonClass("stop", "primary", actionBlocked, "w-full [@media(max-height:500px)]:w-auto")}
-          >
-            {isResolvingStack ? t("actionButton.resolvingStack") : t("actionButton.stopPassing")}
-          </button>
-        )}
+        {showCancelButton && !(showsStackResolve && isResolvingStack) && cancelAutoPassButton}
       </div>
 
       {showTargetPicker && (

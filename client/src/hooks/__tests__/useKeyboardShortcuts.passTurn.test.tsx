@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
-import { dispatchAction } from "../../game/dispatch";
+import { dispatchAction, dispatchInteraction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -15,7 +15,7 @@ import {
   recommendedPassView,
 } from "../../test/factories/gameStateFactory";
 import { envelopeAutoPass, passTurnEnvelopes } from "../../test/factories/passTurnEnvelopes";
-import type { GameState, PriorityPassingMode, ViewerInteraction } from "../../adapter/types";
+import type { GameState, InteractionSubmission, PriorityPassingMode, ViewerInteraction } from "../../adapter/types";
 
 import { passWindowEnvelopes } from "../../test/factories/passTurnEnvelopes";
 
@@ -26,17 +26,22 @@ vi.mock("../../game/dispatch", async (importOriginal) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
   });
-  const dispatchActionWhile = vi.fn(async (action: unknown) => { await dispatchAction(action); });
-  return { ...actual, dispatchAction, dispatchActionWhile, dispatchActionWithOutcome };
+  const dispatchInteraction = vi.fn(async () => ({ status: "applied" }) as const);
+  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchInteraction };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
 const initialMode = usePreferencesStore.getState().priorityPassingMode;
+/** The engine's Pass turn submission for the viewer's decision. */
+const PASS_TURN = {
+  interactionId: "pass-turn.0.1" as InteractionSubmission["interactionId"],
+  response: { type: "choose", data: { choiceId: "pass-turn.0.1.pass-turn" } },
+} as InteractionSubmission;
 
 /** The actions sent, in order. */
 const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action);
-
-const MODE_FIRST = { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } };
+/** The interaction submissions sent, in order. */
+const submitted = () => vi.mocked(dispatchInteraction).mock.calls.map((call) => call[0]);
 
 function Harness() {
   useKeyboardShortcuts();
@@ -51,6 +56,7 @@ function seatState(seat: number, extra: Partial<GameState> = {}): GameState {
     priority_player: seat,
     waiting_for: buildPriorityWaitingFor({ data: { player: seat } }),
     auto_pass: {},
+    derived: { pass_turn_submission: PASS_TURN },
     ...extra,
   } as Partial<GameState>);
 }
@@ -86,6 +92,7 @@ function mountSeat(seat: number, state: GameState, view: ViewerInteraction | nul
 
 beforeEach(() => {
   vi.mocked(dispatchAction).mockClear();
+  vi.mocked(dispatchInteraction).mockClear();
 });
 
 afterEach(() => {
@@ -95,25 +102,24 @@ afterEach(() => {
 });
 
 describe("Enter sends the shared Pass-turn request", () => {
-  const cases: Array<[PriorityPassingMode, object]> = [
-    ["Standard", BASE_MODE],
-    ["FullControl", BASE_MODE],
-    ["AutoPass", BASE_MODE],
-    ["SkipLowUseWindows", { ...BASE_MODE, first_pass: "UnlessResponse" }],
-  ];
-
-  it.each(cases)("%s", async (mode, expected) => {
+  it.each(["Standard", "FullControl", "AutoPass"] as PriorityPassingMode[])("%s sends the unchanged raw request", async (mode) => {
     usePreferencesStore.setState({ priorityPassingMode: mode });
     mountSeat(0, seatState(0));
 
     pressEnterOnBoard();
 
-    // Fewer stops sends the seat's mode first: the engine reads its own copy,
-    // which a press can outrun.
-    await vi.waitFor(() => expect(sent()).toEqual([
-      ...(mode === "SkipLowUseWindows" ? [MODE_FIRST] : []),
-      { type: "SetAutoPass", data: { mode: expected } },
-    ]));
+    await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+    expect(submitted()).toEqual([]);
+  });
+
+  it("Fewer stops sends the engine's own Pass turn submission, and no mode write or raw request", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    mountSeat(0, seatState(0));
+
+    pressEnterOnBoard();
+
+    await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
+    expect(sent()).toEqual([]);
   });
 
   it("reads the local seat's own request and mode in a three-seat game", async () => {
@@ -124,10 +130,8 @@ describe("Enter sends the shared Pass-turn request", () => {
 
     pressEnterOnBoard();
 
-    await vi.waitFor(() => expect(sent()).toEqual([
-      MODE_FIRST,
-      { type: "SetAutoPass", data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } } },
-    ]));
+    await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
+    expect(sent()).toEqual([]);
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalledWith({ type: "CancelAutoPass" });
   });
 
@@ -256,7 +260,7 @@ describe("Enter at a shortened shortcut (the engine's real envelopes)", () => {
     mountSeat(
       env.viewer,
       seatState(env.viewer, {
-        derived: { pass_destination: env.passDestination, auto_pass_refusal: env.autoPassRefusal },
+        derived: { pass_destination: env.passDestination, auto_pass_refusal: env.autoPassRefusal ?? undefined },
       }),
       env.viewerInteraction,
     );

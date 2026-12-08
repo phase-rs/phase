@@ -1013,7 +1013,7 @@ pub(crate) fn record_auto_payment_borrowed_wrapper() {
 
 /// Scratch-state response probes a reaction-aware Pass turn ran
 /// (`ai_support::priority_response_available`): one per undecided top examined,
-/// none unless a seat holds an armed request on "Fewer stops". Kept out of
+/// none unless a seat holds an armed reaction-aware request. Kept out of
 /// [`PerfCounterSnapshot`] so the benchmark reports that destructure it are
 /// untouched; counted only with `test-support`, like the publication scans.
 #[cfg(feature = "test-support")]

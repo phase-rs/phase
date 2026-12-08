@@ -5,6 +5,7 @@ import type {
   InteractionSubmission,
 } from "../adapter/generated/interaction";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
+import { clearAutomaticPassHolds } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
@@ -133,9 +134,7 @@ type OutcomeObserver = (outcome: DispatchOutcome) => void;
  */
 type PassBinding =
   | InteractionSubmission
-  | { seq: number; prompt: WaitingFor }
-  /** A follow-up that holds only while the decision it was chosen on does. */
-  | { stillApplies: () => boolean };
+  | { seq: number; prompt: WaitingFor };
 
 interface PendingLocalAction {
   kind: "local";
@@ -422,6 +421,7 @@ export function abandonPendingDispatches({
     else discarded.resolve();
   }
   // Queued callers settled above, in order, ahead of the active one.
+  clearAutomaticPassHolds();
   for (const observer of replaced.observers ?? []) observer({ status: "superseded", cause });
 }
 
@@ -503,7 +503,6 @@ function waitingForActorMatches(
 }
 
 function passStillApplies(pass: PassBinding, actor: number, automated: boolean): boolean {
-  if ("stillApplies" in pass) return pass.stillApplies();
   const store = useGameStore.getState();
   if (
     automated &&
@@ -1218,13 +1217,9 @@ async function dispatchActionInternal(
   retry?: DispatchRetry,
   quiet = false,
   observer?: OutcomeObserver,
-  /** Revalidated at dequeue and again before the send, like a pass. */
-  stillApplies?: () => boolean,
 ): Promise<DispatchOutcome> {
   try {
-    return await admitAction(
-      action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer, stillApplies,
-    );
+    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer);
   } catch (error) {
     // Also covers a failure before active processing begins.
     observer?.({ status: "refused", error });
@@ -1242,7 +1237,6 @@ async function admitAction(
   retry: DispatchRetry | undefined,
   quiet: boolean,
   observer: OutcomeObserver | undefined,
-  stillApplies: (() => boolean) | undefined,
 ): Promise<DispatchOutcome> {
   const decide = (outcome: DispatchOutcome) => publishOutcome(outcome, observer);
   if (!isBoundGameSessionCurrent(session)) return decide({ status: "superseded", cause: "abandoned" });
@@ -1279,7 +1273,7 @@ async function admitAction(
   // CR 117.4: a Priority pass answers the engine's current pass offer, not the
   // client's memory of it. Without an offer for this actor there is nothing to
   // send, so the pass is dropped rather than guessed.
-  let pass: PassBinding | undefined = stillApplies ? { stillApplies } : undefined;
+  let pass: PassBinding | undefined;
   if (!proposal && action.type === "PassPriority" && currentWaitingFor?.type === "Priority") {
     pass = needsBoundPass(currentDecision)
       ? currentPass(currentDecision, actor)
@@ -1377,18 +1371,6 @@ export async function dispatchAction(
   // The void signature keeps its meaning: a benign refusal (a stale click, a
   // lost-state recovery) and every supersession resolve; only a thrown failure rejects.
   await dispatchActionInternal(action, actor, null, undefined, undefined, opts?.automated ?? false);
-}
-
-/**
- * Dispatch a follow-up chosen on an earlier frame: it is dropped, not replayed,
- * if `stillApplies` no longer holds when it is dequeued or about to be sent.
- */
-export async function dispatchActionWhile(
-  action: GameAction,
-  actor: number,
-  stillApplies: () => boolean,
-): Promise<void> {
-  await dispatchActionInternal(action, actor, null, undefined, undefined, false, undefined, false, undefined, stillApplies);
 }
 
 /**
@@ -1577,18 +1559,6 @@ export function reachedEngine(outcome: DispatchOutcome): boolean {
     || (outcome.status === "superseded"
       && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld" || outcome.cause === "no-op"
         || outcome.cause === "later-board"));
-}
-
-/**
- * For a second action sent after awaiting a first: reports whether the game the
- * player chose it in is still the one on screen. An undo, a restore, a recovery
- * and a game change all end it.
- */
-export function captureDispatchBoundary(): () => boolean {
-  const generation = dispatchGeneration;
-  const { adapter, gameSessionGeneration } = useGameStore.getState();
-  const session = adapter ? { adapter, generation: gameSessionGeneration } : null;
-  return () => useGameStore.getState().pendingUndoId === null && isDispatchContextCurrent(generation, session);
 }
 
 /**

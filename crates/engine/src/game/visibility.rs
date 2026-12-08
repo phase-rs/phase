@@ -21,12 +21,13 @@ use super::turn_control;
 
 pub const HIDDEN_CARD_NAME: &str = "Hidden Card";
 
-/// Resolution-only look and damage provenance is never part of a viewer snapshot.
+/// Resolution-only look, reveal, and damage provenance stays in the rules state.
 /// The engine retains it for the active loop, while clients need only the
 /// public prompt and the card identities they are otherwise allowed to see.
 fn redact_parent_target_iteration_members(ability: &mut crate::types::ability::ResolvedAbility) {
     ability.context.parent_target_iteration_members = None;
     ability.context.damage_delivery_owner = None;
+    ability.context.revealed_cards_by_player = None;
     for (_, child) in ability.child_links_mut() {
         redact_parent_target_iteration_members(child);
     }

@@ -216,6 +216,8 @@ export function useKeyboardShortcuts({
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
           } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal) {
+            // The same engine answer as the Pass turn button, not the manual-pass one: a seat that already passed may
+            // still arm its own auto-pass.
             void dispatchPassTurn();
           }
           break;

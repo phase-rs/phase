@@ -5830,6 +5830,40 @@ pub(super) fn pass_submission(
     })
 }
 
+/// Dedicated opaque choice for the engine-authored Pass turn install. It is not
+/// an index into the candidate list: the choice is the standing request itself.
+fn pass_turn_choice_id(interaction: &InteractionId) -> InteractionChoiceId {
+    InteractionChoiceId(format!("{}.pass_turn", interaction.0))
+}
+
+/// The viewer's engine-authored "Pass turn" install, if this prompt admits one.
+///
+/// The submission is bound to the exact semantic seat the `SetAutoPass` reducer
+/// would store the request under (`engine::pass_turn_install_seat`), not to the
+/// viewer's first authorized slot, so a controller of several seats targets the
+/// same seat the reducer targets. It is published from unfiltered authority and
+/// deliberately does not depend on the live priority-passing preference, the
+/// manual pass destination, `pass_offered`, or pending-decision bindings: a
+/// teammate who already passed has no manual pass left but may still arm this
+/// request for its own seat, and an explicit `UnlessResponse` intent is
+/// authoritative whatever mode its submitter stands on.
+pub(super) fn pass_turn_submission(
+    state: &GameState,
+    viewer: PlayerId,
+) -> Option<InteractionSubmission> {
+    let owner = super::engine::pass_turn_install_seat(state, viewer)?;
+    let slot = state.active_interaction_slots.iter().find(|slot| {
+        slot.semantic_owner == owner.0 && interaction_submitter_for_owner(state, owner) == viewer
+    })?;
+    slot_for_submission(state, viewer, &slot.interaction_id).ok()?;
+    Some(InteractionSubmission {
+        interaction_id: slot.interaction_id.clone(),
+        response: InteractionResponse::Choose {
+            choice_id: pass_turn_choice_id(&slot.interaction_id),
+        },
+    })
+}
+
 fn exact_choice_id(
     interaction: &InteractionId,
     index: usize,
@@ -12266,6 +12300,28 @@ fn materialize_response(
         .find(|slot| slot.interaction_id == *interaction_id)
         .map(|slot| PlayerId(slot.semantic_owner))
         .ok_or(InteractionReasonCode::StaleInteraction)?;
+    // The engine-authored Pass turn is a standing install, not a choice in the
+    // live response model: its dedicated opaque choice becomes `SetAutoPass`.
+    // Recognize it before response-model dispatch because the declaration
+    // boundaries (`DeclareAttackers`/`DeclareBlockers`) select models that
+    // return through their own handler long before the standalone pass branch.
+    // Recheck the same admission predicate the producer asked, against the
+    // slot's authenticated submitter.
+    if matches!(
+        response,
+        InteractionResponse::Choose { choice_id }
+            if *choice_id == pass_turn_choice_id(interaction_id)
+    ) {
+        let actor = interaction_submitter_for_owner(authoritative_state, semantic_owner);
+        if super::engine::pass_turn_install_seat(authoritative_state, actor) != Some(semantic_owner)
+        {
+            return Err(InteractionReasonCode::ConstraintUnsatisfied);
+        }
+        return Ok((
+            super::engine::pass_turn_action(),
+            InteractionProgress::default(),
+        ));
+    }
     match human_response_model(&filtered_state.waiting_for, semantic_owner) {
         HumanResponseModel::LibraryTopArrangement => {
             let InteractionResponse::LibraryTopArrangement { arrangements } = response else {

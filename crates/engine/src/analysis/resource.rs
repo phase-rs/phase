@@ -18998,6 +18998,60 @@ mod tests {
         assert!(projected.instruction_boundary_marks.is_empty());
     }
 
+    /// CR 104.4b + CR 603.3b: the projection renames stack ids to positions, so
+    /// a Pass turn record's eligibility must already be captured from the raw
+    /// ids. Two cutoffs leaving the same stacked Warden triggers eligible compare
+    /// equal modulo resources; moving the cutoff across one of them does not,
+    /// and the projected stacks are identical, so only the eligibility differs.
+    #[test]
+    fn projected_pass_turn_cutoffs_compare_by_eligible_entries() {
+        use crate::types::game_state::pass_turn_recurrence_loop_tests::{
+            passed, two_warden_triggers, with_spent_record,
+        };
+        let (base, bottom, top) = two_warden_triggers();
+        let both = with_spent_record(&base, bottom.0);
+        let both_again = with_spent_record(&base, bottom.0 - 1);
+        let top_only = with_spent_record(&base, top.0);
+        assert_ne!(both, both_again, "REACH: the raw cutoffs differ");
+
+        assert!(loop_states_equal_modulo_resources(&both, &both_again));
+
+        let (projected_both, projected_top_only) = (
+            project_out_resources(&both),
+            project_out_resources(&top_only),
+        );
+        assert_eq!(
+            projected_both.stack, projected_top_only.stack,
+            "REACH: the renamed stacks are identical"
+        );
+        assert_eq!(passed(&projected_both).loop_eligible_entries, Some(2));
+        assert_eq!(passed(&projected_top_only).loop_eligible_entries, Some(1));
+        assert!(!loop_states_equal_modulo_resources(&both, &top_only));
+    }
+
+    /// The projection reads a raw record and an already-normalized one alike.
+    #[test]
+    fn project_out_resources_accepts_a_normalized_pass_turn_record() {
+        use crate::types::game_state::pass_turn_recurrence_loop_tests::{
+            passed, two_warden_triggers, with_spent_record,
+        };
+        let (base, _bottom, top) = two_warden_triggers();
+        let raw = with_spent_record(&base, top.0);
+        let normalized = raw.normalize_for_loop_sample();
+        assert_eq!(passed(&raw).loop_eligible_entries, None, "REACH: raw input");
+        assert_eq!(passed(&normalized).loop_eligible_entries, Some(1));
+
+        let (from_raw, from_normalized) = (
+            project_out_resources(&raw),
+            project_out_resources(&normalized),
+        );
+        assert_eq!(passed(&from_raw), passed(&from_normalized));
+        assert!(crate::types::game_state::projected_states_equal(
+            &from_raw,
+            &from_normalized
+        ));
+    }
+
     /// The cover admits growth beside a non-grown permanent with a spell-kind class-reading pump;
     /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
     #[test]

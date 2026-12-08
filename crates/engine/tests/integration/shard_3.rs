@@ -479,6 +479,7 @@ mod issue_11503_frenetic_sliver;
 mod issue_1156_coin_of_mastery;
 mod issue_11594_theorist_jace_draw_step;
 mod issue_11610_big_game_hunter;
+mod issue_11674_repeated_token_instruction_referent;
 mod issue_11684_forced_discard_cost;
 mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_11696_extort_manual_mana_choice;

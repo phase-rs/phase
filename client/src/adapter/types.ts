@@ -4865,12 +4865,22 @@ export interface TurnView {
   owner: TurnOwner | null;
 }
 
+/** Why the viewer's own Resolve All run waits on the viewer's pass. */
+export type StackRunPause = "FullControl";
+
 export interface DerivedViews {
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
+  /** The engine's reaction-aware Pass turn for the viewer's decision, as the
+   *  exact interaction submission. `null` or absent: nothing to send. */
+  pass_turn_submission?: InteractionSubmission | null;
+  /** CR 117.1 + CR 117.4: the viewer's own Resolve All run waits on their
+   *  explicit pass at a window they answer (absent otherwise). Visibility only:
+   *  `pass_destination` says whether the pass can be sent now. */
+  stack_run_pause?: StackRunPause;
   /** A shortened-shortcut refusal for the eligible viewer, or a server frame without a decision. */
   auto_pass_refusal?: "ShortenedShortcut" | "NoDecision";
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
@@ -5452,7 +5462,7 @@ export interface GameState {
   auto_pass?: Record<number, AutoPassMode>;
   phase_stops?: Record<number, PhaseStop[]>;
   priority_passing_modes?: Record<number, PriorityPassingMode>;
-  /** Viewer-private interruption of standing AutoPass, retained across reconnects. */
+  /** Legacy viewer-private AutoPass interruption restored from older saves; new stack activity never sets it. */
   priority_passing_interrupted?: PlayerId[];
   /** CR 117.3d: the viewer's standing priority-yield preferences. */
   priority_yields?: PriorityYield[];
@@ -5840,7 +5850,8 @@ export function persistedGameStateView(state: PersistedGameState): GameState {
 export type TurnBoundary = "EndOfCurrentTurn" | "MyNextTurnStart";
 
 /** Mirrors the engine's `FirstPass` (wire key `first_pass`, omitted when
- *  `Unconditional`). A hint: only a seat on "Fewer stops" honours `UnlessResponse`. */
+ *  `Unconditional`). `UnlessResponse` is the request's own intent: the engine
+ *  keeps it for the request's lifetime, whatever the seat's mode becomes. */
 export type FirstPass = "Unconditional" | "UnlessResponse";
 
 /** Mirrors the engine's per-window stack-resolution policy. A missing policy

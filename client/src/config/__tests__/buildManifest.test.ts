@@ -112,3 +112,64 @@ it.each([
     await rm(outDir, { recursive: true, force: true });
   }
 }, 30_000);
+
+it.each([
+  "https://data.example.test/releases/fall-2026",
+  "https://DATA.Example.test:443/releases/fall-2026",
+])("derives the printings shard defines and their own offline runtime route at %s", async (dataBase) => {
+  const manifest = JSON.parse(await readFile(path.join(CLIENT, "../data-files.json"), "utf8")) as string[];
+  const prefixes = manifest
+    .map((filename) => /^scryfall-printings-shard-([0-9a-f]+)\.json$/.exec(filename)?.[1])
+    .filter((prefix): prefix is string => prefix !== undefined);
+  expect(prefixes.length).toBeGreaterThan(0);
+  const width = prefixes[0].length;
+  const outDir = await mkdtemp(path.join(tmpdir(), "phase-worker-test-"));
+  vi.stubEnv("DATA_BASE_URL", dataBase);
+  try {
+    const config = await resolveConfig({
+      root: CLIENT, logLevel: "silent", publicDir: false, build: { outDir },
+    }, "build", "production");
+    const template = JSON.parse(config.define?.__SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__ as string) as string;
+    expect(template).toBe(`${dataBase}/scryfall-printings-shard-{prefix}.json`);
+    expect(JSON.parse(config.define?.__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__ as string)).toBe(width);
+
+    const pwa = config.plugins.find((plugin) => plugin.name === "vite-plugin-pwa");
+    const api = pwa?.api as VitePluginPWAAPI;
+    await api.generateSW();
+    const worker = await readFile(path.join(outDir, "sw.js"), "utf8");
+    const routeOf = (cacheName: string) => worker.match(new RegExp(
+      String.raw`registerRoute\(\s*\/((?:\\.|[^/\\])+?)\/\s*,\s*new \w+\.StaleWhileRevalidate\(\{\s*["']?cacheName["']?\s*:\s*["']${cacheName}["']`,
+    ));
+    const shardMatch = routeOf("printings-shards");
+    expect(shardMatch).not.toBeNull();
+    const shardRoute = new RegExp(shardMatch![1]);
+    // The rule's own text: from its registerRoute( to the next one. Another
+    // rule already has `maxEntries: 16`, so a whole-file match would be vacuous.
+    const ruleStart = shardMatch!.index!;
+    const ruleEnd = worker.indexOf("registerRoute(", ruleStart + 1);
+    const ruleText = worker.slice(ruleStart, ruleEnd === -1 ? undefined : ruleEnd);
+    expect(ruleText).toMatch(new RegExp(String.raw`maxEntries["']?\s*:\s*${16 ** width}\b`));
+
+    // Workbox only accepts cross-origin RegExp matches that start at index zero.
+    for (const prefix of prefixes) {
+      const requestUrl = new URL(`${dataBase}/scryfall-printings-shard-${prefix}.json`).href;
+      expect(shardRoute.exec(requestUrl)?.index).toBe(0);
+    }
+    const requestUrl = new URL(`${dataBase}/scryfall-printings-shard-${prefixes[0]}.json`).href;
+    expect(shardRoute.exec(requestUrl.replace("data.example.test", "dataXexample.test"))?.index).toBeGreaterThan(0);
+    expect(shardRoute.exec(requestUrl.replace("fall-2026", "fall-2026-sibling"))?.index).toBeGreaterThan(0);
+    expect(shardRoute.test("https://phase.rs/scryfall-printings-shard-f.json")).toBe(true);
+    expect(shardRoute.test("https://phase.rs/scryfall-printings.json")).toBe(false);
+    expect(shardRoute.test("https://phase.rs/scryfall-printings-singletons.json")).toBe(false);
+
+    const dataJsonMatch = routeOf("data-json");
+    expect(dataJsonMatch).not.toBeNull();
+    const dataJsonRoute = new RegExp(dataJsonMatch![1]);
+    expect(dataJsonRoute.test("https://phase.rs/scryfall-printings.json")).toBe(true);
+    expect(dataJsonRoute.test(requestUrl)).toBe(false);
+    expect(dataJsonRoute.test("https://phase.rs/scryfall-printings-shard-f.json")).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outDir, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -1,17 +1,20 @@
-//! Sibling rows for the reaction-aware "Pass turn" (`FirstPass::UnlessResponse`
-//! from a seat on "Fewer stops"): the objects it can be held for (a copy on the
+//! Sibling rows for the reaction-aware "Pass turn" (an explicit
+//! `FirstPass::UnlessResponse`): the objects it can be held for (a copy on the
 //! stack, a special action as the only answer), the stack object being the
 //! seat's own, the actions that do and do not end it, installs outside a
 //! priority window, a pending Resolve All consent, both members of a controlled
-//! Two-Headed Giant team armed, and what a spectator's envelope carries. Printed
-//! cards from the integration fixture only; every row goes through `apply` and
-//! `GameRunner`.
+//! Two-Headed Giant team armed, the engine-authored install capability, and
+//! what a spectator's envelope carries. Printed cards from the integration
+//! fixture only; every row goes through `apply` and `GameRunner`.
 
+use super::pass_turn_teams::recommended;
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
 use engine::game::derived_views::{derive_views, ClientGameStateRef};
 use engine::game::engine::apply;
-use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction_with_rejection,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -680,6 +683,119 @@ fn pass_turn_controlled_team_later_binding_supplies_the_held_reason() {
     );
 }
 
+/// CR 117.3d: a standing `AutoPass` preference is a full pass and overrides a
+/// held reaction-aware request. The record survives the preference write (a
+/// mode change neither downgrades nor deletes the explicit intent), but the
+/// seat now passes the window the request would have held.
+#[test]
+fn pass_turn_standing_auto_pass_overrides_the_response_hold() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _counterspell, _plains, bolt) = held_with_extra_card(db);
+    assert!(
+        record(&runner, P0).is_some(),
+        "reach guard: the explicit request is armed"
+    );
+    assert_eq!(
+        published_response(&mut runner, P0),
+        Some(bolt.0),
+        "reach guard: the request holds the Bolt"
+    );
+    assert!(!recommended(&mut runner, P0), "reach guard: the hold wins");
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("P0 switches to Auto-pass");
+    assert!(
+        record(&runner, P0).is_some(),
+        "the preference write does not downgrade the record"
+    );
+    assert_eq!(
+        published_response(&mut runner, P0),
+        None,
+        "standing Auto-pass overrides the response hold"
+    );
+    assert!(
+        recommended(&mut runner, P0),
+        "standing Auto-pass passes the window despite the castable response"
+    );
+}
+
+/// CR 805.5a + CR 805.8: a controller answering for both members of a shared
+/// team targets the seat the `SetAutoPass` reducer would install for — the live
+/// window holder — not the first authorized slot. The holder is P1 (the second
+/// semantic slot) after P0 passes, and the captured capability must bind P1.
+#[test]
+fn pass_turn_controller_targets_the_holders_slot_not_the_first() {
+    let Some(db) = shared_card_db() else { return };
+    let mut runner = controlled_team_run(db, |_, _| {});
+    let _ = bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("pass-turn-slot".to_string()),
+    );
+    // The controller P2 passes P0's window, rotating the holder to P1.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P2 passes for P0");
+    assert_eq!(
+        waiting_player(&runner),
+        P1,
+        "reach guard: the window rotated to the second member"
+    );
+    let state = runner.state();
+    let first_owner = state
+        .active_interaction_slots
+        .first()
+        .map(|slot| slot.semantic_owner)
+        .expect("bound slots");
+    assert_ne!(first_owner, P1.0, "reach guard: P1 is not the first slot");
+
+    let submission = derive_views(state, Some(P2))
+        .pass_turn_submission
+        .expect("the controller receives the install capability");
+    let target = state
+        .active_interaction_slots
+        .iter()
+        .find(|slot| slot.interaction_id == submission.interaction_id)
+        .expect("the capability names a bound slot");
+    assert_eq!(
+        target.semantic_owner, P1.0,
+        "the capability binds the reducer's seat, not the first authorized slot"
+    );
+
+    let applied = submit_interaction_with_rejection(runner.state_mut(), P2, submission)
+        .expect("the controller's captured capability admits");
+    assert!(
+        matches!(
+            applied.action,
+            GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: FirstPass::UnlessResponse,
+                },
+            }
+        ),
+        "the opaque choice materializes the authoritative request"
+    );
+    assert_eq!(
+        record(&runner, P1).map(|rec| rec.installer),
+        Some(P2),
+        "the request is stored under the holder with the controller as installer"
+    );
+    assert!(
+        runner.state().auto_pass.contains_key(&P1),
+        "the request is armed for the holder"
+    );
+    assert!(
+        !runner.state().auto_pass.contains_key(&P0),
+        "the first slot was not substituted"
+    );
+}
+
 /// What a spectator's (and an opponent's) envelope carries of the Pass turn:
 /// nothing. The record is stripped from the client wire and no reason or
 /// cancel list exists for a viewer without a seat.
@@ -716,6 +832,20 @@ fn pass_turn_spectator_and_opponent_envelopes_carry_no_pass_turn_state() {
             );
         }
     }
+    // The engine-authored install capability is the held seat's alone.
+    let views = |viewer: Option<PlayerId>| {
+        serde_json::to_value(derive_views(bound.state(), viewer)).expect("serializes")
+    };
+    assert!(
+        views(Some(P0)).get("pass_turn_submission").is_some(),
+        "the authorized seat receives its install capability"
+    );
+    for outsider in [None, Some(P1), Some(spectator)] {
+        assert!(
+            views(outsider).get("pass_turn_submission").is_none(),
+            "{outsider:?}'s derived views carry no install capability"
+        );
+    }
     let state = runner.state();
     for viewer in [None, Some(P1)] {
         let wire =
@@ -724,6 +854,7 @@ fn pass_turn_spectator_and_opponent_envelopes_carry_no_pass_turn_state() {
         for text in [&wire, &views] {
             for key in [
                 "pass_turn_shortcuts",
+                "pass_turn_submission",
                 "passTurnResponseTo",
                 "pass_turn_response_to",
                 "passTurnCancelSeats",
