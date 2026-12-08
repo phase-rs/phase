@@ -24063,6 +24063,7 @@ mod tests {
             PlayerId(0),
         );
         snapshot_ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
             object_id: gone,
             lki: LKISnapshot {
                 name: String::new(),
@@ -29628,6 +29629,7 @@ mod tests {
             PlayerId(0),
         );
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
             object_id: gone_id,
             lki: creature_lki.clone(),
             incarnation: 0,
@@ -29644,6 +29646,7 @@ mod tests {
 
         // Sub-case 2: `targets` empty + snapshot is a Land — no shared card type.
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
             object_id: gone_id,
             lki: land_lki.clone(),
             incarnation: 0,
@@ -29671,6 +29674,7 @@ mod tests {
             PlayerId(0),
         );
         stale.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
             object_id: gone_id,
             lki: creature_lki.clone(),
             incarnation: 0,
@@ -29780,6 +29784,7 @@ mod tests {
 
         // Reach: a current snapshot of the same object yields its move-time name.
         let fresh = ability_with(Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
             object_id: target,
             lki: copied_lki.clone(),
             incarnation: current,
@@ -29792,6 +29797,7 @@ mod tests {
 
         // Stale: the object moved again since the snapshot — live name wins.
         let stale = ability_with(Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
             object_id: target,
             lki: copied_lki.clone(),
             incarnation: current + 1,
@@ -29801,6 +29807,7 @@ mod tests {
 
         // Mismatched: the snapshot names a different object.
         let other = ability_with(Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
             object_id: bears,
             lki: copied_lki,
             incarnation: state.objects[&bears].incarnation,

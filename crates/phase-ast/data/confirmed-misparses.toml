@@ -1947,7 +1947,6 @@ face = [
   { key = "silent assassin", class = "target_wrong", clauses = ["{3}{B}: Destroy target blocking creature at end of combat."] },
   { key = "silent gravestone", class = "wrong_object", clauses = ["Cards in graveyards can't be the targets of spells or abilities."] },
   { key = "silumgar spell-eater", class = "wrong_player", clauses = ["When this creature is turned face up, counter target spell unless its controller pays {3}."] },
-  { key = "silumgar's scorn", class = "wrong_object", clauses = ["If you revealed a Dragon card or controlled a Dragon as you cast this spell, counter that spell instead."] },
   { key = "silvan rally", class = "wrong_count", clauses = ["Mill four cards, then put up to two land cards from among them into your hand."] },
   { key = "silver scrutiny", class = "missing_effect", clauses = ["You may cast this spell as though it had flash if X is 3 or less."] },
   { key = "silver shroud costume", class = "wrong_object", clauses = ["When this Equipment enters, attach it to target creature you control."] },

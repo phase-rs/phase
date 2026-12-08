@@ -14784,6 +14784,7 @@ mod tests {
         pending.chosen_discards = vec![hidden];
         pending.chosen_exiled = vec![hidden];
         pending.cost_paid_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
             object_id: hidden,
             lki: state.objects[&hidden].snapshot_for_mana_spent(),
             incarnation: 0,

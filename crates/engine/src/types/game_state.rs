@@ -48780,6 +48780,7 @@ impl GameState {
                 object_id,
                 lki,
                 incarnation,
+                resolution_read_zone: _,
             }) = cast_cost_paid_object
             {
                 incarnations(*object_id, incarnation);
@@ -65308,6 +65309,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             context.linked_exile_snapshot = vec![linked];
             context.lki.attachments = vec![attachment];
             context.cast_cost_paid_object = Some(CostPaidObjectSnapshot {
+                resolution_read_zone: None,
                 object_id: x,
                 lki: context.lki.clone(),
                 incarnation,
@@ -66858,6 +66860,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 lki.attachments = vec![aura_on(x, named)];
             }
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
                 object_id: x,
                 lki,
                 incarnation: named,

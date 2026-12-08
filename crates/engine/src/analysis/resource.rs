@@ -11039,6 +11039,7 @@ mod tests {
             PinCarrier::PaidRecord => {
                 ability.cost_paid_objects =
                     vec![CostPaidObjectRecord::Captured(CostPaidObjectSnapshot {
+                        resolution_read_zone: None,
                         object_id: recipient,
                         lki: state.objects[&recipient].snapshot_public_characteristics(),
                         incarnation: pin,

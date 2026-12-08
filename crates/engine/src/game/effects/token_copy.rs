@@ -5486,6 +5486,7 @@ mod tests {
         let snapshot = {
             let artifact = state.objects.get(&artifact_id).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
                 object_id: artifact_id,
                 lki: artifact.snapshot_for_mana_spent(),
                 incarnation: 0,

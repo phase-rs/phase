@@ -1035,6 +1035,10 @@ pub struct CostPaidObjectSnapshot {
     /// stale (fail-closed) rather than silently naming a new object.
     #[serde(default = "legacy_incarnation")]
     pub incarnation: u64,
+    /// CR 608.2h: A permanent chosen without moving it is read in this zone
+    /// at resolution, or from the departure LKI of the bound incarnation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_read_zone: Option<crate::types::zones::Zone>,
 }
 
 /// Serde default for [`CostPaidObjectSnapshot::incarnation`] and
@@ -1053,6 +1057,7 @@ impl CostPaidObjectSnapshot {
     /// seam for production binding sites, so no seam can forget the epoch.
     pub fn capture(object: &crate::game::game_object::GameObject, lki: LKISnapshot) -> Self {
         Self {
+            resolution_read_zone: None,
             object_id: object.id,
             lki,
             incarnation: object.incarnation,
@@ -1081,6 +1086,7 @@ impl CostPaidObjectSnapshot {
                 object.incarnation
             });
         Self {
+            resolution_read_zone: None,
             object_id,
             lki,
             incarnation,
@@ -1097,6 +1103,7 @@ impl CostPaidObjectSnapshot {
     /// carries no source identity, which no live object can match.
     pub fn from_departure_record(record: &crate::types::game_state::ZoneChangeRecord) -> Self {
         Self {
+            resolution_read_zone: None,
             object_id: record.object_id,
             lki: crate::game::effects::lki_snapshot_from_zone_change_record(record),
             incarnation: record

@@ -9533,10 +9533,11 @@ pub(crate) fn handle_behold_for_cost(
             ));
         }
         if snapshot.is_none() {
-            snapshot = Some(CostPaidObjectSnapshot::capture(
-                obj,
-                obj.snapshot_for_mana_spent(),
-            ));
+            let mut captured = CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent());
+            if action == BeholdCostAction::ChooseOrReveal && from_battlefield {
+                captured.resolution_read_zone = Some(Zone::Battlefield);
+            }
+            snapshot = Some(captured);
         }
         if action == BeholdCostAction::ChooseOrReveal && from_hand {
             revealed_ids.push(chosen_id);

@@ -58325,6 +58325,7 @@ fn parse_effect_chain_ir_body(
             // raw field is copied (not the effective one): `in_trigger` travels
             // separately on the line above and dominates at the consumer.
             spell_anaphor_binding: ctx.spell_anaphor_binding,
+            printed_optional_behold_filter: ctx.printed_optional_behold_filter.clone(),
             // This parser-only scope also survives the field-by-field chunk
             // handoff so delayed source-zone gates use their scoped bridge.
             trigger_condition_scope: ctx.trigger_condition_scope,
