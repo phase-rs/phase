@@ -330,16 +330,56 @@ export interface EffectParts {
 export interface EffectTiming {
   endS: number;
   pace: number;
-  /** `redrawWhenLate`: set when this effect alone draws its contact; while it
-   *  answers true, a landing frame that comes late draws it anyway. */
-  impact: { atS: number; land(): void; redrawWhenLate?(): boolean } | null;
+  impact: (EffectContact & { land(): void }) | null;
   /** When the effect's clock starts, on the frame clock (`performance.now()`);
    *  `null` starts it on its first frame. */
   startMs: number | null;
+  /** The clock this effect shares with another part of the same look, in
+   *  place of one of its own. */
+  timeline?: EffectClock;
+}
+
+/** The moment an effect touches what it hits, in seconds before pace.
+ *  `redrawWhenLate`: set when this effect draws the contact; while it answers
+ *  true, a landing frame that comes late draws it anyway. */
+export interface EffectContact {
+  atS: number;
+  redrawWhenLate?(): boolean;
 }
 
 /** How far past its contact, in seconds before pace, a first landing frame still shows it. */
 const LATE_CONTACT_S = 0.1;
+
+/** An effect's own time. A contact first reached late, while still awaited, is
+ *  drawn then and plays on from there. Parts sharing a clock move together,
+ *  whichever of them a frame updates first. */
+export class EffectClock {
+  private reached = false;
+  private frameMs: number | null = null;
+  private frameS = 0;
+
+  constructor(
+    private startMs: number | null,
+    private readonly pace: number,
+    private readonly contact: EffectContact | null,
+  ) {}
+
+  /** The seconds before pace at the frame `nowMs`. */
+  at(nowMs: number): number {
+    if (nowMs === this.frameMs) return this.frameS;
+    this.startMs ??= nowMs;
+    let t = (nowMs - this.startMs) / 1000 / this.pace;
+    const { contact } = this;
+    if (!this.reached && contact && t > contact.atS + LATE_CONTACT_S && contact.redrawWhenLate?.()) {
+      t = contact.atS;
+      this.startMs = nowMs - t * 1000 * this.pace;
+    }
+    if (contact && t >= contact.atS) this.reached = true;
+    this.frameMs = nowMs;
+    this.frameS = t;
+    return t;
+  }
+}
 
 /** A look played once on its own clock. It removes itself after `endS`. */
 export class TimedEffect implements SceneEffect {
@@ -347,7 +387,7 @@ export class TimedEffect implements SceneEffect {
   private readonly unit = new PlaneGeometry(1, 1);
   private readonly clock = { value: 0 };
   private readonly frame: EffectFrame;
-  private startMs: number | null;
+  private readonly timeline: EffectClock;
   private landed = false;
 
   constructor(
@@ -357,21 +397,13 @@ export class TimedEffect implements SceneEffect {
     look: (parts: EffectParts) => EffectFrame,
   ) {
     this.group.name = name;
-    this.startMs = timing.startMs;
+    this.timeline = timing.timeline ?? new EffectClock(timing.startMs, timing.pace, timing.impact);
     this.frame = look({ group: this.group, unit: this.unit, clock: this.clock });
     host.scene.add(this.group);
   }
 
   update(nowMs: number): boolean {
-    this.startMs ??= nowMs;
-    let t = (nowMs - this.startMs) / 1000 / this.timing.pace;
-    // The contact is drawn late and plays on from there, so the frame that
-    // reports the hit is one that shows it.
-    const { impact, pace } = this.timing;
-    if (!this.landed && impact && t > impact.atS + LATE_CONTACT_S && impact.redrawWhenLate?.()) {
-      t = impact.atS;
-      this.startMs = nowMs - t * 1000 * pace;
-    }
+    const t = this.timeline.at(nowMs);
     this.clock.value = t;
     this.frame(t);
     if (this.timing.impact && t >= this.timing.impact.atS) this.land();

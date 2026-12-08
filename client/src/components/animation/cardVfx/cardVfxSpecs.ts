@@ -70,6 +70,8 @@ export interface DamageStrikeSpec {
   amount: number;
   pace: number;
   owningStepMs: number;
+  /** True while this hit has not landed. */
+  awaited?(): boolean;
 }
 
 /** A creature's blow landing where its slam strikes; the slam itself is the
