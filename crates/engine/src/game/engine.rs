@@ -20722,10 +20722,19 @@ pub(super) fn begin_pending_trigger_target_selection(
                         }
                     }
                 }
+                let source_display_name = crate::types::display_only::DisplayOnly::new(
+                    super::triggers::prompt_source_display_name(
+                        state,
+                        source_id,
+                        &trigger.ability,
+                        trigger_description.as_deref(),
+                    ),
+                );
                 return Ok(Some(WaitingFor::OptionalEffectChoice {
                     player,
                     decision_subject_id: None,
                     source_id,
+                    source_display_name,
                     description: trigger_description,
                     may_trigger_key,
                     same_card_may_trigger_choice_available,
@@ -26755,7 +26764,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            64,
+            69,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -26763,19 +26772,21 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 11, 49),
+            (4, 13, 52),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 11 PRODUCTION \
-             readers (including the two optional-subject projection reads and the two \
-             optional-payment mana-resumption sites), and 49 \
+             search's offer_acceptance), 13 PRODUCTION \
+             readers (including the two optional-subject projection reads, the two \
+             source-display-name projection reads and the two optional-payment \
+             mana-resumption sites), and 52 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
              constructs each accepted triggered-mana pause (both test-only: neither mints a producer), \
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
              `types/game_state.rs`, the pending Ascension event fixture's prompt read, the \
-             grouped-map gate test in `ai_support/mod.rs` and the prompt-owner gate test in \
-             `types/resolution.rs`.\n\
+             grouped-map gate test in `ai_support/mod.rs`, the prompt-owner gate test in \
+             `types/resolution.rs`, and the three source-display-name projection unit cases in \
+             `game/visibility.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
@@ -26794,10 +26805,10 @@ mod stage2_injector_tests {
         assert_eq!(
             producers,
             vec![
-                "game/effects/mod.rs::offer_repeated_payment {player,decision_subject_id:None,source_id:payment_unit.source_id,description:payment_unit.description.clone(),may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
-                "game/effects/mod.rs::resolve_chain_body {player:prompt_player,decision_subject_id,source_id:ability.source_id,description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
-                "game/effects/scoped_library_search.rs::offer_acceptance {player,decision_subject_id:None,source_id,description,may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
-                "game/engine.rs::begin_pending_trigger_target_selection {player,decision_subject_id:None,source_id,description:trigger_description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
+                "game/effects/mod.rs::offer_repeated_payment {player,decision_subject_id:None,source_id:payment_unit.source_id,source_display_name:crate::types::display_only::DisplayOnly::new(crate::game::triggers::prompt_source_display_name(state,payment_unit.source_id,payment_unit,payment_unit.description.as_deref(),),),description:payment_unit.description.clone(),may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
+                "game/effects/mod.rs::resolve_chain_body {player:prompt_player,decision_subject_id,source_id:ability.source_id,source_display_name,description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
+                "game/effects/scoped_library_search.rs::offer_acceptance {player,decision_subject_id:None,source_id,source_display_name,description,may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
+                "game/engine.rs::begin_pending_trigger_target_selection {player,decision_subject_id:None,source_id,source_display_name,description:trigger_description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
             ],
             "the four production producers, each keyed by its ENCLOSING FUNCTION and the \
              CONSTRUCTION it mints, compared as a sorted MULTISET, so a fifth mint inside one \
@@ -27276,6 +27287,7 @@ mod stage2_injector_tests {
             player: asked,
             decision_subject_id: None,
             source_id: src,
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,

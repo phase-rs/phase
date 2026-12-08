@@ -45,6 +45,7 @@ import {
   serverProtocolRejection,
   type ServerInfo,
 } from "../ws-adapter";
+import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -319,6 +320,8 @@ vi.stubGlobal("localStorage", {
   setItem: vi.fn(),
   removeItem: vi.fn(),
 });
+
+disposePingingAdaptersAfterEach();
 
 function createMockState(): GameState {
   return {
@@ -2742,6 +2745,25 @@ describe("WebSocketAdapter", () => {
       subject.dispose();
     });
 
+    it("cancels the ping interval a completed handshake scheduled when disposed", async () => {
+      vi.useFakeTimers();
+      try {
+        const { subject } = await liveReconnectFixture(SERVER_HELLO);
+        try {
+          expect((subject as unknown as { pingInterval: unknown }).pingInterval).not.toBeNull();
+          expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+          subject.dispose();
+
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          subject.dispose();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("does not close legacy servers during sixty seconds of visible AI silence", async () => {
       vi.useFakeTimers();
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -4258,15 +4280,23 @@ describe("WebSocketAdapter", () => {
       );
     });
 
-    it("sends the action frame and keeps the promise pending on a healthy socket", () => {
+    it("sends the action frame and keeps the promise pending on a healthy socket", async () => {
       ws.send.mockClear();
-      void adapter.submitAction({ type: "PassPriority" }, 0);
+      const pending = trackRejection(adapter.submitAction({ type: "PassPriority" }, 0));
       expect(ws.send).toHaveBeenCalledWith(
         JSON.stringify({
           type: "Action",
           data: { action: { type: "PassPriority" } },
         }),
       );
+      expect(await pending()).toBe("never settled");
+
+      adapter.dispose();
+
+      expect(await pending()).toMatchObject({
+        code: "WS_CLOSED",
+        message: "Adapter disposed during action",
+      });
     });
 
     it("sends only the compact replacement selector and settles ActionNoOp", async () => {
