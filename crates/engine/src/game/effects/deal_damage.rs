@@ -1320,7 +1320,7 @@ fn record_player_damage_at_counter_pause(
 /// damage, else 0. The single predicate shared by the synchronous toxic step
 /// and the park sites, so a parked leg owes exactly what the unpaused leg
 /// would give.
-fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_combat: bool) -> u32 {
+pub(crate) fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_combat: bool) -> u32 {
     if is_combat && actual_amount > 0 && ctx.source_is_creature {
         ctx.combat_damage_poison
     } else {

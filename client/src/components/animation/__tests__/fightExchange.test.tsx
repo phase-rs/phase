@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { RefObject } from "react";
-import type { Scene, Texture } from "three";
+import type { Mesh, Scene, ShaderMaterial, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
@@ -20,6 +20,9 @@ import { applyScreenShake } from "../ScreenShake.tsx";
 // strike code run on a renderer that draws nothing.
 /** For each submitted frame, whether it drew a flurry's impact ring. */
 const drawnImpacts = vi.hoisted(() => [] as boolean[]);
+/** For each submitted frame: whether it drew a strike's impact ring and a
+ *  struck copy, and how far that copy is knocked from rest. */
+const drawnStrikes = vi.hoisted(() => [] as { ring: boolean; copy: boolean; push: number }[]);
 
 vi.mock("three", async (importOriginal) => {
   const three = await importOriginal<typeof import("three")>();
@@ -32,7 +35,16 @@ vi.mock("three", async (importOriginal) => {
       return Promise.resolve(scene);
     }
     render(scene: Scene) {
-      drawnImpacts.push(Boolean(scene.getObjectByName("damage-blow")?.children.at(-1)?.visible));
+      const blow = scene.getObjectByName("damage-blow");
+      drawnImpacts.push(Boolean(blow?.visible && blow.children.at(-1)?.visible));
+      const strike = scene.getObjectByName("damage-strike");
+      const copy = scene.getObjectByName("damage-hit");
+      const uniforms = copy && ((copy.children[0] as Mesh).material as ShaderMaterial).uniforms;
+      drawnStrikes.push({
+        ring: Boolean(strike?.children.some((child) => child.visible && "RING" in (((child as Mesh).material as ShaderMaterial).defines ?? {}))),
+        copy: Boolean(copy?.visible),
+        push: uniforms?.uPush.value.length() ?? 0,
+      });
     }
     dispose() {}
     forceContextLoss() {}
@@ -282,5 +294,80 @@ describe("a damage flurry through the real card effect layer", () => {
     expect(screen.getByText("8")).toBeInTheDocument();
     await advance(1);
     expect(useAnimationStore.getState().activeStep).toBeNull();
+  });
+
+  it("draws no stale impact once the run has been cancelled", async () => {
+    usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
+    useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
+    permanent(11, 100);
+    mountGame();
+    const hud = document.querySelector<HTMLElement>('[data-player-hud="1"]')!;
+    Object.defineProperty(hud, "offsetWidth", { configurable: true, value: 200 });
+    Object.defineProperty(hud, "offsetHeight", { configurable: true, value: 60 });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    enqueue([{ type: "CounterAdded", data: { object_id: 11, counter_type: "P1P1", count: 1 } }]);
+    fireEvent.load(document.querySelector('img[src="back.png"]')!);
+    await advance(2000);
+    expect(useAnimationStore.getState().cardVfxReady).toBe(true);
+
+    const frames = holdFrames();
+    enqueue(events);
+    await advance(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS + 2000);
+    act(() => useAnimationStore.getState().clearQueue());
+    drawnImpacts.length = 0;
+    await runFrames(frames);
+    expect(drawnImpacts).toEqual([false]);
+  });
+});
+
+describe("a spell's strike on a permanent through the real card effect layer", () => {
+  // Lightning Bolt: "Lightning Bolt deals 3 damage to any target." Air
+  // Elemental (4/4, "Flying") takes it (CR 120.3e).
+  it("draws the impact and the struck copy together on a late frame, and rocks the copy on", async () => {
+    usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
+    const bolt = gameObjectFactory.withId(20).named("Lightning Bolt").instant().colored("Red")
+      .params({ zone: "Stack" }).build();
+    const elemental = gameObjectFactory.withId(11).named("Air Elemental").ownedBy(1).creature(4, 4).onBattlefield()
+      .params({ display_visible_to_viewer: true }).build();
+    useGameStore.setState({
+      gameState: buildGameState({
+        objects: buildObjectMap(bolt, elemental),
+        stack: [buildStackEntry({ id: 20, source_id: 20 })],
+      }),
+      engineCommitEpoch: 1,
+    });
+    permanent(11, 100);
+    const entry = permanent(30, 600);
+    entry.removeAttribute("data-permanent-card");
+    entry.removeAttribute("data-object-id");
+    entry.setAttribute("data-stack-entry", "20");
+    mountGame();
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    enqueue([{ type: "CounterAdded", data: { object_id: 11, counter_type: "P1P1", count: 1 } }]);
+    fireEvent.load(document.querySelector('img[src="back.png"]')!);
+    await advance(2000);
+    expect(useAnimationStore.getState().cardVfxReady).toBe(true);
+
+    const frames = holdFrames();
+    enqueue([{ type: "DamageDealt", data: { source_id: 20, target: { Object: 11 }, amount: 3, is_combat: false } }]);
+    fireEvent.load(document.querySelector('img[src^="Air Elemental.png"]')!);
+    await advance(1);
+    await runFrames(frames); // starts both clocks
+    // The next frame comes after the struck copy would have finished.
+    await advance(DAMAGE_CAUSE_IMPACT_MS + 900);
+    expect(painted("-3")).toEqual({ floats: 0, pops: 0 });
+    drawnStrikes.length = 0;
+    await runFrames(frames);
+    expect(drawnStrikes).toEqual([{ ring: true, copy: true, push: 0 }]);
+    expect(painted("-3")).toEqual({ floats: 1, pops: 0 });
+    await advance(100);
+    await runFrames(frames);
+    expect(drawnStrikes.at(-1)).toMatchObject({ copy: true });
+    expect(drawnStrikes.at(-1)!.push).toBeGreaterThan(0);
+    expect(painted("-3")).toEqual({ floats: 1, pops: 0 });
   });
 });

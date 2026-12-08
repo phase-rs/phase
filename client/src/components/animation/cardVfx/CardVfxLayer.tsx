@@ -575,6 +575,7 @@ class CardVfxController {
       amount: spec.amount,
       tier: this.tier,
       pace: spec.pace,
+      awaited: spec.awaited,
     };
     if (target.kind === "player") {
       scene.startDamageStrike({ ...strike, hit: null, onImpact });
@@ -630,6 +631,7 @@ class CardVfxController {
       startMs: spec.startMs,
       impactS: spec.impactDelayMs / 1000 / spec.pace,
       onImpact,
+      awaited: spec.awaited,
     });
   }
 

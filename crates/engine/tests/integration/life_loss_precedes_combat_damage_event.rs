@@ -256,8 +256,9 @@ fn angel_pool() -> Vec<ManaUnit> {
 /// Archangel of Wrath: "Kicker {B} and/or {R} (You may pay an additional {B} and/or {R} as you
 /// cast this spell.)\nFlying, lifelink\nWhen this creature enters, if it was kicked, it deals 2
 /// damage to any target.\nWhen this creature enters, if it was kicked twice, it deals 2 damage
-/// to any target." Kicked once and aimed at its own controller: CR 120.3a loses the life, then
-/// CR 120.3f + CR 702.15b lifelink gains it back.
+/// to any target." Kicked once and aimed at its own controller, the one hit causes both the
+/// CR 120.3a life loss and the CR 120.3f + CR 702.15b lifelink gain. Loss, damage, then gain is
+/// the engine's report order for that hit, which `seen` asserts below.
 #[test]
 fn a_self_aimed_lifelink_hit_reports_loss_damage_then_gain() {
     let db = shared_card_db().expect("required integration fixture");

@@ -48,6 +48,7 @@ import {
   rand,
   sprite,
   TimedEffect,
+  EffectClock,
   type Vec2,
   type Vec3,
 } from "./vfxParticles.ts";
@@ -330,6 +331,8 @@ export interface DamageStrikeParams {
   pace: number;
   /** The hit lands; exactly once, early if the strike is cut short. */
   onImpact(): void;
+  /** True while the hit this strike draws has not landed. */
+  awaited?(): boolean;
 }
 
 /** A point of `pose` at fractions (u, v) of its unrotated box, in world coordinates. */
@@ -361,13 +364,12 @@ interface HitMotion {
   dir: Vec2;
   scale: number;
   amount: number;
-  pace: number;
   /** The mark the damage leaves; `null` (a creature's blow) leaves none. */
   mark: DamageCause | null;
   /** When the hit lands, in seconds after the copy starts, before pace. */
   impactS: number;
-  /** When the copy starts, on the frame clock; `null` starts it on its first frame. */
-  startMs: number | null;
+  /** The copy's time: a strike's own, or its slam's. */
+  timeline: EffectClock;
   /** The card lying over this one now, if any. */
   occluder: ((origin: DOMRectReadOnly) => Occluder | null) | null;
   /** Runs once, on the frame the hit lands. */
@@ -380,7 +382,6 @@ class DamageHit implements DamageHitEffect {
   private readonly materials: ReturnType<typeof hitMaterials>;
   private readonly clock = { value: 0 };
   private readonly local: Vec2;
-  private startMs: number | null;
   private atRest = false;
   private landed = false;
 
@@ -391,7 +392,6 @@ class DamageHit implements DamageHitEffect {
   ) {
     const { pose, surface, radius } = params;
     const { impact, dir, scale, mark } = motion;
-    this.startMs = motion.startMs;
     const a = MathUtils.degToRad(pose.angleDeg);
     // The group turns by −a, so the hit direction in card space is the world direction turned by +a.
     this.local = [dir[0] * Math.cos(a) - dir[1] * Math.sin(a), dir[0] * Math.sin(a) + dir[1] * Math.cos(a)];
@@ -420,9 +420,8 @@ class DamageHit implements DamageHitEffect {
   }
 
   update(nowMs: number): boolean {
-    this.startMs ??= nowMs;
-    const { amount, scale, pace, impactS, mark } = this.motion;
-    const t = (nowMs - this.startMs) / 1000 / pace;
+    const { amount, scale, impactS, mark, timeline } = this.motion;
+    const t = timeline.at(nowMs);
     this.clock.value = t;
     const k = t - impactS;
     this.group.visible = this.atRest || k >= 0;
@@ -843,8 +842,8 @@ function blowFrame({ group, unit, clock, T, dir, span, scale, share, impactS }: 
   };
 }
 
-/** Creates a strike and, on a permanent, its hit. They share one clock start:
- *  the scene adds both in the same frame. */
+/** Creates a strike and, on a permanent, its hit. They share one clock, so a
+ *  late contact is drawn by both. */
 export function createDamageStrike(
   host: EffectHost,
   { hit, ...params }: DamageStrikeParams,
@@ -856,8 +855,10 @@ export function createDamageStrike(
   const scale = hit ? 0.8 + Math.min(params.amount, 8) * 0.07 : 0.7;
   const dist = Math.hypot(T[0] - S[0], T[1] - S[1]) || 1;
   const dir: Vec2 = [(T[0] - S[0]) / dist, (T[1] - S[1]) / dist];
-  const { cause, to, tier, pace, onImpact } = params;
-  const timing = { endS: IMPACT_S + TAIL_S[cause], pace, impact: { atS: IMPACT_S, land: onImpact }, startMs: null };
+  const { cause, to, tier, pace, onImpact, awaited } = params;
+  const contact = { atS: IMPACT_S, land: onImpact, redrawWhenLate: awaited };
+  const timeline = new EffectClock(null, pace, contact);
+  const timing = { endS: IMPACT_S + TAIL_S[cause], pace, impact: contact, startMs: null, timeline };
   const look = (parts: EffectParts) =>
     CAUSES[cause]({
       ...parts,
@@ -878,10 +879,9 @@ export function createDamageStrike(
         dir,
         scale,
         amount: params.amount,
-        pace: params.pace,
         mark: cause,
         impactS: IMPACT_S,
-        startMs: null,
+        timeline,
         occluder: null,
         onImpact: null,
       }),
@@ -900,17 +900,19 @@ export interface DamageBlowParams {
   startMs: number;
   /** When the slam lands, in seconds after it started, before pace. */
   impactS: number;
-  /** Runs once, on the frame the blow lands. A slam lands its own hit and ignores it. */
+  /** Runs once, on the frame the blow lands. */
   onImpact?(): void;
+  /** Only a blow no slam draws has it: whether the hit still waits to be shown. */
+  awaited?(): boolean;
 }
 
 /** Creates a blow landing on `to` as its slam, or a flurry of hits, strikes. */
-export function createDamageBlow(host: EffectHost, { from, to, amount, tier, pace, startMs, impactS, onImpact }: DamageBlowParams): SceneEffect {
+export function createDamageBlow(host: EffectHost, { from, to, amount, tier, pace, startMs, impactS, onImpact, awaited }: DamageBlowParams): SceneEffect {
   const T = worldPoint(to, 0.5, 0.5);
   const S = from && worldPoint(from, 0.5, 0.5);
   const dist = S ? Math.hypot(T[0] - S[0], T[1] - S[1]) : 0;
   const dir: Vec2 | null = S && dist > 0 ? [(T[0] - S[0]) / dist, (T[1] - S[1]) / dist] : null;
-  const impact = onImpact ? { atS: impactS, land: onImpact } : null;
+  const impact = onImpact ? { atS: impactS, land: onImpact, redrawWhenLate: awaited } : null;
   const timing = { endS: impactS + BLOW_TAIL_S, pace, impact, startMs };
   const look = (parts: EffectParts) =>
     blowFrame({
@@ -956,10 +958,9 @@ export function createDamageKnockback(host: EffectHost, params: DamageKnockbackP
     dir,
     scale: 0.8 + Math.min(amount, 8) * 0.07,
     amount,
-    pace: params.pace,
     mark: null,
     impactS: params.impactS,
-    startMs: params.startMs,
+    timeline: new EffectClock(params.startMs, params.pace, null),
     occluder: params.occluder,
     onImpact: params.onImpact,
   });

@@ -2785,3 +2785,251 @@ fn dandan_shared_pile_ai_pair_both_act_and_draw() {
         "every draw came out of the one pile"
     );
 }
+
+#[test]
+fn ai_survives_combat_with_mirris_one_blocker_cap() {
+    use engine::database::CardDatabase;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P1, 4);
+    let mirri = scenario.add_real_card(P0, "Mirri, Weatherlight Duelist", Zone::Battlefield, &db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+    let nighthawks =
+        [(); 2].map(|()| scenario.add_real_card(P1, "Vampire Nighthawk", Zone::Battlefield, &db));
+
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (mirri, AttackTarget::Player(P1)),
+            (bear, AttackTarget::Player(P1)),
+        ])
+        .expect("declare both attackers");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, mirri);
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    for _ in 0..2 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.pass_holding_team().expect("pass toward blockers");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P1, .. }
+    ));
+
+    let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+    let action = choose_action(
+        runner.state(),
+        P1,
+        &config,
+        &mut SmallRng::seed_from_u64(314),
+    )
+    .expect("AI must choose a blocker declaration");
+    let GameAction::DeclareBlockers { assignments } = &action else {
+        panic!("expected a blocker declaration, got {action:?}");
+    };
+    let [(blocker, _)] = assignments.as_slice() else {
+        panic!("expected one blocker under Mirri's cap, got {assignments:?}");
+    };
+    assert!(nighthawks.contains(blocker));
+    runner.act(action).expect("AI block must be legal");
+
+    runner.combat_damage();
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert!(runner.life(P1) > 0);
+}
+
+#[test]
+fn ai_spends_mirris_one_blocker_on_the_lethal_attacker() {
+    use engine::database::CardDatabase;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P1, 4);
+    let mirri = scenario.add_real_card(P0, "Mirri, Weatherlight Duelist", Zone::Battlefield, &db);
+    let firecat = scenario.add_real_card(P0, "Regathan Firecat", Zone::Battlefield, &db);
+    let rats = [(); 2].map(|()| scenario.add_real_card(P1, "Typhoid Rats", Zone::Battlefield, &db));
+
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (mirri, AttackTarget::Player(P1)),
+            (firecat, AttackTarget::Player(P1)),
+        ])
+        .expect("declare both attackers");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, mirri);
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    for _ in 0..2 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.pass_holding_team().expect("pass toward blockers");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P1, .. }
+    ));
+
+    let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+    let action = choose_action(
+        runner.state(),
+        P1,
+        &config,
+        &mut SmallRng::seed_from_u64(314),
+    )
+    .expect("AI must choose a blocker declaration");
+    let GameAction::DeclareBlockers { assignments } = &action else {
+        panic!("expected a blocker declaration, got {action:?}");
+    };
+    let [(blocker, attacker)] = assignments.as_slice() else {
+        panic!("expected one blocker under Mirri's cap, got {assignments:?}");
+    };
+    assert!(rats.contains(blocker));
+    assert_eq!(*attacker, firecat);
+    runner.act(action).expect("AI block must be legal");
+
+    runner.combat_damage();
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert_eq!(runner.life(P1), 1);
+}
+
+#[test]
+fn ai_blocks_both_attackers_with_one_rat_to_avoid_lethal_poison() {
+    use engine::database::CardDatabase;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P1, 3);
+    let mirri = scenario.add_real_card(P0, "Mirri, Weatherlight Duelist", Zone::Battlefield, &db);
+    let flensermite = scenario.add_real_card(P0, "Flensermite", Zone::Battlefield, &db);
+    let rats = [(); 2].map(|()| scenario.add_real_card(P1, "Typhoid Rats", Zone::Battlefield, &db));
+
+    scenario.add_real_card(P1, "Brave the Sands", Zone::Battlefield, &db);
+
+    let mut runner = scenario.build();
+    runner.state_mut().players[P1.0 as usize].poison_counters = 9;
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (mirri, AttackTarget::Player(P1)),
+            (flensermite, AttackTarget::Player(P1)),
+        ])
+        .expect("declare both attackers");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, mirri);
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    for _ in 0..2 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.pass_holding_team().expect("pass toward blockers");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P1, .. }
+    ));
+
+    let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+    let action = choose_action(
+        runner.state(),
+        P1,
+        &config,
+        &mut SmallRng::seed_from_u64(314),
+    )
+    .expect("AI must choose a blocker declaration");
+    let GameAction::DeclareBlockers { assignments } = &action else {
+        panic!("expected a blocker declaration, got {action:?}");
+    };
+    let [(blocker, first), (other_blocker, second)] = assignments.as_slice() else {
+        panic!("expected two assignments under Mirri's cap, got {assignments:?}");
+    };
+    assert!(rats.contains(blocker));
+    assert_eq!(blocker, other_blocker);
+    assert!([(*first, *second), (*second, *first)].contains(&(mirri, flensermite)));
+    let blocker = *blocker;
+    runner.act(action).expect("AI block must be legal");
+
+    runner.combat_damage();
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    // CR 509.1h: Flensermite stays blocked after Mirri kills the Rat in first strike.
+    assert_eq!(runner.life(P1), 3);
+    assert_eq!(runner.state().players[P1.0 as usize].poison_counters, 9);
+    assert_eq!(runner.state().objects[&blocker].zone, Zone::Graveyard);
+}
+
+#[test]
+fn ai_blocks_double_strike_attacker_to_avoid_lethal_toxic() {
+    use engine::database::CardDatabase;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P1, 6);
+    let mirri = scenario.add_real_card(P0, "Mirri, Weatherlight Duelist", Zone::Battlefield, &db);
+    let duelist = scenario.add_real_card(P0, "Jawbone Duelist", Zone::Battlefield, &db);
+    let queen = scenario.add_real_card(P1, "Hornet Queen", Zone::Battlefield, &db);
+
+    let mut runner = scenario.build();
+    runner.state_mut().players[P1.0 as usize].poison_counters = 8;
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (mirri, AttackTarget::Player(P1)),
+            (duelist, AttackTarget::Player(P1)),
+        ])
+        .expect("declare both attackers");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, mirri);
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    for _ in 0..2 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.pass_holding_team().expect("pass toward blockers");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P1, .. }
+    ));
+
+    let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+    let action = choose_action(
+        runner.state(),
+        P1,
+        &config,
+        &mut SmallRng::seed_from_u64(314),
+    )
+    .expect("AI must choose a blocker declaration");
+    let GameAction::DeclareBlockers { assignments } = &action else {
+        panic!("expected a blocker declaration, got {action:?}");
+    };
+    assert_eq!(
+        assignments.as_slice(),
+        &[(queen, duelist)],
+        "Hornet Queen must block Jawbone Duelist to prevent lethal poison"
+    );
+    runner.act(action).expect("AI block must be legal");
+
+    runner.combat_damage();
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert_eq!(runner.life(P1), 3);
+    let defender = &runner.state().players[P1.0 as usize];
+    assert_eq!(defender.poison_counters, 8);
+    assert!(!defender.is_eliminated);
+}

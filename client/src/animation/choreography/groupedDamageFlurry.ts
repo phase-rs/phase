@@ -56,6 +56,7 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
       pace,
       startMs: performance.now(),
       impactDelayMs: impactDelay,
+      awaited: () => landings.isPending(effect),
     },
     () => {
       drawnByLayer = false;

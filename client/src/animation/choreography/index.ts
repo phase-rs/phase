@@ -101,6 +101,10 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   }
   const spec = specFor(effect);
   // Every damage presenter reports through the same once-only landing.
-  if (spec) context.cardVfx.present(spec, classic, onImpact);
-  else classic();
+  if (!spec) classic();
+  else context.cardVfx.present(
+    spec.kind === "damage" ? { ...spec, awaited: () => landings.isPending(effect) } : spec,
+    classic,
+    onImpact,
+  );
 }
