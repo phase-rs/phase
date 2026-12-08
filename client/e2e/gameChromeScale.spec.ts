@@ -2241,7 +2241,9 @@ test.describe("compact opponent scroll-region input", () => {
       const x = Math.round(band.x + 6);
       const start = Math.round(band.y + band.height - 4);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
-      for (let step = 1; step <= 15; step++) {
+      // 85px: the browser keeps the first 15px as touch slop, and the pan alone
+      // must reveal the card, since the fling after it depends on frame timing.
+      for (let step = 1; step <= 17; step++) {
         await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: start - step * 5 }] });
         await page.waitForTimeout(16);
       }
