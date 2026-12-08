@@ -290,8 +290,14 @@ export function PlayerBar({
   // steps it down again before paint where it still does not fit. Not while the
   // popover is open: that would close it under the player.
   useLayoutEffect(() => {
-    if (prevLayoutRef.current === "collapsed" && !moreOpenRef.current) restoreWidestLayout();
-  }, [gameState, restoreWidestLayout]);
+    if (prevLayoutRef.current !== "collapsed" || moreOpenRef.current) return;
+    // That try rebuilds the details trigger: keep the keyboard's place on it.
+    const focused = document.activeElement;
+    if (contentRef.current?.contains(focused) && focused?.getAttribute("aria-label") === t("playerBar.moreAria")) {
+      refocusMoreRef.current = true;
+    }
+    restoreWidestLayout();
+  }, [gameState, restoreWidestLayout, t]);
 
   // Giving room back only happens on a slot resize: that is the one input the
   // bar cannot see in its own box. `ResizeObserver` reports the slot's

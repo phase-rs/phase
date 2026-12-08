@@ -3,7 +3,7 @@
  * shortcuts would otherwise pass priority or toggle auto-pass, and cancel the
  * key before the button could open its menu.
  */
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dispatchAction } from "../../../game/dispatch.ts";
@@ -58,6 +58,13 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("keeps focus on the more details trigger when a new board re-measures the bar", () => {
+    render(<Table />);
+    screen.getByRole("button", { name: "Show more bar details" }).focus();
+    act(() => useGameStore.setState({ gameState: buildGameState() }));
+    expect(screen.getByRole("button", { name: "Show more bar details" })).toHaveFocus();
   });
 
   it.each([
