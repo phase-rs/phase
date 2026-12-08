@@ -710,9 +710,11 @@ export const PermanentCard = memo(function PermanentCard({
 
   useEffect(() => {
     if (!tapEdge) return;
-    const timer = window.setTimeout(() => setExpiredTapFlash(tapEdge.sequence), 300 * effectPace);
+    // The flash keeps the pace its edge started with, as the turn does: a pace
+    // change mid-flash must not cut it short or stretch it.
+    const timer = window.setTimeout(() => setExpiredTapFlash(tapEdge.sequence), 300 * tapEdge.pace);
     return () => window.clearTimeout(timer);
-  }, [tapEdge, effectPace]);
+  }, [tapEdge]);
   const seenAttack = useRef<{ generation: number; attacking: boolean } | null>(null);
 
   useLayoutEffect(() => {
@@ -1260,7 +1262,7 @@ export const PermanentCard = memo(function PermanentCard({
           className="pointer-events-none absolute inset-0 z-[70] rounded-lg bg-white"
           initial={{ opacity: 0.75 }}
           animate={{ opacity: 0 }}
-          transition={{ duration: 0.3 * effectPace, ease: "easeOut" }}
+          transition={{ duration: 0.3 * (tapEdge?.pace ?? effectPace), ease: "easeOut" }}
         />
       )}
       {isManaPaymentPreviewSource && (
