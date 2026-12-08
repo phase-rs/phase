@@ -23929,6 +23929,14 @@ fn offer_repeated_payment(state: &mut GameState, payment_unit: &ResolvedAbility)
         player,
         decision_subject_id: None,
         source_id: payment_unit.source_id,
+        source_display_name: crate::types::display_only::DisplayOnly::new(
+            crate::game::triggers::prompt_source_display_name(
+                state,
+                payment_unit.source_id,
+                payment_unit,
+                payment_unit.description.as_deref(),
+            ),
+        ),
         description: payment_unit.description.clone(),
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
@@ -29913,6 +29921,14 @@ fn offer_optional_in_apnap_order(
                 player: first,
                 decision_subject_id,
                 source_id: ability.source_id,
+                source_display_name: crate::types::display_only::DisplayOnly::new(
+                    crate::game::triggers::prompt_source_display_name(
+                        state,
+                        ability.source_id,
+                        ability,
+                        description.as_deref(),
+                    ),
+                ),
                 description,
                 remaining,
             },
@@ -32001,6 +32017,14 @@ fn resolve_chain_body(
         }
         let hydrated_ability = ability_with_event_context_targets(state, ability);
         let decision_subject_id = resolved_optional_decision_subject_id(state, &hydrated_ability);
+        let source_display_name = crate::types::display_only::DisplayOnly::new(
+            crate::game::triggers::prompt_source_display_name(
+                state,
+                ability.source_id,
+                ability,
+                description.as_deref(),
+            ),
+        );
         // CR 614.6 + CR 615.5: a "may" reached inside a replacement's own action is offered with
         // that action's amount (`OptionalEffectFrame::replacement_action`).
         let offer = OptionalEffectFrame::live_offer(hydrated_ability, state);
@@ -32011,6 +32035,7 @@ fn resolve_chain_body(
                     player: prompt_player,
                     decision_subject_id,
                     source_id: ability.source_id,
+                    source_display_name,
                     description,
                     may_trigger_key,
                     same_card_may_trigger_choice_available,
@@ -51847,6 +51872,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: first_key.source_id,
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: Some(first_key.clone()),
             same_card_may_trigger_choice_available: true,
@@ -51897,6 +51923,7 @@ mod tests {
                 player: PlayerId(0),
                 decision_subject_id: None,
                 source_id: key.source_id,
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: Some(key),
                 same_card_may_trigger_choice_available: true,
