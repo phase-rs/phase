@@ -37,9 +37,12 @@ function discardPrompt(count: number) {
     }).build();
   });
   const ids = cards.map((card) => card.id);
-  // Pack Rat: "{2}{B}, Discard a card: Create a token that's a copy of this creature."
-  // Keep PayCost: cleanup only accepts a hand over seven, and an effect
-  // discard must identify the resolving occurrence that owns it.
+  // A synthetic resolution-cost discard snapshot (DiscardChoice with
+  // effect_kind PayCost) sourced from Pack Rat. Pack Rat's own activation
+  // ("{2}{B}, Discard a card: ...") pays through WaitingFor::PayCost and the
+  // additional-cost modal instead; this snapshot only exercises the shared
+  // SelectableCardGrid layout. Keep PayCost: cleanup only accepts a hand over
+  // seven, and an effect discard must identify the resolving occurrence.
   const source = gameObjectFactory.creature(1, 1).onBattlefield().ownedBy(0).named(packRat.name).withId(100).params({
     card_types: packRat.card_type, mana_cost: packRat.mana_cost,
     abilities: packRat.abilities, static_definitions: packRat.static_abilities,
