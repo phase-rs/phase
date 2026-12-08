@@ -3020,7 +3020,12 @@ function MulliganBottomCardsPrompt({
   const cycleSelectedCard = useUiStore((s) => s.cycleSelectedCard);
   const clearSelectedCards = useUiStore((s) => s.clearSelectedCards);
   const hoverProps = useInspectHoverProps();
-  const [dealtHand, setDealtHand] = useState<string | null>(null);
+  // Cards whose deal animation has finished, by id, for the hand they were
+  // dealt in. Tracking ids rather than the last display index keeps the lock
+  // order-independent: a card dragged to the end mid-deal cannot strand it.
+  const [landed, setLanded] = useState<{ handKey: string; ids: ReadonlySet<number> }>(
+    () => ({ handKey: "", ids: new Set() }),
+  );
 
   // Issue #1546: `selectedCardIds` is a single store array shared with targeting,
   // convoke, and tap-for-mana overlays. If a prior overlay left a stale selection
@@ -3045,7 +3050,16 @@ function MulliganBottomCardsPrompt({
   // This prompt never redeals, so the key ignores order: reordering the hand
   // while the panel is peeked must not lock the cards again.
   const handKey = handObjects.map((obj) => obj.id).sort((a, b) => a - b).join(",");
-  const buttonsVisible = dealtHand === handKey || handObjects.length === 0;
+  const landedIds = landed.handKey === handKey ? landed.ids : null;
+  const buttonsVisible = handObjects.every((obj) => landedIds?.has(obj.id) === true);
+  const markLanded = (id: number) => {
+    setLanded((prev) => {
+      if (prev.handKey === handKey && prev.ids.has(id)) return prev;
+      const ids = new Set(prev.handKey === handKey ? prev.ids : []);
+      ids.add(id);
+      return { handKey, ids };
+    });
+  };
   const isReady = buttonsVisible && selectedCardIds.length === count;
 
   const handleConfirm = () => {
@@ -3127,9 +3141,7 @@ function MulliganBottomCardsPrompt({
                     ease: "easeOut",
                   }}
                   whileHover={buttonsVisible ? { scale: 1.06, y: -12 } : undefined}
-                  onAnimationComplete={() => {
-                    if (index === handObjects.length - 1) setDealtHand(handKey);
-                  }}
+                  onAnimationComplete={() => markLanded(obj.id)}
                   {...(buttonsVisible ? hoverProps(obj.id) : {})}
                 >
                   <CardImage
