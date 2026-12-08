@@ -380,6 +380,34 @@ describe("GamePage opening turn position", () => {
       expect(dispatchMock).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps bottom-card choices unlocked after the dealt hand is reordered", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      expect((openingCards()[0] as HTMLButtonElement).disabled).toBe(false);
+
+      // ReorderHand moves the first card past the second; the last card keeps
+      // its place and key, and the bottom-cards prompt stays pending.
+      const state = useGameStore.getState().gameState!;
+      const reordered = {
+        ...state,
+        players: state.players.map((player) => player.id === 0
+          ? { ...player, hand: [player.hand[1], player.hand[0], ...player.hand.slice(2)] }
+          : player),
+      };
+      act(() => useGameStore.setState({ gameState: reordered }));
+      expect(reordered.players.find((player) => player.id === 0)!.hand.at(-1)).toBe(106);
+
+      const cards = openingCards();
+      expect((cards[0] as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(cards[0]);
+      expect(useUiStore.getState().selectedCardIds).toEqual([101]);
+      const confirm = screen.queryByRole("button", { name: "Confirm Selection" }) as HTMLButtonElement | null;
+      expect(confirm!.disabled).toBe(false);
+      fireEvent.click(confirm!);
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+    });
+
     it("locks a replacement hand immediately even when its mulligan count is unchanged", () => {
       dealOpeningHand(OPEN_ROUND);
       renderGamePage();
