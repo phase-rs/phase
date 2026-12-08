@@ -30500,6 +30500,113 @@ fn bind_coordinated_player_set(
     }
 }
 
+/// CR 608.2c: "you each" can read a preceding controller-and-declared-player
+/// reveal pair. Both instructions carry the reveal's proven player scope.
+fn bind_paired_reveal_followups(
+    head: &mut ParsedEffectClause,
+    loss_text: &str,
+    move_text: &str,
+) -> Option<()> {
+    let Effect::TargetOnly { target } = &head.effect else {
+        return None;
+    };
+    if !matches!(target, TargetFilter::Typed(filter)
+        if filter.controller == Some(ControllerRef::Opponent)
+            || filter.controller == Some(ControllerRef::TargetOpponent))
+    {
+        return None;
+    }
+    let reveal = head.sub_ability.as_deref_mut()?;
+    let Some(scope @ PlayerFilter::AnyOf { filters }) = &reveal.player_scope else {
+        return None;
+    };
+    if filters.as_slice() != [PlayerFilter::Controller, PlayerFilter::TargetPlayer]
+        || !matches!(*reveal.effect, Effect::RevealTop { count: 1, .. })
+        || reveal.sub_ability.is_some()
+    {
+        return None;
+    }
+
+    let loss_text = loss_text.to_ascii_lowercase();
+    let loss_body = paired_reveal_recipient_body(&loss_text)?;
+    let NumericImperativeAst::LoseLife { amount } =
+        imperative::parse_numeric_imperative_ast(loss_body, loss_body)?
+    else {
+        return None;
+    };
+    if !matches!(
+        amount,
+        QuantityExpr::Ref {
+            qty: QuantityRef::ObjectManaValue {
+                scope: ObjectScope::OtherRevealedCard
+            }
+        }
+    ) {
+        return None;
+    }
+
+    let move_text = move_text.to_ascii_lowercase();
+    let mut delivery = AbilityDefinition::new(
+        reveal.kind,
+        parse_paired_reveal_move(paired_reveal_recipient_body(&move_text)?)?,
+    );
+    delivery.player_scope = Some(scope.clone());
+    delivery.sub_link = SubAbilityLink::SequentialSibling;
+    let mut loss = AbilityDefinition::new(
+        reveal.kind,
+        Effect::LoseLife {
+            amount,
+            target: Some(TargetFilter::ScopedPlayer),
+        },
+    );
+    loss.player_scope = Some(scope.clone());
+    loss.sub_link = SubAbilityLink::SequentialSibling;
+    loss.sub_ability = Some(Box::new(delivery));
+    reveal.sub_ability = Some(Box::new(loss));
+    Some(())
+}
+
+fn paired_reveal_recipient_body(input: &str) -> Option<&str> {
+    tag::<_, _, OracleError<'_>>("you each ")
+        .parse(input.trim_end_matches('.').trim_end())
+        .ok()
+        .map(|(body, _)| body)
+}
+
+/// CR 608.2c + CR 701.20b: the relative clause selects the bound player's
+/// reveal result, which is still in their library. The shared put parser
+/// supplies the zone move; the referent binds to that reveal result.
+fn parse_paired_reveal_move(input: &str) -> Option<Effect> {
+    let (destination_text, _) = preceded(
+        tag::<_, _, OracleError<'_>>("put "),
+        tag("the card you revealed"),
+    )
+    .parse(input)
+    .ok()?;
+    all_consuming(preceded(
+        tag::<_, _, OracleError<'_>>(" into "),
+        imperative::parse_hand_possessive_target,
+    ))
+    .parse(destination_text)
+    .ok()
+    .filter(|(_, owner)| *owner == TargetFilter::Controller)?;
+    let mut effect =
+        try_parse_put_zone_change_parts(input, input, &ParseContext::default())?.effect;
+    let Effect::ChangeZone {
+        origin,
+        destination: Zone::Hand,
+        target,
+        ..
+    } = &mut effect
+    else {
+        return None;
+    };
+    *target = TargetFilter::ParentTarget;
+    *origin = Some(Zone::Library);
+    stamp_zone_move_actor(&mut effect, &TargetFilter::ScopedPlayer);
+    Some(effect)
+}
+
 /// CR 109.5 + CR 115.1: Rewrite the recipient slot on EVERY link of an
 /// ability chain to `filter`. Walks parent -> sub_ability so a multi-link
 /// body (e.g. GenericEffect[pump+haste] -> GenericEffect[MustAttack]) has
@@ -54690,6 +54797,23 @@ fn parse_effect_chain_ir_body(
                     },
                 )
                 .push();
+            continue;
+        }
+        let bound_paired_reveal = chunks
+            .get(chunk_idx + 1)
+            .zip(builder.last_mut())
+            .is_some_and(|(next, previous)| {
+                previous.boundary == Some(ClauseBoundary::Sentence)
+                    && chunk.boundary_after == Some(ClauseBoundary::Sentence)
+                    && bind_paired_reveal_followups(
+                        &mut previous.parsed,
+                        normalized_text,
+                        strip_leading_sequence_connector(&next.text).trim(),
+                    )
+                    .is_some()
+            });
+        if bound_paired_reveal {
+            swallowed_chunk_indices.push(chunk_idx + 1);
             continue;
         }
         let chain_parent_target_owner_scope_for_chunk = chain_parent_target_owner_scope.take();
