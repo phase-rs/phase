@@ -304,13 +304,38 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await checkScaledDock();
 });
 
-test("768x1024: the turn status in the action rail still takes the pointer", async ({ page }) => {
-  await page.setViewportSize({ width: 768, height: 1024 });
-  await loadBoard(page, 2, "full_card");
-  const status = page.locator("[data-flex-zone='actionRail']").getByTestId("turn-status-line").filter({ visible: true });
-  await expect(status).toBeVisible();
-  await expect.poll(() => status.evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-  })).toBe(true);
+test.describe("action rail tooltips", () => {
+  test.use({ hasTouch: false });
+  test("768x1024: hovering the turn status in the action rail opens its tooltip", async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await loadBoard(page, 2, "full_card");
+    const status = page.locator("[data-flex-zone='actionRail']").getByTestId("turn-status-line").filter({ visible: true });
+    await expect(status).toBeVisible();
+    const box = (await status.boundingBox())!;
+    // Move the real pointer: locator.hover() would refuse a covered target before showing anything.
+    await page.mouse.move(box.x + box.width / 2 - 2, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 3 });
+    await expect(page.getByRole("tooltip")).toBeVisible();
+  });
+});
+
+test("1024x768 touch with the log open: a 2x rail keeps 44px action buttons after fitting", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  await openLog(page);
+  await expect.poll(() => geometry(page)).toMatchObject(expectedClearance);
+  await page.keyboard.press("Control+Shift+L");
+  const rail = page.locator("[data-flex-zone='actionRail']");
+  const grip = rail.getByRole("slider", { name: "Resize", exact: true });
+  await expect(grip).toBeVisible();
+  const resize = (await grip.boundingBox())!;
+  await page.mouse.move(resize.x + resize.width / 2, resize.y + resize.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(resize.x + resize.width / 2 - 185, resize.y + resize.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Escape");
+  for (const name of expectedClearance.primaryActions) {
+    await expect.poll(async () => (await rail.getByRole("button", { name }).filter({ visible: true }).boundingBox())?.height ?? 0)
+      .toBeGreaterThanOrEqual(44);
+  }
 });
