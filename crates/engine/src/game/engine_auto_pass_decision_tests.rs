@@ -7783,7 +7783,9 @@ fn a_withheld_pass_keeps_the_full_control_run_pause_published() {
 /// three Scute Swarm landfall triggers (reached on Full Control, because a
 /// Standard owner's run does not stay parked there), then drops to Auto-pass
 /// with the interruption latch set, as `an_unanswered_interruption_survives_a_save_and_load`
-/// seeds it. The latch is `pub(crate)` state, so this stays in-crate.
+/// seeds it. No opposing response sets the latch any more (Auto-pass passes
+/// them), so it reaches a live game only from an older save or replay; it is
+/// `pub(crate)` state, so this stays in-crate.
 #[test]
 fn an_interrupted_auto_pass_owner_publishes_no_run_pause() {
     use crate::database::card_db::CardDatabase;

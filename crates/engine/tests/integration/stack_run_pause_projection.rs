@@ -310,60 +310,6 @@ fn controlled_seat_run_offers_the_controller_an_ordinary_resolve() {
     assert!(passes >= 1, "reach guard: a window waited on P1");
 }
 
-/// CR 117.3d + CR 117.1: the session's other stop at its owner's own window is
-/// the Auto-pass interruption latch, and it never leaves that owner on the run's
-/// cancel alone. P0 holds Auto-pass; P1 answers the Scute triggers with Shock
-/// ("Shock deals 2 damage to any target."), which holds P0's window, and P0
-/// begins Resolve All there. P1's second Shock ends the run and its overlay, so
-/// P0's next window is an ordinary one with the pass offered and no run pause.
-#[test]
-fn opposing_response_ends_an_auto_pass_owners_run() {
-    let mut scenario = GameScenario::new_n_player(2, 0x5C07E);
-    scenario.at_phase(Phase::PreCombatMain);
-    for _ in 0..SCUTE_COUNT {
-        scenario.add_real_card(P0, "Scute Swarm", Zone::Battlefield, card_db());
-    }
-    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, card_db());
-    for _ in 0..2 {
-        scenario.add_basic_land(P1, ManaColor::Red);
-    }
-    let shocks = [
-        scenario.add_real_card(P1, "Shock", Zone::Hand, card_db()),
-        scenario.add_real_card(P1, "Shock", Zone::Hand, card_db()),
-    ];
-    let mut runner = scenario.build();
-    set_mode(&mut runner, P0, PriorityPassingMode::AutoPass);
-    let card_id = runner.state().objects[&forest].card_id;
-    let land = GameAction::PlayLand {
-        object_id: forest,
-        card_id,
-    };
-    apply(runner.state_mut(), P0, land).expect("playing the Forest is legal");
-    if let WaitingFor::OrderTriggers { triggers, .. } = runner.state().waiting_for.clone() {
-        let order = (0..triggers.len()).collect();
-        apply(runner.state_mut(), P0, GameAction::OrderTriggers { order })
-            .expect("the identity order is legal");
-    }
-    assert_eq!(priority_holder(runner.state()), P1, "Auto-pass passed P0");
-
-    runner.cast(shocks[0]).target_player(P0).commit();
-    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
-    assert_eq!(priority_holder(runner.state()), P0, "the Shock holds P0");
-    apply(runner.state_mut(), P0, resolve_all()).expect("P0 begins Resolve All");
-    assert_eq!(priority_holder(runner.state()), P1, "the run reached P1");
-    let (filtered, _) = viewer_snapshot(&runner, P0);
-    assert!(sees_own_run(&filtered, P0), "reach guard: P0's run is up");
-
-    runner.cast(shocks[1]).target_player(P0).commit();
-    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
-    assert_eq!(priority_holder(runner.state()), P0);
-    assert!(runner.state().stack_resolution_session.is_none());
-    let (filtered, own) = viewer_snapshot(&runner, P0);
-    assert!(!sees_own_run(&filtered, P0), "the response ended the run");
-    assert_eq!(own.stack_run_pause, None);
-    assert_eq!(own.pass_destination, Some(PassDestination::Resolve));
-}
-
 /// CR 117.1 + CR 117.4: a cancel-only window for a Full Control owner. P0 and
 /// P1 both hold Full Control; P0 begins Resolve All, steps its own window with
 /// an explicit pass, and the run parks at P1's window, a seat that is not in
