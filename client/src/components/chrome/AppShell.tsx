@@ -103,8 +103,8 @@ export function AppShell() {
                 vertical band the fixed top-right ChromeControls occupy (44px
                 mobile / 56px desktop), so page content clears both. */}
             <div className={phoneDraftChrome
-              ? "sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+52px)] items-center gap-2 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+1rem)]"
-              : "sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+44px)] items-center px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.5rem)] min-[820px]:min-h-[calc(env(safe-area-inset-top)+56px)] min-[820px]:px-4 min-[820px]:pt-[calc(env(safe-area-inset-top)+0.75rem)]"}
+              ? "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+52px)] items-center gap-2 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+1rem)]"
+              : "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+44px)] items-center px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.5rem)] min-[820px]:min-h-[calc(env(safe-area-inset-top)+56px)] min-[820px]:px-4 min-[820px]:pt-[calc(env(safe-area-inset-top)+0.75rem)]"}
             >
               {draftTopRowChrome && (
                 <>
@@ -113,7 +113,7 @@ export function AppShell() {
                       to="/"
                       aria-label={t("nav.home")}
                       title={t("nav.home")}
-                      className="relative z-10 flex w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[8px] border border-hairline bg-black/45 px-1 py-1 transition-colors hover:border-white/15 hover:bg-slate-950"
+                      className="pointer-events-auto relative z-10 flex w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[8px] border border-hairline bg-black/45 px-1 py-1 transition-colors hover:border-white/15 hover:bg-slate-950"
                     >
                       <HomeIcon className="h-6 w-6 opacity-70" />
                       <span className="text-[9px] font-semibold leading-none text-fg-meta">{t("nav.home")}</span>
@@ -125,7 +125,7 @@ export function AppShell() {
                       onClick={phoneAction.onClick}
                       aria-label={phoneAction.label}
                       title={phoneAction.label}
-                      className="relative z-10 flex w-11 shrink-0 items-center justify-center rounded-[8px] border border-hairline bg-black/45 py-2.5 transition-colors hover:border-white/15 hover:bg-slate-950"
+                      className="pointer-events-auto relative z-10 flex w-11 shrink-0 items-center justify-center rounded-[8px] border border-hairline bg-black/45 py-2.5 transition-colors hover:border-white/15 hover:bg-slate-950"
                     >
                       {phoneAction.icon}
                     </button>
@@ -139,7 +139,7 @@ export function AppShell() {
                       disabled={action.disabled}
                       aria-label={action.label}
                       title={action.label}
-                      className={`relative z-10 flex min-h-11 shrink-0 items-center justify-center rounded-[8px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${action.tone === "danger"
+                      className={`pointer-events-auto relative z-10 flex min-h-11 shrink-0 items-center justify-center rounded-[8px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${action.tone === "danger"
                         ? "border-rose-400/35 bg-rose-950/45 text-rose-200 hover:border-rose-300/55"
                         : action.tone === "emerald"
                           ? "border-emerald-400/35 bg-emerald-950/45 text-emerald-200 hover:border-emerald-300/55"
@@ -163,7 +163,7 @@ export function AppShell() {
                   />
                 </div>
               ) : !responsiveDraftChrome ? (
-                <SocialBar />
+                <div className="pointer-events-auto"><SocialBar /></div>
               ) : null}
             </div>
             <OfflineModeBadge />
