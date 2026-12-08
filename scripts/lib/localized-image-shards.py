@@ -11,7 +11,10 @@ oracle id's first `width` hex digits.
 data-files.json declares the family and its one width for every locale, as
 `scryfall-printings-shard-<prefix>.json` declares the printings family.  A
 publish replaces no shard unless every locale projects and validates; `--check`
-reports whether every published shard already equals its projection.
+reports whether every published shard already equals its projection and no
+shard file outside the declared family remains.  A publish removes such files
+after the replacements land, so a width change is a manifest edit alone and the
+output directory holds exactly the declared family.
 
 Shard keys are slices of canonical lowercase UUIDs, so no case folding happens
 (the CLAUDE.md jq `js_downcase` rule does not apply).
@@ -114,6 +117,24 @@ def projections(output: Path, schema_version: str, locales: tuple[str, ...], wid
         yield locale, image_map, project(image_map, width)
 
 
+def undeclared_shards(output: Path, schema_version: str, locales: tuple[str, ...], width: int) -> list[Path]:
+    """Shard files of the published locales that the declared family does not name.
+
+    The filename match is strict (whole name, hex prefix), so the whole map
+    `scryfall-images.<schema>.<lng>.json` and dot-prefixed temporaries never match.
+    """
+    declared = {shard_name(schema_version, locale, prefix) for locale in locales for prefix in hex_prefixes(width)}
+    pattern = re.compile(
+        rf"scryfall-images\.{re.escape(schema_version)}\.(?P<locale>[a-z]{{2}})\.shard-[0-9a-f]+\.json"
+    )
+    stale = []
+    for path in sorted(output.iterdir()):
+        match = pattern.fullmatch(path.name)
+        if match and match["locale"] in locales and path.name not in declared:
+            stale.append(path)
+    return stale
+
+
 def check_shards(output: Path, schema_version: str, locales: tuple[str, ...], width: int) -> bool:
     current = True
     for locale, _image_map, shards in projections(output, schema_version, locales, width):
@@ -121,6 +142,8 @@ def check_shards(output: Path, schema_version: str, locales: tuple[str, ...], wi
             path = output / shard_name(schema_version, locale, prefix)
             if not path.is_file() or path.read_bytes() != render(shard):
                 current = False
+    if undeclared_shards(output, schema_version, locales, width):
+        current = False
     return current
 
 
@@ -147,6 +170,8 @@ def write_shards(output: Path, schema_version: str, locales: tuple[str, ...], wi
             os.chmod(temporary, 0o644)
             os.replace(temporary, path)
         candidates.clear()
+        for stale in undeclared_shards(output, schema_version, locales, width):
+            stale.unlink()
     finally:
         for temporary, _path in candidates:
             try:

@@ -143,6 +143,22 @@ class Cli(unittest.TestCase):
             self.assertEqual(list(root.glob(".*.tmp")), [])
             self.assertNotEqual(self.run_cli(root, "--check").returncode, 0)
 
+    def test_width_change_removes_old_width_shards(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.setup_root(root)
+            self.assertEqual(self.run_cli(root).returncode, 0)
+            self.assertEqual(len(list(root.glob("scryfall-images.v2.*.shard-?.json"))), 32)
+            (root / "data-files.json").write_text(json.dumps(manifest(2)))
+            self.assertNotEqual(self.run_cli(root, "--check").returncode, 0)
+            r = self.run_cli(root)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(p.name for p in root.glob("scryfall-images.v2.*.shard-*.json")),
+                             sorted(f"scryfall-images.v2.{l}.shard-{p}.json" for l in LOCALES for p in MODULE.hex_prefixes(2)))
+            for locale in LOCALES:  # reach guard: the whole map is not a shard
+                self.assertTrue((root / f"scryfall-images.v2.{locale}.json").is_file())
+            self.assertEqual(self.run_cli(root, "--check").returncode, 0)
+
 
 class Generator(unittest.TestCase):
     """gen-scryfall-locale-images.sh's skip gate, re-projection and cold run."""
