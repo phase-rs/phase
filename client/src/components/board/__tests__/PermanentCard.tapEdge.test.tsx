@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { frameData, frameSteps, MotionGlobalConfig, visualElementStore } from "framer-motion";
 import type * as Motion from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,8 +26,8 @@ interface MotionSpec {
 const drawn = vi.hoisted(() => ({
   reduced: false, compact: false, card: {} as MotionSpec, flash: {} as MotionSpec,
   turns: [] as { element: Element; rotate: unknown }[],
-  turnTransition: {} as Record<string, unknown>,
-  rotationTargets: new WeakMap<Element, unknown>(),
+  turnTransition: {} as Motion.AnimationOptions,
+  rotationStarts: [] as Element[],
   flashes: [] as Element[],
 }));
 vi.mock("framer-motion", async (importOriginal) => {
@@ -35,10 +36,19 @@ vi.mock("framer-motion", async (importOriginal) => {
   const React = await import("react");
   const Div = React.forwardRef<HTMLDivElement, Record<string, unknown>>((props, ref) => {
     const element = React.useRef<HTMLDivElement>(null);
-    const initialRotate = React.useRef((props.animate as MotionSpec["animate"])?.rotate);
     React.useLayoutEffect(() => {
-      if (element.current) drawn.rotationTargets.set(element.current, initialRotate.current);
-    }, []);
+      if (props["data-permanent-card"] !== undefined) {
+        element.current!.setAttribute("data-test-rotate", JSON.stringify((props.animate as MotionSpec["animate"])?.rotate));
+      }
+    });
+    React.useLayoutEffect(() => {
+      const node = element.current;
+      if (!node || props["data-permanent-card"] === undefined) return;
+      // Observe the very same value used by both animate(element) and animate={}.
+      // No target/endpoint inference: even a cancelled competing spring counts.
+      const rotate = actual.visualElementStore.get(node)!.getValue("rotate", 0);
+      return rotate.on("animationStart", () => drawn.rotationStarts.push(node));
+    }, [props]);
     React.useImperativeHandle(ref, () => element.current!);
     const isFlash = props["data-tap-flash"] !== undefined;
     React.useEffect(() => {
@@ -49,28 +59,15 @@ vi.mock("framer-motion", async (importOriginal) => {
     if (props["data-permanent-card"] === 7) drawn.card = spec;
     if (props["data-tap-flash"] !== undefined) drawn.flash = spec;
     return <actual.motion.div {...props as Motion.HTMLMotionProps<"div">} ref={element}
-      onAnimationStart={(definition) => {
-        if (typeof definition !== "object" || !("rotate" in definition) || !element.current) return;
-        const rotate = definition.rotate;
-        if (rotate === undefined || rotate === null) return;
-        // Motion decides when declarative targets change. Every keyframe run
-        // counts, even if an imperative run has the same endpoint. A scalar
-        // handoff to that endpoint is not another turn.
-        if (Array.isArray(rotate) || drawn.rotationTargets.get(element.current) !== rotate) {
-          drawn.turns.push({ element: element.current, rotate });
-        }
-        drawn.rotationTargets.set(element.current, Array.isArray(rotate) ? rotate.at(-1) : rotate);
-      }}
       data-test-rotate={props["data-permanent-card"] === undefined ? undefined : JSON.stringify(spec.animate?.rotate)} />;
   });
   return {
     ...actual,
-    animate: (element: Element, keyframes: { rotate: unknown }, transition: Record<string, unknown>) => {
+    animate: (element: Element, keyframes: Motion.DOMKeyframesDefinition, transition: Motion.AnimationOptions) => {
       drawn.turns.push({ element, rotate: keyframes.rotate });
       drawn.turnTransition = transition;
-      drawn.rotationTargets.set(element, Array.isArray(keyframes.rotate) ? keyframes.rotate.at(-1) : keyframes.rotate);
       element.setAttribute("data-test-rotate", JSON.stringify(keyframes.rotate));
-      return { stop() {} };
+      return actual.animate(element, keyframes, transition);
     },
     motion: new Proxy(actual.motion, {
       get: (target, property, receiver) => property === "div" ? Div : Reflect.get(target, property, receiver),
@@ -128,6 +125,23 @@ function reservedOvershoot(angle: number): number {
   return angle * (1 + Math.exp(-Math.PI * damping / Math.sqrt(4 * stiffness * mass - damping ** 2)) - 1);
 }
 
+// Motion captures RAF at import time. Drive its real frame steps explicitly so
+// both the tween's completion promise and React's later hand-off run in order.
+async function advanceMotionTime(milliseconds: number) {
+  await act(async () => {
+    for (let elapsed = 0; elapsed < milliseconds; elapsed += 10) {
+      const delta = Math.min(10, milliseconds - elapsed);
+      await vi.advanceTimersByTimeAsync(delta);
+      frameData.delta = delta;
+      frameData.timestamp += delta;
+      frameData.isProcessing = true;
+      for (const step of Object.values(frameSteps)) step.process(frameData);
+      frameData.isProcessing = false;
+      await Promise.resolve();
+    }
+  });
+}
+
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -135,13 +149,14 @@ beforeEach(() => {
     disconnect() {}
   });
   vi.useFakeTimers();
+  MotionGlobalConfig.useManualTiming = true;
   drawn.reduced = false;
   drawn.compact = false;
   drawn.card = {};
   drawn.flash = {};
   drawn.turns = [];
   drawn.turnTransition = {};
-  drawn.rotationTargets = new WeakMap();
+  drawn.rotationStarts = [];
   useGameStore.getState().reset();
   drawn.flashes = [];
   useAnimationStore.setState({ veiledObjectIds: new Set() });
@@ -162,6 +177,7 @@ afterEach(() => {
   usePreferencesStore.setState(usePreferencesStore.getInitialState());
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  MotionGlobalConfig.useManualTiming = false;
   vi.useRealTimers();
 });
 
@@ -175,7 +191,7 @@ describe("PermanentCard tap edges", () => {
 
     act(() => seed(true));
     expect(drawn.turns.at(-1)?.rotate).toEqual([null, angle + overshoot, angle]);
-    expect(drawn.card.animate?.rotate).toBeUndefined();
+    expect(drawn.card.animate?.rotate).toBe(0);
     expect(drawn.card.transition?.rotate).toEqual(PERMANENT_SPRING);
     expect(drawn.turnTransition).toMatchObject({ duration: 0.22, times: [0, 0.7, 1] });
     expect(container.querySelector("[data-tap-flash]")).not.toBeNull();
@@ -435,7 +451,8 @@ describe("PermanentCard tap edges", () => {
     const foreground = drawer.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
     const overview = container.querySelector('[data-permanent-card="7"]')!;
     expect(document.querySelectorAll('[data-permanent-card="7"]').length).to.equal(2);
-    expect(drawn.turns.length).to.equal(0);
+    await advanceMotionTime(20);
+    expect(drawn.rotationStarts).toEqual([]);
     expect(drawn.flashes.length).to.equal(0);
 
     await act(async () => {
@@ -446,21 +463,25 @@ describe("PermanentCard tap edges", () => {
     expect(adapter.submitAction.mock.calls.length).to.equal(1);
     expect(adapter.submitAction.mock.calls[0]).to.deep.equal([activation, 0]);
     for (const card of [foreground, overview]) {
-      expect(card.getAttribute("data-test-rotate")).to.equal(JSON.stringify([null, 95, 90]));
+      expect(visualElementStore.get(card)!.getValue("rotate")!.isAnimating()).toBe(true);
       expect(card.querySelectorAll("[data-tap-flash]").length).to.equal(1);
-      expect(drawn.turns.filter((turn) => turn.element === card)).to.deep.equal([
-        { element: card, rotate: [null, 95, 90] },
-      ]);
+      expect(drawn.rotationStarts.filter((element) => element === card)).toEqual([card]);
       expect(drawn.flashes.filter((element) => element === card).length).to.equal(1);
     }
-    act(() => vi.advanceTimersByTime(300));
+    await advanceMotionTime(250);
+    for (const card of [foreground, overview]) {
+      const rotate = visualElementStore.get(card)!.getValue("rotate")!;
+      expect(rotate.get()).toBe(90);
+      expect(rotate.isAnimating()).toBe(false);
+      expect(drawn.rotationStarts.filter((element) => element === card)).toEqual([card]);
+    }
+    await advanceMotionTime(750);
     for (const card of [foreground, overview]) {
       expect(card.querySelector("[data-tap-flash]")).to.equal(null);
-      expect(card.getAttribute("data-test-rotate")).to.equal("90");
-      // Returning rotation to the declarative spring must not start another run.
-      expect(drawn.turns.filter((turn) => turn.element === card)).to.deep.equal([
-        { element: card, rotate: [null, 95, 90] },
-      ]);
+      expect(visualElementStore.get(card)!.getValue("rotate")!.get()).toBe(90);
+      expect((card as HTMLElement).style.transform).toContain("rotate(90deg)");
+      // Count through completion, the flash timeout, and declarative hand-off.
+      expect(drawn.rotationStarts.filter((element) => element === card)).toEqual([card]);
       expect(drawn.flashes.filter((element) => element === card).length).to.equal(1);
     }
   });
