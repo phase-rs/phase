@@ -534,6 +534,30 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.rotationStarts).toEqual([card]);
   });
 
+  it.each([false, true])("keeps one turn when only effects pacing changes mid-edge, initiallyTapped=%s", async (initiallyTapped) => {
+    seed(initiallyTapped);
+    const { container } = render(<PermanentCard objectId={7} />);
+    const card = container.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
+    await advanceMotionTime(1000);
+    drawn.rotationStarts = [];
+    act(() => seed(!initiallyTapped));
+    await advanceMotionTime(100);
+    const rotate = visualElementStore.get(card)!.getValue("rotate")!;
+    expect(rotate.isAnimating()).toBe(true);
+
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
+    }));
+    expect(drawn.rotationStarts).toEqual([card]);
+    await advanceMotionTime(2000);
+
+    expect(rotate.get()).toBe(initiallyTapped ? 0 : 90);
+    expect(rotate.isAnimating()).toBe(false);
+    expect(card.style.transform).toBe(initiallyTapped ? "none" : "rotate(90deg)");
+    expect(card.querySelector("[data-tap-flash]")).toBeNull();
+    expect(drawn.rotationStarts).toEqual([card]);
+  });
+
   it.each([false, true])("supersedes a moving edge with a published opposite edge at fastest pacing, initiallyTapped=%s", async (initiallyTapped) => {
     seed(initiallyTapped);
     const { container } = render(<PermanentCard objectId={7} />);
