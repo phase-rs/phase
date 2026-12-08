@@ -26731,8 +26731,9 @@ fn can_pay_mana_cost_after_auto_tap_with_context_and_cache(
         return true;
     }
     // CR 605.4a + CR 608.2d: the pre-spend settlement resolves deterministic
-    // bonuses the inline pass left (delayed, or CR 603.2d additional
-    // instances) without needing a continuation. The live rootless boundary
+    // bonuses the inline pass left (delayed, CR 603.2d additional
+    // instances, or a battlefield firing whose chain does more than add
+    // mana) without needing a continuation. The live rootless boundary
     // settles exactly the same choice-free firings and carries the rest to its
     // release boundary, so a settled bonus is payable regardless of what else
     // the frame owes.
@@ -26781,8 +26782,9 @@ fn can_pay_mana_cost_after_auto_tap_with_context_and_cache(
 /// aggregate count vector. Deduplicating the reachable vectors at every firing
 /// keeps `k` identical two-type firings to `k + 1` states instead of `2^k`.
 ///
-/// Choice-free bonuses (fixed or single-type echo; delayed or CR 603.2d
-/// additional instances) were already resolved into `simulated` by the
+/// Choice-free bonuses (fixed or single-type echo; delayed, CR 603.2d
+/// additional instances, or battlefield firings whose chain does more than
+/// add mana) were already resolved into `simulated` by the
 /// collector, so `baseline_pool` includes them; `firings` carries only the
 /// choice-owing ones. `tap_payment_mode` is the authoritative spell-tap
 /// contribution (`ConvokeMode`) when one applies, or `None` for a mana-only
@@ -28505,7 +28507,8 @@ pub fn can_pay_ability_mana_cost_after_auto_tap_excluding(
 /// previews, not on the mana: a payment made with a resumable root surfaces the
 /// choice and continues, while one made without a root cannot suspend at all —
 /// neither for the replacement choice nor for the choice-owing echo. A
-/// choice-free bonus (delayed, or a CR 603.2d additional instance) owes no
+/// choice-free bonus (delayed, a CR 603.2d additional instance, or a
+/// battlefield firing whose chain does more than add mana) owes no
 /// choice, so it is settled at the rootless affordability boundary before both
 /// the preview and the spend; only the choice-owing echo is left for the
 /// release boundary.
@@ -29924,8 +29927,9 @@ fn pay_non_cast_mana_cost(
     // offering the choice.
     //
     // A rootless payment (`pay_unless_cost`) cannot suspend for a choice, but a
-    // deterministic bonus the inline pass left (delayed, or a CR 603.2d
-    // additional instance) owes none and is settled at the same
+    // deterministic bonus the inline pass left (delayed, a CR 603.2d
+    // additional instance, or a battlefield firing whose chain does more
+    // than add mana) owes none and is settled at the same
     // affordability boundary. A choice-owing batch is left untouched for the
     // normal release boundary; the pool check below still decides whether the
     // payment can proceed without it.

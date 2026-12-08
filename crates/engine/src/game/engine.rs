@@ -14158,8 +14158,7 @@ fn apply_non_priority_pass_action(
                 &mut events,
             )?;
             // CR 605.4a: Triggered mana abilities coupled to this semantic
-            // land activation resolve immediately. This also consumes any
-            // engine-authored Aura color override before the public boundary.
+            // land activation resolve immediately.
             triggers::resolve_tap_mana_triggers_inline(state, &mut events, events_before);
             waiting_for
         }

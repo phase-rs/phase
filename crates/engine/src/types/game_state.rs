@@ -17741,10 +17741,10 @@ pub(crate) enum TriggeredManaStage {
 pub(crate) struct TriggeredManaResume {
     /// The complete accepted work item currently executing.
     pub current: Box<crate::game::triggers::PendingTriggerContext>,
-    /// The occurrence-local production override captured by the auto-tap
-    /// planner for this exact `TapsForMana` occurrence, if any. The transient
-    /// override map is cleared before an interactive trigger can resume, so it
-    /// must travel with the occurrence.
+    /// The production selected for this exact `TapsForMana` occurrence (by the
+    /// auto-tap planner or the offered `TapLandForMana` row), if any. The
+    /// transient selection map is released with its tap's event range when the
+    /// occurrence pauses, so the selection must travel with the occurrence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_override: Option<ProductionOverride>,
     /// CR 605.4a: The one `RulesExecutionNodeKind::TriggeredMana` node for this

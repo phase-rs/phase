@@ -6901,9 +6901,12 @@ fn claim_mana_frame_batch(state: &mut GameState, events: &[GameEvent], events_be
 /// constrained admissions (once-per-turn ledgers) at match time, so dropping an
 /// admitted context would strand it while a later scan rejects it as already
 /// fired. The exact-occurrence claim stops the post-action scan rediscovering
-/// the same occurrences. Accepted echo work runs immediately; a
-/// `ChooseManaColor` pause returns `Some` with `pending_triggered_mana_resume`
-/// stored, otherwise `None`.
+/// the same occurrences. Accepted work runs immediately; a pause on a
+/// whitelisted interaction (an echo's `ChooseManaColor`, or a
+/// `ReplacementChoice` for Overabundance's damage) returns `Some` with
+/// `pending_triggered_mana_resume` stored. While a carrier is already live it
+/// returns that carrier's wait without collecting or claiming. Otherwise
+/// `None`.
 pub(crate) fn settle_skipped_echo_before_spend(
     state: &mut GameState,
     events: &[GameEvent],
