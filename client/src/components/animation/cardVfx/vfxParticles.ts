@@ -336,6 +336,9 @@ export interface EffectTiming {
   startMs: number | null;
 }
 
+/** How far past its contact, in seconds before pace, a first landing frame still shows it. */
+const LATE_CONTACT_S = 0.1;
+
 /** A look played once on its own clock. It removes itself after `endS`. */
 export class TimedEffect implements SceneEffect {
   private readonly group = new Group();
@@ -359,7 +362,14 @@ export class TimedEffect implements SceneEffect {
 
   update(nowMs: number): boolean {
     this.startMs ??= nowMs;
-    const t = (nowMs - this.startMs) / 1000 / this.timing.pace;
+    let t = (nowMs - this.startMs) / 1000 / this.timing.pace;
+    // A late landing frame still draws the contact and plays on from there, so
+    // the frame that reports the hit is one that shows it.
+    const { impact, pace } = this.timing;
+    if (impact && !this.landed && t > impact.atS + LATE_CONTACT_S) {
+      t = impact.atS;
+      this.startMs = nowMs - t * 1000 * pace;
+    }
     this.clock.value = t;
     this.frame(t);
     if (this.timing.impact && t >= this.timing.impact.atS) this.land();

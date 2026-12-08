@@ -900,16 +900,18 @@ export interface DamageBlowParams {
   startMs: number;
   /** When the slam lands, in seconds after it started, before pace. */
   impactS: number;
+  /** Runs once, on the frame the blow lands. A slam lands its own hit and ignores it. */
+  onImpact?(): void;
 }
 
-/** Creates a creature's blow landing on `to` as its slam strikes. The slam
- *  lands the hit itself, so the blow has no impact of its own to report. */
-export function createDamageBlow(host: EffectHost, { from, to, amount, tier, pace, startMs, impactS }: DamageBlowParams): SceneEffect {
+/** Creates a blow landing on `to` as its slam, or a flurry of hits, strikes. */
+export function createDamageBlow(host: EffectHost, { from, to, amount, tier, pace, startMs, impactS, onImpact }: DamageBlowParams): SceneEffect {
   const T = worldPoint(to, 0.5, 0.5);
   const S = from && worldPoint(from, 0.5, 0.5);
   const dist = S ? Math.hypot(T[0] - S[0], T[1] - S[1]) : 0;
   const dir: Vec2 | null = S && dist > 0 ? [(T[0] - S[0]) / dist, (T[1] - S[1]) / dist] : null;
-  const timing = { endS: impactS + BLOW_TAIL_S, pace, impact: null, startMs };
+  const impact = onImpact ? { atS: impactS, land: onImpact } : null;
+  const timing = { endS: impactS + BLOW_TAIL_S, pace, impact, startMs };
   const look = (parts: EffectParts) =>
     blowFrame({
       ...parts,
