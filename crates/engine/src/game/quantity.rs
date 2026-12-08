@@ -2368,6 +2368,16 @@ fn materialized_linked_exile_candidates(
         .collect()
 }
 
+fn other_revealed_card(
+    ability: &ResolvedAbility,
+) -> Option<&crate::types::ability::CostPaidObjectSnapshot> {
+    ability
+        .context
+        .revealed_cards_by_player
+        .as_deref()?
+        .other_card(ability.scoped_player?)
+}
+
 /// CR 701.57c: True when `scope` is a resolution-only object scope whose referent
 /// is genuinely absent — no snapshot, event-source, or target object is bound to
 /// it. Mirrors the referent-lookup priority in `resolve_object_mana_value` /
@@ -2407,12 +2417,8 @@ fn resolution_only_scope_referent_present(
                 || event_source_referent_present(state, Some(ability))
                 || ability.cost_paid_object.is_some()
         }
-        // CR 608.2c: the "other" revealed card exists only when a `last_revealed_ids`
-        // entry differs from this iteration's own revealed card.
-        ObjectScope::OtherRevealedCard => {
-            let own = ability.effect_context_object.as_ref().map(|s| s.object_id);
-            state.last_revealed_ids.iter().any(|id| Some(*id) != own)
-        }
+        // CR 608.2c: presence and mana value read the same reveal result.
+        ObjectScope::OtherRevealedCard => other_revealed_card(ability).is_some(),
         // CR 607.2a + CR 608.2c: A materialized current-resolution candidate set
         // is authoritative, including when none of its cards has the required
         // owner. Persistent linked-exile history is only a fallback when no
@@ -10364,31 +10370,10 @@ fn resolve_object_mana_value(
                     .map(|s| u32_to_i32_saturating(s.lki.mana_value))
             })
             .unwrap_or(0),
-        // CR 608.2c + CR 701.20b + CR 108.3 + CR 202.3: "the mana value of the
-        // card revealed by the OTHER player" in an exactly-two-target symmetric
-        // reveal. This fan-out iteration's OWN revealed card is bound as
-        // `effect_context_object` (owner-keyed). The other
-        // revealer's card is the single `last_revealed_ids` entry that is NOT the
-        // own card (by-exclusion). MV is printed/zone-independent (CR 202.3), so
-        // the read is stable whether or not the other card has already been put
-        // to hand. Fail-closed to 0 when no "other" entry exists — empty library
-        // or a target that became illegal on resolution (CR 608.2b).
-        ObjectScope::OtherRevealedCard => {
-            let own = ability
-                .and_then(|a| a.effect_context_object.as_ref())
-                .map(|s| s.object_id);
-            state
-                .last_revealed_ids
-                .iter()
-                .find(|id| Some(**id) != own)
-                .and_then(|id| state.objects.get(id))
-                .map(|obj| {
-                    u32_to_i32_saturating(
-                        obj.mana_cost.mana_value_with_x(obj.zone, obj.cost_x_paid),
-                    )
-                })
-                .unwrap_or(0)
-        }
+        // CR 608.2c + CR 701.20b: read the other participant's captured card.
+        ObjectScope::OtherRevealedCard => ability
+            .and_then(other_revealed_card)
+            .map_or(0, |card| u32_to_i32_saturating(card.lki.mana_value)),
         // CR 607.2a + CR 108.3: mana value of the source-linked exiled card the
         // ability's controller owns ("... than it" in "the card you own exiled
         // this way and each other card exiled this way with lesser mana value

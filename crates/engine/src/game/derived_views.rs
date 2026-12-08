@@ -1433,6 +1433,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
                 "firing",
                 "firing_classification",
                 "damage_delivery_owner",
+                "revealed_cards_by_player",
                 "trigger_firing",
                 "stack_trigger_firings",
                 "resolving_trigger_firing",
