@@ -3039,7 +3039,8 @@ function MulliganBottomCardsPrompt({
   // returns under the same id, even between two rendered snapshots, deals again.
   const [landedIds, setLandedIds] = useState<ReadonlySet<string>>(() => new Set());
   const toggleSelectedCard = useUiStore((s) => s.toggleSelectedCard);
-  const handIds = player?.hand.join(",") ?? "";
+  const handOccurrences = player?.hand.map((id) => `${id}:${objects?.[id]?.incarnation ?? 0}`).join(",") ?? "";
+  const committedOccurrences = useRef(handOccurrences);
 
   // Issue #1546: `selectedCardIds` is a single store array shared with targeting,
   // convoke, and tap-for-mana overlays. If a prior overlay left a stale selection
@@ -3051,12 +3052,21 @@ function MulliganBottomCardsPrompt({
     clearSelectedCards();
     return () => clearSelectedCards();
   }, [clearSelectedCards]);
-  // A selected card that leaves the hand (a sandbox removal) leaves the
-  // selection too, so Confirm never submits a card the engine would reject.
+  // A selection belongs to the occurrence that was clicked (CR 400.7). When a
+  // selected card leaves the hand (a sandbox removal), or leaves and returns
+  // under the same id, its choice is dropped, so Confirm never submits a card
+  // the player did not choose in its current form. Reads the store at the time
+  // of the hand change, so it cannot re-add an id the mount clear removed.
   useEffect(() => {
-    const hand = new Set(handIds.split(",").filter(Boolean).map(Number));
-    for (const id of selectedCardIds) if (!hand.has(id)) toggleSelectedCard(id);
-  }, [handIds, selectedCardIds, toggleSelectedCard]);
+    const before = new Set(committedOccurrences.current.split(",").filter(Boolean));
+    committedOccurrences.current = handOccurrences;
+    const now = new Map(handOccurrences.split(",").filter(Boolean)
+      .map((key) => [Number(key.split(":")[0]), key] as const));
+    for (const id of useUiStore.getState().selectedCardIds) {
+      const key = now.get(id);
+      if (key === undefined || !before.has(key)) toggleSelectedCard(id);
+    }
+  }, [handOccurrences, toggleSelectedCard]);
 
   if (!player || !objects) return null;
 
