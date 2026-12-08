@@ -2119,6 +2119,9 @@ pub fn choose_blockers_with_profile(
     valid_block_targets: Option<&HashMap<ObjectId, Vec<ObjectId>>>,
 ) -> Vec<(ObjectId, ObjectId)> {
     let mut assignments = Vec::new();
+    // CR 509.1b: Each pass spends the engine's distinct-blocker allowance in
+    // heuristic priority order. Each selected blocker is used at most once.
+    let allowance = engine::game::combat::distinct_blocker_allowance(state, player);
     // CR 509.1a: `used_blockers` / `blocked_attackers` are membership indices over
     // the assignment set, hot on large boards (token swarms) where the per-pass
     // `Vec::contains` / `iter().any()` scans were O(blockers²) / O(attackers ·
@@ -2213,6 +2216,9 @@ pub fn choose_blockers_with_profile(
     // CR 509.1b: Skip attackers with a minimum-blocker floor above 1 — a lone
     // blocker is an illegal declaration against them (handled in gang-block pass).
     for &(attacker_id, _) in &sorted_attackers {
+        if used_blockers.len() >= allowance {
+            break;
+        }
         if !state.objects.contains_key(&attacker_id) {
             continue;
         }
@@ -2315,6 +2321,9 @@ pub fn choose_blockers_with_profile(
     // CR 509.1b: Skip attackers with a minimum-blocker floor above 1 — a lone
     // blocker is an illegal declaration against them (handled in gang-block pass).
     for &(attacker_id, attacker_value) in &sorted_attackers {
+        if used_blockers.len() >= allowance {
+            break;
+        }
         if blocked_attackers.contains(&attacker_id) {
             continue; // Already blocked
         }
@@ -2442,6 +2451,9 @@ pub fn choose_blockers_with_profile(
     // when no single blocker can kill it but combined power can.
     // Only gang-block when the combined blocker value is less than the attacker value.
     for &(attacker_id, attacker_value) in &sorted_attackers {
+        if used_blockers.len() >= allowance {
+            break;
+        }
         if blocked_attackers.contains(&attacker_id) {
             continue; // Already blocked
         }
@@ -2475,6 +2487,10 @@ pub fn choose_blockers_with_profile(
         // gang-blocked even when a single blocker could kill it, because a lone
         // block is an illegal declaration.
         let needed_blockers = required_blockers(&attacker_id);
+        let remaining_allowance = allowance.saturating_sub(used_blockers.len());
+        if needed_blockers > remaining_allowance {
+            continue;
+        }
         if needed_blockers <= 1
             && gang_candidates.iter().any(|&(bid, _, _)| {
                 state
@@ -2557,7 +2573,7 @@ pub fn choose_blockers_with_profile(
         let mut combined_power = 0;
         let mut gang_set: Vec<ObjectId> = Vec::new();
         let mut gang_value = 0.0;
-        for &(bid, power, value) in &effective_candidates {
+        for &(bid, power, value) in effective_candidates.iter().take(remaining_allowance) {
             combined_power += power;
             gang_set.push(bid);
             gang_value += value;
@@ -2693,7 +2709,10 @@ pub fn choose_blockers_with_profile(
                 }
             }
 
-            (set.len() >= needed_blockers && averts_lethal(&set)).then_some(set)
+            (set.len() >= needed_blockers
+                && set.len() <= remaining_allowance
+                && averts_lethal(&set))
+            .then_some(set)
         } else {
             None
         };
@@ -2793,8 +2812,8 @@ pub fn choose_blockers_with_profile(
 
             let mut remaining_damage = unblocked_damage;
             for (attacker_id, attacker_power, _) in unblocked {
-                if remaining_damage < p_life {
-                    break; // No longer lethal
+                if remaining_damage < p_life || used_blockers.len() >= allowance {
+                    break;
                 }
                 let attacker = match state.objects.get(&attacker_id) {
                     Some(a) => a,
@@ -2840,6 +2859,9 @@ pub fn choose_blockers_with_profile(
         // lethality from commander B, so iterate each unblocked commander attacker
         // independently and chump if a safe (non-trample-defeated) blocker exists.
         for &(attacker_id, _) in &sorted_attackers {
+            if used_blockers.len() >= allowance {
+                break;
+            }
             if blocked_attackers.contains(&attacker_id) {
                 continue; // Already blocked
             }

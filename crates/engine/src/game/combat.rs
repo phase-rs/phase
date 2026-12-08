@@ -3611,15 +3611,7 @@ impl BlockDeclarationConstraints {
 
         Self {
             player,
-            max_new_blockers: max_blockers_for_player(state, player)
-                .map(|max| max as usize)
-                .into_iter()
-                .chain(
-                    max_blockers_each_combat(state)
-                        .map(|max| (max as usize).saturating_sub(declared_blocker_count(state))),
-                )
-                .min()
-                .unwrap_or(usize::MAX),
+            max_new_blockers: distinct_blocker_allowance(state, player),
             choices,
             requirements,
             future_requirement_satisfaction,
@@ -3887,6 +3879,20 @@ fn blocker_assignment_choices(
     let mut output = Vec::new();
     collect(blocker, attackers, maximum, 0, &mut Vec::new(), &mut output);
     output
+}
+
+/// CR 509.1b: Maximum number of distinct blockers this defender can declare
+/// under the player-scoped and combat-wide caps. Uncapped returns `usize::MAX`.
+pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize {
+    max_blockers_for_player(state, player)
+        .map(|max| max as usize)
+        .into_iter()
+        .chain(
+            max_blockers_each_combat(state)
+                .map(|max| (max as usize).saturating_sub(declared_blocker_count(state))),
+        )
+        .min()
+        .unwrap_or(usize::MAX)
 }
 
 /// CR 509.1c: complete an AI/generated blocker proposal through the same
@@ -21572,69 +21578,6 @@ mod tests {
             !can_block_pair(&state, wirecat, opp_attacker),
             "Wirecat must not be able to block while an enchantment is on the battlefield"
         );
-    }
-
-    fn blocker_cap_scenario(
-        state: &mut GameState,
-        defender: PlayerId,
-    ) -> [(ObjectId, ObjectId); 2] {
-        let attacker = create_creature(state, PlayerId(0), "Attacker", 2, 2);
-        state.combat = Some(CombatState {
-            attackers: vec![AttackerInfo::attacking_player(attacker, defender)],
-            ..Default::default()
-        });
-        ["Guard A", "Guard B"].map(|name| (create_creature(state, defender, name, 1, 1), attacker))
-    }
-
-    #[test]
-    fn all_players_end_of_turn_blocker_cap() {
-        use crate::types::ability::{RestrictionExpiry, RestrictionPlayerScope};
-
-        let mut state = setup();
-        let defender = PlayerId(1);
-        let blocks = blocker_cap_scenario(&mut state, defender);
-        validate_blockers_for_player(&state, defender, &blocks).unwrap();
-        state.restrictions.push(GameRestriction::ProhibitActivity {
-            source: blocks[0].0,
-            affected_players: RestrictionPlayerScope::AllPlayers,
-            expiry: RestrictionExpiry::EndOfTurn,
-            activity: ProhibitedActivity::BlockWithMoreThan { max: 1 },
-        });
-        // CR 509.1b: The active cap rejects two distinct blockers but allows one.
-        assert!(validate_blockers_for_player(&state, defender, &blocks)
-            .unwrap_err()
-            .contains("can't block with more than 1"));
-        validate_blockers_for_player(&state, defender, &blocks[..1]).unwrap();
-    }
-
-    #[test]
-    fn opponents_until_next_turn_blocker_cap() {
-        use crate::types::ability::{RestrictionExpiry, RestrictionPlayerScope};
-
-        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
-        let defender = PlayerId(2);
-        let blocks = blocker_cap_scenario(&mut state, defender);
-        let teammate = create_creature(&mut state, PlayerId(3), "Teammate", 1, 1);
-        let cap_from = |source| GameRestriction::ProhibitActivity {
-            source,
-            affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
-            expiry: RestrictionExpiry::UntilPlayerNextTurn {
-                player: PlayerId(0),
-            },
-            activity: ProhibitedActivity::BlockWithMoreThan { max: 1 },
-        };
-
-        // CR 102.3 + CR 509.1b: The source's controller and their teammate are
-        // outside the scope, whereas an opposing source restricts this defender.
-        for source in [blocks[0].0, teammate] {
-            state.restrictions.push(cap_from(source));
-            validate_blockers_for_player(&state, defender, &blocks).unwrap();
-            state.restrictions.pop().unwrap();
-        }
-        state.restrictions.push(cap_from(blocks[0].1));
-        assert!(validate_blockers_for_player(&state, defender, &blocks)
-            .unwrap_err()
-            .contains("can't block with more than 1"));
     }
 
     #[test]

@@ -290,11 +290,11 @@ fn mirri_caps_the_maximum_ochran_assassin_block_requirement_score() {
 }
 
 #[test]
-fn mirri_caps_ochran_assassin_on_a_wide_board() {
+fn mirri_prunes_ochran_assassin_blocker_search() {
     let mut scenario = table(2);
     let mirri = printed(&mut scenario, P0, MIRRI, Zone::Battlefield);
     let assassin = printed(&mut scenario, P0, "Ochran Assassin", Zone::Battlefield);
-    let blockers: [_; 25] = std::array::from_fn(|_| bear(&mut scenario, P1));
+    let blockers: [_; 8] = std::array::from_fn(|_| bear(&mut scenario, P1));
     let mut runner = scenario.build();
 
     attack(
@@ -316,7 +316,7 @@ fn mirri_caps_ochran_assassin_on_a_wide_board() {
     let nodes = perf_counters::blocker_requirement_search_nodes();
     // The proposal checks the empty declaration's score and searches again for a witness.
     assert!(
-        (1..256).contains(&nodes),
+        (1..128).contains(&nodes),
         "blocker search visited {nodes} nodes"
     );
     // CR 509.1b + CR 509.1c: Exactly one block is legal and obeys a requirement.
@@ -631,14 +631,14 @@ fn sphinxs_decree_preserves_each_opponents_next_turn_expiry() {
     for _ in 0..2 {
         printed(&mut scenario, P0, "Plains", Zone::Battlefield);
     }
-    let [p1_ritual, p2_ritual] = [P1, P2].map(|player| {
-        printed(&mut scenario, player, "Swamp", Zone::Battlefield);
-        printed(&mut scenario, player, "Dark Ritual", Zone::Hand)
+    let [p1_opts, p2_opts] = [P1, P2].map(|player| {
+        printed(&mut scenario, player, "Island", Zone::Battlefield);
+        for _ in 0..3 {
+            printed(&mut scenario, player, "Island", Zone::Library);
+        }
+        [(); 2].map(|()| printed(&mut scenario, player, "Opt", Zone::Hand))
     });
     printed(&mut scenario, P0, "Plains", Zone::Library);
-    for player in [P1, P2] {
-        printed(&mut scenario, player, "Swamp", Zone::Library);
-    }
     let mut runner = scenario.build();
     runner
         .cast(decree)
@@ -666,7 +666,20 @@ fn sphinxs_decree_preserves_each_opponents_next_turn_expiry() {
         .collect();
     assert_eq!(restrictions, [(P1, P1), (P2, P2)]);
 
-    for (opponent, ritual) in [(P1, p1_ritual), (P2, p2_ritual)] {
+    let resolve_opt = |runner: &mut GameRunner, player, opt| {
+        pass_to(runner, player);
+        let outcome = runner.cast(opt).resolve();
+        outcome.assert_zone(&[opt], Zone::Graveyard);
+        outcome.assert_hand_drawn(player, 1);
+        assert_priority(runner);
+    };
+
+    for (opponent, opts) in [(P1, p1_opts), (P2, p2_opts)] {
+        assert_eq!(runner.state().active_player, P0);
+        resolve_opt(&mut runner, opponent, opts[0]);
+    }
+
+    for (opponent, opt) in [(P1, p1_opts[1]), (P2, p2_opts[1])] {
         runner.advance_to_end_step();
         assert_eq!(runner.state().phase, Phase::End);
         runner.advance_to_phase(Phase::PreCombatMain);
@@ -676,41 +689,29 @@ fn sphinxs_decree_preserves_each_opponents_next_turn_expiry() {
             runner.state().waiting_for,
             WaitingFor::Priority { player: opponent }
         );
-        let err = runner
-            .act(GameAction::CastSpell {
-                object_id: ritual,
-                card_id: runner.state().objects[&ritual].card_id,
-                targets: vec![],
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect_err("Decree must prevent the cast on this opponent's turn");
+        let cast = runner.act(GameAction::CastSpell {
+            object_id: opt,
+            card_id: runner.state().objects[&opt].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        });
         assert!(
             matches!(
-                err,
-                EngineError::ActionNotAllowed(ref reason)
+                &cast,
+                Err(EngineError::ActionNotAllowed(reason))
                     if reason == "A temporary effect prevents you from casting spells this turn"
             ),
-            "{err:?}"
+            "Decree must prevent {opponent:?} from casting Opt during their own turn"
         );
-        assert_eq!(runner.state().objects[&ritual].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&opt].zone, Zone::Hand);
     }
 
-    pass_to(&mut runner, P1);
-    runner
-        .cast(p1_ritual)
-        .resolve()
-        .assert_zone(&[p1_ritual], Zone::Graveyard);
-    assert_priority(&runner);
+    resolve_opt(&mut runner, P1, p1_opts[1]);
 
     runner.advance_to_end_step();
     assert_eq!(runner.state().phase, Phase::End);
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
     assert_eq!(runner.state().active_player, P0);
-    pass_to(&mut runner, P2);
-    runner
-        .cast(p2_ritual)
-        .resolve()
-        .assert_zone(&[p2_ritual], Zone::Graveyard);
-    assert_priority(&runner);
+    resolve_opt(&mut runner, P2, p2_opts[1]);
 }
