@@ -148,7 +148,8 @@ describe("useTurnStatus", () => {
       { viewer: "passed representative", seat: 0, canAct: false },
       { viewer: "teammate the window rotated to", seat: 1, canAct: true },
     ])("names the holder after the window rotates, for the $viewer", ({ seat, canAct }) => {
-      // CR 805.5a: seat 0 passed and the window moved to teammate 1. Only the
+      // CR 805.5b: the team keeps priority until it passes as a team; seat 0
+      // passed and the engine rotates its prompt to teammate 1. Only the
       // holder is unpassed, so the engine omits the list, yet it still lets
       // seat 0 submit for the team (canSubmit).
       const waitingFor: WaitingFor = { type: "Priority", data: { player: 1 } };
