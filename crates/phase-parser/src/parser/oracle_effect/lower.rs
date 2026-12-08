@@ -948,8 +948,8 @@ pub(super) fn exiled_batch_random_bottom_cleanup() -> Effect {
 ///   (`ResolutionCastPool::CurrentResolution` — Uhura, Herald of Amity,
 ///   Collected Conjuring) takes the batch move
 ///   [`exiled_batch_random_bottom_cleanup`];
-/// - a source-linked window, or a resolution-time optional cast (Sanwell,
-///   Kiora, Possibility Storm class), routes the cards still linked to the
+/// - a source-linked window, or a resolution-time optional cast (Kiora,
+///   Aetherworks Marvel, Possibility Storm class), routes the cards still linked to the
 ///   source through `ExiledBySource`, not a `TrackedSet` of library cards.
 pub(super) fn normalize_linked_exile_cast_bottom_cleanup(
     cast: &AbilityDefinition,
