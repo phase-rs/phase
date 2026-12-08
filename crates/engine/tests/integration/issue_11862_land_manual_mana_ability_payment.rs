@@ -886,6 +886,183 @@ fn a_manual_filter_land_under_mycosynth_lattice_spends_the_pinned_off_color_unit
     }
 }
 
+/// CR 609.4b + CR 107.4e + CR 118.3a: the colorless sibling of the row above.
+/// Under Mycosynth Lattice a pinned {C} pays Sunken Ruins' `{U/B}` too, since
+/// that cost owes no `{C}`. One Ruins floats {C} ("{T}: Add {C}."), an Island
+/// and a Swamp float {U}{B}; the other Ruins is tapped for {U}{U} in Manual
+/// with the {C} pinned. The display shows it paid, and it is the unit spent
+/// whichever half the player names: the {U} and {B} stay.
+#[test]
+fn a_manual_filter_land_under_mycosynth_lattice_spends_a_pinned_colorless_unit() {
+    for answer in [U, B] {
+        let mut scenario = scenario_at_main();
+        add(&mut scenario, P0, "Mycosynth Lattice", Zone::Battlefield);
+        let colorless_ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
+        let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
+        let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
+        let swamp = add(&mut scenario, P0, "Swamp", Zone::Battlefield);
+        let mut runner = build(scenario);
+        flush_layers(runner.state_mut());
+        let colorless_tap = offered_taps(&runner, colorless_ruins)
+            .into_iter()
+            .find(|action| {
+                matches!(action, GameAction::TapLandForMana { selection, .. }
+                    if selection.mana_type == ManaType::Colorless)
+            })
+            .expect("reach guard: the Ruins offer {T}: Add {C}");
+        act(&mut runner, colorless_tap);
+        float(&mut runner, island);
+        float(&mut runner, swamp);
+        assert_eq!(
+            pool(&runner),
+            mana(&[(ManaType::Colorless, 1), (U, 1), (B, 1)]),
+            "reach guard"
+        );
+        let [colorless, blue, black] =
+            [ManaType::Colorless, U, B].map(|color| pip_of(&runner, color));
+
+        let tap = offered_taps(&runner, ruins)
+            .into_iter()
+            .find(|action| {
+                matches!(action, GameAction::TapLandForMana { selection, .. }
+                    if selection.atomic_combination.as_deref() == Some(&[U, U][..]))
+            })
+            .expect("reach guard: the Ruins offer {U}{U}");
+        let waiting_for = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
+        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
+        let remaining = |runner: &GameRunner| {
+            derive_views(runner.state(), Some(P0))
+                .pending_payment_remaining
+                .expect("the Ruins' window shows its remaining cost")
+                .mana_value()
+        };
+        assert_eq!(remaining(&runner), 1, "reach guard: {{U/B}} is unpaid");
+
+        let waiting_for = pin(&mut runner, colorless);
+        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
+        assert_eq!(
+            remaining(&runner),
+            0,
+            "CR 609.4b: the pinned {{C}} is shown paying {{U/B}}"
+        );
+
+        let waiting_for = pass(&mut runner);
+        let WaitingFor::PayManaAbilityMana { options, .. } = &waiting_for else {
+            panic!("CR 107.4e: the pinned {{C}} can pay either half, got {waiting_for:?}");
+        };
+        let mut sorted = options.clone();
+        sorted.sort();
+        let mut expected = vec![vec![U], vec![B]];
+        expected.sort();
+        assert_eq!(sorted, expected, "both halves are offered: {options:?}");
+        let waiting_for = act(
+            &mut runner,
+            GameAction::PayManaAbilityMana {
+                payment: vec![answer],
+            },
+        );
+        assert!(is_priority(&waiting_for), "{answer:?}: {waiting_for:?}");
+        assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
+
+        let floating: Vec<ManaPipId> = runner.state().players[P0.0 as usize]
+            .mana_pool
+            .units()
+            .map(|unit| unit.pip_id)
+            .collect();
+        assert!(
+            !floating.contains(&colorless),
+            "{answer:?}: CR 118.3a: the pinned {{C}} paid {{U/B}}"
+        );
+        assert!(
+            floating.contains(&blue) && floating.contains(&black),
+            "{answer:?}: the unpinned {{U}} and {{B}} stay"
+        );
+        assert_eq!(pool(&runner), mana(&[(U, 3), (B, 1)]), "{answer:?}");
+    }
+}
+
+/// CR 609.4b + CR 107.4c + CR 118.3a + CR 702.33a: the bound of the row above.
+/// Mycosynth Lattice lets any mana pay a colored cost, but a `{C}` "can be paid
+/// only with one colorless mana". Sowing Mycospawn ("Kicker {1}{C}") kicked
+/// costs {4}{G}{C}, its `{G}` paid before the kicker's `{C}`. With one {C}
+/// floating and pinned, the pin pays the `{C}` it is needed for, not the
+/// `{G}`: the manual payment completes, and the surplus {U} stays.
+#[test]
+fn a_pinned_colorless_unit_under_mycosynth_lattice_is_kept_for_an_owed_colorless_cost() {
+    let mut scenario = scenario_at_main();
+    add(&mut scenario, P0, "Mycosynth Lattice", Zone::Battlefield);
+    let mycospawn = add(&mut scenario, P0, "Sowing Mycospawn", Zone::Hand);
+    let mut lands = vec![
+        add(&mut scenario, P0, "Wastes", Zone::Battlefield),
+        add(&mut scenario, P0, "Forest", Zone::Battlefield),
+    ];
+    for _ in 0..5 {
+        lands.push(add(&mut scenario, P0, "Island", Zone::Battlefield));
+    }
+    let mut runner = build(scenario);
+    flush_layers(runner.state_mut());
+    for land in lands {
+        float(&mut runner, land);
+    }
+    assert_eq!(
+        pool(&runner),
+        mana(&[(ManaType::Colorless, 1), (G, 1), (U, 5)]),
+        "reach guard"
+    );
+    let colorless = pip_of(&runner, ManaType::Colorless);
+
+    let card_id = runner.state().objects[&mycospawn].card_id;
+    let waiting_for = act(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: mycospawn,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
+    assert!(
+        matches!(waiting_for, WaitingFor::OptionalCostChoice { .. }),
+        "reach guard: the kicker is offered, got {waiting_for:?}"
+    );
+    let waiting_for = act(&mut runner, GameAction::DecideOptionalCost { index: 0 });
+    assert!(
+        is_mana_payment(&waiting_for),
+        "reach guard: the kicked manual cast waits in its payment, got {waiting_for:?}"
+    );
+    let waiting_for = pin(&mut runner, colorless);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    assert_eq!(
+        runner
+            .state()
+            .pending_cast
+            .as_ref()
+            .map(|cast| cast.pinned_pool_units.clone()),
+        Some(vec![colorless]),
+        "reach guard: the {{C}} is pinned for the spell"
+    );
+
+    let waiting_for = pass(&mut runner);
+    assert!(
+        !is_mana_payment(&waiting_for),
+        "CR 601.2h: the pool pays {{4}}{{G}}{{C}}, the pinned {{C}} paying the {{C}}: \
+         got {waiting_for:?}"
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == mycospawn),
+        "the kicked Mycospawn is cast"
+    );
+    assert_eq!(
+        pool(&runner),
+        mana(&[(U, 1)]),
+        "the pinned {{C}} paid the kicker's {{C}} and the {{G}} paid {{G}}; one {{U}} stays"
+    );
+}
+
 /// CR 605.1b + CR 605.4a + CR 603.2: Wild Growth's "Whenever enchanted land is
 /// tapped for mana, its controller adds an additional {G}." still adds its {G}
 /// when the land's ability is confirmed from the manual window, as it does for
