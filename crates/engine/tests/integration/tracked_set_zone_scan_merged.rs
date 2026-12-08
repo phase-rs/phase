@@ -725,6 +725,140 @@ fn reno_and_rude_grant_does_not_reach_a_sacrificed_tokens_component() {
     );
 }
 
+/// Reno and Rude: "Menace\nWhenever Reno and Rude deals combat damage to a
+/// player, exile the top card of that player's library. Then you may
+/// sacrifice another creature or artifact. If you do, you may play the
+/// exiled card this turn, and mana of any type can be spent to cast it."
+///
+/// Board: Ornithopter (a {0} artifact creature) is P0's only other creature
+/// or artifact; P1's library top is Memnite (a {0} artifact creature). The
+/// trigger exiles Memnite (`ExileTop`) and sacrifices Ornithopter (CR
+/// 701.21a), so the chain set holds both. CR 608.2c: "the exiled card" names
+/// only Memnite — Ornithopter, sacrificed into the graveyard, is not exiled
+/// and must not become castable from the graveyard (#9123 class).
+///
+/// Revert sensitivity: with the grant bound to the bare chain set, both
+/// members gain `PlayFromExile` and `legal_actions` offers Ornithopter's cast
+/// from the graveyard. This path parses the Oracle text live, so a parser
+/// revert alone flips it.
+///
+/// SYNTHETIC STEPS: Reno and Rude's summoning sickness is cleared directly.
+#[test]
+fn reno_and_rude_grant_reaches_only_the_exiled_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Draw A", "Draw B", "Draw C"]);
+    let reno = scenario
+        .add_creature_from_oracle(P0, "Reno and Rude", 2, 1, RENO_AND_RUDE)
+        .with_subtypes(vec!["Human", "Assassin"])
+        .id();
+    let ornithopter = scenario
+        .add_creature(P0, "Ornithopter", 0, 2)
+        .as_artifact_creature()
+        .with_mana_cost(cost(0, vec![]))
+        .id();
+    let memnite = scenario
+        .add_creature_to_library_top(P1, "Memnite", 1, 1)
+        .as_artifact_creature()
+        .with_mana_cost(cost(0, vec![]))
+        .id();
+    let mut runner = scenario.build();
+    ready(&mut runner, reno);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(reno, AttackTarget::Player(P1))])
+        .expect("Reno and Rude attacks");
+    let _ = runner.combat_damage();
+    assert_eq!(
+        runner.state().waiting_for.acting_player(),
+        Some(P0),
+        "the trigger's optional sacrifice is offered to its controller"
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("sacrifice Ornithopter");
+
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the trigger resolved: {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        zone_of(&runner, ornithopter),
+        Some(Zone::Graveyard),
+        "reach guard: Ornithopter was sacrificed (CR 701.21a)"
+    );
+    assert_eq!(
+        zone_of(&runner, memnite),
+        Some(Zone::Exile),
+        "reach guard: the top card of P1's library was exiled"
+    );
+    let set = state
+        .chain_tracked_set_id
+        .expect("reach guard: the trigger published its chain set");
+    let members = state
+        .tracked_object_sets
+        .get(&set)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        members.contains(&ornithopter) && members.contains(&memnite),
+        "reach guard: the chain set holds both the exiled and the sacrificed card: {members:?}"
+    );
+
+    let play_permission = |runner: &GameRunner, id: ObjectId| {
+        runner.state().objects[&id]
+            .casting_permissions
+            .iter()
+            .find(|p| matches!(p, CastingPermission::PlayFromExile { .. }))
+            .cloned()
+    };
+    assert!(
+        matches!(
+            play_permission(&runner, memnite),
+            Some(CastingPermission::PlayFromExile {
+                granted_to: P0,
+                mana_spend_permission: Some(_),
+                ..
+            })
+        ),
+        "the exiled card carries P0's play permission with the any-type mana rider: {:?}",
+        runner.state().objects[&memnite].casting_permissions
+    );
+    assert_eq!(
+        play_permission(&runner, ornithopter),
+        None,
+        "CR 608.2c: the sacrificed card is not the exiled card"
+    );
+
+    // Both cards are sorcery-speed, so read the offered casts in the
+    // postcombat main phase with P0 holding priority on an empty stack.
+    runner.advance_to_phase(Phase::PostCombatMain);
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+            && runner.state().stack.is_empty(),
+        "P0 holds priority on an empty stack: {:?}",
+        runner.state().waiting_for
+    );
+    let actions = engine::ai_support::legal_actions(runner.state());
+    let offers_cast = |id: ObjectId| {
+        actions.iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == id),
+        )
+    };
+    assert!(
+        offers_cast(memnite),
+        "the exiled card is castable this turn: {actions:?}"
+    );
+    assert!(
+        !offers_cast(ornithopter),
+        "the sacrificed card is not castable from the graveyard: {actions:?}"
+    );
+}
+
 /// Voyager Staff's delayed return is bound to the creature it exiled (CR
 /// 603.7c): the delayed trigger carries a concrete `TrackedSet` id for that
 /// creature and its recorded incarnation, and releases the set once it returns

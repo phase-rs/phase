@@ -20976,7 +20976,12 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
         },
-        target: tracked_set_filter(),
+        // CR 608.2c + CR 701.17a + CR 701.21a: "the exiled card" names only
+        // what this ability's exile instruction exiled; a milled (put into
+        // the graveyard) or sacrificed member that shares the chain's tracked
+        // set is not exiled, so the reader is narrowed to Exiled-caused
+        // members (the CastFromZone sibling's binding).
+        target: exiled_caused_tracked_set(),
         grantee: Default::default(),
     }))
 }
