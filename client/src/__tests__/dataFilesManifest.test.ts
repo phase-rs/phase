@@ -44,7 +44,7 @@ describe("runtime data-file manifest", () => {
     expect(__SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__).toBe("/scryfall-printings-shard-{prefix}.json");
   });
 
-  it("declares one complete locale image shard family per card-content locale, beside the whole maps", () => {
+  it("declares one complete locale image shard family per card-content locale, and no whole locale map", () => {
     const manifest = JSON.parse(
       readFileSync(resolve(process.cwd(), "..", "data-files.json"), "utf8"),
     ) as string[];
@@ -66,7 +66,7 @@ describe("runtime data-file manifest", () => {
         Array.from({ length: 16 ** width }, (_, i) => i.toString(16).padStart(width, "0")),
       );
     }
-    // The client still reads the whole per-locale maps; the shards are published beside them.
-    expect(capture(/^scryfall-images\.v2\.([a-z]{2})\.json$/).map((m) => m[1]).sort()).toEqual(contentLocales);
+    // The whole per-locale maps are the generator's unpublished intermediate.
+    expect(capture(/^scryfall-images\.v2\.([a-z]{2})\.json$/)).toEqual([]);
   });
 });

@@ -41,7 +41,6 @@ interface Window {
 
 declare const __CARD_DATA_URL__: string;
 declare const __CARD_DATA_LOCALE_URL_TEMPLATE__: string;
-declare const __SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__: string;
 declare const __SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__: string;
 declare const __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__: number;
 declare const __SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__: readonly string[];
@@ -65,13 +64,6 @@ declare const __COVERAGE_SUMMARY_URL__: string;
 declare const __DECKS_URL__: string;
 declare const __DRAFT_POOLS_URL__: string;
 declare const __SCRYFALL_DATA_URL__: string;
-declare const __SCRYFALL_IMAGES_V2_DE_URL__: string;
-declare const __SCRYFALL_IMAGES_V2_ES_URL__: string;
-declare const __SCRYFALL_IMAGES_V2_FR_URL__: string;
-declare const __SCRYFALL_IMAGES_V2_IT_URL__: string;
-declare const __SCRYFALL_IMAGES_V2_JA_URL__: string;
-declare const __SCRYFALL_IMAGES_V2_PT_URL__: string;
-declare const __SCRYFALL_IMAGES_V2_ZH_URL__: string;
 declare const __SCRYFALL_IMAGES_V2_DE_SHARD_0_URL__: string;
 declare const __SCRYFALL_IMAGES_V2_DE_SHARD_1_URL__: string;
 declare const __SCRYFALL_IMAGES_V2_DE_SHARD_2_URL__: string;

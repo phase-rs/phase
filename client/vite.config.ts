@@ -275,16 +275,6 @@ function dataFileDefines(
       process.env.CARD_DATA_LOCALE_URL_TEMPLATE ||
         (base ? `${base}/card-data.{lng}.json` : "/card-data.{lng}.json"),
     ),
-    // Per-locale card-ART map URL template ({lng} replaced at runtime). Maps an
-    // English Scryfall printing id to the same printing's localized sibling id,
-    // so the art the player already chose is re-rendered in their language. Same
-    // manifest/upload/strip lifecycle as the content sidecar above; a 404
-    // degrades to English art, which is also the per-card fallback whenever a
-    // printing has no localized sibling. An explicit env override still wins.
-    __SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__: JSON.stringify(
-      process.env.SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE ||
-        (base ? `${base}/scryfall-images.v2.{lng}.json` : "/scryfall-images.v2.{lng}.json"),
-    ),
     // Per-oracle locale card-art shard URL template ({lng} and {prefix}
     // replaced at runtime: the locale, then the shard key of an oracle id) and
     // the families' one prefix width. Like the printings template below it is
@@ -521,32 +511,6 @@ export default defineConfig(({ mode }) => {
             },
           },
           {
-            // Per-locale card-ART maps (`scryfall-images.v2.<lng>.json`), the image
-            // counterpart to the content sidecars above. The data-manifest rule
-            // below is an exact-name alternation that does not list these, and
-            // the precache glob covers only js/css/html — so without this rule a
-            // non-English PWA user would fall back to English art offline while
-            // their card *text* stayed localized. Same mutability and reasoning
-            // as card-locale-sidecars: regenerated each deploy, so
-            // StaleWhileRevalidate.
-            //
-            // The anchored R2 branch covers both production and staging,
-            // mirroring the engine-WASM rule above.
-            // Workbox's RegExpRoute refuses a cross-origin match that does not
-            // begin at index 0 of the href, and in production these are served
-            // from R2 at DATA_BASE_URL — so a bare `…\.json$` suffix pattern
-            // silently never routes the very requests this rule exists for. The
-            // second branch keeps the same-origin path working in dev/Tauri,
-            // where the files are served from the site root.
-            urlPattern:
-              /(?:^https:\/\/data\.phase-rs\.dev\/(?:staging\/)?scryfall-images\.v2\.[a-z]{2}\.json$|\/scryfall-images\.v2\.[a-z]{2}\.json$)/,
-            handler: "StaleWhileRevalidate",
-            options: {
-              cacheName: "card-art-locale-maps",
-              expiration: { maxEntries: 6, maxAgeSeconds: 2592000 },
-            },
-          },
-          {
             urlPattern: /^https:\/\/data\.phase-rs\.dev\/audio\//,
             handler: "CacheFirst",
             options: {
@@ -578,9 +542,11 @@ export default defineConfig(({ mode }) => {
             // StaleWhileRevalidate. Their own cache: `maxEntries` equals every
             // locale's family together, so a user's own language stays
             // available offline beside any other they visit, and the
-            // printings-shards and data-json caches keep their own bounds. The
-            // whole-map rule above (`card-art-locale-maps`) matches none of
-            // these names. Anchoring follows `shardFamilyRoute`.
+            // printings-shards and data-json caches keep their own bounds. This
+            // cache is what keeps a non-English PWA user's card art localized
+            // offline: the precache glob covers only js/wasm/css/html/woff2, and
+            // the data-json rule lists no shard. Anchoring follows
+            // `shardFamilyRoute`.
             urlPattern: localeArtShardRoute,
             handler: "StaleWhileRevalidate",
             options: {

@@ -174,7 +174,8 @@ it.each([
   }
 }, 30_000);
 
-const WHOLE_MAP_TEMPLATE_OVERRIDE = "https://r2.example.test/scryfall-images.v2.{lng}.json";
+// The retired whole-map template's env variable, as an older deploy script or a self-hoster may still export it: no define may read it.
+const WHOLE_MAP_TEMPLATE_OVERRIDE ="https://r2.example.test/scryfall-images.v2.{lng}.json";
 
 it.each([
   "https://data.example.test/releases/fall-2026",
@@ -201,9 +202,9 @@ it.each([
     expect(JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__ as string)).toEqual([...locales].sort());
     // The test build's own declaration (vitest.config.ts) lists the same locales.
     expect(__SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__).toEqual([...locales].sort());
-    // Reach guard: the env override reached this config (the whole-map template
-    // honors it), and the shard template above ignored it.
-    expect(JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__ as string)).toBe(WHOLE_MAP_TEMPLATE_OVERRIDE);
+    // The override is set; the shard template above ignored it, and the
+    // retired whole-map define no longer exists.
+    expect("__SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__" in (config.define ?? {})).toBe(false);
 
     const pwa = config.plugins.find((plugin) => plugin.name === "vite-plugin-pwa");
     const api = pwa?.api as VitePluginPWAAPI;
@@ -233,20 +234,16 @@ it.each([
     expect(shardRoute.test(new URL(`${dataBase}/scryfall-images.v2.${shards[0].locale}.shard-${shards[0].prefix}0.json`).href))
       .toBe(false);
 
-    // No other rule claims a locale shard; the whole-map and printings rules
-    // still match their own files.
+    // No other rule claims a locale shard, and the retired whole-map rule is gone.
+    expect(worker).not.toContain("card-art-locale-maps");
     const printingsMatch = routeOf("printings-shards");
     const dataJsonMatch = routeOf("data-json");
-    const wholeMapMatch = routeOf("card-art-locale-maps");
     expect(printingsMatch).not.toBeNull();
     expect(dataJsonMatch).not.toBeNull();
-    expect(wholeMapMatch).not.toBeNull();
     const printingsRoute = new RegExp(printingsMatch![1]);
-    const wholeMapRoute = new RegExp(wholeMapMatch![1]);
-    for (const route of [printingsRoute, new RegExp(dataJsonMatch![1]), wholeMapRoute]) {
+    for (const route of [printingsRoute, new RegExp(dataJsonMatch![1])]) {
       expect(route.test(requestUrl)).toBe(false);
     }
-    expect(wholeMapRoute.exec("https://data.phase-rs.dev/scryfall-images.v2.de.json")?.index).toBe(0);
     expect(printingsRoute.exec(new URL(`${dataBase}/scryfall-printings-shard-0.json`).href)?.index).toBe(0);
   } finally {
     vi.unstubAllEnvs();
@@ -264,8 +261,9 @@ it("reads the locale art shards from the site root when no data base is set", as
     }, "build", "production");
     const template = JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__ as string) as string;
     expect(template).toBe("/scryfall-images.v2.{lng}.shard-{prefix}.json");
-    // Reach guard: the env override reached this config.
-    expect(JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__ as string)).toBe(WHOLE_MAP_TEMPLATE_OVERRIDE);
+    // The override is set; the shard template above ignored it, and the
+    // retired whole-map define no longer exists.
+    expect("__SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__" in (config.define ?? {})).toBe(false);
 
     const pwa = config.plugins.find((plugin) => plugin.name === "vite-plugin-pwa");
     const api = pwa?.api as VitePluginPWAAPI;
@@ -275,6 +273,7 @@ it("reads the locale art shards from the site root when no data base is set", as
       String.raw`registerRoute\(\s*\/((?:\\.|[^/\\])+?)\/\s*,\s*new \w+\.StaleWhileRevalidate\(\{\s*["']?cacheName["']?\s*:\s*["']card-art-locale-shards["']`,
     ));
     expect(shardMatch).not.toBeNull();
+    expect(worker).not.toContain("card-art-locale-maps");
     expect(shardMatch![1]).not.toContain("^https");
     expect(new RegExp(shardMatch![1]).test("https://phase.rs/scryfall-images.v2.de.shard-0.json")).toBe(true);
   } finally {

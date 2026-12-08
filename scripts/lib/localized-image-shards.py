@@ -2,17 +2,19 @@
 """Project the oracle-stamped locale image maps into per-oracle shards.
 
 The whole maps `scryfall-images.<schema>.<lng>.json` are the generator's
-intermediate: localized-image-fallback.py stamps every entry with the oracle id
-its English key printing is looked up under.  This script projects each map into
-the published family `scryfall-images.<schema>.<lng>.shard-<prefix>.json`, whose
-body is `{oracle_id: {english_printing_id: {id, faces}}}` and whose prefix is the
-oracle id's first `width` hex digits.
+intermediate, read from `--maps` and never published: localized-image-fallback.py
+stamps every entry with the oracle id its English key printing is looked up
+under.  This script projects each map into the published family
+`scryfall-images.<schema>.<lng>.shard-<prefix>.json` in `--output`, whose body is
+`{oracle_id: {english_printing_id: {id, faces}}}` and whose prefix is the oracle
+id's first `width` hex digits.
 
 data-files.json declares the family and its one width for every locale, as
 `scryfall-printings-shard-<prefix>.json` declares the printings family.  A
 publish replaces no shard unless every locale projects and validates; `--check`
 reports whether every published shard already equals its projection and no
-shard file outside the declared family remains.  A publish removes such files
+shard file outside the declared family remains; a missing declared shard
+answers without reading the maps.  A publish removes such files
 after the replacements land, so a width change is a manifest edit alone and the
 output directory holds exactly the declared family.
 
@@ -111,17 +113,18 @@ def render(shard: dict[str, Any]) -> bytes:
     return (json.dumps(shard, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
 
 
-def projections(output: Path, schema_version: str, locales: tuple[str, ...], width: int) -> Iterator[tuple[str, dict[str, Any], dict[str, dict[str, Any]]]]:
+def projections(maps: Path, schema_version: str, locales: tuple[str, ...], width: int) -> Iterator[tuple[str, dict[str, Any], dict[str, dict[str, Any]]]]:
     for locale in locales:
-        image_map = json.loads((output / map_name(schema_version, locale)).read_text(encoding="utf-8"))
+        image_map = json.loads((maps / map_name(schema_version, locale)).read_text(encoding="utf-8"))
         yield locale, image_map, project(image_map, width)
 
 
 def undeclared_shards(output: Path, schema_version: str, locales: tuple[str, ...], width: int) -> list[Path]:
     """Shard files of the published locales that the declared family does not name.
 
-    The filename match is strict (whole name, hex prefix), so the whole map
-    `scryfall-images.<schema>.<lng>.json` and dot-prefixed temporaries never match.
+    The filename match is strict (whole name, hex prefix), so a whole map
+    `scryfall-images.<schema>.<lng>.json` left by an earlier generator (the
+    generator removes it) and dot-prefixed temporaries never match.
     """
     declared = {shard_name(schema_version, locale, prefix) for locale in locales for prefix in hex_prefixes(width)}
     pattern = re.compile(
@@ -135,22 +138,23 @@ def undeclared_shards(output: Path, schema_version: str, locales: tuple[str, ...
     return stale
 
 
-def check_shards(output: Path, schema_version: str, locales: tuple[str, ...], width: int) -> bool:
+def check_shards(maps: Path, output: Path, schema_version: str, locales: tuple[str, ...], width: int) -> bool:
+    declared = (output / shard_name(schema_version, locale, prefix) for locale in locales for prefix in hex_prefixes(width))
+    if not all(path.is_file() for path in declared) or undeclared_shards(output, schema_version, locales, width):
+        return False
     current = True
-    for locale, _image_map, shards in projections(output, schema_version, locales, width):
+    for locale, _image_map, shards in projections(maps, schema_version, locales, width):
         for prefix, shard in shards.items():
             path = output / shard_name(schema_version, locale, prefix)
-            if not path.is_file() or path.read_bytes() != render(shard):
+            if path.read_bytes() != render(shard):
                 current = False
-    if undeclared_shards(output, schema_version, locales, width):
-        current = False
     return current
 
 
-def write_shards(output: Path, schema_version: str, locales: tuple[str, ...], width: int) -> None:
+def write_shards(maps: Path, output: Path, schema_version: str, locales: tuple[str, ...], width: int) -> None:
     candidates: list[tuple[Path, Path]] = []
     try:
-        for locale, image_map, shards in projections(output, schema_version, locales, width):
+        for locale, image_map, shards in projections(maps, schema_version, locales, width):
             sizes = []
             for prefix, shard in shards.items():
                 name = shard_name(schema_version, locale, prefix)
@@ -182,6 +186,7 @@ def write_shards(output: Path, schema_version: str, locales: tuple[str, ...], wi
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--maps", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--schema-version", default="v2")
@@ -192,8 +197,8 @@ def main() -> int:
     try:
         width = shard_family(json.loads(args.manifest.read_text(encoding="utf-8")), args.schema_version, locales)
         if args.check:
-            return 0 if check_shards(args.output, args.schema_version, locales, width) else 1
-        write_shards(args.output, args.schema_version, locales, width)
+            return 0 if check_shards(args.maps, args.output, args.schema_version, locales, width) else 1
+        write_shards(args.maps, args.output, args.schema_version, locales, width)
         return 0
     except (OSError, ValueError) as error:
         parser.error(str(error))

@@ -10,9 +10,14 @@ SETS_TAR="${MTGJSON_ALL_SET_FILES:-$DATA_DIR/AllSetFiles.tar}"
 SETS_DIR="${MTGJSON_ALL_SETS_DIR:-$DATA_DIR/allsets}"
 SCRYFALL_DATA_DIR="${SCRYFALL_DATA_DIR:-data/scryfall}"
 ALL_CARDS_FILE="${SCRYFALL_ALL_CARDS_FILE:-$SCRYFALL_DATA_DIR/all-cards.json}"
+# OUTPUT_DIR receives the published per-oracle shard family alone. The
+# oracle-stamped whole maps and the fallback marker are this generator's
+# intermediate: they live in MAP_DIR, which is never served, and CI caches
+# MAP_DIR rather than the shards, which re-project from it in seconds.
 OUTPUT_DIR="${SCRYFALL_LOCALE_IMAGES_OUTPUT_DIR:-client/public}"
+MAP_DIR="${SCRYFALL_LOCALE_IMAGES_MAP_DIR:-data/scryfall-locale-images}"
 SCHEMA_VERSION="v2"
-FALLBACK_MARKER="$OUTPUT_DIR/scryfall-images.$SCHEMA_VERSION.fallback.json"
+FALLBACK_MARKER="$MAP_DIR/scryfall-images.$SCHEMA_VERSION.fallback.json"
 MANIFEST="$SCRIPT_DIR/../data-files.json"
 
 # MTGJSON `foreignData.language` (full English language name) -> UI locale code.
@@ -75,6 +80,21 @@ if [ "$CODES" != "$EXPECTED_CODES" ]; then
   exit 1
 fi
 
+mkdir -p "$MAP_DIR" "$OUTPUT_DIR"
+if [ "$(cd "$MAP_DIR" && pwd -P)" = "$(cd "$OUTPUT_DIR" && pwd -P)" ]; then
+  echo "ERROR: SCRYFALL_LOCALE_IMAGES_MAP_DIR and SCRYFALL_LOCALE_IMAGES_OUTPUT_DIR name one directory ($OUTPUT_DIR)." >&2
+  echo "  The whole maps are an intermediate and must not be published beside their shards." >&2
+  exit 1
+fi
+
+# A whole map or marker in OUTPUT_DIR (an earlier generator published them
+# there) is no data-files.json entry, so nothing would strip it from a built
+# bundle. Remove them on every path, the skip path included.
+for code in $CODES; do
+  rm -f "$OUTPUT_DIR/scryfall-images.$SCHEMA_VERSION.$code.json"
+done
+rm -f "$OUTPUT_DIR/scryfall-images.$SCHEMA_VERSION.fallback.json"
+
 # Maps are written unstamped by the jq writer below and stamped with each
 # entry's oracle id by the fallback pass; only stamped maps are finished output.
 validate_locale_map() {
@@ -100,18 +120,19 @@ validate_locale_map() {
 project_locale_shards() {
   # shellcheck disable=SC2086 # CODES is a whitespace-separated locale list.
   python3 -I "$SCRIPT_DIR/lib/localized-image-shards.py" \
-    --output "$OUTPUT_DIR" --manifest "$MANIFEST" --schema-version "$SCHEMA_VERSION" \
+    --maps "$MAP_DIR" --output "$OUTPUT_DIR" --manifest "$MANIFEST" --schema-version "$SCHEMA_VERSION" \
     --locales $CODES "$@"
 }
 
 # Skip only when every stamped locale output exists, the same-card fallback pass
 # has completed, and the per-oracle shard family is current. The marker prevents
-# legacy exact-only caches from silently bypassing the fallback pass; it is
-# included in the locale-map cache glob. Stale or missing shards are re-projected
-# from the stamped maps alone, without the bulk source.
+# legacy exact-only caches from silently bypassing the fallback pass; it lives in
+# MAP_DIR, which is the directory the CI locale cache keeps. Stale or missing
+# shards — every shard, on a CI cache hit — are re-projected from the stamped maps
+# alone, without the bulk source.
 ALL_PRESENT=1
 for code in $CODES; do
-  out="$OUTPUT_DIR/scryfall-images.$SCHEMA_VERSION.$code.json"
+  out="$MAP_DIR/scryfall-images.$SCHEMA_VERSION.$code.json"
   [ -f "$out" ] && validate_locale_map "$out" true || ALL_PRESENT=0
 done
 if [ "$ALL_PRESENT" = 1 ] && jq -e --arg schema "$SCHEMA_VERSION" '
@@ -120,7 +141,7 @@ if [ "$ALL_PRESENT" = 1 ] && jq -e --arg schema "$SCHEMA_VERSION" '
     and .algorithm == "same-card-localized-printing-v1"
   ' "$FALLBACK_MARKER" > /dev/null 2>&1; then
   if project_locale_shards --check; then
-    echo "Skipping generation — all $SCHEMA_VERSION locale maps and their shards already exist in $OUTPUT_DIR (delete to regenerate)."
+    echo "Skipping generation — all $SCHEMA_VERSION locale maps and their shards already exist in $MAP_DIR and $OUTPUT_DIR (delete the maps to regenerate)."
     exit 0
   fi
   echo "Re-projecting locale image shards from the existing $SCHEMA_VERSION locale maps..."
@@ -294,13 +315,12 @@ if ! cmp -s "$EXPECTED_ENTRIES" "$RESOLVED_ENTRIES"; then
   exit 1
 fi
 
-mkdir -p "$OUTPUT_DIR"
 for code in $CODES; do
   if ! awk -F'\t' -v code="$code" '$1 == code { found = 1; exit } END { exit !found }' "$LOCALE_FACES"; then
     echo "ERROR: no localized printings found for '$code' — is LOCALE_MAP's language name still correct for this MTGJSON version?" >&2
     exit 1
   fi
-  out="$OUTPUT_DIR/scryfall-images.$SCHEMA_VERSION.$code.json"
+  out="$MAP_DIR/scryfall-images.$SCHEMA_VERSION.$code.json"
   jq -R -s -c --arg code "$code" '
     split("\n")
     | map(select(length > 0) | split("\t") | select(.[0] == $code))
@@ -324,10 +344,10 @@ done
 echo "Filling missing localized printings from same-card candidates..."
 python3 "$SCRIPT_DIR/lib/localized-image-fallback.py" \
   --bulk "$ALL_CARDS_FILE" \
-  --output "$OUTPUT_DIR" \
+  --output "$MAP_DIR" \
   --schema-version "$SCHEMA_VERSION"
 for code in $CODES; do
-  out="$OUTPUT_DIR/scryfall-images.$SCHEMA_VERSION.$code.json"
+  out="$MAP_DIR/scryfall-images.$SCHEMA_VERSION.$code.json"
   if ! validate_locale_map "$out" true; then
     echo "ERROR: '$out' has an entry without an oracle id after the fallback pass." >&2
     exit 1
@@ -343,7 +363,7 @@ SAMPLE_URLS=$(jq -r '
   [.[] | .faces[]? | (.small, .normal, .art_crop) | select(type == "string")]
   | unique
   | .[0:5][]
-' "$OUTPUT_DIR/scryfall-images.$SCHEMA_VERSION.$SAMPLE_CODE.json")
+' "$MAP_DIR/scryfall-images.$SCHEMA_VERSION.$SAMPLE_CODE.json")
 if [ -z "$SAMPLE_URLS" ]; then
   echo "ERROR: no localized image URLs found for '$SAMPLE_CODE'." >&2
   exit 1
@@ -362,4 +382,4 @@ echo "  ${SAMPLE_CODE}: $(echo "$SAMPLE_URLS" | wc -l | tr -d ' ') sampled URLs 
 echo "Projecting per-oracle locale image shards..."
 project_locale_shards
 
-echo "Generated $SCHEMA_VERSION locale image maps and their per-oracle shards in $OUTPUT_DIR"
+echo "Generated $SCHEMA_VERSION locale image maps in $MAP_DIR and their per-oracle shards in $OUTPUT_DIR"

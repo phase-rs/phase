@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the per-oracle locale image shards and the generator's skip gate.
+"""Tests for the per-oracle locale image shards, the generator's skip gate, its
+map directory, and the workflows' locale cache path.
 
 The CLI and generator cases run scripts/lib/localized-image-shards.py and
 scripts/gen-scryfall-locale-images.sh as subprocesses. The generator cases
@@ -54,10 +55,22 @@ def manifest(width=1, locales=LOCALES):
 
 def manifest_locales():
     names = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    return tuple(sorted(m[1] for m in (re.fullmatch(r"scryfall-images\.v2\.([a-z]{2})\.json", n) for n in names) if m))
+    return tuple(sorted({m[1] for m in (re.fullmatch(r"scryfall-images\.v2\.([a-z]{2})\.shard-[0-9a-f]+\.json", n) for n in names) if m}))
+
+
+def workflow_cache_paths(workflow):
+    """The `path:` of the locale map cache's restore and save steps in one workflow."""
+    text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    steps = re.findall(r"- name: (?:Restore|Save) locale card-art maps\n(?:(?!\n      - name: ).)*?\n          path: (\S+)", text, re.S)
+    return steps
 
 
 class Family(unittest.TestCase):
+    def test_real_manifest_lists_no_whole_map(self):
+        names = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest_locales()), 7)  # reach guard: the family names 7 locales
+        self.assertEqual([n for n in names if re.fullmatch(r"scryfall-images\.v2\.[a-z]{2}\.json", n)], [])
+
     def test_complete(self):
         self.assertEqual(MODULE.shard_family(manifest(), "v2", LOCALES), 1)
         self.assertEqual(MODULE.shard_family(manifest(2), "v2", LOCALES), 2)
@@ -106,14 +119,15 @@ class Project(unittest.TestCase):
 
 class Cli(unittest.TestCase):
     def run_cli(self, root, *extra):
-        return subprocess.run([sys.executable, "-I", str(SHARDS),
+        return subprocess.run([sys.executable, "-I", str(SHARDS), "--maps", str(root / "maps"),
                                "--output", str(root), "--manifest", str(root / "data-files.json"), "--locales", *LOCALES, *extra],
                               capture_output=True, text=True)
 
     def setup_root(self, root):
         (root / "data-files.json").write_text(json.dumps(manifest()))
-        (root / "scryfall-images.v2.de.json").write_text(json.dumps({"p1": {"id": "l1", "faces": [face("1")], "oracle_id": A}}))
-        (root / "scryfall-images.v2.zh.json").write_text(json.dumps({}))
+        (root / "maps").mkdir()
+        (root / "maps" / "scryfall-images.v2.de.json").write_text(json.dumps({"p1": {"id": "l1", "faces": [face("1")], "oracle_id": A}}))
+        (root / "maps" / "scryfall-images.v2.zh.json").write_text(json.dumps({}))
 
     def test_publish_check_and_fail_closed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -133,9 +147,9 @@ class Cli(unittest.TestCase):
             # de alone would change de's bytes; then zh breaks. zh is the last locale.
             de_map = {"p1": {"id": "l1", "faces": [face("1")], "oracle_id": A},
                       "p5": {"id": "l5", "faces": [face("5")], "oracle_id": F}}
-            (root / "scryfall-images.v2.de.json").write_text(json.dumps(de_map))
+            (root / "maps" / "scryfall-images.v2.de.json").write_text(json.dumps(de_map))
             self.assertNotEqual(MODULE.render(MODULE.project(de_map, 1)["f"]), before["scryfall-images.v2.de.shard-f.json"])
-            (root / "scryfall-images.v2.zh.json").write_text(json.dumps({"p9": {"id": "l9", "faces": [face("9")]}}))
+            (root / "maps" / "scryfall-images.v2.zh.json").write_text(json.dumps({"p9": {"id": "l9", "faces": [face("9")]}}))
             r = self.run_cli(root)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("p9", r.stderr)
@@ -155,9 +169,23 @@ class Cli(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(sorted(p.name for p in root.glob("scryfall-images.v2.*.shard-*.json")),
                              sorted(f"scryfall-images.v2.{l}.shard-{p}.json" for l in LOCALES for p in MODULE.hex_prefixes(2)))
-            for locale in LOCALES:  # reach guard: the whole map is not a shard
-                self.assertTrue((root / f"scryfall-images.v2.{locale}.json").is_file())
+            for locale in LOCALES:  # reach guard: removing old-width shards leaves the maps
+                self.assertTrue((root / "maps" / f"scryfall-images.v2.{locale}.json").is_file())
             self.assertEqual(self.run_cli(root, "--check").returncode, 0)
+
+    def test_check_reports_a_missing_shard_without_reading_the_maps(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.setup_root(root)
+            self.assertEqual(self.run_cli(root).returncode, 0)
+            (root / "maps" / "scryfall-images.v2.de.json").write_text("invalid JSON")
+            # Reach guard: with every shard present, --check reads the maps and fails on the broken one.
+            r = self.run_cli(root, "--check")
+            self.assertEqual(r.returncode, 2, r.stderr)
+            (root / "scryfall-images.v2.zh.shard-0.json").unlink()
+            r = self.run_cli(root, "--check")
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual(r.stderr, "")
 
 
 class Generator(unittest.TestCase):
@@ -171,6 +199,7 @@ class Generator(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.output = self.root / "public"
         self.output.mkdir()
+        self.maps = self.root / "maps"
         self.no_sets = self.root / "no-sets"
         self.no_sets.mkdir()
         stubs = self.root / "bin"
@@ -190,10 +219,13 @@ class Generator(unittest.TestCase):
             ["bash", str(GENERATOR)], cwd=self.root, capture_output=True, text=True, timeout=120,
             env={**os.environ, "PATH": self.path, "CURL_MARKER": str(self.curl_marker),
                  "SCRYFALL_LOCALE_IMAGES_OUTPUT_DIR": str(self.output),
+                 "SCRYFALL_LOCALE_IMAGES_MAP_DIR": str(self.maps),
                  "SCRYFALL_ALL_CARDS_FILE": str(bulk), "MTGJSON_ALL_SETS_DIR": str(sets)})
         return result.returncode, result.stdout + result.stderr, result.stderr
 
-    def write_maps(self, *, stamped):
+    def write_maps(self, *, stamped, into=None):
+        into = into or self.maps
+        into.mkdir(exist_ok=True)
         for locale in self.locales:
             image_map = {
                 "en-a": {"id": f"{locale}-a", "faces": [face(f"{locale}-a")], "oracle_id": self.ORACLE},
@@ -201,23 +233,28 @@ class Generator(unittest.TestCase):
             }
             if not stamped:
                 image_map = {key: {k: v for k, v in entry.items() if k != "oracle_id"} for key, entry in image_map.items()}
-            (self.output / f"scryfall-images.v2.{locale}.json").write_text(json.dumps(image_map))
-        (self.output / "scryfall-images.v2.fallback.json").write_text(json.dumps(
+            (into / f"scryfall-images.v2.{locale}.json").write_text(json.dumps(image_map))
+        (into / "scryfall-images.v2.fallback.json").write_text(json.dumps(
             {"schema_version": "v2", "algorithm": "same-card-localized-printing-v1", "locales": list(self.locales)}))
 
     def project_current(self):
-        result = subprocess.run([sys.executable, "-I", str(SHARDS), "--output", str(self.output), "--manifest", str(MANIFEST),
+        result = subprocess.run([sys.executable, "-I", str(SHARDS), "--maps", str(self.maps), "--output", str(self.output), "--manifest", str(MANIFEST),
                                  "--locales", *self.locales], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.snapshot()
 
     def snapshot(self):
-        return {path.name: path.read_bytes() for path in sorted(self.output.iterdir())}
+        return {f"{directory.name}/{path.name}": path.read_bytes() for directory in (self.maps, self.output) for path in sorted(directory.iterdir())}
+
+    def family(self):
+        return sorted(name for name in json.loads(MANIFEST.read_text(encoding="utf-8"))
+                      if re.fullmatch(r"scryfall-images\.v2\.[a-z]{2}\.shard-[0-9a-f]+\.json", name))
 
     def test_skips_when_every_map_and_shard_is_current(self):
         self.write_maps(stamped=True)
         before = self.project_current()
         self.assertEqual(len(before), 7 + 1 + 112)
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()), self.family())
         unreadable = self.root / "unreadable-bulk.json"
         unreadable.write_text("invalid JSON")
         status, log, _stderr = self.generate(bulk=unreadable, sets=self.no_sets)
@@ -244,6 +281,42 @@ class Generator(unittest.TestCase):
         self.assertFalse(absent.exists())
         self.assertFalse(self.curl_marker.exists())
         self.assertEqual(self.snapshot(), before)
+
+    def test_cached_maps_alone_reproject_the_whole_family(self):
+        # The CI cache holds MAP_DIR only: a hit restores the maps and no shard.
+        self.write_maps(stamped=True)
+        before = self.project_current()
+        for path in self.output.iterdir():
+            path.unlink()
+        absent = self.root / "absent-bulk.json"
+        status, log, _stderr = self.generate(bulk=absent, sets=self.no_sets)
+        self.assertEqual(status, 0, log)
+        self.assertIn("Re-projecting", log)
+        self.assertFalse(absent.exists())
+        self.assertFalse(self.curl_marker.exists())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_skip_path_removes_whole_maps_left_in_the_published_directory(self):
+        self.write_maps(stamped=True)
+        before = self.project_current()
+        self.write_maps(stamped=True, into=self.output)  # an earlier generator's published maps and marker
+        self.assertEqual(len(list(self.output.iterdir())), 112 + 7 + 1)
+        unreadable = self.root / "unreadable-bulk.json"
+        unreadable.write_text("invalid JSON")
+        status, log, _stderr = self.generate(bulk=unreadable, sets=self.no_sets)
+        self.assertEqual(status, 0, log)
+        self.assertIn("Skipping generation", log)
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()), self.family())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_refuses_one_directory_for_maps_and_shards(self):
+        self.maps = self.output
+        self.write_maps(stamped=True)
+        maps = sorted(p.name for p in self.output.iterdir())
+        status, log, stderr = self.generate(bulk=self.root / "absent-bulk.json", sets=self.no_sets)
+        self.assertNotEqual(status, 0, log)
+        self.assertIn("name one directory", stderr)
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()), maps)
 
     def test_unstamped_maps_under_a_valid_marker_regenerate(self):
         self.write_maps(stamped=False)
@@ -272,18 +345,28 @@ class Generator(unittest.TestCase):
         self.assertEqual(status, 0, log)
         self.assertTrue(self.curl_marker.exists())
 
-        family = sorted(name for name in json.loads(MANIFEST.read_text(encoding="utf-8"))
-                        if re.fullmatch(r"scryfall-images\.v2\.[a-z]{2}\.shard-[0-9a-f]+\.json", name))
+        family = self.family()
         self.assertEqual(len(family), 112)
-        self.assertEqual(sorted(p.name for p in self.output.glob("scryfall-images.v2.*.shard-*.json")), family)
-        self.assertEqual(list(self.output.glob(".*.tmp")), [])
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()), family)
+        self.assertEqual(sorted(p.name for p in self.maps.iterdir()),
+                         sorted([f"scryfall-images.v2.{locale}.json" for locale in self.locales] + ["scryfall-images.v2.fallback.json"]))
         for locale in self.locales:
             entry = {"id": f"{locale}-print", "faces": [face(f"https://cards.test/{locale}")]}
-            image_map = json.loads((self.output / f"scryfall-images.v2.{locale}.json").read_text(encoding="utf-8"))
+            image_map = json.loads((self.maps / f"scryfall-images.v2.{locale}.json").read_text(encoding="utf-8"))
             self.assertEqual(image_map, {"en-print": {**entry, "oracle_id": self.ORACLE}})
             for prefix in MODULE.hex_prefixes(1):
                 shard = json.loads((self.output / f"scryfall-images.v2.{locale}.shard-{prefix}.json").read_text(encoding="utf-8"))
                 self.assertEqual(shard, {self.ORACLE: {"en-print": entry}} if prefix == self.ORACLE[0] else {})
+
+
+class WorkflowCache(unittest.TestCase):
+    """deploy.yml and release.yml cache the generator's map directory, which its skip gate reads."""
+
+    def test_restore_and_save_paths_are_the_generators_map_directory(self):
+        default = re.search(r'^MAP_DIR="\$\{SCRYFALL_LOCALE_IMAGES_MAP_DIR:-([^}]+)\}"$', GENERATOR.read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(default)
+        for workflow in ("deploy.yml", "release.yml"):
+            self.assertEqual(workflow_cache_paths(workflow), [default[1], default[1]], workflow)
 
 
 if __name__ == "__main__":
