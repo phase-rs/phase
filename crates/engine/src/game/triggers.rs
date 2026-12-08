@@ -115,12 +115,15 @@ pub struct PendingTrigger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub may_trigger_origin: Option<MayTriggerOrigin>,
     /// CR 603.2c: For batched triggers with a `valid_card` filter, the count
-    /// of subjects in the firing event batch that satisfied the filter. Flows
-    /// from `collect_matching_triggers` →
+    /// of subjects in the firing event batch that satisfied the filter; for an
+    /// unfiltered firing of discard reports, the number of cards discarded in
+    /// that occurrence (CR 701.9a, one instruction's discards — CR 608.2c).
+    /// When `Some`, it overrides the scalar event amount for "that many".
+    /// Flows from `collect_matching_triggers` →
     /// `push_pending_trigger_to_stack_with_event_batch` →
     /// `StackEntryKind::TriggeredAbility.subject_match_count`. `None` for
-    /// non-batched triggers and for batched triggers without a `valid_card`
-    /// filter (or `valid_card: SelfRef`).
+    /// non-batched triggers and for other batched triggers without a
+    /// `valid_card` filter (or with `valid_card: SelfRef`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject_match_count: Option<u32>,
     /// CR 510.2 + CR 603.2c: Damage summed across this firing.
@@ -3769,7 +3772,16 @@ pub(crate) fn allocate_logical_zone_change_group(
 ) -> LogicalZoneChangeGroup {
     let immediately_before_state = immediately_before_projection(state);
     let mut group = state.allocate_logical_zone_change_group(announced);
-    crate::game::zones::capture_batch_departure_combat(state, &mut group);
+    if group.prospective_battlefield_members.len() >= 2 {
+        let outward = announced
+            .iter()
+            .filter(|announcement| announcement.to != Zone::Battlefield)
+            .map(|announcement| announcement.object_id)
+            .collect::<HashSet<_>>();
+        crate::game::zones::capture_batch_departures(state, &mut group, |identity| {
+            outward.contains(&identity.object_id)
+        });
+    }
     latch_logical_zone_change_group_immediately_before(&immediately_before_state, &mut group);
     group
 }
@@ -4780,9 +4792,12 @@ fn collect_matching_triggers_inner(
                 // CR 603.2c: For batched triggers, stash the filtered subject
                 // count so the resolved ability's `EventContextAmount` reads
                 // "that many" as the number of matching subjects (Dragons that
-                // attacked, creatures that ETB'd, etc.). `None` for
-                // non-batched triggers and for batched triggers without a
-                // concrete `valid_card` filter.
+                // attacked, creatures that ETB'd, etc.). An unfiltered discard
+                // firing stashes its card count (CR 701.9a): the discard
+                // resolver already split it at instruction boundaries
+                // (CR 608.2c, `collect_completed_hand_discard`). `None` for
+                // non-batched triggers and for other batched triggers without
+                // a concrete `valid_card` filter.
                 let subject_match_count = if groups_simultaneous_occurrences(trig_def) {
                     super::trigger_matchers::count_trigger_subjects_in_batch(
                         state,
@@ -10867,7 +10882,7 @@ fn collect_ring_emblem_triggers(
                     ));
                 };
                 match event {
-                    GameEvent::BlockersDeclared { assignments } => {
+                    GameEvent::BlockersDeclared { assignments, .. } => {
                         for &(blocker, attacker) in assignments {
                             collect_blocker(blocker, attacker);
                         }
@@ -13296,46 +13311,124 @@ pub(crate) fn collect_completed_hand_discard(
     instruction_start: usize,
     positions: &[usize],
 ) {
-    if positions.is_empty()
-        || triggered_mana_sidecar_owns_local_collection(state)
-        || !super::announcement_triggers::ordinary_resolution_owns_inline_trigger_span(
-            state,
-            instruction_start,
-            events.len(),
-        )
-    {
+    collect_discard_occurrence(state, events, instruction_start, &[], positions);
+}
+
+/// CR 608.2c + CR 608.2f + CR 603.2c: a standalone discard instruction that
+/// replacement prompts paused is still one simultaneous discard. Each pause
+/// holds the instruction's reports so far (`hold_paused_instruction_discards`);
+/// they are the `Discarded` reports in the batch's `preceding_events`. This
+/// queues them together with the reports the final answer delivered — the
+/// paused card's, emitted before or by the drain, and the rest of the batch —
+/// as one occurrence, before the parked continuation runs the next written
+/// instruction (Tourach's Canticle's "then discards a card at random").
+pub(crate) fn collect_completed_paused_instruction_discards(
+    state: &mut GameState,
+    events: &[GameEvent],
+    batch: &crate::types::game_state::PendingDiscardBatch,
+) {
+    if !batch.instruction_owns_occurrence() {
         return;
     }
-
-    let unclaimed = unclaimed_trigger_events_from(
+    let held: Vec<GameEvent> = batch
+        .preceding_events
+        .iter()
+        .filter(|event| is_paused_batch_discard(batch, event))
+        .cloned()
+        .collect();
+    let positions: Vec<usize> = unclaimed_trigger_events_from(
         events,
         0,
         TriggerCollectionRequester::Ordinary,
         &state.consumed_before_priority_trigger_events,
+    )
+    .positions
+    .into_iter()
+    .filter(|&position| is_paused_batch_discard(batch, &events[position]))
+    .collect();
+    let instruction_start = positions.first().copied().unwrap_or(events.len());
+    collect_discard_occurrence(state, events, instruction_start, &held, &positions);
+}
+
+/// CR 608.2f + CR 603.2c: while a standalone discard instruction waits for a
+/// replacement choice, the cards it has already discarded are part of the
+/// same simultaneous discard as the cards it still owes. Claim their reports
+/// for the ordinary collectors without queueing anything, so neither the
+/// pause's own collection nor the action's scan fires them early as a
+/// separate occurrence; the instruction's completion queues them
+/// (`collect_completed_paused_instruction_discards`). Delayed collectors
+/// still see the raw reports.
+fn hold_paused_instruction_discards(state: &mut GameState, events: &[GameEvent], start: usize) {
+    let Some(batch) = state
+        .pending_discard_batch
+        .as_deref()
+        .filter(|batch| batch.instruction_owns_occurrence())
+    else {
+        return;
+    };
+    let positions: Vec<usize> = unclaimed_trigger_events_from(
+        events,
+        start,
+        TriggerCollectionRequester::Ordinary,
+        &state.consumed_before_priority_trigger_events,
+    )
+    .positions
+    .into_iter()
+    .filter(|&position| is_paused_batch_discard(batch, &events[position]))
+    .collect();
+    claim_trigger_event_occurrences(
+        state,
+        events,
+        positions,
+        ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
     );
-    if !positions
-        .iter()
-        .all(|position| unclaimed.positions.binary_search(position).is_ok())
-    {
+}
+
+/// CR 701.9a: a discard report delivered by the paused batch — the batch's
+/// discarding player, caused by the batch's source.
+fn is_paused_batch_discard(
+    batch: &crate::types::game_state::PendingDiscardBatch,
+    event: &GameEvent,
+) -> bool {
+    matches!(
+        event,
+        GameEvent::Discarded { player_id, source_id, .. }
+            if *player_id == batch.player && *source_id == Some(batch.source_id)
+    )
+}
+
+/// The shared body of the discard-occurrence collectors: queue `held`
+/// (reports an earlier action claimed at a pause) and `events[positions]` as
+/// one occurrence, and claim the positions.
+fn collect_discard_occurrence(
+    state: &mut GameState,
+    events: &[GameEvent],
+    instruction_start: usize,
+    held: &[GameEvent],
+    positions: &[usize],
+) {
+    let owns_positions = !positions.is_empty()
+        && !triggered_mana_sidecar_owns_local_collection(state)
+        && super::announcement_triggers::ordinary_resolution_owns_inline_trigger_span(
+            state,
+            instruction_start,
+            events.len(),
+        )
+        && is_next_unclaimed_discard_group(state, events, positions);
+    if !owns_positions {
+        // CR 603.2c: held reports were claimed at the pause and no other
+        // collector will queue them; queue them rather than lose them, and
+        // leave the positions to the action's scan.
+        if !held.is_empty() {
+            collect_triggers_into_deferred(state, held);
+        }
         return;
     }
 
-    // A first-discard limit is consumed during collection. An earlier or
-    // interleaved discard still owed to the action scan must keep its order.
-    let is_next_discard_group = unclaimed
-        .positions
+    let scan: Vec<_> = held
         .iter()
-        .copied()
-        .filter(|&position| matches!(events[position], GameEvent::Discarded { .. }))
-        .take(positions.len())
-        .eq(positions.iter().copied());
-    if !is_next_discard_group {
-        return;
-    }
-
-    let scan: Vec<_> = positions
-        .iter()
-        .map(|&position| events[position].clone())
+        .cloned()
+        .chain(positions.iter().map(|&position| events[position].clone()))
         .collect();
     collect_triggers_into_deferred(state, &scan);
     claim_trigger_event_occurrences(
@@ -13344,6 +13437,33 @@ pub(crate) fn collect_completed_hand_discard(
         positions.iter().copied(),
         ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
     );
+}
+
+/// Whether `positions` are all unclaimed and are the earliest unclaimed
+/// discard reports of the buffer. A first-discard limit is consumed during
+/// collection, so an earlier or interleaved discard still owed to the action
+/// scan must keep its order.
+fn is_next_unclaimed_discard_group(
+    state: &GameState,
+    events: &[GameEvent],
+    positions: &[usize],
+) -> bool {
+    let unclaimed = unclaimed_trigger_events_from(
+        events,
+        0,
+        TriggerCollectionRequester::Ordinary,
+        &state.consumed_before_priority_trigger_events,
+    );
+    positions
+        .iter()
+        .all(|position| unclaimed.positions.binary_search(position).is_ok())
+        && unclaimed
+            .positions
+            .iter()
+            .copied()
+            .filter(|&position| matches!(events[position], GameEvent::Discarded { .. }))
+            .take(positions.len())
+            .eq(positions.iter().copied())
 }
 
 /// Collect `events`' triggers into the queue stamped `origin`: a priority
@@ -13685,11 +13805,14 @@ fn collect_answer_slice_matching(
 /// instruction can have a completed ordinary segment even while its answer
 /// waits for a replacement. Its own release remains responsible for delayed
 /// triggers. Claims keep any enclosing answer scan from repeating the segment.
+/// A standalone discard instruction's own reports are held, not collected
+/// (`hold_paused_instruction_discards`).
 pub(crate) fn defer_observer_triggers_for_paused_choice(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     event_start: usize,
 ) {
+    hold_paused_instruction_discards(state, events, event_start);
     collect_answer_slice_matching(state, events, event_start, |_| true, DelayedObservers::Skip);
 }
 
@@ -31409,6 +31532,7 @@ pub mod tests {
         std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(trigger);
         let events = vec![GameEvent::BlockersDeclared {
             assignments: vec![(first_blocker, attacker), (second_blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         }];
 
         let pending = collect_pending_triggers(&mut state, &events);
@@ -31509,6 +31633,7 @@ pub mod tests {
                 (second_blocker, attacker),
                 (flanking_blocker, attacker),
             ],
+            blocker_incarnations: Vec::new(),
         }];
 
         let pending = collect_pending_triggers(&mut state, &events);
@@ -33139,6 +33264,7 @@ pub mod tests {
 
         let events = vec![GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         }];
         process_triggers(&mut state, &events);
 
@@ -57476,6 +57602,7 @@ pub mod tests {
             player_id: PlayerId(0),
             object_id: in_hand,
             source_id: None,
+            source_controller: None,
             caused_by_effect: true,
             discard_frame: None,
             applied: HashSet::new(),

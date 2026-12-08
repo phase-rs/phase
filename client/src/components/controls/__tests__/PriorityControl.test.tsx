@@ -7,6 +7,15 @@ import {
 } from "../../../stores/preferencesStore.ts";
 import { PriorityControl } from "../PriorityControl.tsx";
 
+const APPROVED_DESCRIPTIONS: Record<(typeof PRIORITY_PASSING_MODES)[number], string> = {
+  FullControl: "Stops every time you receive priority.",
+  Standard: "Stops when you can act and at your phase stops.",
+  SkipLowUseWindows:
+    "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
+  AutoPass:
+    "Passes every priority window, including responses to your opponents’ spells and abilities. It stops only for decisions the game requires of you, or until you switch it off.",
+};
+
 function segments(): HTMLElement[] {
   const group = within(screen.getByTestId("priority-control")).getByRole("group");
   return within(group).getAllByRole("button");
@@ -59,10 +68,11 @@ describe("PriorityControl", () => {
       expect(segment.getAttribute("aria-pressed")).not.toBeNull();
       const glyph = segment.querySelector("svg");
       expect(glyph?.getAttribute("aria-hidden")).toBe("true");
-      // The container query on the control's own width swaps label for glyph,
-      // below the same 6.5rem for both (the real-browser sweep sets the value).
-      expect(segment.querySelector("span")?.className).toContain("@max-[6.5rem]:hidden");
-      expect(glyph?.getAttribute("class")).toContain("@max-[6.5rem]:block");
+      // The container query on the control's own width swaps label for glyph
+      // below 14rem, where the grid wraps to two rows (priorityControlTargets.spec.ts
+      // checks it in a real browser).
+      expect(segment.querySelector("span")?.className).toContain("@max-[14rem]:hidden");
+      expect(glyph?.getAttribute("class")).toContain("@max-[14rem]:block");
     });
     expect(new Set(segments().map((segment) => segment.querySelector("svg")?.innerHTML)).size).toBe(4);
   });
@@ -91,6 +101,24 @@ describe("PriorityControl", () => {
       return description().textContent;
     });
     expect(new Set(texts).size).toBe(PRIORITY_PASSING_MODES.length);
+  });
+
+  it("explains each mode with the approved English text", () => {
+    render(<PriorityControl />);
+    for (const mode of PRIORITY_PASSING_MODES) {
+      act(() => usePreferencesStore.setState({ priorityPassingMode: mode }));
+      expect(description().textContent?.trim()).toBe(APPROVED_DESCRIPTIONS[mode]);
+    }
+  });
+
+  it("shows the approved English text for every mode in the opened explanation panel", () => {
+    const { container } = render(<PriorityControl />);
+    fireEvent.click(container.querySelector("button[aria-expanded]") as HTMLElement);
+    const panel = screen.getByTestId("priority-control-info");
+    for (const mode of PRIORITY_PASSING_MODES) {
+      // Exact, whole-element text of the visible <dd>, not the hidden aria-describedby paragraph.
+      expect(within(panel).getByText(APPROVED_DESCRIPTIONS[mode], { selector: "dd" })).toBeVisible();
+    }
   });
 
   it("follows the preference when it changes elsewhere (Settings checkbox, F shortcut)", () => {
