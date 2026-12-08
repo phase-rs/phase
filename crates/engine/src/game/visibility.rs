@@ -21,12 +21,13 @@ use super::turn_control;
 
 pub const HIDDEN_CARD_NAME: &str = "Hidden Card";
 
-/// Resolution-only look and damage provenance is never part of a viewer snapshot.
+/// Resolution-only look, reveal, and damage provenance stays in the rules state.
 /// The engine retains it for the active loop, while clients need only the
 /// public prompt and the card identities they are otherwise allowed to see.
 fn redact_parent_target_iteration_members(ability: &mut crate::types::ability::ResolvedAbility) {
     ability.context.parent_target_iteration_members = None;
     ability.context.damage_delivery_owner = None;
+    ability.context.revealed_cards_by_player = None;
     for (_, child) in ability.child_links_mut() {
         redact_parent_target_iteration_members(child);
     }
@@ -2577,7 +2578,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             if hidden_zone_change_ids.contains(&record.object_id) {
                 redact_zone_change_record(&mut record);
             } else {
-                redact_record_payment(&mut record, &hidden_zone_change_ids);
+                redact_public_zone_change_record(&mut record, &hidden_zone_change_ids);
             }
             record
         })
@@ -4605,6 +4606,11 @@ pub fn filter_events_for_viewer(
             other => other.clone(),
         })
         .map(|mut event| {
+            match &mut event {
+                GameEvent::ZoneChanged { record, .. }
+                | GameEvent::CreatureExploited { record, .. } => record.departure_copy = None,
+                _ => {}
+            }
             redact_spell_cast_event(&mut event, state, Some(viewer));
             event
         })
@@ -5141,7 +5147,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             if hidden_ids.contains(object_id) {
                 redact_zone_change_record(record);
             } else {
-                redact_record_payment(record, hidden_ids);
+                redact_public_zone_change_record(record, hidden_ids);
             }
         }
         GameEvent::CreatureExploited {
@@ -5153,7 +5159,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             if hidden_ids.contains(sacrificed) {
                 redact_zone_change_record(record);
             } else {
-                redact_record_payment(record, hidden_ids);
+                redact_public_zone_change_record(record, hidden_ids);
             }
         }
         GameEvent::SagaChapterAbilityResolved {
@@ -5321,12 +5327,13 @@ fn source_context_names_hidden_member(
 
 /// A zone-change record of a public object latches the object's payment snapshots inside its
 /// trigger-source context, and the cards linked as exiled with it both on the record and in
-/// that context; blank only the hidden-source payment entries and zero only the hidden
-/// linked-exile members' mana values there.
-fn redact_record_payment(
+/// that context. Remove engine-only copy data and redact the hidden-source payment
+/// entries and linked-exile mana values.
+fn redact_public_zone_change_record(
     record: &mut crate::types::game_state::ZoneChangeRecord,
     hidden_ids: &HashSet<ObjectId>,
 ) {
+    record.departure_copy = None;
     redact_linked_exile_members(&mut record.linked_exile_snapshot, hidden_ids);
     if let Some(context) = record.trigger_source_context.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
@@ -5990,7 +5997,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
         if hidden_ids.contains(&record.object_id) {
             redact_zone_change_record(record);
         } else {
-            redact_record_payment(record, hidden_ids);
+            redact_public_zone_change_record(record, hidden_ids);
         }
     }
     for record in state.damage_dealt_this_turn.iter_mut() {
@@ -6213,6 +6220,7 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
     record.keywords.clear();
     record.trigger_definitions.clear();
     record.trigger_source_context = None;
+    record.departure_copy = None;
     record.power = None;
     record.toughness = None;
     record.base_power = None;
@@ -14898,6 +14906,9 @@ mod tests {
                 cause: crate::types::game_state::DiscardCause::Effect,
                 fan_out: None,
                 preceding_events: Vec::new(),
+                occurrence_owner: Some(
+                    crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
             }));
         state.clause_minimum_snapshot =
             Some(crate::types::game_state::ClauseMinimumSnapshot::default());

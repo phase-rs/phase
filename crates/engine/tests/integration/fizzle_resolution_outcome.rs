@@ -575,7 +575,10 @@ fn clone_is_reported_only_after_its_last_entry_choice() {
     assert!(reports(&prompt.events, spell).is_empty());
     let checkpoint_revision = r.state().state_revision;
     let archive = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
-    assert_eq!(archive["state"]["resolution_state_version"], 23);
+    assert_eq!(
+        archive["state"]["resolution_state_version"],
+        engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION
+    );
     assert_eq!(
         archive["state"]["resolving_stack_outcome"]["Instructions"]["entry"],
         serde_json::json!(spell)
@@ -3021,7 +3024,10 @@ fn solitary_confinement_upkeep_with_two_replacements(pay: bool) {
             "another player cannot own this discard"
         );
         let mut legacy = wire;
-        assert_eq!(legacy["state"]["resolution_state_version"], 23);
+        assert_eq!(
+            legacy["state"]["resolution_state_version"],
+            engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION
+        );
         legacy["state"]["resolution_state_version"] = serde_json::json!(19);
         assert!(
             restore(legacy).is_err(),
