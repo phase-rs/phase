@@ -1515,7 +1515,7 @@ describe("GamePage — priority mode chips", () => {
       renderGamePage("/game/test-game-123?mode=ai");
       const chip = screen.getByTestId("bar-mode-chip");
       expect(screen.getByTestId("action-column")).toContainElement(chip);
-      expect(screen.getByRole("button", { name: "Manual", exact: true })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Manual" })).toBeInTheDocument();
     } finally {
       cleanup();
       Object.defineProperty(window, "innerHeight", { configurable: true, value: height });

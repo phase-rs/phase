@@ -80,9 +80,9 @@ describe("PlayerHud", () => {
     render(<PlayerHud />);
     const bar = document.querySelector<HTMLElement>("[data-player-bar-layout]")!;
     expect(within(bar).getByRole("button", { name: /^Priority control:/ })).toBeInTheDocument();
-    expect(within(bar).getByRole("button", { name: "Manual", exact: true })).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Manual" })).toBeInTheDocument();
     const side = document.querySelector<HTMLElement>("[data-player-hud-side-controls]")!;
-    expect(within(side).queryByRole("button", { name: "Manual", exact: true })).toBeNull();
+    expect(within(side).queryByRole("button", { name: "Manual" })).toBeNull();
   });
 
   describe("turn mark (CR 805.4a, CR 800.4j)", () => {

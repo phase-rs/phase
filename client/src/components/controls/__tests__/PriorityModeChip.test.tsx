@@ -79,7 +79,7 @@ describe("PriorityModeChip", () => {
     usePreferencesStore.setState({ priorityPassingMode: mode === "Standard" ? "FullControl" : "Standard" });
     render(<PriorityModeChip />);
     fireEvent.click(trigger());
-    fireEvent.click(screen.getByRole("menuitemradio", { name: NAMES[mode], exact: true }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: NAMES[mode] }));
     expect(usePreferencesStore.getState().priorityPassingMode).toBe(mode);
     expect(trigger()).toHaveAccessibleName(`Priority control: ${NAMES[mode]}`);
     expect(trigger()).toHaveAccessibleDescription();
@@ -94,7 +94,7 @@ describe("PriorityModeChip", () => {
     act(() => usePreferencesStore.getState().setPriorityPassingMode("FullControl"));
     expect(trigger()).toHaveAccessibleName("Priority control: Full control");
     fireEvent.click(trigger());
-    expect(screen.getByRole("menuitemradio", { name: "Full control", exact: true })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menuitemradio", { name: "Full control" })).toHaveAttribute("aria-checked", "true");
   });
 
   it("keeps activation and Escape local; supports arrows, Home, End and Tab", () => {
@@ -125,7 +125,7 @@ describe("PriorityModeChip", () => {
     expect(trigger()).toHaveFocus();
     expect(outer).not.toHaveBeenCalled();
     fireEvent.click(trigger());
-    expect(fireEvent.keyDown(screen.getByRole("menuitemradio", { name: "Normal", exact: true }), { key: "Tab" })).toBe(true);
+    expect(fireEvent.keyDown(screen.getByRole("menuitemradio", { name: "Normal" }), { key: "Tab" })).toBe(true);
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
@@ -141,7 +141,7 @@ describe("PriorityModeChip", () => {
     const outer = vi.fn();
     const savedPayment = usePreferencesStore.getState().spellPaymentMode;
     render(<div onKeyDown={outer}><PriorityModeChip /></div>);
-    const manual = screen.getByRole("button", { name: "Manual", exact: true });
+    const manual = screen.getByRole("button", { name: "Manual" });
     expect(manual).toHaveAccessibleDescription("Manual mana — this game only. Tap your own lands and mana to pay.");
     expect(manual).toHaveAttribute("aria-pressed", "false");
     fireEvent.keyDown(manual, { key: "Enter" });
@@ -186,7 +186,7 @@ describe("PriorityModeChip", () => {
     await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledWith({ type: "SetPriorityPassingMode", data: { mode: "Standard" } }, 2));
     expect(trigger()).toHaveAccessibleName("Priority control: Normal");
     fireEvent.click(trigger());
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Fewer stops", exact: true }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Fewer stops" }));
     await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledWith({ type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } }, 2));
     expect(state.priority_passing_modes).toMatchObject({ 0: "FullControl", 1: "AutoPass", 2: "SkipLowUseWindows" });
     expect(trigger()).toHaveAccessibleName("Priority control: Fewer stops");
