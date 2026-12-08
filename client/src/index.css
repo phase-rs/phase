@@ -523,6 +523,23 @@ select.select-dark option {
   zoom: var(--corner-scale);
 }
 
+/* Split pile faces stop growing in dense lanes; their badges follow the same
+   scale, so a count never grows across its own wordmark or the next pile. */
+.game-scaled-chrome[data-pile-count] {
+  zoom: var(--split-chrome-scale, var(--screen-scale));
+}
+
+/* Only dense split lanes need to trade surplus summary width for room beside
+   the compact dock. Never take ordinary lanes' intrinsic width (or card height). */
+[data-dense-split] [data-split-summary] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-dense-split] [data-split-summary] > button {
+  min-width: calc(6.5rem / var(--screen-scale));
+}
+
 /* Touch tablets: extend isolated controls without changing their positioning.
    Crowded card/corner controls keep their existing targets instead of taking
    taps from neighbouring cards or nested controls. A mouse sees no change. */

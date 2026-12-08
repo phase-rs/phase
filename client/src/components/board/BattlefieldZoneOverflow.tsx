@@ -368,12 +368,8 @@ function ZoneSummaryTile({
   // corridor rather than off-screen: lands hug the left, support the right.
   const summaryScale = usePreferencesStore((s) => s.flexLayout.scales?.summaryTile) ?? 1;
   const flexEditMode = useUiStore((s) => s.flexEditMode);
-  // The collapsed pill's min footprint scales with `--card-base` (see the
-  // *_TILE_MIN consts above) instead of a fixed desktop width, so it shrinks
-  // continuously on smaller screens rather than snapping at one breakpoint. Only
-  // padding stays in the class here. Split panes keep their capped Tailwind
-  // sizing so the pip row wraps into a squarish block (~2 pips per line) instead
-  // of one long strip eating the pane width.
+  // Ordinary split summaries retain their intrinsic width; dense lanes fit
+  // the scaled tile to their track through data-split-summary.
   const splitSizeClass = "min-h-[3.25rem] min-w-[6.5rem] max-w-[9rem] px-2 py-1.5";
   const sizeClass = splitOverview
     ? splitSizeClass
@@ -512,6 +508,7 @@ function ZoneSummaryTile({
     // handle outside the scaled node would stay at the unscaled corner.)
     <span
       data-board-surface=""
+      data-split-summary={splitOverview ? "" : undefined}
       className={`game-scaled-chrome relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
       style={
         summaryScale !== 1

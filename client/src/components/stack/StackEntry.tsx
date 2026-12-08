@@ -30,7 +30,7 @@ import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
 import { StackCallout } from "./StackCallout.tsx";
-import { tabbableElements } from "../ui/focusTarget.ts";
+import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
@@ -738,6 +738,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // The name tag's row ends clear of the bolt's touch target when that is on the right.
   const nameRowClearRight = stackToggleClearRightPx(cardSize, isTop, calloutSide, toggleRoom, !isSpell);
   const nameRowMaxWidth = `calc(100% - ${nameTagLeft + nameRowClearRight}px)`;
+  // The whole spell flow keeps clear of the next row's bolt, not only its targets button:
+  // paid chips start immediately below that button and can meet the bolt's lower corners.
+  const spellRowInset: CSSProperties = {
+    paddingLeft: stackSpellTargetsLeftPx(cardSize, calloutSide, toggleRoom) - STACK_NAME_TAG_LEFT_PX,
+    paddingRight: Math.max(0, stackSpellTargetsRightInsetPx(cardSize, calloutSide, toggleRoom) - 4),
+  };
   // The corner badge sits above its card, over the bottom of the row beneath; where the bolts
   // have their full touch target it lets taps through to the bolt's box there.
   const badgePassThrough = toggleRoom ? " pointer-events-none" : "";
@@ -1107,15 +1113,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             // kept short of it when on the right (the column already stops 4px from the edge).
             <div
               className="shrink-0"
-              style={{
-                paddingLeft: stackSpellTargetsLeftPx(cardSize, calloutSide, toggleRoom) - STACK_NAME_TAG_LEFT_PX,
-                paddingRight: Math.max(0, stackSpellTargetsRightInsetPx(cardSize, calloutSide, toggleRoom) - 4),
-              }}
+              style={spellRowInset}
             >
               {targetsPopover}
             </div>
           )}
-          <div data-testid="stack-spell-details" className="min-h-0 flex-1 overflow-y-auto">
+          <div data-testid="stack-spell-details" className="min-h-0 flex-1 overflow-y-auto" style={spellRowInset}>
           {metadata}
           {selectedModeLabels.length > 0 && (
             <section
@@ -1463,10 +1466,7 @@ function tabbables(root: HTMLElement, withRoot: boolean): HTMLElement[] {
   return withRoot && root.tabIndex >= 0 ? [root, ...inside] : inside;
 }
 
-/** The first element Tab reaches after everything inside `root`. */
+/** The element Tab reaches after everything inside `root`, in the page's tab order. */
 function tabbableAfter(root: HTMLElement): HTMLElement | undefined {
-  return tabbables(document.body, false).find((element) =>
-    !root.contains(element)
-    && !element.closest("[data-stack-callout]")
-    && Boolean(root.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING));
+  return tabStopAfter(root, tabbables(document.body, false), (element) => Boolean(element.closest("[data-stack-callout]")));
 }

@@ -1,6 +1,7 @@
 // The page callbacks below run in the browser; the Node project this spec is
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
+/// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -167,19 +168,37 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
   };
 }
 
-// The generated database is also what the running WASM adapter consumes.
-// Normalize only the persistence fixture's P/T representation.
-const printedCards = JSON.parse(readFileSync(new URL("../public/card-data.json", import.meta.url), "utf8")) as Record<string, {
+// Committed engine exports, not the generated runtime database: CI collects
+// this spec before card-data exists.
+type PrintedCard = {
   name: string; mana_cost: unknown; card_type: unknown;
   power: { value: number } | null; toughness: { value: number } | null;
   loyalty: string | null; defense: string | null; oracle_text: string;
   abilities: unknown[]; triggers: unknown[]; static_abilities: unknown[]; replacements: unknown[]; keywords: unknown[];
-}>;
+};
+// Printed MTGJSON exports not yet present in the integration-card shards.
+const extraCards = JSON.parse(readFileSync(new URL("./fixtures/gameChromeCards.json", import.meta.url), "utf8")) as Record<string, PrintedCard>;
+const cardShards = new Map<string, Map<string, PrintedCard>>();
 function printedCard(key: string) {
-  const card = printedCards[key];
+  const shard = key[0];
+  if (!cardShards.has(shard)) {
+    const rows = readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${shard}.jsonl`, import.meta.url), "utf8");
+    cardShards.set(shard, new Map(rows.trim().split("\n").map((line) => {
+      const entry = JSON.parse(line) as { key: string; card: PrintedCard };
+      return [entry.key, entry.card];
+    })));
+  }
+  const card = cardShards.get(shard)!.get(key) ?? extraCards[key];
   if (!card) throw new Error(`Missing printed review card: ${key}`);
   return { ...card, power: card.power === null ? null : String(card.power.value), toughness: card.toughness === null ? null : String(card.toughness.value) };
 }
+
+// Real WASM persistence exports: Nightveil connected twice before Song resolved;
+// Sorin resolved his -2 emblem; four-seat Free-for-All Bolt is choosing its target.
+const linkedSave = JSON.parse(readFileSync(new URL("./fixtures/gameChromeLinkedSave.json", import.meta.url), "utf8")) as object;
+const dockSave = JSON.parse(readFileSync(new URL("./fixtures/gameChromeDockSave.json", import.meta.url), "utf8")) as object;
+const targetSave = JSON.parse(readFileSync(new URL("./fixtures/gameChromeTargetSave.json", import.meta.url), "utf8")) as object;
+const idleHostSave = JSON.parse(readFileSync(new URL("./fixtures/gameChromeHostIdleSave.json", import.meta.url), "utf8")) as object;
 // Presentation-only snapshots match the measurement fixture: retain printed
 // characteristics/keywords without executable entry or activation definitions.
 function printedLayoutCard(key: string) {
@@ -426,7 +445,7 @@ function splitFloorBoard() {
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
-  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay, restoredState,
+  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -439,6 +458,7 @@ async function loadBoard(page: Page, {
   dismissedHints?: ReadonlyArray<"flow" | "sandbox" | "report">;
   commandZoneDisplay?: "inline" | "compact";
   restoredState?: object;
+  startAt?: "menu" | "board";
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -470,84 +490,12 @@ async function loadBoard(page: Page, {
     }));
   }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay });
   await page.goto("/");
+  if (startAt === "menu") return;
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(restoredState ?? boardState(seats, withBattle, scene, auraCount, attachmentZone)));
+  const state = restoredState ?? (scene === "linked-exile" ? linkedSave : scene === "dock-badges" ? dockSave : boardState(seats, withBattle, scene, auraCount, attachmentZone));
+  await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  if (scene === "linked-exile") {
-    // The engine must produce both links through combat, then resolve Song.
-    const seed = boardState(2, true, "linked-exile");
-    seed.exile_links = [];
-    seed.exile = [];
-    seed.players[0].life = 20;
-    seed.players[0].hand.push(198);
-    for (const id of [181, 191]) {
-      seed.objects[id].zone = "Library";
-      seed.players[0].library.unshift(id);
-    }
-    Object.assign(seed.objects[198], { zone: "Hand", attached_to: null });
-    Object.assign(seed.objects[121], { attachments: [] });
-    seed.battlefield = seed.battlefield.filter((id) => id !== 198);
-    for (const id of [20, 21, 22]) {
-      seed.objects[id] = boardObject("forest", id, 0);
-      seed.battlefield.push(id);
-    }
-    Object.assign(seed, {
-      active_player: 1, priority_player: 1, phase: "DeclareBlockers",
-      waiting_for: { type: "Priority", data: { player: 1 } },
-      priority_passing_modes: { 0: "FullControl", 1: "FullControl" },
-      combat: {
-        attackers: [{ object_id: 121, defending_player: 0, attack_target: { type: "Player", data: 0 } }],
-        blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [0],
-        pending_blocker_declaration_events: [], damage_assignments: {},
-        first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
-        attacked_permanents: {}, attacked_permanent_kinds: {},
-      },
-    });
-    const producedSave = await page.evaluate(async (seed) => {
-      // Browser-only module: a Node-side static import cannot access this store.
-      const url = "/src/stores/gameStore.ts";
-      const { useGameStore } = await import(url);
-      const adapter = useGameStore.getState().adapter;
-      await adapter.restoreState(seed);
-      let songCast = false;
-      for (let step = 0; step < 160; step++) {
-        const state = await adapter.getState();
-        const linked = state.exile_links.filter((link: { source_id: number }) => link.source_id === 121);
-        const waiting = state.waiting_for;
-        if (songCast && state.objects[121].card_types.core_types.includes("Land") && state.stack.length === 0) {
-          if (linked.length !== 2) throw new Error("Nightveil did not retain exactly two engine-produced links");
-          return adapter.exportPersistenceState();
-        }
-        const actor = state.derived?.unique_authorized_submitter ?? state.priority_player;
-        let action;
-        if (!songCast && linked.length === 2 && state.active_player === 0 && state.phase === "PreCombatMain" && waiting.type === "Priority") {
-          action = { type: "CastSpell", data: { object_id: 198, card_id: 15, targets: [] } };
-          songCast = true;
-        } else if (waiting.type === "DeclareAttackers") {
-          action = { type: "DeclareAttackers", data: { attacks: state.active_player === 1 && linked.length < 2 ? [[121, { type: "Player", data: 0 }]] : [] } };
-        } else if (waiting.type === "DeclareBlockers") {
-          action = { type: "DeclareBlockers", data: { assignments: [] } };
-        } else if (waiting.type === "TargetSelection") {
-          action = { type: "ChooseTarget", data: { target: { Object: 121 } } };
-        } else if (waiting.type === "Priority") {
-          action = { type: "PassPriority" };
-        } else {
-          const legal = await adapter.getLegalActionsForViewer(actor);
-          action = legal.manaPaymentShortcutActions?.[0];
-          if (!action) throw new Error(`Unexpected replay decision: ${JSON.stringify(waiting)}`);
-        }
-        await adapter.submitAction(action, actor);
-      }
-      throw new Error("Nightveil two-combat replay did not finish");
-    }, seed);
-    await page.goto("/");
-    await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-    await page.getByRole("textbox").fill(producedSave);
-    await page.getByRole("button", { name: "Load", exact: true }).click();
-    await expect(page.getByTestId("player-area-0")).toBeVisible();
-    await test.info().attach("nightveil-after-two-combats.json", { body: producedSave, contentType: "application/json" });
-  }
 }
 
 async function changeCardSize(page: Page, cardSize: CardSizePreference) {
@@ -869,14 +817,14 @@ test.describe("tablet chrome hit areas", () => {
   });
 });
 
-test("4K split pile counts clear the exile label and adjacent library edge", async ({ page }) => {
+for (const seats of [4, 8] as const) test(`${seats} seats: 4K split pile counts clear the exile label and adjacent library edge`, async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
-  await loadBoard(page, { layout: "split", scene: "zone-counts" });
-  const pane = page.getByTestId("opponent-seat-pane-3");
+  await loadBoard(page, { seats, layout: "split", scene: "zone-counts" });
+  const pane = page.getByTestId(`opponent-seat-pane-${seats - 1}`);
   const exile = pane.locator("[data-exile-pile]");
   const label = (await exile.getByText("Exile", { exact: true }).boundingBox())!;
   const count = (await exile.locator(":scope > div").last().boundingBox())!;
-  expect(count.height).toBe(40);
+  expect(count.height).toBe(seats === 8 ? 20 : 40);
   expect(label.y + label.height).toBeLessThan(count.y);
   const library = pane.locator("[data-library-pile] button");
   await expect(library).toBeEnabled();
@@ -888,6 +836,52 @@ test("4K split pile counts clear the exile label and adjacent library edge", asy
   await page.mouse.click(point.x, point.y);
   await expect(page.getByRole("dialog", { name: /Library/i })).toBeVisible();
   await test.info().attach("4k-pile-counts.png", { body: await page.screenshot(), contentType: "image/png" });
+});
+
+test("eight-seat 4K split keeps both summaries and the compact dock inside separate lane tracks", async ({ page }) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  const state = boardState(8, false, "crowded");
+  for (let seat = 1; seat < 8; seat++) {
+    for (let index = 0; index < 5; index++) {
+      const object = boardObject("pithing needle", 1000 + seat * 10 + index, seat, "Battlefield", { counters: { P1P1: index + 1 } });
+      state.objects[object.id] = object;
+      state.battlefield.push(object.id);
+    }
+    const commander = boardObject("isamaru, hound of konda", 1200 + seat, seat, "Command", { is_commander: true });
+    state.objects[commander.id] = commander;
+    state.command_zone.push(commander.id);
+  }
+  state.next_object_id = 1300;
+  await loadBoard(page, { seats: 8, layout: "split", scene: "crowded", commandZoneDisplay: "compact", restoredState: state });
+  for (let seat = 1; seat < 8; seat++) {
+    const pane = page.getByTestId(`opponent-seat-pane-${seat}`);
+    const lane = (await pane.boundingBox())!;
+    const lands = pane.getByRole("button", { name: /Open lands/ });
+    const support = pane.getByRole("button", { name: /Open support/ });
+    const dock = pane.locator("[data-command-dock] > button").first();
+    const boxes = [];
+    for (const [control, floor] of [[lands, 104], [support, 104], [dock, 48]] as const) {
+      await expect(control).toBeVisible();
+      const box = (await control.boundingBox())!;
+      expect(box.width).toBeGreaterThanOrEqual(floor);
+      expect(box.x).toBeGreaterThanOrEqual(lane.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(lane.x + lane.width);
+      for (const fraction of [0.02, 0.5, 0.98]) {
+        const point = { x: box.x + box.width * fraction, y: box.y + box.height / 2 };
+        expect(await control.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+      }
+      boxes.push(box);
+    }
+    boxes.sort((a, b) => a.x - b.x);
+    expect(boxes[0].x + boxes[0].width).toBeLessThanOrEqual(boxes[1].x);
+    expect(boxes[1].x + boxes[1].width).toBeLessThanOrEqual(boxes[2].x);
+    for (const [control, zone] of [[lands, "Lands"], [support, "Support"]] as const) {
+      await control.click();
+      await expect(page.getByRole("dialog", { name: new RegExp(zone) })).toBeVisible();
+      await page.keyboard.press("Escape");
+    }
+  }
+  await test.info().attach("eight-seat-4k-summaries.png", { body: await page.screenshot(), contentType: "image/png" });
 });
 
 test("4K collapsed exile count touches its ghost and stays inside the row scroll boundary", async ({ page }) => {
@@ -923,31 +917,6 @@ test("4K collapsed exile count touches its ghost and stays inside the row scroll
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
-  const producedSave = await page.evaluate(async () => {
-    // Browser store/adapter state cannot be imported into the Node test process.
-    const url = "/src/stores/gameStore.ts";
-    const { useGameStore } = await import(url);
-    const adapter = useGameStore.getState().adapter;
-    // Keep the UI parked at its initial Full Control window while the replay
-    // advances both seats; publishing an intermediate opponent window would
-    // race the page's local-game controller against this scripted replay.
-    await adapter.submitAction({ type: "ActivateAbility", data: { source_id: 195, ability_index: 1 } }, 0);
-    for (let i = 0; i < 4; i++) {
-      const state = await adapter.getState();
-      if (state.command_zone.some((id: number) => state.objects[id]?.is_emblem)) {
-        return adapter.exportPersistenceState();
-      }
-      await adapter.submitAction({ type: "PassPriority" }, state.derived?.unique_authorized_submitter ?? state.priority_player);
-    }
-    throw new Error("Sorin's emblem did not resolve");
-  });
-  // Restore the engine-produced save through the public load path. Direct
-  // snapshot publication is not a supported substitute for local delivery.
-  await page.goto("/");
-  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(producedSave);
-  await page.getByRole("button", { name: "Load", exact: true }).click();
-  await expect(page.getByTestId("player-area-0")).toBeVisible();
   const dock = page.getByTestId("player-area-0").locator('[data-command-dock="player"]');
   const emblem = dock.getByText("✦1", { exact: true });
   const damage = dock.getByText("10", { exact: true });
@@ -2899,51 +2868,73 @@ for (const seats of [2, 4] as const) {
 
 test.describe("host header target hit ownership", () => {
   test.use({ hasTouch: true });
-  test("a legal player target owns the kick extension, ordinary play owns the same point", async ({ page }) => {
+  for (const scene of ["targeting", "ordinary"] as const) test(`a legal player target owns the kick extension / ordinary play: ${scene}`, async ({ page }) => {
     await page.setViewportSize({ width: 820, height: 1180 });
-    await loadBoard(page, { layout: "split", scene: "bolt" });
-    // Browser component fixture: host-enabled production header, real WASM
-    // casting and target submission. Peer transport is not under test.
-    await page.evaluate(async () => {
-      const reactUrl = "/node_modules/.vite/deps/react.js";
-      const clientUrl = "/node_modules/.vite/deps/react-dom_client.js";
-      const headerUrl = "/src/components/board/OpponentSeatHeader.tsx";
-      const storeUrl = "/src/stores/gameStore.ts";
-      const [react, client, { OpponentSeatHeader }, { useGameStore }] = await Promise.all([
-        import(reactUrl), import(clientUrl), import(headerUrl), import(storeUrl),
-      ]);
-      const { createElement } = react.default ?? react;
-      const { createRoot } = client.default ?? client;
-      await useGameStore.getState().dispatch({ type: "CastSpell", data: { object_id: 1, card_id: 14, targets: [] } });
-      const bounds = document.querySelector('[data-testid="opponent-seat-header-3"]')!.getBoundingClientRect();
-      const mount = document.createElement("div");
-      mount.dataset.hostHeaderCase = "";
-      Object.assign(mount.style, {
-        position: "fixed", left: `${bounds.left}px`, top: `${bounds.top}px`,
-        width: `${bounds.width}px`, zIndex: "45", "--game-seat-header-height": "3.5rem",
-      });
-      document.body.append(mount);
-      createRoot(mount).render(createElement(OpponentSeatHeader, {
-        playerId: 3, onKickPlayer: () => { throw new Error("This case must not confirm a kick"); },
-      }));
+    await loadBoard(page, { layout: "split", scene: "bolt", startAt: "menu" });
+    // Resume the shipped host page, not a synthetic React mount. Only PeerJS
+    // signaling is isolated; the production adapter, WASM and header stay real.
+    await page.routeWebSocket(/peerjs/, (socket) => {
+      socket.send(JSON.stringify({ type: "OPEN" }));
+      socket.onMessage(() => {});
     });
-    const header = page.locator("[data-host-header-case]");
+    const gameId = await page.evaluate(async (state) => {
+      const meta = { id: crypto.randomUUID() };
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const request = indexedDB.open("phase-game-state", 1);
+      request.onupgradeneeded = () => { request.result.createObjectStore("phase-game-state"); };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const transaction = db.transaction("phase-game-state", "readwrite");
+        transaction.objectStore("phase-game-state").put(state, `phase-game:${meta.id}`);
+        transaction.objectStore("phase-game-state").put({
+          gameId: meta.id, roomCode: "CHROM", sessionKey: "chrome-host-fixture",
+          useBroker: false, playerTokens: { 0: "chrome-host" }, guestDecks: {},
+          kickedTokens: [], eliminatedSeats: [], playerCount: 4,
+          hostDeckData: { main_deck: Array(60).fill("Forest"), sideboard: [], commander: [] },
+          gameStarted: true,
+        }, `phase-p2p-host:${meta.id}`);
+        transaction.oncomplete = () => { db.close(); resolve(); };
+        transaction.onabort = () => { db.close(); reject(transaction.error); };
+      };
+      await promise;
+      localStorage.setItem("phase-active-game", JSON.stringify({ id: meta.id, mode: "p2p-host", difficulty: "" }));
+      return meta.id;
+    }, scene === "targeting" ? targetSave : idleHostSave);
+    await page.goto(`/game/${gameId}?mode=p2p-host&players=4`);
+    const header = page.getByTestId("opponent-seat-header-3");
     const target = header.getByRole("button", { name: /^Target / });
-    await expect(target).toBeVisible();
     const kick = header.getByRole("button", { name: "Kick player 4", exact: true });
+    await expect(kick).toBeVisible();
     const box = (await kick.boundingBox())!;
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 - 16 };
+    if (scene === "ordinary") {
+      await expect(target).not.toBeVisible();
+      expect(await kick.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+      await page.touchscreen.tap(point.x, point.y);
+      await expect(page.getByRole("alertdialog", { name: /Kick/i })).toBeVisible();
+      return;
+    }
+    await expect(target).toBeVisible();
     expect(await target.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
     await page.touchscreen.tap(point.x, point.y);
-    await expect.poll(() => page.evaluate(async () => {
-      const url = "/src/stores/gameStore.ts";
-      const { useGameStore } = await import(url);
-      return JSON.stringify(useGameStore.getState().waitingFor?.data?.selection).includes('"Player":3');
-    })).toBe(true);
-    await page.keyboard.press("Escape");
-    await expect(target).not.toBeVisible();
-    await expect(page.getByRole("alertdialog", { name: /Kick/i })).not.toBeVisible();
-    await page.touchscreen.tap(point.x, point.y);
-    await expect(page.getByRole("alertdialog", { name: /Kick/i })).toBeVisible();
+    // Observe the authoritative autosave, not a development-only store import.
+    await expect.poll(() => page.evaluate(async (id) => {
+      const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+      const request = indexedDB.open("phase-game-state");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const transaction = db.transaction("phase-game-state", "readonly");
+        const saved = transaction.objectStore("phase-game-state").get(`phase-game:${id}`);
+        saved.onsuccess = () => {
+          const value = saved.result as { state?: { waiting_for?: { data?: { selection?: unknown } } } } | undefined;
+          resolve(JSON.stringify(value?.state?.waiting_for?.data?.selection ?? null).includes('"Player":3'));
+        };
+        saved.onerror = () => reject(saved.error);
+        transaction.oncomplete = () => db.close();
+      };
+      return promise;
+    }, gameId)).toBe(true);
   });
 });
