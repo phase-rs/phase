@@ -13762,9 +13762,10 @@ pub struct PendingCast {
     pub additional_cost_payment_mode: Option<ConvokeMode>,
     /// CR 601.2b + CR 700.2a: Modal spells with kicker-dependent mode caps
     /// announce kicker intent before choosing modes, but pay those costs later
-    /// in the normal cost-payment step.
+    /// in the normal cost-payment step. Box this rarely populated payload to
+    /// keep PendingCast within its stack budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deferred_modal_choice: Option<ModalChoice>,
+    pub deferred_modal_choice: Option<Box<ModalChoice>>,
     /// CR 601.2b/c + CR 702.33g: Spells with kicker-dependent target sets
     /// announce kicker intent before targets, then pay declared kicker costs
     /// during the normal cost-payment step after targets are chosen.
@@ -15992,8 +15993,10 @@ pub enum ManaAbilityResume {
     },
     /// CR 601.2h + CR 602.2b + CR 605.3b + CR 616.1: An automatic cast or
     /// mana-leg activation paused while an auto-tapped source paid a cost.
-    /// The live `PendingCast` is the authoritative root; retry its shared
-    /// finalizer rather than returning to priority or opening a manual window.
+    /// The live `PendingCast` is the authoritative root; retry that cast's
+    /// payment as its payment mode decides (the shared finalizer, or for an
+    /// `AutoExceptSacrificialMana` spell cast that mode's own leg) rather
+    /// than returning to priority or opening a manual window.
     FinalizePendingManaPayment {
         player: PlayerId,
     },
@@ -16016,6 +16019,8 @@ pub enum ManaAbilityResume {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -16420,6 +16425,18 @@ pub enum ProductionOverride {
     /// The caller picked one complete mana sequence; the ability produces
     /// exactly these mana types in order.
     Combination(Vec<ManaType>),
+}
+
+/// CR 605.4a + CR 608.2d: one occurrence of a triggered mana ability set off
+/// by tapping a source for mana: the trigger definition (Overabundance's
+/// "Whenever a player taps a land for mana") and the source whose tap set it
+/// off. The key of `GameState::pending_taps_for_mana_overrides`, so a
+/// selection made for one land's tap is never read for another land's tap of
+/// the same definition.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TapsForManaOccurrence {
+    pub definition: TriggerDefinitionRef,
+    pub tapped_source: ObjectId,
 }
 
 /// CR 608.2d + CR 605.3b: The shape of the prompt surfaced via
@@ -17808,10 +17825,10 @@ pub(crate) enum TriggeredManaStage {
 pub(crate) struct TriggeredManaResume {
     /// The complete accepted work item currently executing.
     pub current: Box<crate::game::triggers::PendingTriggerContext>,
-    /// The occurrence-local production override captured by the auto-tap
-    /// planner for this exact `TapsForMana` occurrence, if any. The transient
-    /// override map is cleared before an interactive trigger can resume, so it
-    /// must travel with the occurrence.
+    /// The production selected for this exact `TapsForMana` occurrence (by the
+    /// auto-tap planner or the offered `TapLandForMana` row), if any. The
+    /// transient selection map is released with its tap's event range when the
+    /// occurrence pauses, so the selection must travel with the occurrence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_override: Option<ProductionOverride>,
     /// CR 605.4a: The one `RulesExecutionNodeKind::TriggeredMana` node for this
@@ -27718,6 +27735,12 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        /// Engine-provided display name of the ability's source. A triggered
+        /// ability exists independently of its source (CR 113.7a). The prompt
+        /// can use the recorded name when the live object changes.
+        /// Display-only. Rules equality and AI keys ignore it.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         /// Human-readable description of the effect (e.g. "draw a card").
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -27776,6 +27799,10 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        /// Engine-provided display name of the ability's source, as
+        /// `OptionalEffectChoice` carries it.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         /// Human-readable description of the effect.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -36168,16 +36195,20 @@ declare_game_state! {
     #[serde(skip)]
     pub cost_payment_failed_flag: bool,
 
-    /// Transient auto-tap aura overrides. Before `resolve_tap_mana_triggers_inline`,
-    /// `auto_tap_mana_sources_inner` inserts one entry per aura whose `TapsForMana`
-    /// trigger is about to fire. Keyed by its exact `TriggerDefinitionRef`; value is the
-    /// color that the auto-tap planner chose for that live trigger occurrence. Consumed by
-    /// `resolve_triggered_mana_ability_inline`; cleared immediately after inline
-    /// trigger resolution. Never serialized — it is only valid within the synchronous
-    /// auto-tap call and must always be empty in any persisted snapshot.
+    /// Transient selections for triggered mana abilities set off by one tap
+    /// (CR 608.2d): the production the auto-tap planner or the offered
+    /// `TapLandForMana` row chose for each occurrence, keyed by the trigger
+    /// definition and the tapped source. An entry is written for one tap (by
+    /// the intrinsic-land writers or `settle_selected_tap_mana_triggers`) and
+    /// lives until the owner that settles that tap's event range in the same
+    /// synchronous frame consumes it (the inline pass or the fixed point
+    /// takes the occurrence's entry) or releases it with the range
+    /// (`triggers::release_tap_selections`). So the map is empty at every
+    /// public boundary; a paused occurrence carries its own entry in
+    /// `TriggeredManaResume::current_override`. Never serialized.
     #[serde(skip)]
     pub pending_taps_for_mana_overrides:
-        std::collections::HashMap<TriggerDefinitionRef, ProductionOverride>,
+        std::collections::HashMap<TapsForManaOccurrence, ProductionOverride>,
 
     /// Transient color override forwarded to the currently resolving triggered mana
     /// ability (via `resolve_triggered_mana_ability_inline`). Set from
@@ -80140,6 +80171,7 @@ mod restored_exact_attack_authority_tests {
                     state.waiting_for = WaitingFor::OptionalEffectChoice {
                         player: P0,
                         source_id: entry.source_id,
+                        source_display_name: Default::default(),
                         decision_subject_id: None,
                         description: None,
                         may_trigger_key: None,
@@ -80411,6 +80443,7 @@ mod restored_exact_attack_authority_tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
             source_id,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: Some("test".to_string()),
             may_trigger_key: None,
@@ -80492,6 +80525,7 @@ mod restored_exact_attack_authority_tests {
             state.waiting_for = WaitingFor::OptionalEffectChoice {
                 player: P0,
                 source_id: attacker,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -82451,6 +82485,7 @@ mod announcement_in_flight_recipient_tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: None,
                 same_card_may_trigger_choice_available: false,
@@ -82459,6 +82494,7 @@ mod announcement_in_flight_recipient_tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 description: None,
                 remaining: Vec::new(),
             },
@@ -82495,6 +82531,7 @@ mod announcement_in_flight_recipient_tests {
             player: P1,
             decision_subject_id: None,
             source_id: ObjectId(1),
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -82539,6 +82576,7 @@ mod announcement_in_flight_recipient_tests {
             player: P1,
             decision_subject_id: None,
             source_id: ObjectId(1),
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,

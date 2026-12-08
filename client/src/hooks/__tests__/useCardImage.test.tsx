@@ -1,7 +1,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { printingsFixtureFetch } from "../../services/__tests__/printingsFixture.ts";
+import { WITNESS_DATA, WITNESS_ORACLE, WITNESS_ROWS } from "../../services/__tests__/realPrintingsFixtures.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
+import type { ArtChainEntry } from "../../stores/preferencesStore.ts";
 import { buildGameObjectWithCoreTypes } from "../../test/factories/gameObjectFactory.ts";
 
 function jsonResponse(data: unknown): Response {
@@ -9,6 +12,37 @@ function jsonResponse(data: unknown): Response {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+const calledUrls = (fetchMock: { mock: { calls: unknown[][] } }) =>
+  fetchMock.mock.calls.map(([url]) => String(url));
+
+/**
+ * Serves Eternal Witness's real printing rows (`WITNESS_ROWS`) as the full
+ * catalog and as its shard, and its scryfall-data entry, with no visual pack
+ * installed. Returns the fetch mock.
+ */
+function stubWitnessPrintings() {
+  vi.doMock("../../services/visualPacks/repository.ts", () => ({
+    visualPackRepository: {
+      currentRevision: () => "0",
+      subscribe: () => () => {},
+      resolve: vi.fn(async ({ remote }: { remote: { src: string } }) => ({
+        revision: "0",
+        sources: [{ kind: "remote" as const, src: remote.src }, { kind: "fallback" as const, src: null }],
+      })),
+    },
+  }));
+  const fetchMock = vi.fn(printingsFixtureFetch({ [WITNESS_ORACLE]: WITNESS_ROWS }, (url) =>
+    url === "/scryfall-data.json" ? jsonResponse({ "eternal witness": WITNESS_DATA }) : jsonResponse({})));
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+/** The card's printings shard was read, and the full catalog never was. */
+function expectShardOnly(fetchMock: { mock: { calls: unknown[][] } }) {
+  expect(calledUrls(fetchMock)).toContain("/scryfall-printings-shard-3.json");
+  expect(calledUrls(fetchMock)).not.toContain("/scryfall-printings.json");
 }
 
 function installedSources(src: string) {
@@ -309,52 +343,7 @@ describe("useCardImage", () => {
   });
 
   it("uses imported source printing art by default when no art chain is configured", async () => {
-    vi.doMock("../../services/visualPacks/repository.ts", () => ({
-      visualPackRepository: {
-        currentRevision: () => "0",
-        subscribe: () => () => {},
-        resolve: vi.fn(async ({ remote }: { remote: { src: string } }) => ({
-          revision: "0",
-          sources: [{ kind: "remote" as const, src: remote.src }, { kind: "fallback" as const, src: null }],
-        })),
-      },
-    }));
-    vi.stubGlobal("fetch", vi.fn((url: string) => {
-      if (url === "/scryfall-data.json") {
-        return Promise.resolve(jsonResponse({
-          "lightning bolt": {
-            oracle_id: "oracle-bolt",
-            face_names: ["lightning bolt"],
-            faces: [{ normal: "https://img.example/default.jpg", art_crop: "https://img.example/default-art.jpg" }],
-            name: "Lightning Bolt",
-            mana_cost: "{R}",
-            cmc: 1,
-            type_line: "Instant",
-            colors: ["R"],
-            color_identity: ["R"],
-            keywords: [],
-          },
-        }));
-      }
-      if (url === "/scryfall-printings.json") {
-        return Promise.resolve(jsonResponse({
-          "oracle-bolt": [
-            {
-              id: "dmu-bolt",
-              set: "dmu",
-              set_name: "Dominaria United",
-              collector_number: "137",
-              released_at: "2022-09-09",
-              border_color: "black",
-              frame_effects: [],
-              full_art: false,
-              faces: [{ normal: "https://img.example/dmu.jpg", art_crop: "https://img.example/dmu-art.jpg" }],
-            },
-          ],
-        }));
-      }
-      return Promise.resolve(jsonResponse({}));
-    }));
+    const fetchMock = stubWitnessPrintings();
 
     const { usePreferencesStore } = await import("../../stores/preferencesStore");
     usePreferencesStore.getState().setArtChain([]);
@@ -362,14 +351,15 @@ describe("useCardImage", () => {
 
     const { useCardImage } = await import("../useCardImage");
     const { result } = renderHook(() =>
-      useCardImage("Lightning Bolt", {
-        sourcePrinting: { setCode: "DMU", collectorNumber: "137" },
+      useCardImage("Eternal Witness", {
+        sourcePrinting: { setCode: "SLD", collectorNumber: "1522" },
       })
     );
 
     await waitFor(() => {
-      expect(result.current.src).toBe("https://img.example/dmu.jpg");
+      expect(result.current.src).toBe(WITNESS_ROWS[2].faces[0].normal);
     });
+    expectShardOnly(fetchMock);
   });
 
   it("marks split-layout card images as rotated", async () => {
@@ -1893,72 +1883,18 @@ describe("useCardImage", () => {
   // the extracted function against itself and cannot show that the hook still
   // reaches it.
   describe("art precedence", () => {
-    // `dmu` is printings[0] (what a `newest` entry would pick) and `sld` is the
-    // only borderless one, so every expectation below distinguishes the entry
-    // under test from its neighbours. The scryfall-data face URL is a third,
-    // distinct value, so "the chain did nothing" is also distinguishable.
-    const PRINTINGS = [
-      {
-        id: "dmu-bolt",
-        set: "dmu",
-        set_name: "Dominaria United",
-        collector_number: "137",
-        released_at: "2022-09-09",
-        border_color: "black",
-        frame_effects: [],
-        full_art: false,
-        faces: [{ normal: "https://img.example/dmu.jpg", art_crop: "https://img.example/dmu-art.jpg" }],
-      },
-      {
-        id: "sld-bolt",
-        set: "sld",
-        set_name: "Secret Lair Drop",
-        collector_number: "1",
-        released_at: "2023-04-01",
-        border_color: "borderless",
-        frame_effects: [],
-        full_art: false,
-        faces: [{ normal: "https://img.example/sld.jpg", art_crop: "https://img.example/sld-art.jpg" }],
-      },
-    ];
-
-    function stubPrintingsFixture(): void {
-      vi.doMock("../../services/visualPacks/repository.ts", () => ({
-        visualPackRepository: {
-          currentRevision: () => "0",
-          subscribe: () => () => {},
-          resolve: vi.fn(async ({ remote }: { remote: { src: string } }) => ({
-            revision: "0",
-            sources: [{ kind: "remote" as const, src: remote.src }, { kind: "fallback" as const, src: null }],
-          })),
-        },
-      }));
-      vi.stubGlobal("fetch", vi.fn((url: string) => {
-        if (url === "/scryfall-data.json") {
-          return Promise.resolve(jsonResponse({
-            "lightning bolt": {
-              oracle_id: "oracle-bolt",
-              face_names: ["lightning bolt"],
-              faces: [{ normal: "https://img.example/default.jpg", art_crop: "https://img.example/default-art.jpg" }],
-              name: "Lightning Bolt",
-              mana_cost: "{R}",
-              cmc: 1,
-              type_line: "Instant",
-              colors: ["R"],
-              color_identity: ["R"],
-              keywords: [],
-            },
-          }));
-        }
-        if (url === "/scryfall-printings.json") {
-          return Promise.resolve(jsonResponse({ "oracle-bolt": PRINTINGS }));
-        }
-        return Promise.resolve(jsonResponse({}));
-      }));
-    }
+    // Real Eternal Witness printing rows (`WITNESS_ROWS`): aa2 13 is the newest,
+    // sld 1522★ the first borderless, sld 1522 its plain neighbour, 2x2 368 the
+    // only 2x2, puma U16 the only extended art, wc04 jn86 a gold-border pin and
+    // 5dn 86 the oldest, so every expectation below distinguishes the entry
+    // under test from its neighbours. The scryfall-data face URL is a printing
+    // outside the subset, so "the chain did nothing" is also distinguishable.
+    const normalOf = (index: number) => WITNESS_ROWS[index].faces[0].normal;
+    const WC04_PIN = WITNESS_ROWS[5].id;
+    const SLD_1522 = { setCode: "SLD", collectorNumber: "1522" };
 
     it("walks past a chain entry that matches no printing and applies the next one", async () => {
-      stubPrintingsFixture();
+      const fetchMock = stubWitnessPrintings();
 
       const { usePreferencesStore } = await import("../../stores/preferencesStore");
       usePreferencesStore.getState().clearAllArtOverrides();
@@ -1968,35 +1904,37 @@ describe("useCardImage", () => {
       ]);
 
       const { useCardImage } = await import("../useCardImage");
-      const { result } = renderHook(() => useCardImage("Lightning Bolt"));
+      const { result } = renderHook(() => useCardImage("Eternal Witness"));
 
-      await waitFor(() => expect(result.current.src).toBe("https://img.example/sld.jpg"));
+      await waitFor(() => expect(result.current.src).toBe(normalOf(1)));
+      expectShardOnly(fetchMock);
     });
 
     it("honors a set entry ahead of the rest of the chain", async () => {
-      stubPrintingsFixture();
+      const fetchMock = stubWitnessPrintings();
 
       const { usePreferencesStore } = await import("../../stores/preferencesStore");
       usePreferencesStore.getState().clearAllArtOverrides();
       usePreferencesStore.getState().setArtChain([
-        { type: "set", setCode: "dmu", label: "Dominaria United" },
+        { type: "set", setCode: "2x2", label: "Double Masters 2022" },
         { type: "prefer_borderless" },
       ]);
 
       const { useCardImage } = await import("../useCardImage");
-      const { result } = renderHook(() => useCardImage("Lightning Bolt"));
+      const { result } = renderHook(() => useCardImage("Eternal Witness"));
 
-      await waitFor(() => expect(result.current.src).toBe("https://img.example/dmu.jpg"));
+      await waitFor(() => expect(result.current.src).toBe(normalOf(3)));
+      expectShardOnly(fetchMock);
     });
 
     it("resolves a source_printing chain entry from the deck's printing", async () => {
-      stubPrintingsFixture();
+      const fetchMock = stubWitnessPrintings();
 
       const { usePreferencesStore } = await import("../../stores/preferencesStore");
       usePreferencesStore.getState().clearAllArtOverrides();
-      // `newest` sits behind `source_printing` and would pick `dmu`, so an sld
-      // result can only come from the source-printing entry consuming the
-      // caller's `sourcePrinting`.
+      // `newest` sits behind `source_printing` and would pick aa2, so an sld
+      // 1522 result can only come from the source-printing entry consuming the
+      // caller's `sourcePrinting` (and not its starred neighbour 1522★).
       usePreferencesStore.getState().setArtChain([
         { type: "source_printing" },
         { type: "newest" },
@@ -2004,12 +1942,11 @@ describe("useCardImage", () => {
 
       const { useCardImage } = await import("../useCardImage");
       const { result } = renderHook(() =>
-        useCardImage("Lightning Bolt", {
-          sourcePrinting: { setCode: "SLD", collectorNumber: "1" },
-        })
+        useCardImage("Eternal Witness", { sourcePrinting: SLD_1522 })
       );
 
-      await waitFor(() => expect(result.current.src).toBe("https://img.example/sld.jpg"));
+      await waitFor(() => expect(result.current.src).toBe(normalOf(2)));
+      expectShardOnly(fetchMock);
     });
 
     // Precedence branch 4: with an EMPTY chain, a `sourcePrinting` still wins
@@ -2017,7 +1954,7 @@ describe("useCardImage", () => {
     // so any planner that models only the chain disagrees with the renderer
     // for every default-config user.
     it("uses the source printing when the chain is empty", async () => {
-      stubPrintingsFixture();
+      const fetchMock = stubWitnessPrintings();
 
       const { usePreferencesStore } = await import("../../stores/preferencesStore");
       usePreferencesStore.getState().clearAllArtOverrides();
@@ -2025,31 +1962,31 @@ describe("useCardImage", () => {
 
       const { useCardImage } = await import("../useCardImage");
       const { result } = renderHook(() =>
-        useCardImage("Lightning Bolt", {
-          sourcePrinting: { setCode: "SLD", collectorNumber: "1" },
-        })
+        useCardImage("Eternal Witness", { sourcePrinting: SLD_1522 })
       );
 
-      await waitFor(() => expect(result.current.src).toBe("https://img.example/sld.jpg"));
+      await waitFor(() => expect(result.current.src).toBe(normalOf(2)));
+      expectShardOnly(fetchMock);
     });
 
     // Precedence branch 2: a per-card override outranks the whole chain.
     it("prefers an art override over the chain", async () => {
-      stubPrintingsFixture();
+      const fetchMock = stubWitnessPrintings();
 
       const { usePreferencesStore } = await import("../../stores/preferencesStore");
       usePreferencesStore.getState().clearAllArtOverrides();
       usePreferencesStore.getState().setArtChain([{ type: "prefer_borderless" }]);
-      usePreferencesStore.getState().setArtOverride("oracle-bolt", {
-        scryfallId: "dmu-bolt",
-        setCode: "dmu",
-        collectorNumber: "137",
+      usePreferencesStore.getState().setArtOverride(WITNESS_ORACLE, {
+        scryfallId: WC04_PIN,
+        setCode: "wc04",
+        collectorNumber: "jn86",
       });
 
       const { useCardImage } = await import("../useCardImage");
-      const { result } = renderHook(() => useCardImage("Lightning Bolt"));
+      const { result } = renderHook(() => useCardImage("Eternal Witness"));
 
-      await waitFor(() => expect(result.current.src).toBe("https://img.example/dmu.jpg"));
+      await waitFor(() => expect(result.current.src).toBe(normalOf(5)));
+      expectShardOnly(fetchMock);
       usePreferencesStore.getState().clearAllArtOverrides();
     });
 
@@ -2060,26 +1997,67 @@ describe("useCardImage", () => {
     // handed the source printing, so the deck's art is what renders. Neither
     // the canonical art nor nothing.
     it("still shows the deck's printing when a stale art override resolves to no printing", async () => {
-      stubPrintingsFixture();
+      const fetchMock = stubWitnessPrintings();
 
       const { usePreferencesStore } = await import("../../stores/preferencesStore");
       usePreferencesStore.getState().clearAllArtOverrides();
       usePreferencesStore.getState().setArtChain([]);
-      usePreferencesStore.getState().setArtOverride("oracle-bolt", {
-        scryfallId: "printing-that-no-longer-exists",
+      usePreferencesStore.getState().setArtOverride(WITNESS_ORACLE, {
+        scryfallId: "00000000-0000-4000-8000-000000000000",
         setCode: "xxx",
         collectorNumber: "1",
       });
 
       const { useCardImage } = await import("../useCardImage");
       const { result } = renderHook(() =>
-        useCardImage("Lightning Bolt", {
-          sourcePrinting: { setCode: "SLD", collectorNumber: "1" },
-        })
+        useCardImage("Eternal Witness", { sourcePrinting: SLD_1522 })
       );
 
-      await waitFor(() => expect(result.current.src).toBe("https://img.example/sld.jpg"));
+      await waitFor(() => expect(result.current.src).toBe(normalOf(2)));
+      expectShardOnly(fetchMock);
       usePreferencesStore.getState().clearAllArtOverrides();
+    });
+
+    it.each([
+      { name: "a newest chain picks the newest printing", chain: [{ type: "newest" }], expected: normalOf(0) },
+      { name: "an oldest chain picks the earliest release", chain: [{ type: "oldest" }], expected: normalOf(6) },
+      { name: "a prefer_extended chain picks the extended-art printing", chain: [{ type: "prefer_extended" }], expected: normalOf(4) },
+      {
+        name: "a scryfallId prop outranks the chain",
+        chain: [{ type: "prefer_borderless" }],
+        scryfallId: WC04_PIN,
+        expected: normalOf(5),
+      },
+    ] satisfies { name: string; chain: ArtChainEntry[]; scryfallId?: string; expected: ReturnType<typeof normalOf> }[])(
+      "$name",
+      async ({ chain, scryfallId, expected }) => {
+        const fetchMock = stubWitnessPrintings();
+
+        const { usePreferencesStore } = await import("../../stores/preferencesStore");
+        usePreferencesStore.getState().clearAllArtOverrides();
+        usePreferencesStore.getState().setArtChain(chain);
+
+        const { useCardImage } = await import("../useCardImage");
+        const { result } = renderHook(() => useCardImage("Eternal Witness", { scryfallId }));
+
+        await waitFor(() => expect(result.current.src).toBe(expected));
+        expectShardOnly(fetchMock);
+      },
+    );
+
+    it("shows the canonical art and reads no printings file when no preference applies", async () => {
+      const fetchMock = stubWitnessPrintings();
+
+      const { usePreferencesStore } = await import("../../stores/preferencesStore");
+      usePreferencesStore.getState().clearAllArtOverrides();
+      usePreferencesStore.getState().setArtChain([]);
+
+      const { useCardImage } = await import("../useCardImage");
+      const { result } = renderHook(() => useCardImage("Eternal Witness"));
+
+      await waitFor(() => expect(result.current.src).toBe(WITNESS_DATA.faces[0].normal));
+      expect(fetchMock).toHaveBeenCalledWith("/scryfall-data.json");
+      expect(calledUrls(fetchMock).filter((url) => url.startsWith("/scryfall-printings"))).toEqual([]);
     });
   });
 
