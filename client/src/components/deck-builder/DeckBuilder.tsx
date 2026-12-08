@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { useIsMobile } from "../../hooks/useIsMobile";
-import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
+import { resolveOracleIdSync } from "../../services/scryfall";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { CardSearch } from "./CardSearch";
@@ -12,7 +12,7 @@ import { hasSearchCriteria } from "./searchFilters";
 import { CardGrid } from "./CardGrid";
 import { DeckStack } from "./DeckStack";
 import type { DeckEntry } from "../../services/deckParser";
-import { useDeckEntryPrinting, type DeckCardTarget } from "./deckGrouping";
+import { useDeckEntryPrinting, useHasAlternatePrintings, type DeckCardTarget } from "./deckGrouping";
 import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
 import { SupplementaryDeckEditor } from "./SupplementaryDeckEditor";
@@ -152,6 +152,8 @@ export function DeckBuilder({
     count: 1,
     sourcePrinting: listHover?.sourcePrinting,
   });
+  const listContextOracleId = listContextMenu ? resolveOracleIdSync(listContextMenu.cardName) : null;
+  const listContextHasAlternates = useHasAlternatePrintings(listContextOracleId);
   useEffect(() => {
     if (listHover) onCardHover?.({ ...listHover, scryfallId: listHoverPrintingId });
   }, [listHover, listHoverPrintingId, onCardHover]);
@@ -661,10 +663,10 @@ export function DeckBuilder({
           x={listContextMenu.x}
           y={listContextMenu.y}
           cardName={listContextMenu.cardName}
-          hasOverride={!!artOverrides[resolveOracleIdSync(listContextMenu.cardName) ?? ""]}
-          hasAlternates={hasAlternatePrintingsSync(resolveOracleIdSync(listContextMenu.cardName) ?? "")}
+          hasOverride={!!artOverrides[listContextOracleId ?? ""]}
+          hasAlternates={listContextHasAlternates}
           entry={listContextMenu.target?.entry}
-          oracleId={resolveOracleIdSync(listContextMenu.cardName)}
+          oracleId={listContextOracleId}
           onFinish={listContextMenu.target && ((finish) => {
             if (listContextMenu.target) handleChangePrinting(listContextMenu.target, finish);
           })}

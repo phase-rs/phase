@@ -28,8 +28,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState, LoopDecision,
-    LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState, RandomDraw, StackEntryKind,
-    WaitingFor, YieldScope,
+    LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState, PriorityPassingMode,
+    RandomDraw, StackEntryKind, WaitingFor, YieldScope,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -110,6 +110,10 @@ struct Board {
     bears: bool,
     /// P1 has a Mountain on the battlefield and a Lightning Bolt in hand.
     optional: bool,
+    /// A Stifle in P1's hand.
+    p1_stifle: bool,
+    /// P1 selects Auto-pass after the kickoff spell is cast.
+    p1_auto_pass: bool,
     /// Leonin Snarecaster on P0's battlefield.
     snarecaster: Option<May>,
     /// Gibbering Fiend on P0's battlefield and Battletide Alchemist on P1's, whose
@@ -305,6 +309,9 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
         scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
     }
+    if board.p1_stifle {
+        scenario.add_real_card(P1, "Stifle", Zone::Hand, db);
+    }
     if board.snarecaster.is_some() {
         scenario.add_real_card(P0, "Leonin Snarecaster", Zone::Battlefield, db);
     }
@@ -465,6 +472,16 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         }
         drop(runner.cast(murder).target_object(dragon).commit());
         watched = dragon;
+    }
+    if board.p1_auto_pass {
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+            },
+        )
+        .expect("P1 may set its own mode");
     }
     Some(Built {
         runner,
@@ -745,6 +762,7 @@ fn until_turn_boundary() -> GameAction {
     GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: Default::default(),
+            first_pass: Default::default(),
         },
     }
 }
@@ -762,6 +780,8 @@ const PLAIN: Board = Board {
     pick: Pick::First,
     bears: false,
     optional: false,
+    p1_stifle: false,
+    p1_auto_pass: false,
     snarecaster: None,
     fiend: false,
     banisher: None,
@@ -1677,6 +1697,56 @@ fn an_opponents_out_legal_only_mid_period_is_offered() {
         );
         if run_off(board, drive, 60).is_none() {
             return;
+        }
+    }
+}
+
+/// CR 117.3d + CR 732.5: P1 holds Stifle with an untapped Island, so the loop holds an out
+/// whether or not P1 stands on Auto-pass. On Auto-pass the engine passes P1's windows and P0 is
+/// still offered a draw without end; on Standard P1 holds those windows.
+#[test]
+fn an_auto_pass_opponent_holding_stifle_is_passed_through_the_loop() {
+    for p1_auto_pass in [true, false] {
+        let board = Board {
+            p1_stifle: true,
+            p1_auto_pass,
+            p1_cards: &["Island"],
+            ..PLAIN
+        };
+        let leg = format!("p1_auto_pass={p1_auto_pass}");
+        let (mut p1_frames, mut castable) = (0, false);
+        let Some(run) = run_observed(
+            board,
+            LoopDetectionMode::Interactive,
+            Drive::Pass,
+            80,
+            |state| {
+                if matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1) {
+                    p1_frames += 1;
+                    castable |= legal_actions(state).iter().any(|action| {
+                        matches!(action, GameAction::CastSpell { object_id, .. }
+                            if state.objects[object_id].name == "Stifle")
+                    });
+                }
+            },
+        ) else {
+            return;
+        };
+        assert_out_offer(&run, &leg);
+        if p1_auto_pass {
+            assert_eq!(p1_frames, 0, "{leg}: P1 is never left a window");
+            assert!(run.entries >= 1, "{leg}: reach: the Dragon re-entered");
+            let state = run.state();
+            assert!(
+                state.players[1]
+                    .hand
+                    .iter()
+                    .any(|id| state.objects[id].name == "Stifle"),
+                "{leg}: Stifle is still in P1's hand"
+            );
+        } else {
+            assert!(p1_frames >= 1, "{leg}: reach: P1 held priority");
+            assert!(castable, "{leg}: reach: P1 could cast Stifle");
         }
     }
 }

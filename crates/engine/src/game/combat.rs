@@ -20902,7 +20902,7 @@ mod tests {
             options: vec!["Left".into(), "Right".into()],
         };
         let mut source = exact_choice_source(&state, pramikon);
-        bind_named_choice(&mut state, &labeled, "Right", Some(&mut source), None);
+        bind_named_choice(&mut state, &labeled, "Right", Some(&mut source), None, None);
 
         // Exactly one Direction persists, and it is Right.
         assert_eq!(
@@ -21007,7 +21007,7 @@ mod tests {
             options: vec!["Left".into(), "Right".into()],
         };
         let mut source = exact_choice_source(&state, teyo);
-        bind_named_choice(&mut state, &labeled, "Left", Some(&mut source), None);
+        bind_named_choice(&mut state, &labeled, "Left", Some(&mut source), None, None);
         assert_eq!(
             state.objects.get(&teyo).unwrap().chosen_direction(),
             Some(SeatDirection::Left),

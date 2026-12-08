@@ -44,6 +44,7 @@ export function clearPromptOverlayState(options: { keepPresentation?: boolean } 
   useUiStore.getState().setEnchantmentsDialogPlayer(null);
   useUiStore.getState().setAttachmentFanHost(null);
   useUiStore.getState().setMobileHandGesture(null);
+  useUiStore.getState().resetTurnBanner();
   useUiStore.getState().resetDiceRoll();
   useUiStore.getState().resetScryOutcome();
   // The per-game "Manual mana" toggle must never leak into the next game.

@@ -3938,6 +3938,7 @@ fn do_eliminate(
     }
 
     state.auto_pass.remove(&player);
+    state.pass_turn_shortcuts.remove(&player);
     state.priority_passing_interrupted.remove(&player);
     // CR 805.4a + CR 805.9: the active team's turn keeps an active player while one of its
     // players remains.
