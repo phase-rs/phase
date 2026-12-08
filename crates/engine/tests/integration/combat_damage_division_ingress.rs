@@ -7,10 +7,10 @@
 //! wrap the sum onto exactly the required amount and smuggle billions of damage past the check.
 //! The portions counted are the blockers' (CR 510.1c), the trample excess (CR 702.19b), the
 //! planeswalker controller's excess under trample over planeswalkers (CR 702.19c), and a banded
-//! blocker's division among the attackers it blocks (CR 510.1d + CR 702.22k). A division gives
-//! each recipient one portion, so naming a blocker or blocked attacker twice is rejected too, and
-//! so is a division whose two excess fields resolve to the same recipient: once the attacked
-//! planeswalker has left combat, trample over planeswalkers sends both to the defending player
+//! blocker's division among the attackers it blocks (CR 510.1d + CR 702.22k). Naming a blocker or
+//! blocked attacker twice is rejected too, and so is a division whose two excess fields resolve to
+//! the same recipient: once the attacked planeswalker has left combat, trample over planeswalkers
+//! sends both to the defending player
 //! (CR 702.19e). Zero portions stay legal: unlike CR 601.2d / CR 608.2d, a combat division has no
 //! at-least-one rule, and a zero excess field is no portion at all.
 //!
