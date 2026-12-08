@@ -80,6 +80,18 @@ const DROP_ARROW_PX = 28;
 // stays on the gap center for any fan tilt.
 const ARROW_TIP_FRAC = 20 / 24;
 
+/** A lifted slim-hand card leaves space behind it down to the bar. The card
+ *  keeps that space as its own, or a pointer resting low on it would be left on
+ *  nothing: the card would drop, be hovered again and bob. Never into the bar. */
+function hoverSkirtPx(card: Element, lift: number) {
+  const box = card.getBoundingClientRect();
+  const bar = document.querySelector("[data-player-bar-layout]")?.getBoundingClientRect();
+  if (!bar) return 0;
+  // Half of the hover's 8% growth reaches below the lifted card.
+  const liftedBottom = box.bottom - lift + box.height * 0.04;
+  return Math.max(0, (bar.top - liftedBottom) / 1.08);
+}
+
 interface PlayerHandProps {
   interactionDisabled?: boolean;
   /** The desktop slim bar is docked under this hand: resting cards run on
@@ -1043,8 +1055,12 @@ const HandCard = memo(function HandCard({
   // Over the slim bar the hand lies between the board and the bar, so a pointer
   // on its way there crosses the cards: one lifts and previews only when the
   // pointer slows or stops on it.
-  const hover = useRestingHover(() => {
-    if (slimBar) onMouseEnter(objectId);
+  const [skirt, setSkirt] = useState(0);
+  const hover = useRestingHover((card) => {
+    if (!slimBar) return;
+    const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
+    setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
+    onMouseEnter(objectId);
   });
   const lifted = slimBar && hover.resting;
 
@@ -1146,6 +1162,9 @@ const HandCard = memo(function HandCard({
         hover.handlers.onPointerLeave();
       }}
     >
+      {lifted && skirt > 0 && (
+        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
+      )}
       <motion.div
         className={`relative rounded-lg ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""}`}
         style={{ x: displaceX }}
@@ -1284,8 +1303,12 @@ const ZoneFanCard = memo(function ZoneFanCard({
   // Over the slim bar the hand lies between the board and the bar, so a pointer
   // on its way there crosses the cards: one lifts and previews only when the
   // pointer slows or stops on it.
-  const hover = useRestingHover(() => {
-    if (slimBar) onMouseEnter(objectId);
+  const [skirt, setSkirt] = useState(0);
+  const hover = useRestingHover((card) => {
+    if (!slimBar) return;
+    const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
+    setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
+    onMouseEnter(objectId);
   });
   const lifted = slimBar && hover.resting;
 
@@ -1364,6 +1387,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
         hover.handlers.onPointerLeave();
       }}
     >
+      {lifted && skirt > 0 && (
+        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
+      )}
       <div
         className={`relative overflow-hidden rounded-lg ${
           isSelected ? "ring-2 ring-cyan-400" : ""

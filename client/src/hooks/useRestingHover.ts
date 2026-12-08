@@ -17,12 +17,13 @@ interface Sample {
  *  through, or dragging with a button held, never sets it. `pointing` says a
  *  mouse or pen is over the element, `visited` that one ever was; touch is left
  *  to its own gestures. */
-export function useRestingHover(onRest: () => void) {
+export function useRestingHover(onRest: (element: Element) => void) {
   const [resting, setResting] = useState(false);
   const restingRef = useRef(false);
   const pointing = useRef(false);
   const visited = useRef(false);
   const last = useRef<Sample | null>(null);
+  const element = useRef<Element | null>(null);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
@@ -31,11 +32,12 @@ export function useRestingHover(onRest: () => void) {
     if (restingRef.current) return;
     restingRef.current = true;
     setResting(true);
-    onRest();
+    if (element.current) onRest(element.current);
   };
 
   const track = (event: ReactPointerEvent) => {
     if (event.pointerType === "touch") return;
+    element.current = event.currentTarget;
     pointing.current = true;
     visited.current = true;
     if (restingRef.current) return;
