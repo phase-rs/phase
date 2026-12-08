@@ -25,24 +25,24 @@ use crate::game::filter;
 use crate::game::speed::has_max_speed;
 use crate::types::ability::{
     condition_depends_on_effect_performed, condition_has_reveal_until_matched_guard,
-    effect_introduces_per_iteration_referent, effect_introduces_per_player_object_referent,
-    effect_parks_reveal_card_choice, filter_refs_parent_target, graveyard_destination_rider,
-    is_graveyard_exile_rider_subability, AbilityCondition, AbilityCost, AbilityDefinition,
-    AbilityKind, AbilityUseTally, AggregateFunction, AwaitedDamageRecipient, CardPlayMode,
-    CardTypeSetSource, CastFromZoneDriver, ChosenAttribute, ChosenTargetSlots, CommanderOwnership,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRetargetPermission,
-    CostPaidObjectSnapshot, CounterKindDomain, DamageInstructionResult, DetachedRemainder,
-    Duration, EachDamageRecipient, Effect, EffectError, EffectKind, EffectOutcomeSignal,
-    EffectResolutionResult, EffectScope, ExtraPhaseRecipient, FilterProp, ForEachCategoryAction,
-    ForwardedResultContext, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
-    ObjectProperty, ObjectScope, ObjectSelectionCardinality, OpponentMayScope, PlayerFilter,
-    PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtValue, QuantityExpr,
-    QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility,
-    RevealUntilDisposition, SacrificeCost, SacrificeRequirement, SearchSelectionConstraint,
-    SharedQuality, SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition,
-    SubAbilityLink, TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter,
-    TargetReadOrigin, TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter,
-    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneRef,
+    effect_introduces_per_iteration_referent, effect_parks_reveal_card_choice,
+    filter_refs_parent_target, graveyard_destination_rider, is_graveyard_exile_rider_subability,
+    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityUseTally,
+    AggregateFunction, AwaitedDamageRecipient, CardPlayMode, CardTypeSetSource, CastFromZoneDriver,
+    ChosenAttribute, ChosenTargetSlots, CommanderOwnership, ContinuousEffectOnset,
+    ContinuousModification, ControllerRef, CopyRetargetPermission, CostPaidObjectSnapshot,
+    CounterKindDomain, DamageInstructionResult, DetachedRemainder, Duration, EachDamageRecipient,
+    Effect, EffectError, EffectKind, EffectOutcomeSignal, EffectResolutionResult, EffectScope,
+    ExtraPhaseRecipient, FilterProp, ForEachCategoryAction, ForwardedResultContext,
+    LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet, ObjectProperty,
+    ObjectScope, ObjectSelectionCardinality, OpponentMayScope, PlayerFilter, PlayerRelation,
+    PlayerScope, PossessionAxis, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
+    ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility, RevealUntilDisposition,
+    SacrificeCost, SacrificeRequirement, SearchSelectionConstraint, SharedQuality,
+    SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition, SubAbilityLink,
+    TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter, TargetReadOrigin,
+    TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneRef,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
@@ -3775,7 +3775,13 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             staged_copies: _,
             spell_copy_sources: _,
             spell_copy_base_counts: _,
+            mut created_tokens,
         } = pending;
+        // CR 608.2c: the frame resumes only once the repetition that paused
+        // has completed, so the ledger now holds that repetition's tokens.
+        if let Some(created) = created_tokens.as_mut() {
+            fold_repetition_created_referent(state, created);
+        }
         // CR 608.2c + CR 608.2d (E1′): a per-object player choice — members
         // snapshotted and the repeated process the choice alone. The
         // template's `repeat_for` is cleared, so the member snapshot (which
@@ -3815,6 +3821,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                         staged_copies: None,
                         spell_copy_sources: Default::default(),
                         spell_copy_base_counts: None,
+                        created_tokens: None,
                     },
                     boundary,
                 );
@@ -3869,6 +3876,16 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 iteration,
                 total_iterations,
             );
+            // CR 608.2c: a gated token repetition's following instruction runs
+            // once, after the repetition, never inside a repetition.
+            if created_tokens.is_some()
+                && sibling_tail_deferred
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(|sub| sub.sub_link == SubAbilityLink::SequentialSibling)
+            {
+                sibling_tail_deferred.sub_ability = None;
+            }
             let iter_effective = &sibling_tail_deferred;
             let progress = match within_counted_repeat_iteration(state, |state| {
                 with_iteration_return_result_occurrence(state, iter_effective, |state| {
@@ -3885,7 +3902,9 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             }
             if progress.is_pending() {
                 let next = iteration + 1;
-                if next < total_iterations {
+                // A gated token repetition re-parks even after its last
+                // repetition: the frame completes the repetition.
+                if next < total_iterations || created_tokens.is_some() {
                     park_repeat_for_after_current_iteration(
                         state,
                         crate::types::game_state::PendingRepeatIteration {
@@ -3898,6 +3917,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                             staged_copies: None,
                             spell_copy_sources: Default::default(),
                             spell_copy_base_counts: None,
+                            created_tokens: created_tokens.clone(),
                         },
                         stack_depth_before_iteration,
                     );
@@ -3951,9 +3971,19 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 paused = true;
                 break;
             }
+            if let Some(created) = created_tokens.as_mut() {
+                fold_repetition_created_referent(state, created);
+            }
             iteration += 1;
         }
-        if per_object {
+        if !paused {
+            if let Some(created) = created_tokens.as_deref() {
+                publish_created_token_pins(state, created);
+            }
+        }
+        // CR 608.2c: the instruction following a gated token repetition, like
+        // a per-object choice's, is performed once, after the repetition.
+        if per_object || (!paused && created_tokens.is_some()) {
             // CR 608.2c + CR 609.3: every remaining repetition resolved
             // without a prompt (an impossible choice does nothing), so the
             // following instruction runs once, now.
@@ -6801,6 +6831,8 @@ fn bind_parent_chain_context(
     // context wholesale, so preserve the node-local intent while inheriting
     // the remaining casting-time facts from its parent.
     let child_face_down_in_exile = child.context.face_down_in_exile;
+    // CR 608.2c: a queued reveal reader retains its producer’s result across a pause.
+    let child_revealed_cards_by_player = child.context.revealed_cards_by_player.take();
     // CR 118.12: the discard cause is the node's own — a cost-paying delivery
     // node never makes a chained instruction's discard a cost.
     let child_discard_cause = child.context.discard_cause;
@@ -6837,6 +6869,7 @@ fn bind_parent_chain_context(
     };
     let child_resolving_controller = child.context.resolving_controller;
     child.context = parent.context.clone();
+    child.context.revealed_cards_by_player = child_revealed_cards_by_player;
     // Unscoped handoffs can lead into an already-bound player iteration.
     child.context.resolving_controller =
         child_resolving_controller.or(child.context.resolving_controller);
@@ -15064,6 +15097,9 @@ pub(crate) fn published_revealed_ids(
         if player_filter_binding_diverges(scope, reader) || !owner_is_fixed {
             return None;
         }
+        if reveal_top::coordinated_participants(state, node).is_some() {
+            return reveal_top::revealed_cards(state, node).map(|selection| selection.into_cards());
+        }
         let apnap = crate::game::players::apnap_order(state);
         let mut revealed = Vec::new();
         for seat in player_scope_members(state, scope, node, apnap) {
@@ -15959,10 +15995,7 @@ fn quantity_ref_references_demonstrative(qty: &QuantityRef) -> bool {
         | QuantityRef::ManaSymbolsInManaCost { scope, .. } => scope,
         _ => return false,
     };
-    // CR 608.2c: `OtherRevealedCard` is a per-player object referent too — the
-    // cross-reader reads it by exclusion FROM `effect_context_object` (the
-    // iteration's own revealed card), so the lose clause is a per-player-referent
-    // consumer that must run inside the same fan-out iteration as the reveal.
+    // CR 608.2c: `OtherRevealedCard` also refers to an earlier reveal instruction.
     matches!(
         scope,
         ObjectScope::Demonstrative | ObjectScope::Anaphoric | ObjectScope::OtherRevealedCard
@@ -19848,7 +19881,19 @@ fn affected_objects_from_events(
         // attacking creatures. They gain trample, lifelink, and haste"
         // (issue #2898). Both scopes read the same tap/untap events, so the
         // untapped permanents become the chain's tracked set.
-        Effect::SetTapState { .. } => {
+        //
+        // CR 701.26a/b + CR 608.2c: when nothing changed state, a single
+        // tap/untap still names its declared target (it was already tapped or
+        // untapped). A mass tap/untap publishes the permanents its filter
+        // selects (CR 115.10a); a carried or declared target contributes only
+        // if it belongs to that selection, which `publish_tracked_set_with_damage_delivery`
+        // unions in from `tap_untap::selection_before_resolution`. Object
+        // targets the mass node merely carries — a delayed payload's
+        // snapshotted referents (CR 603.7c) or targets inherited from an
+        // earlier clause — are not its population. Publishing them made
+        // Triton Tactics' "it doesn't untap" restrict the spell's own targets
+        // when they blocked nothing (#11869).
+        Effect::SetTapState { scope, .. } => {
             let from_events: Vec<ObjectId> = events
                 .iter()
                 .filter_map(|event| match event {
@@ -19857,16 +19902,16 @@ fn affected_objects_from_events(
                     _ => None,
                 })
                 .collect();
-            if !from_events.is_empty() {
-                from_events
-            } else {
-                fallback_targets
+            match scope {
+                EffectScope::Single if from_events.is_empty() => fallback_targets
                     .iter()
                     .filter_map(|target| match target {
                         TargetRef::Object(id) => Some(*id),
                         TargetRef::Player(_) => None,
                     })
-                    .collect()
+                    .collect(),
+                EffectScope::Single => from_events,
+                EffectScope::All => from_events,
             }
         }
         // CR 701.20b + CR 608.2c: Reveal instructions do not move cards, so they
@@ -23896,6 +23941,14 @@ fn offer_repeated_payment(state: &mut GameState, payment_unit: &ResolvedAbility)
         player,
         decision_subject_id: None,
         source_id: payment_unit.source_id,
+        source_display_name: crate::types::display_only::DisplayOnly::new(
+            crate::game::triggers::prompt_source_display_name(
+                state,
+                payment_unit.source_id,
+                payment_unit,
+                payment_unit.description.as_deref(),
+            ),
+        ),
         description: payment_unit.description.clone(),
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
@@ -24090,6 +24143,7 @@ fn drive_repeat_for_outermost(
                         staged_copies: None,
                         spell_copy_sources: Default::default(),
                         spell_copy_base_counts: None,
+                        created_tokens: None,
                     },
                     stack_depth_before_iteration,
                 );
@@ -25964,12 +26018,33 @@ pub(crate) fn created_token_union_from_events(
 /// Called only at clause completion: a paused copy-token creation resumes from
 /// the ledger, so it must never be overwritten mid-fan-out.
 pub(crate) fn publish_created_token_union(state: &mut GameState, seats: &[SeatCreatedTokens]) {
-    state.last_created_token_ids = seats
-        .iter()
-        .flat_map(|entry| &entry.tokens)
+    publish_created_token_pins(state, seats.iter().flat_map(|entry| &entry.tokens));
+}
+
+/// CR 608.2c + CR 400.7: publish one token instruction's created referent: the
+/// pinned tokens that are still the objects they were when created.
+fn publish_created_token_pins<'a>(
+    state: &mut GameState,
+    pins: impl IntoIterator<Item = &'a ObjectIncarnationRef>,
+) {
+    state.last_created_token_ids = pins
+        .into_iter()
         .filter(|pin| pin.is_current(state))
         .map(|pin| pin.object_id)
         .collect();
+}
+
+/// CR 608.2c + CR 400.7: add one completed repetition's created referent (its
+/// producer's assignment to `last_created_token_ids`) to the repetition's
+/// union, pinned; an id already present is not re-added.
+fn fold_repetition_created_referent(state: &GameState, created: &mut Vec<ObjectIncarnationRef>) {
+    let pins = state
+        .last_created_token_ids
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|object| object.zone == Zone::Battlefield)
+        .map(ObjectIncarnationRef::from_object);
+    extend_pinned_batch(created, pins);
 }
 
 /// CR 608.2e: `seat`'s instruction of the clause in progress begins. Its entry
@@ -28144,6 +28219,17 @@ pub(crate) fn drain_pending_discard_batch(
         }
     }
 
+    // CR 608.2c + CR 608.2f + CR 603.2c: when the paused discard is a
+    // standalone instruction, this resume finishes it. Queue every card it
+    // discarded — the ones its pauses held, the paused card, and the rest —
+    // as one occurrence before the parked continuation can run the next
+    // written instruction (Tourach's Canticle's "then discards a card at
+    // random"). A discard that is part of an enclosing action (a CR 118.12
+    // unless-cost delivery that still holds its sacrifice batch, Rottenmouth
+    // Viper) is left to that action, which releases its reports when it
+    // settles.
+    crate::game::triggers::collect_completed_paused_instruction_discards(state, events, &batch);
+
     if matches!(
         &batch.completion,
         PendingDiscardBatchCompletion::DiscardChoice { .. }
@@ -29847,6 +29933,14 @@ fn offer_optional_in_apnap_order(
                 player: first,
                 decision_subject_id,
                 source_id: ability.source_id,
+                source_display_name: crate::types::display_only::DisplayOnly::new(
+                    crate::game::triggers::prompt_source_display_name(
+                        state,
+                        ability.source_id,
+                        ability,
+                        description.as_deref(),
+                    ),
+                ),
                 description,
                 remaining,
             },
@@ -30338,119 +30432,8 @@ fn resolve_chain_body(
     // the body never hands back is logged when the guard drops.
     let mut head_payment_origin = HeadPaymentLatch::take(state, ability, depth);
 
-    // CR 608.2c + CR 701.20b + CR 603.3d: A multi-target reveal-all producer whose
-    // per-target referent (the revealed card) is consumed by later co-instructions
-    // ("each lose … the card revealed by the other player", "each put the card they
-    // revealed"). Instruction order (CR 608.2c) requires ALL reveals to complete
-    // before ANY consumer runs — the reveal is therefore NOT interleaved with the
-    // per-player consumer fan-out (unlike the whole-chain §5472 path below). Keys
-    // on `effect_introduces_per_player_object_referent` (RevealTop only) +
-    // `multi_target` + a >=2 Player-target guard, so it fires only for "target
-    // players each reveal" cards (Parker Luck). `RevealTop.target_filter()` is now
-    // `Some(Player)` (so the two players ARE selected), which the §5472 fan-out
-    // below also keys on — the safety here is ORDERING, not filter disjointness:
-    // this branch is placed BEFORE §5472 and returns early, so a multi_target
-    // RevealTop never double-dispatches through the whole-chain §5472 path.
-    if ability.multi_target.is_some()
-        && effect_introduces_per_player_object_referent(&ability.effect)
-        && ability
-            .targets
-            .iter()
-            .filter(|t| matches!(t, TargetRef::Player(_)))
-            .count()
-            >= 2
-    {
-        // 1. Reveal-all: resolve ONLY the producer effect once with targets left
-        //    wide. `reveal_top::resolve` reveals every targeted player's top card
-        //    (§2.4a) and fills `state.last_revealed_ids` with the full set.
-        let step = resolve_effect_step(state, ability, events)?;
-        progress = step.progress;
-        if progress.is_pending() {
-            if let Some(tail) = ability.sub_ability.as_ref() {
-                state
-                    .insert_ability_continuation_parent_at_child_boundary(
-                        PendingContinuation::new(tail.clone(), state),
-                        child_stack_start,
-                    )
-                    .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
-            }
-            return Ok(progress);
-        }
-
-        // A bare "two target players each reveal" with no consumer is fully
-        // resolved by the reveal-all above.
-        let Some(sub_template) = ability.sub_ability.as_ref() else {
-            return Ok(progress);
-        };
-
-        // 2. Fan out the sub-chain per chosen player in APNAP order (CR 101.4).
-        let chosen_players: Vec<PlayerId> = ability
-            .targets
-            .iter()
-            .filter_map(|t| match t {
-                TargetRef::Player(pid) => Some(*pid),
-                TargetRef::Object(_) => None,
-            })
-            .collect();
-        let fanout_players: Vec<PlayerId> = crate::game::players::apnap_order(state)
-            .into_iter()
-            .filter(|pid| chosen_players.contains(pid))
-            .collect();
-
-        // Pre-build every player's narrowed sub-chain, binding each iteration's OWN
-        // revealed card OWNER-KEYED (CR 108.3: a top-of-library reveal is in its
-        // owner's library, so owner == revealer). `effect_context_object` drives
-        // the "put the card they revealed" (`ChangeZone { ParentTarget }`, via the
-        // inherited Object target) and is the by-exclusion anchor for the
-        // OtherRevealedCard cross-loss. Snapshotting up front freezes each own card
-        // before any lose/put mutates state (MV is zone-independent, CR 202.3).
-        let mut narrowed_subs: Vec<ResolvedAbility> = Vec::with_capacity(fanout_players.len());
-        for pid in &fanout_players {
-            let own_id: Option<ObjectId> = state
-                .last_revealed_ids
-                .iter()
-                .copied()
-                .find(|id| state.objects.get(id).map(|obj| obj.owner) == Some(*pid));
-            let own_snapshot = own_id.and_then(|id| {
-                state
-                    .objects
-                    .get(&id)
-                    .map(|obj| CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent()))
-            });
-            let mut sub = sub_template.as_ref().clone();
-            // The directed life loss reads the `Player` target; the put reads the
-            // inherited `Object` target. Absent an own card (empty library /
-            // illegal target, CR 608.2b) only the `Player` target is present — the
-            // put no-ops and the cross-loss fails closed to 0.
-            let mut targets = vec![TargetRef::Player(*pid)];
-            if let Some(id) = own_id {
-                targets.push(TargetRef::Object(id));
-            }
-            sub.set_unpinned_targets(targets);
-            sub.multi_target = None;
-            apply_parent_chain_context(&mut sub, ability, own_snapshot.as_ref(), state);
-            narrowed_subs.push(sub);
-        }
-
-        // Resolve in APNAP order. On an interactive pause (defensive — the lose/put
-        // pair does not itself pause), stash the untouched remainder as a
-        // continuation, mirroring the §5472 pending-continuation stash pattern.
-        for (i, sub) in narrowed_subs.iter().enumerate() {
-            progress = resolve_ability_chain_step(state, sub, events, depth + 1)?;
-            if progress.is_pending() {
-                let mut tail: Option<Box<ResolvedAbility>> = None;
-                for remaining in narrowed_subs[i + 1..].iter().rev() {
-                    let mut remaining = remaining.clone();
-                    if let Some(prev) = tail {
-                        super::ability_utils::append_to_sub_chain(&mut remaining, *prev);
-                    }
-                    tail = Some(Box::new(remaining));
-                }
-                append_to_pending_continuation(state, tail);
-                break;
-            }
-        }
-        return Ok(progress);
+    if let Some(participants) = reveal_top::coordinated_participants(state, ability) {
+        return reveal_top::resolve_coordinated(state, ability, participants, events, depth);
     }
 
     // CR 603.3d + CR 601.2c: Multi-target player-subject resolution fan-out.
@@ -32046,6 +32029,14 @@ fn resolve_chain_body(
         }
         let hydrated_ability = ability_with_event_context_targets(state, ability);
         let decision_subject_id = resolved_optional_decision_subject_id(state, &hydrated_ability);
+        let source_display_name = crate::types::display_only::DisplayOnly::new(
+            crate::game::triggers::prompt_source_display_name(
+                state,
+                ability.source_id,
+                ability,
+                description.as_deref(),
+            ),
+        );
         // CR 614.6 + CR 615.5: a "may" reached inside a replacement's own action is offered with
         // that action's amount (`OptionalEffectFrame::replacement_action`).
         let offer = OptionalEffectFrame::live_offer(hydrated_ability, state);
@@ -32056,6 +32047,7 @@ fn resolve_chain_body(
                     player: prompt_player,
                     decision_subject_id,
                     source_id: ability.source_id,
+                    source_display_name,
                     description,
                     may_trigger_key,
                     same_card_may_trigger_choice_available,
@@ -32814,6 +32806,7 @@ fn resolve_chain_body(
                         staged_copies: Some(Vec::new()),
                         spell_copy_sources: Default::default(),
                         spell_copy_base_counts,
+                        created_tokens: None,
                     },
                     events,
                 );
@@ -32864,6 +32857,19 @@ fn resolve_chain_body(
             // CR 608.2f: the controller orders per-member unless payments
             // such as Sword-Point Diplomacy one member at a time.
             let order_fixed = has_tracked_set_unless_member_loop(effective).then_some(0);
+            // CR 608.2c + CR 603.7c: a counted repeat of a token instruction is one
+            // instruction. When a following instruction reads its created referent
+            // ("the tokens", "them", "those tokens"), that referent is every token its
+            // repetitions created (none when it repeated zero times), and the
+            // following instruction is performed once, after the repetition.
+            let publishes_created_union = ability.repeat_for.is_some()
+                && !repeated_full_chain
+                && effective.effect.is_token_creator()
+                && effective
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(tail_reads_created_referent);
+            let mut repetition_created: Vec<ObjectIncarnationRef> = Vec::new();
             while iteration < iterations {
                 // CR 104.1: a prior iteration ended the game; the counted loop
                 // must not resolve its effect again.
@@ -32895,6 +32901,7 @@ fn resolve_chain_body(
                             staged_copies: None,
                             spell_copy_sources: Default::default(),
                             spell_copy_base_counts: None,
+                            created_tokens: None,
                         },
                         boundary,
                     );
@@ -33152,7 +33159,9 @@ fn resolve_chain_body(
                 // remaining iterations would be silently dropped.
                 if progress.is_pending() {
                     let next_iteration = iteration + 1;
-                    if next_iteration < iterations {
+                    // A gated token repetition parks even when the paused
+                    // repetition is the last: the frame completes the repetition.
+                    if next_iteration < iterations || publishes_created_union {
                         // CR 608.2c + CR 109.5: Each resumed iteration must run
                         // through the FULL chain (parent effect + sub_ability)
                         // exactly the way iteration 0 just did. The drain path
@@ -33193,9 +33202,17 @@ fn resolve_chain_body(
                                 staged_copies: None,
                                 spell_copy_sources: Default::default(),
                                 spell_copy_base_counts: None,
+                                created_tokens: publishes_created_union
+                                    .then(|| repetition_created.clone()),
                             },
                             stack_depth_before_iteration,
                         );
+                    }
+                    // CR 608.2c: the gated repetition's completion owns the
+                    // following instruction; the generic sub tail must not
+                    // park it after this repetition.
+                    if publishes_created_union {
+                        return Ok(progress);
                     }
                     if per_object {
                         // CR 608.2c: the following instruction is owned by the
@@ -33223,10 +33240,16 @@ fn resolve_chain_body(
                     }
                     break;
                 }
+                if publishes_created_union {
+                    fold_repetition_created_referent(state, &mut repetition_created);
+                }
                 iteration += 1;
             }
             if repeated_full_chain {
                 return Ok(progress);
+            }
+            if publishes_created_union && !progress.is_pending() {
+                publish_created_token_pins(state, &repetition_created);
             }
         } // end shares_quality_failed else
     }
@@ -45046,6 +45069,76 @@ mod tests {
         }
     }
 
+    /// Owning-module contract for Triton Tactics (#11869): "Up to two target
+    /// creatures each get +0/+3 until end of turn. Untap those creatures. At
+    /// this turn's next end of combat, tap each creature that was blocked by
+    /// one of those creatures this turn and it doesn't untap during its
+    /// controller's next untap step."
+    /// CR 608.2c: "it" names the mass instruction's population: each creature
+    /// blocked by one of the spell's targets, including a creature that was
+    /// itself a target. A carried object target is not a member merely by
+    /// being carried. With no tap/untap event a
+    /// scope-`All` node publishes nothing here (the publication site unions
+    /// in the selection); a scope-`Single` node keeps naming its declared
+    /// target (CR 701.26a: an already tapped target is still that target).
+    #[test]
+    fn mass_tap_publishes_no_carried_target_without_an_event() {
+        let state = GameState::new_two_player(7);
+        let carried = ObjectId(10);
+        let tapped = ObjectId(11);
+        for tap_state in [TapStateChange::Tap, TapStateChange::Untap] {
+            let node = |scope| {
+                ResolvedAbility::new(
+                    Effect::SetTapState {
+                        scope,
+                        target: TargetFilter::Typed(TypedFilter::creature()),
+                        state: tap_state,
+                    },
+                    vec![TargetRef::Object(carried), TargetRef::Player(PlayerId(1))],
+                    ObjectId(900),
+                    PlayerId(0),
+                )
+            };
+            let event = match tap_state {
+                TapStateChange::Tap => GameEvent::PermanentTapped {
+                    object_id: tapped,
+                    caused_by: None,
+                    incarnation: None,
+                },
+                TapStateChange::Untap => GameEvent::PermanentUntapped { object_id: tapped },
+            };
+
+            let mass = node(EffectScope::All);
+            assert_eq!(
+                affected_objects_from_events(&state, &mass, &mass.effect, &[]),
+                Vec::<ObjectId>::new(),
+                "a mass tap/untap with no event must not publish its carried object target"
+            );
+            assert_eq!(
+                affected_objects_from_events(
+                    &state,
+                    &mass,
+                    &mass.effect,
+                    std::slice::from_ref(&event)
+                ),
+                vec![tapped],
+                "reach guard: the same mass node publishes the permanents it changed"
+            );
+
+            let single = node(EffectScope::Single);
+            assert_eq!(
+                affected_objects_from_events(&state, &single, &single.effect, &[]),
+                vec![carried],
+                "a single tap/untap with no event still names its declared object target"
+            );
+            assert_eq!(
+                affected_objects_from_events(&state, &single, &single.effect, &[event]),
+                vec![tapped],
+                "a single tap/untap with an event publishes the changed permanent"
+            );
+        }
+    }
+
     /// A `RevealUntil` keeping its creature hits onto the battlefield.
     fn reveal_until_onto_battlefield() -> ResolvedAbility {
         ResolvedAbility::new(
@@ -51861,6 +51954,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: first_key.source_id,
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: Some(first_key.clone()),
             same_card_may_trigger_choice_available: true,
@@ -51911,6 +52005,7 @@ mod tests {
                 player: PlayerId(0),
                 decision_subject_id: None,
                 source_id: key.source_id,
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: Some(key),
                 same_card_may_trigger_choice_available: true,
@@ -56688,6 +56783,9 @@ mod tests {
                 cause: crate::types::game_state::DiscardCause::Effect,
                 fan_out,
                 preceding_events: Vec::new(),
+                occurrence_owner: Some(
+                    crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
             }));
     }
 
@@ -61937,6 +62035,7 @@ mod tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         };
 
         // An owned repeat template on top.
@@ -62083,6 +62182,7 @@ mod tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         });
 
         let mut events = Vec::new();
@@ -80050,6 +80150,7 @@ mod entry_observation_settlement_tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         };
         let mut state = GameState::new_two_player(3);
         state
@@ -82015,6 +82116,7 @@ mod resolution_progress_contract_tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         });
         let mut events = Vec::new();
         drain_active_repeat_for(&mut state, &mut events);

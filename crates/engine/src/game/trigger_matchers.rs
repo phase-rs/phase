@@ -1280,9 +1280,22 @@ fn subject_counters_at_event_boundary(
 /// <verb>, do <X> that many <thing>" patterns (The Ur-Dragon's attack-and-draw
 /// trigger, etc.).
 ///
-/// Returns `None` when the count is undefined — `valid_card` is absent or is
-/// `SelfRef` (the trigger source is its own subject and the "that many" math
-/// degenerates to 1). Callers fall back to the existing
+/// An unfiltered firing made only of `Discarded` reports ("Whenever you
+/// discard one or more cards, ... that much", Magmakin Artillerist) counts one
+/// card per report: `Some(n)`, which `quantity.rs` reads ahead of the scalar
+/// event amount. The firing holds only one occurrence's discards — the
+/// discard resolver collects each completed instruction on its own
+/// (`triggers::collect_completed_hand_discard`, CR 608.2c), so two discard
+/// instructions in sequence never share a count. A standalone instruction that
+/// replacement prompts pause is still one simultaneous discard (CR 608.2f):
+/// its pauses hold the cards already discarded and its completion collects
+/// them with the rest as one firing, before the next written instruction runs
+/// (`triggers::collect_completed_paused_instruction_discards`; Mind Rot's two
+/// cards under Library of Leng count two).
+///
+/// Otherwise returns `None` when the count is undefined — `valid_card` is
+/// absent or is `SelfRef` (the trigger source is its own subject and the
+/// "that many" math degenerates to 1). Callers fall back to the existing
 /// `EventContextAmount` cascade in `quantity.rs`.
 pub(crate) fn count_trigger_subjects_in_batch(
     state: &GameState,
@@ -1292,6 +1305,16 @@ pub(crate) fn count_trigger_subjects_in_batch(
 ) -> Option<u32> {
     let filter = match valid_card {
         Some(f) if !matches!(f, TargetFilter::SelfRef) => f,
+        // CR 701.9a: "Whenever you discard one or more cards, ... that much"
+        // (Magmakin Artillerist) has no card filter — every card discarded in
+        // this occurrence counts, one card per `Discarded` report.
+        None if !events.is_empty()
+            && events
+                .iter()
+                .all(|event| matches!(event, GameEvent::Discarded { .. })) =>
+        {
+            return Some(usize_to_u32_saturating(events.len()));
+        }
         _ => return None,
     };
     let count = events.iter().fold(0u32, |acc, event| {
@@ -20645,8 +20668,28 @@ mod tests {
         assert_eq!(count, Some(3));
     }
 
-    /// CR 603.2c: no `valid_card` ⇒ "that many" is undefined; callers fall
-    /// back to the existing `EventContextAmount` cascade.
+    /// CR 701.9a: an unfiltered firing of discard reports counts one card per
+    /// report — the "that much" of "whenever you discard one or more cards".
+    #[test]
+    fn count_trigger_subjects_counts_unfiltered_discards() {
+        let state = setup();
+        let discard = |object_id| GameEvent::Discarded {
+            player_id: PlayerId(0),
+            object_id,
+            source_id: None,
+        };
+        let count = count_trigger_subjects_in_batch(
+            &state,
+            None,
+            &test_trigger_source_context(&state, ObjectId(99)),
+            &[discard(ObjectId(1)), discard(ObjectId(2))],
+        );
+        assert_eq!(count, Some(2));
+    }
+
+    /// An unfiltered non-discard firing returns `None`. Callers use the
+    /// existing `EventContextAmount` fallback. An all-discard firing is
+    /// counted instead.
     #[test]
     fn count_trigger_subjects_returns_none_without_filter() {
         let state = setup();
