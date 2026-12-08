@@ -3600,7 +3600,7 @@ fn targets_point_kind(
 ) -> InteractionShortcutPointKind {
     use crate::analysis::decision_template::ChoicePoint;
     match slot.point {
-        // CR 508.1b + CR 115.10a: a defender is chosen, not targeted.
+        // CR 508.1b + CR 115.1: a defender is chosen, not targeted.
         ChoicePoint::AttackTarget => InteractionShortcutPointKind::Defender,
         ChoicePoint::AnnouncedTarget
         | ChoicePoint::MayGate
@@ -4116,7 +4116,7 @@ fn subject_candidate(
 ) -> Option<LoopShortcutCandidateValue> {
     use crate::analysis::decision_template::AnnouncementSubject;
     match subject {
-        // CR 115.10a vs CR 601.2c + CR 508.1b: a seat is a target or a chosen defender by the point
+        // CR 601.2c vs CR 508.1b + CR 115.1: a seat is a target or a chosen defender by the point
         // its slot answers, and this publishes neither legality question. A seat surface states who
         // was NAMED, never whether they are still a legal target or defender.
         AnnouncementSubject::Seat(seat) => {
@@ -11989,7 +11989,7 @@ fn materialize_loop_shortcut_response(
 /// spelling, and the slot's point selects its authority: on a `Targets` point it is an announced
 /// TARGET, judged by `targeting::player_is_legal_target` (CR 702.11c hexproof / CR 702.18a shroud
 /// / CR 702.16b protection); on a `Defender` point it is a defender the attacking player chose
-/// (CR 115.10a), judged by existence alone. It is never the choice-class `TargetPin::Player`:
+/// (CR 115.1), judged by existence alone. It is never the choice-class `TargetPin::Player`:
 /// emitting that spelling here would select the authority by WHO SUBMITTED the answer rather than
 /// by WHAT IT IS.
 fn shortcut_announcement_subject(

@@ -11485,7 +11485,7 @@ fn p10_row_7_a_restored_multi_entry_ranking_still_loads_and_still_drives_head_on
     );
 }
 
-/// CR 508.1b + CR 115.10a: the four-seat Hellkite Charger offer projects its defender point as a
+/// CR 508.1b + CR 115.1: the four-seat Hellkite Charger offer projects its defender point as a
 /// `Defender` point, not a `Targets` one, whose choices name the three seats the Charger may
 /// attack.
 #[test]

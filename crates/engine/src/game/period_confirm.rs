@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::decision_template::{
     AnnouncementSubject, ChoicePoint, DecisionSlot, DecisionTemplate, MayChoiceOption,
-    PinnedDecision, ShortcutDecisionSchema, TargetPin,
+    PinnedDecision, Ranking, ShortcutDecisionSchema, TargetPin, TargetSchedule,
 };
 use crate::analysis::headroom::PeriodExcursions;
 use crate::analysis::loop_check::{LoopCertificate, WinKind};
@@ -122,7 +122,7 @@ pub struct ConfirmedPeriod {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     performance: Option<PeriodPerformance>,
     /// CR 732.2a: how far each declaration the offer published reaches when performed from the
-    /// offer frame, and on a proposal the declaration it was made with
+    /// offer frame, and on a proposal the declaration it was made with when that pins a defender
     /// ([`ConfirmedPeriod::admitting_declared`]); empty on an offer that published no performed
     /// declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -405,17 +405,25 @@ impl ConfirmedPeriod {
     }
 
     /// CR 732.2a: this period with the record of `declared`'s performance from the offer frame,
-    /// which a submitted answer at `revision` left in the receipts, added to `performed` when no
-    /// record there holds its decisions, so a take of it is bounded by what it reaches. It reads the
-    /// receipts and changes neither them nor the declare budget.
+    /// which a submitted answer at `revision` left in the receipts, added to `performed` when
+    /// `declared` pins a defender and no record there holds its decisions, so a take of it is
+    /// bounded by what it reaches. It reads the receipts and changes neither them nor the declare
+    /// budget.
     pub(crate) fn admitting_declared(
         &self,
         declared: &DecisionTemplate,
         revision: u64,
     ) -> ConfirmedPeriod {
         let mut period = self.clone();
+        // CR 508.1b + CR 115.1: a defender is announced, not targeted, so the per-repetition
+        // charges a take re-derives under the published declaration hold no slot for it; every
+        // other declaration keeps that re-derivation.
+        let defends = declared
+            .decisions
+            .iter()
+            .any(|pin| pin.slot().point == ChoicePoint::AttackTarget);
         let held = |record: &&PerformedReach| record.decisions == declared.decisions;
-        if !self.performed.iter().any(|record| held(&record)) {
+        if defends && !self.performed.iter().any(|record| held(&record)) {
             period.performed.extend(
                 (self.receipts.at(revision).into_iter())
                     .flat_map(|receipts| &receipts.declared)
@@ -3369,6 +3377,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 &last,
                 count.repetitions,
             ),
+            others: Vec::new(),
             offer: None,
         };
         let kept = defender_runs(recorded_run, &mut |declared: Vec<PinnedDecision>| {
@@ -3411,6 +3420,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 declared,
                 reach: record.reach,
                 stop,
+                others: Vec::new(),
                 offer: Some((parts, record)),
             })
         });
@@ -3552,13 +3562,14 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 let Some(mut parts) = offered else {
                     continue;
                 };
-                let (reaches, record, stop) =
+                let (reaches, record, stop, others) =
                     perform_published(&mut parts, &s_n, &items, span.reach, holder);
                 if best.as_ref().is_none_or(|kept| reach(&parts) > kept.reach) {
                     best = Some(DefenderRun {
                         declared,
                         reach: reach(&parts),
                         stop,
+                        others,
                         offer: (parts, reaches, record, takes),
                     });
                 }
@@ -3578,12 +3589,34 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                         takes.clone(),
                     )
                     .ok()??;
-                    let (reaches, record, stop) =
+                    // The walk's own choices answer their slots in every declaration the offer
+                    // performs, where a charged slot would otherwise take its observed aim.
+                    let walked: Vec<&PinnedDecision> = declared
+                        .iter()
+                        .filter(|pin| !choices.contains(pin))
+                        .collect();
+                    for template in [
+                        parts.declaration.as_mut(),
+                        parts.schema.suggested_declaration.as_mut(),
+                        parts.other_suggestion.as_mut(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        for pinned in &mut template.decisions {
+                            if let Some(pin) = walked.iter().find(|pin| pin.slot() == pinned.slot())
+                            {
+                                *pinned = (*pin).clone();
+                            }
+                        }
+                    }
+                    let (reaches, record, stop, others) =
                         perform_published(&mut parts, &s_n, &items, span.reach, holder);
                     Some(DefenderRun {
                         declared,
                         reach: reach(&parts),
                         stop,
+                        others,
                         offer: (parts, reaches, record, takes.clone()),
                     })
                 })
@@ -4887,8 +4920,7 @@ fn measure_seat_takes(
     Vec<Vec<PinnedDecision>>,
 ) {
     use crate::analysis::decision_template::{
-        AnnouncementSubject, DecisionGroupKey, DecisionKind, IterationCount, Ranking, ReplayMode,
-        TargetSchedule,
+        DecisionGroupKey, DecisionKind, IterationCount, ReplayMode,
     };
     let charges = |frames: &[GameState]| {
         let refs: Vec<&GameState> = frames.iter().collect();
@@ -5055,15 +5087,47 @@ fn measure_seat_takes(
 }
 
 /// CR 508.1b + CR 800.4a: where a performance stopped at a declare-attackers prompt because a
-/// recorded attacker's defender is no longer one it may attack.
+/// recorded attacker's defender is no longer one it may attack, or at a trigger's target prompt
+/// because the seat its declaration names there has left the game.
 #[derive(Debug, Clone)]
 pub(crate) struct DefenderStop {
     /// The 0-based index of the repetition the performance ended in.
     index: u32,
-    /// Each stopped attacker's `AttackTarget` slot, with the defender its record attacks.
-    slots: Vec<(DecisionSlot, AnnouncementSubject)>,
-    /// The defenders every stopped attacker may attack, in `get_valid_attack_targets` order.
+    /// Each stopped slot, with the schedule its performance declared there (an attacker's record
+    /// from index 0 when it declared none).
+    slots: Vec<(DecisionSlot, Vec<(u32, Ranking)>)>,
+    /// The subjects every stopped slot may name, in `get_valid_attack_targets` order.
     candidates: Vec<AnnouncementSubject>,
+}
+
+/// The slot and schedule `declared` pins at `point` for the prompt `prompted` names at `frame`.
+fn declared_schedule<'a>(
+    declared: Option<&'a DecisionTemplate>,
+    frame: &GameState,
+    point: ChoicePoint,
+    prompted: ObjectId,
+) -> Option<(&'a DecisionSlot, &'a TargetSchedule)> {
+    declared?.decisions.iter().find_map(|pin| match pin {
+        PinnedDecision::Targets { slot, targets }
+            if slot.point == point
+                && crate::game::engine::slot_source_prompted(frame, &slot.source, prompted) =>
+        {
+            match targets.as_slice() {
+                [TargetPin::Scheduled(schedule)] => Some((slot, schedule)),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// `schedule` as the segments a defender walk extends; `None` for a round robin.
+fn segments(schedule: &TargetSchedule) -> Option<Vec<(u32, Ranking)>> {
+    match schedule {
+        TargetSchedule::Constant(ranking) => Some(vec![(0, ranking.clone())]),
+        TargetSchedule::Piecewise(schedule) => Some(schedule.clone()),
+        TargetSchedule::RoundRobin(_) => None,
+    }
 }
 
 /// CR 508.1b: the announcement subject naming the defender `target` at `state`.
@@ -5083,8 +5147,9 @@ fn defender_subject(
 /// CR 508.1b + CR 800.4a: the defender stop of a performance that ended `last` after `repetitions`
 /// counted repetitions on `frame`: when it stopped at its holder's declare-attackers prompt with
 /// some recorded attacker's defender (its `declared` pin at that index, else its record) not
-/// among those the attacker may attack. A `Departed` repetition is counted and a `Refused` one is
-/// not, so the stopped repetition's index is `repetitions` less one for a counted one.
+/// among those the attacker may attack, or at a trigger's target prompt ([`announced_stop`]). A
+/// `Departed` repetition is counted and a `Refused` one is not, so the stopped repetition's index
+/// is `repetitions` less one for a counted one.
 fn defender_stop(
     items: &[PeriodItem],
     frame: &GameState,
@@ -5096,6 +5161,14 @@ fn defender_stop(
     if !matches!(last, CycleEnd::Departed(_) | CycleEnd::Refused(_)) {
         return None;
     }
+    let index = repetitions.checked_sub(u32::from(last.performed()))?;
+    if let WaitingFor::TriggerTargetSelection {
+        source_id: Some(source_id),
+        ..
+    } = frame.waiting_for
+    {
+        return announced_stop(frame, declared, source_id, index);
+    }
     let WaitingFor::DeclareAttackers {
         player,
         valid_attack_targets_by_attacker: Some(by_attacker),
@@ -5104,7 +5177,6 @@ fn defender_stop(
     else {
         return None;
     };
-    let index = repetitions.checked_sub(u32::from(last.performed()))?;
     let item = items.iter().find(|item| {
         item.seat == *player && matches!(item.action, GameAction::DeclareAttackers { .. })
     })?;
@@ -5138,7 +5210,10 @@ fn defender_stop(
         let Some(subject) = defender_subject(recorded, frame) else {
             continue;
         };
-        stopped.push((slot, subject, legal));
+        let schedule = declared_schedule(declared, frame, ChoicePoint::AttackTarget, attacker)
+            .and_then(|(_, schedule)| segments(schedule))
+            .unwrap_or_else(|| vec![(0, Ranking::one(subject))]);
+        stopped.push((slot, schedule, legal));
     }
     let ((_, _, first), rest) = stopped.split_first()?;
     let candidates = first
@@ -5150,8 +5225,41 @@ fn defender_stop(
         index,
         slots: stopped
             .into_iter()
-            .map(|(slot, subject, _)| (slot, subject))
+            .map(|(slot, schedule, _)| (slot, schedule))
             .collect(),
+        candidates,
+    })
+}
+
+/// CR 603.3d + CR 601.2c: the stop of a performance that ended at the target prompt of
+/// `source_id`'s trigger because the seat `declared` names at that slot at `index` has left the
+/// game; the seats it may name instead are the ones the attacking player may attack (CR 508.1b).
+/// A seat still in the game replays as declared.
+fn announced_stop(
+    frame: &GameState,
+    declared: Option<&DecisionTemplate>,
+    source_id: ObjectId,
+    index: u32,
+) -> Option<DefenderStop> {
+    use crate::game::combat::AttackTarget;
+    let (slot, schedule) =
+        declared_schedule(declared, frame, ChoicePoint::AnnouncedTarget, source_id)?;
+    let AnnouncementSubject::Seat(seat) = schedule.ranking_at(index)?.head() else {
+        return None;
+    };
+    if crate::game::players::is_alive(frame, *seat) {
+        return None;
+    }
+    let candidates = crate::game::combat::get_valid_attack_targets(frame)
+        .into_iter()
+        .filter_map(|target| match target {
+            AttackTarget::Player(seat) => Some(AnnouncementSubject::Seat(seat)),
+            AttackTarget::Planeswalker(_) | AttackTarget::Battle(_) => None,
+        })
+        .collect();
+    Some(DefenderStop {
+        index,
+        slots: vec![(slot.clone(), segments(schedule)?)],
         candidates,
     })
 }
@@ -5162,44 +5270,30 @@ pub(crate) struct DefenderRun<T> {
     declared: Vec<PinnedDecision>,
     reach: u32,
     stop: Option<DefenderStop>,
+    /// The stops of the other declarations its performance made.
+    others: Vec<DefenderStop>,
     offer: T,
 }
 
 /// CR 508.1b + CR 732.2a: `declared` with each slot `stop` stopped answering `candidate` from the
-/// stopped repetition on, its earlier repetitions keeping the defender they had (the record's on
-/// first extension).
+/// stopped repetition on, its earlier repetitions keeping what its performance declared there.
 fn extend_defenders(
     declared: &[PinnedDecision],
     stop: &DefenderStop,
     candidate: &AnnouncementSubject,
 ) -> Vec<PinnedDecision> {
-    use crate::analysis::decision_template::{Ranking, TargetSchedule};
     let mut extended = declared.to_vec();
-    for (slot, recorded) in &stop.slots {
-        let existing = extended.iter_mut().find_map(|pin| match pin {
-            PinnedDecision::Targets {
-                slot: pinned,
-                targets,
-            } if pinned == slot => match targets.as_mut_slice() {
-                [TargetPin::Scheduled(TargetSchedule::Piecewise(schedule))] => Some(schedule),
-                _ => None,
-            },
-            _ => None,
-        });
-        let extend = |schedule: &mut Vec<(u32, Ranking)>| {
-            schedule.retain(|(start, _)| *start < stop.index);
-            schedule.push((stop.index, Ranking::one(candidate.clone())));
+    for (slot, schedule) in &stop.slots {
+        let mut schedule = schedule.clone();
+        schedule.retain(|(start, _)| *start < stop.index);
+        schedule.push((stop.index, Ranking::one(candidate.clone())));
+        let pin = PinnedDecision::Targets {
+            slot: slot.clone(),
+            targets: vec![TargetPin::Scheduled(TargetSchedule::Piecewise(schedule))],
         };
-        match existing {
-            Some(schedule) => extend(schedule),
-            None => {
-                let mut schedule = vec![(0, Ranking::one(recorded.clone()))];
-                extend(&mut schedule);
-                extended.push(PinnedDecision::Targets {
-                    slot: slot.clone(),
-                    targets: vec![TargetPin::Scheduled(TargetSchedule::Piecewise(schedule))],
-                });
-            }
+        match extended.iter_mut().find(|pinned| pinned.slot() == slot) {
+            Some(pinned) => *pinned = pin,
+            None => extended.push(pin),
         }
     }
     extended
@@ -5246,17 +5340,19 @@ fn walk_defenders<T, F: FnMut(Vec<PinnedDecision>) -> Option<DefenderRun<T>>>(
     budget: &mut usize,
 ) -> std::ops::ControlFlow<DefenderRun<T>, DefenderRun<T>> {
     use std::ops::ControlFlow;
-    let Some(stop) = kept.stop.clone() else {
-        return ControlFlow::Continue(kept);
-    };
+    let stops: Vec<DefenderStop> = kept.stop.iter().chain(&kept.others).cloned().collect();
     let declared = kept.declared.clone();
     let mut best = kept;
-    for candidate in &stop.candidates {
+    for (stop, candidate) in stops.iter().flat_map(|stop| {
+        stop.candidates
+            .iter()
+            .map(move |candidate| (stop, candidate))
+    }) {
         if *budget == 0 {
             return ControlFlow::Break(best);
         }
         *budget -= 1;
-        let Some(next) = run(extend_defenders(&declared, &stop, candidate)) else {
+        let Some(next) = run(extend_defenders(&declared, stop, candidate)) else {
             continue;
         };
         let (cut, completed) = match walk_defenders(next, run, budget) {
@@ -5277,7 +5373,7 @@ fn walk_defenders<T, F: FnMut(Vec<PinnedDecision>) -> Option<DefenderRun<T>>>(
 /// that reaches further — from `start` to the count the threshold authority published, publishes
 /// the suggestion's reach (the own's without one; the recorded answers' without either), withdraws
 /// a suggestion that reaches no further than the own, and returns the declarations' records with
-/// the defender stop of the record it publishes.
+/// the defender stop of the record it publishes and those of the other declarations it performs.
 fn perform_published(
     parts: &mut BoundedOfferParts,
     start: &GameState,
@@ -5288,12 +5384,14 @@ fn perform_published(
     Vec<PerformedReach>,
     Option<PerformedReach>,
     Option<DefenderStop>,
+    Vec<DefenderStop>,
 ) {
     use crate::analysis::decision_template::{IterationCount, ReplayMode};
     let IterationCount::Fixed(n) = parts.schema.iteration_count else {
-        return (Vec::new(), None, None);
+        return (Vec::new(), None, None, Vec::new());
     };
-    let perform = |declared: Option<&DecisionTemplate>| {
+    let mut all = Vec::new();
+    let mut perform = |declared: Option<&DecisionTemplate>| {
         let (record, frame, last, repetitions) = perform_declared_to(
             start,
             items,
@@ -5304,6 +5402,7 @@ fn perform_published(
             None,
         );
         let stop = defender_stop(items, &frame, declared, &last, repetitions);
+        all.extend(stop.clone());
         (record, stop)
     };
     let mut recorded = None;
@@ -5367,7 +5466,21 @@ fn perform_published(
             .ending
             .map_or((None, None), |(kind, _)| (Some(kind), Some(record.reach)));
     }
-    (performed, recorded, stop.flatten())
+    let stop = stop.flatten();
+    let others = all
+        .into_iter()
+        .filter(|other| {
+            stop.as_ref().is_none_or(|stop| {
+                stop.index != other.index
+                    || stop
+                        .slots
+                        .iter()
+                        .map(|(slot, _)| slot)
+                        .ne(other.slots.iter().map(|(slot, _)| slot))
+            })
+        })
+        .collect();
+    (performed, recorded, stop, others)
 }
 
 /// Every span the current trace names, with the confirmer's verdict on each at `state`, which

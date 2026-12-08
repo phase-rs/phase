@@ -570,7 +570,7 @@ pub enum DecisionPointKind {
 /// its slot answers. At a target point it is a TARGET (CR 601.2c), judged by
 /// `game::targeting::player_is_legal_target` — existence PLUS CR 702.11c hexproof /
 /// CR 702.18a shroud / CR 702.16b protection. At a [`ChoicePoint::AttackTarget`] point it is
-/// a defender the attacking player chose (CR 508.1b), not a target (CR 115.10a), judged by
+/// a defender the attacking player chose (CR 508.1b), not a target (CR 115.1), judged by
 /// existence alone. Any other merely CHOSEN player (e.g. a CR 701.34a proliferate choice)
 /// is NOT this type; it stays [`TargetPin::Player`] and keeps its existence-only authority.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -756,6 +756,24 @@ pub enum TargetSchedule {
     // filters, so shipping it now is a footgun; its real consumer is B3's "bounce
     // successive cards to hand". Deferring it keeps `evaluate_schedule` free of any
     // `filter.rs` dependency in Phase 1.
+}
+
+impl TargetSchedule {
+    /// CR 732.2a: the ranking this schedule selects at `iter`, a pure function of the index;
+    /// `None` when no step covers it.
+    pub(crate) fn ranking_at(&self, iter: IterationIndex) -> Option<&Ranking> {
+        match self {
+            TargetSchedule::Constant(ranking) => Some(ranking),
+            TargetSchedule::RoundRobin(schedule) => {
+                (!schedule.is_empty()).then(|| &schedule[iter as usize % schedule.len()])
+            }
+            TargetSchedule::Piecewise(schedule) => schedule
+                .iter()
+                .filter(|(start, _)| *start <= iter)
+                .max_by_key(|(start, _)| *start)
+                .map(|(_, ranking)| ranking),
+        }
+    }
 }
 
 /// A pin resolved to concrete live values for one iteration.
@@ -1137,7 +1155,7 @@ pub(crate) fn resolve_ability_instance(
         .map(|o| o.id)
 }
 
-/// CR 732.2a predictability firewall: EXHAUSTIVE `match` over [`TargetSchedule`] with NO
+/// CR 732.2a predictability firewall: [`TargetSchedule::ranking_at`]'s EXHAUSTIVE `match` with NO
 /// wildcard arm — a future outcome-carrying variant breaks this build (mirrored by the
 /// `target_schedule_predictability_firewall_is_exhaustive` test). Every variant is a
 /// pure fn of (iteration index, live set); each selects a [`Ranking`], whose HEAD is then
@@ -1153,27 +1171,15 @@ fn evaluate_schedule(
     iter: IterationIndex,
     state: &GameState,
 ) -> Result<ConcreteTarget, ReplayFailure> {
-    let ranking: &Ranking = match sched {
-        TargetSchedule::Constant(ranking) => ranking,
-        TargetSchedule::RoundRobin(schedule) => {
-            if schedule.is_empty() {
-                return Err(ReplayFailure::ScheduleExhausted { slot: slot.clone() });
-            }
-            &schedule[iter as usize % schedule.len()]
-        }
-        TargetSchedule::Piecewise(schedule) => schedule
-            .iter()
-            .filter(|(start, _)| *start <= iter)
-            .max_by_key(|(start, _)| *start)
-            .map(|(_, ranking)| ranking)
-            .ok_or_else(|| ReplayFailure::ScheduleExhausted { slot: slot.clone() })?,
-    };
+    let ranking = sched
+        .ranking_at(iter)
+        .ok_or_else(|| ReplayFailure::ScheduleExhausted { slot: slot.clone() })?;
     match ranking.head() {
         // CR 608.2b: a pinned TARGET object must still be a live battlefield object.
         AnnouncementSubject::Object(src) => resolve_source(src, state).map(ConcreteTarget::Object),
         // The point the slot answers selects the seat's authority.
         AnnouncementSubject::Seat(p) => match slot.point {
-            // CR 508.1b + CR 115.10a: a defender the attacking player CHOSE is not a target, so
+            // CR 508.1b + CR 115.1: a defender the attacking player CHOSE is not a target, so
             // existence alone judges it.
             ChoicePoint::AttackTarget => crate::game::players::player_exists_for_choice(state, *p)
                 .then_some(ConcreteTarget::Player(*p)),
@@ -3023,7 +3029,7 @@ mod tests {
     }
 
     /// T9 (G3, compile-enforced): this exhaustive, wildcard-free `match` mirrors
-    /// `evaluate_schedule`'s. Adding an outcome-carrying `TargetSchedule` variant fails
+    /// `TargetSchedule::ranking_at`'s. Adding an outcome-carrying `TargetSchedule` variant fails
     /// to compile in BOTH, forcing re-review of the CR 732.2a predictability firewall.
     #[test]
     fn target_schedule_predictability_firewall_is_exhaustive() {

@@ -372,13 +372,13 @@ fn no_target_class_producer_constructs_a_choice_class_player_pin() {
             ("engine/src/analysis/resource.rs", 2),
             ("engine/src/game/engine.rs", 1),
             ("engine/src/game/interaction.rs", 3),
-            ("engine/src/game/period_confirm.rs", 2),
+            ("engine/src/game/period_confirm.rs", 4),
             ("engine/src/game/visibility.rs", 1),
             ("engine/src/types/actions.rs", 1),
         ],
         "the ranked spelling's provenance is (spelling, point): a `Seat` at a CR 601.2c target \
          point is a TARGET, and at a CR 508.1b `AttackTarget` point a chosen defender \
-         (CR 115.10a). It must be CONSTRUCTED by BOTH target producers — `game/engine.rs` \
+         (CR 115.1). It must be CONSTRUCTED by BOTH target producers — `game/engine.rs` \
          (`announced_target_pins`, which pins an announced seat) and `game/interaction.rs` \
          (`materialize_loop_shortcut_response`) — beside its READ sites: \
          `evaluate_schedule`'s resolver arm in `analysis/decision_template.rs`, which selects the \
@@ -394,7 +394,9 @@ fn no_target_class_producer_constructs_a_choice_class_player_pin() {
          occurrences are `measure_seat_takes`'s declared-seat pin, a TARGET-class PRODUCER: the \
          declaration it builds is replayed from the offer frame, and `defender_subject`'s \
          defender mint, an `AttackTarget`-point seat chosen by the attacking player \
-         (CR 508.1b + CR 115.10a). \
+         (CR 508.1b + CR 115.1), and `announced_stop`'s read of the seat a trigger's \
+         declaration names at its target stop and its mint of the seats that slot may name \
+         instead, each at a CR 601.2c target point, so TARGET-class. \
          A MISSING producer is the revert this row exists to catch; an EXTRA file is \
          a new producer that must be classified rather than absorbed. got {ranked:?}"
     );

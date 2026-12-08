@@ -916,7 +916,7 @@ pub enum InteractionRelationSourceConstraint {
 pub enum InteractionShortcutPointKind {
     Targets,
     /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks — chosen, not
-    /// targeted (CR 115.10a).
+    /// targeted (CR 115.1).
     Defender,
     ConvokeTaps,
     Mode,

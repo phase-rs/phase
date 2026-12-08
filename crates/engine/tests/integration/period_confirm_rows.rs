@@ -4807,7 +4807,7 @@ fn a_four_seat_charger_offer_previews_and_completes_the_defenders_it_declares() 
     assert_eq!(lives(&taken), [20, -3, -4, -31]);
 }
 
-/// CR 508.1b + CR 115.10a: a defender is chosen, not targeted, so Leyline of Sanctity ("You have
+/// CR 508.1b + CR 115.1: a defender is chosen, not targeted, so Leyline of Sanctity ("You have
 /// hexproof.") under P2 does not keep the declaration from attacking P2, and the offer is the
 /// four-seat board's 28.
 #[test]
@@ -5391,6 +5391,9 @@ fn charger_defender_offer(
                     bands: vec![],
                 }
             }
+            (WaitingFor::TriggerTargetSelection { .. }, Some(_)) => GameAction::ChooseTarget {
+                target: Some(player(P1)),
+            },
             _ => charger_action(state, charger, true),
         };
         act(&mut runner, action);
@@ -5400,6 +5403,125 @@ fn charger_defender_offer(
         "reach: the Charger period is offered"
     );
     (runner, charger, beside, placed_ids)
+}
+
+/// Each of `seatings`' offer frame lives, offered count and predicted winner, and the prompt its
+/// take ends at, on the four-seat Charger board beside Thorncaster Sliver.
+fn sliver_ping_offers(
+    seatings: &[[i32; 4]],
+    db: &CardDatabase,
+) -> Vec<(Vec<i32>, u32, Option<PlayerId>, WaitingFor)> {
+    seatings
+        .iter()
+        .map(|&seating| {
+            let (mut runner, ..) =
+                charger_defender_offer(seating, 0, false, Some("Thorncaster Sliver"), &[], db);
+            let frame = lives(runner.state());
+            let (count, winner, ..) = defender_offer_parts(runner.state());
+            take(&mut runner, count);
+            (frame, count, winner, runner.state().waiting_for.clone())
+        })
+        .collect()
+}
+
+/// CR 508.1b + CR 603.3d + CR 601.2c + CR 732.2a: Hellkite Charger wearing Bear Umbra attacks
+/// beside Thorncaster Sliver ("Sliver creatures you control have "Whenever this creature attacks,
+/// it deals 1 damage to any target.""), its ping aimed at P1 to the offer. Each repetition deals 9
+/// combat damage to a defender, then 1 from the next ping, and each death overkills by at most 8,
+/// so N repetitions satisfy 10N − 1 ≤ 19 + P2 + P3 + 24: 8 here, whichever of P2 and P3 is at 25,
+/// because the ping's seat is the proposal's once the seat it names has left.
+#[test]
+fn a_charger_period_beside_a_seat_aimed_attack_trigger_offers_its_count_for_either_seating() {
+    let db = shared_card_db().expect("card db");
+    let over = WaitingFor::GameOver { winner: Some(P0) };
+    assert_eq!(
+        sliver_ping_offers(&[[20, 30, 20, 25], [20, 30, 25, 20]], db),
+        [
+            (vec![20, 19, 20, 25], 8, Some(P0), over.clone()),
+            (vec![20, 19, 25, 20], 8, Some(P0), over),
+        ]
+    );
+}
+
+/// CR 508.1b + CR 603.3d + CR 732.2a: the same board with P2 or P3 at 45: 10N − 1 ≤ 19 + 65 + 24,
+/// so 10.
+#[test]
+fn a_charger_period_beside_a_seat_aimed_attack_trigger_offers_ten_for_either_seating_of_45() {
+    let db = shared_card_db().expect("card db");
+    let over = WaitingFor::GameOver { winner: Some(P0) };
+    assert_eq!(
+        sliver_ping_offers(&[[20, 30, 20, 45], [20, 30, 45, 20]], db),
+        [
+            (vec![20, 19, 20, 45], 10, Some(P0), over.clone()),
+            (vec![20, 19, 45, 20], 10, Some(P0), over),
+        ]
+    );
+}
+
+/// CR 508.1b + CR 603.3d + CR 601.2c + CR 732.2a: Hellkite Charger wearing Bear Umbra attacks
+/// beside Thorncaster Sliver ("Sliver creatures you control have "Whenever this creature attacks,
+/// it deals 1 damage to any target.""). A declaration that keeps the published defenders and
+/// re-aims the ping pins a defender, so its own performance bounds its take: P1 then P2 each take
+/// 9 combat damage a repetition plus the ping, and the ping declared as P2 leaves names P2.
+#[test]
+fn a_declaration_that_pins_defenders_and_re_aims_a_target_is_taken_on_its_own_receipt() {
+    use engine::analysis::decision_template::{
+        AnnouncementSubject, ChoicePoint, Ranking, TargetPin, TargetSchedule,
+    };
+    let db = shared_card_db().expect("card db");
+    let (runner, ..) = charger_defender_offer(
+        [20, 30, 20, 25],
+        0,
+        false,
+        Some("Thorncaster Sliver"),
+        &[],
+        db,
+    );
+    let offered = runner.state().clone();
+    let ping = |seats: [PlayerId; 3]| {
+        vec![TargetPin::Scheduled(TargetSchedule::Piecewise(
+            [0, 1, 6]
+                .into_iter()
+                .zip(seats)
+                .map(|(start, seat)| (start, Ranking::one(AnnouncementSubject::Seat(seat))))
+                .collect(),
+        ))]
+    };
+    let (_, _, _, declaration) = defender_offer_parts(&offered);
+    let mut template = declaration.expect("a declaration").clone();
+    let published = ping([P1, P3, P2]);
+    let re_aimed = template
+        .decisions
+        .iter_mut()
+        .filter_map(|decision| match decision {
+            PinnedDecision::Targets { slot, targets }
+                if slot.point == ChoicePoint::AnnouncedTarget && *targets == published =>
+            {
+                Some(targets)
+            }
+            _ => None,
+        })
+        .map(|targets| *targets = ping([P1, P2, P3]))
+        .count();
+    assert_eq!(
+        re_aimed, 1,
+        "reach: the declaration pins the published ping"
+    );
+    let declare = |count: u32| {
+        let mut runner = GameRunner::from_state(offered.clone());
+        act(
+            &mut runner,
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(count),
+                template: Some(template.clone()),
+            },
+        );
+        accept(&mut runner);
+        (runner.state().waiting_for.clone(), lives(runner.state()))
+    };
+    let priority = WaitingFor::Priority { player: P0 };
+    assert_eq!(declare(5), (priority.clone(), lives(&offered)));
+    assert_eq!(declare(4), (priority, vec![20, 0, 0, 25]));
 }
 
 /// The four-seat Moraug board with Ghostly Prison under P2, at its offer.

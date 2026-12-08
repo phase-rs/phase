@@ -8800,7 +8800,7 @@ fn handle_declare_shortcut(
         ShortcutEvidence::Performed,
     )?;
     let template = template.cloned();
-    // CR 732.2a: a declaration no offer record holds is bounded by its own receipt.
+    // CR 732.2a: a declaration that pins a defender is bounded by its own receipt.
     let period = match &template {
         Some(declared) => offer
             .period
