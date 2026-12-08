@@ -1,6 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type * as Motion from "framer-motion";
-import type { HTMLAttributes } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameEvent, GameObject, SubmitResult } from "../../../adapter/types.ts";
@@ -26,6 +25,8 @@ interface MotionSpec {
 const drawn = vi.hoisted(() => ({
   reduced: false, compact: false, card: {} as MotionSpec, flash: {} as MotionSpec,
   turns: [] as { element: Element; rotate: unknown }[],
+  turnTransition: {} as Record<string, unknown>,
+  rotationTargets: new WeakMap<Element, unknown>(),
   flashes: [] as Element[],
 }));
 vi.mock("framer-motion", async (importOriginal) => {
@@ -34,6 +35,10 @@ vi.mock("framer-motion", async (importOriginal) => {
   const React = await import("react");
   const Div = React.forwardRef<HTMLDivElement, Record<string, unknown>>((props, ref) => {
     const element = React.useRef<HTMLDivElement>(null);
+    const initialRotate = React.useRef((props.animate as MotionSpec["animate"])?.rotate);
+    React.useLayoutEffect(() => {
+      if (element.current) drawn.rotationTargets.set(element.current, initialRotate.current);
+    }, []);
     React.useImperativeHandle(ref, () => element.current!);
     const isFlash = props["data-tap-flash"] !== undefined;
     React.useEffect(() => {
@@ -43,15 +48,28 @@ vi.mock("framer-motion", async (importOriginal) => {
     const spec = { animate: props.animate, transition: props.transition } as MotionSpec;
     if (props["data-permanent-card"] === 7) drawn.card = spec;
     if (props["data-tap-flash"] !== undefined) drawn.flash = spec;
-    const rest = { ...props };
-    for (const key of ["animate", "transition", "initial", "exit", "layoutId", "whileHover", "whileTap"]) delete rest[key];
-    return <div {...rest as HTMLAttributes<HTMLDivElement>} ref={element}
+    return <actual.motion.div {...props as Motion.HTMLMotionProps<"div">} ref={element}
+      onAnimationStart={(definition) => {
+        if (typeof definition !== "object" || !("rotate" in definition) || !element.current) return;
+        const rotate = definition.rotate;
+        if (rotate === undefined || rotate === null) return;
+        // Motion decides when declarative targets change. Every keyframe run
+        // counts, even if an imperative run has the same endpoint. A scalar
+        // handoff to that endpoint is not another turn.
+        if (Array.isArray(rotate) || drawn.rotationTargets.get(element.current) !== rotate) {
+          drawn.turns.push({ element: element.current, rotate });
+        }
+        drawn.rotationTargets.set(element.current, Array.isArray(rotate) ? rotate.at(-1) : rotate);
+      }}
       data-test-rotate={props["data-permanent-card"] === undefined ? undefined : JSON.stringify(spec.animate?.rotate)} />;
   });
   return {
     ...actual,
-    animate: (element: Element, keyframes: { rotate: unknown }) => {
+    animate: (element: Element, keyframes: { rotate: unknown }, transition: Record<string, unknown>) => {
       drawn.turns.push({ element, rotate: keyframes.rotate });
+      drawn.turnTransition = transition;
+      drawn.rotationTargets.set(element, Array.isArray(keyframes.rotate) ? keyframes.rotate.at(-1) : keyframes.rotate);
+      element.setAttribute("data-test-rotate", JSON.stringify(keyframes.rotate));
       return { stop() {} };
     },
     motion: new Proxy(actual.motion, {
@@ -122,6 +140,8 @@ beforeEach(() => {
   drawn.card = {};
   drawn.flash = {};
   drawn.turns = [];
+  drawn.turnTransition = {};
+  drawn.rotationTargets = new WeakMap();
   useGameStore.getState().reset();
   drawn.flashes = [];
   useAnimationStore.setState({ veiledObjectIds: new Set() });
@@ -154,8 +174,10 @@ describe("PermanentCard tap edges", () => {
     expect(container.querySelector("[data-tap-flash]")).toBeNull();
 
     act(() => seed(true));
-    expect(drawn.card.animate?.rotate).toEqual([null, angle + overshoot, angle]);
-    expect(drawn.card.transition?.rotate).toMatchObject({ duration: 0.22, times: [0, 0.7, 1] });
+    expect(drawn.turns.at(-1)?.rotate).toEqual([null, angle + overshoot, angle]);
+    expect(drawn.card.animate?.rotate).toBeUndefined();
+    expect(drawn.card.transition?.rotate).toEqual(PERMANENT_SPRING);
+    expect(drawn.turnTransition).toMatchObject({ duration: 0.22, times: [0, 0.7, 1] });
     expect(container.querySelector("[data-tap-flash]")).not.toBeNull();
     expect(drawn.flash.transition).toMatchObject({ duration: 0.3 });
     expect(drawn.flash.animate).toEqual({ opacity: 0 });
@@ -164,7 +186,7 @@ describe("PermanentCard tap edges", () => {
     expect(container.querySelector("[data-tap-flash]")).toBeNull();
     expect(drawn.card.animate?.rotate).toBe(angle);
     act(() => seed(false));
-    expect(drawn.card.animate?.rotate).toEqual([null, -overshoot, 0]);
+    expect(drawn.turns.at(-1)?.rotate).toEqual([null, -overshoot, 0]);
     expect(container.querySelector("[data-tap-flash]")).not.toBeNull();
   });
 
@@ -179,7 +201,7 @@ describe("PermanentCard tap edges", () => {
     const tappedCard = container.querySelector('[data-permanent-card="7"]');
     expect(tappedCard).not.toBe(original);
     expect(tappedCard?.querySelector("[data-tap-flash]")).not.toBeNull();
-    expect(drawn.card.animate?.rotate).toEqual([0, 95, 90]);
+    expect(drawn.turns.at(-1)?.rotate).toEqual([0, 95, 90]);
     expect(container.querySelector('[data-permanent-card="8"] [data-tap-flash]')).toBeNull();
   });
 
@@ -432,9 +454,15 @@ describe("PermanentCard tap edges", () => {
       expect(drawn.flashes.filter((element) => element === card).length).to.equal(1);
     }
     act(() => vi.advanceTimersByTime(300));
-    expect(foreground.querySelector("[data-tap-flash]")).to.equal(null);
-    expect(drawn.turns.filter((turn) => turn.element === foreground).length).to.equal(1);
-    expect(drawn.flashes.filter((element) => element === foreground).length).to.equal(1);
+    for (const card of [foreground, overview]) {
+      expect(card.querySelector("[data-tap-flash]")).to.equal(null);
+      expect(card.getAttribute("data-test-rotate")).to.equal("90");
+      // Returning rotation to the declarative spring must not start another run.
+      expect(drawn.turns.filter((turn) => turn.element === card)).to.deep.equal([
+        { element: card, rotate: [null, 95, 90] },
+      ]);
+      expect(drawn.flashes.filter((element) => element === card).length).to.equal(1);
+    }
   });
 
   it("does not replay a stale tap when the crowded creature drawer opens later", () => {
@@ -544,13 +572,13 @@ describe("PermanentCard tap edges", () => {
     usePreferencesStore.setState({ tapRotation: rotation });
     render(<PermanentCard objectId={7} />);
     act(() => seed(true));
-    const tapRotate = drawn.card.animate?.rotate;
+    const tapRotate = drawn.turns.at(-1)?.rotate;
     expect(Array.isArray(tapRotate)).toBe(true);
     expect(tapRotate).toHaveLength(3);
     const tapPeak = (tapRotate as number[])[1];
     expect(tapPeak).toBeLessThanOrEqual(angle + reservedOvershoot(angle));
     act(() => seed(false));
-    const untapRotate = drawn.card.animate?.rotate;
+    const untapRotate = drawn.turns.at(-1)?.rotate;
     expect(Array.isArray(untapRotate)).toBe(true);
     expect(untapRotate).toHaveLength(3);
     const untapPeak = (untapRotate as number[])[1];
@@ -582,7 +610,7 @@ describe("PermanentCard tap edges", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0.5, pacingMultipliers: { effects: 0.5, combat: 1, banners: 1 } });
     render(<PermanentCard objectId={7} />);
     act(() => seed(true));
-    expect(drawn.card.transition?.rotate).toMatchObject({ duration: 0.055 });
+    expect(drawn.turnTransition).toMatchObject({ duration: 0.055 });
     expect(drawn.flash.transition).toMatchObject({ duration: 0.075 });
   });
 

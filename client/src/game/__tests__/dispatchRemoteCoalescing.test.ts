@@ -59,6 +59,10 @@ vi.mock("framer-motion", async (importOriginal) => {
   });
   return {
     ...actual,
+    animate: (element: Element, keyframes: { rotate?: unknown }) => {
+      element.setAttribute("data-test-rotate", JSON.stringify(keyframes.rotate));
+      return { stop() {} };
+    },
     motion: new Proxy(actual.motion, {
       get: (target, property, receiver) => property === "div" ? Div : Reflect.get(target, property, receiver),
     }),
