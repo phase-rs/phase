@@ -330,7 +330,9 @@ export interface EffectParts {
 export interface EffectTiming {
   endS: number;
   pace: number;
-  impact: { atS: number; land(): void } | null;
+  /** `showWhenLate`: this effect alone draws its contact, so a landing frame
+   *  that comes late draws it anyway. */
+  impact: { atS: number; land(): void; showWhenLate?: boolean } | null;
   /** When the effect's clock starts, on the frame clock (`performance.now()`);
    *  `null` starts it on its first frame. */
   startMs: number | null;
@@ -363,10 +365,10 @@ export class TimedEffect implements SceneEffect {
   update(nowMs: number): boolean {
     this.startMs ??= nowMs;
     let t = (nowMs - this.startMs) / 1000 / this.timing.pace;
-    // A late landing frame still draws the contact and plays on from there, so
-    // the frame that reports the hit is one that shows it.
+    // The contact is drawn late and plays on from there, so the frame that
+    // reports the hit is one that shows it.
     const { impact, pace } = this.timing;
-    if (impact && !this.landed && t > impact.atS + LATE_CONTACT_S) {
+    if (impact?.showWhenLate && !this.landed && t > impact.atS + LATE_CONTACT_S) {
       t = impact.atS;
       this.startMs = nowMs - t * 1000 * pace;
     }

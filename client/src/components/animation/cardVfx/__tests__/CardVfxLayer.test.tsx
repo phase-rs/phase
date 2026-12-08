@@ -1729,6 +1729,24 @@ describe("CardVfxLayer damage strike", () => {
     expect(veiled(Y)).toBe(false);
   });
 
+  it("does not replay a slam's blow on a frame after the slam has settled", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-permanent-card": String(X) }, 40, 600);
+    anchor({ "data-player-hud": "1" }, 400, 40);
+    await advance(10_000);
+    present({
+      kind: "blow",
+      sourceId: X,
+      target: { Player: 1 },
+      amount: 3,
+      pace: 1,
+      startMs: performance.now() - 5_000,
+      impactDelayMs: 300,
+    });
+    await frames(1);
+    expect(last(calls("render"))?.children?.filter((child) => child.name === "damage-blow")).toHaveLength(0);
+  });
+
   it("V16-7: a struck permanent stays itself until the slam lands, then its copy rocks back in its place", async () => {
     const { present } = await readyLayer();
     anchor({ "data-permanent-card": String(X) }, 40, 400);

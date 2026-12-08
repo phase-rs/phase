@@ -278,6 +278,21 @@ describe("damage blow", () => {
     expect(effectHost.scene.children).toHaveLength(0);
   });
 
+  it("redraws a late contact only for a blow that reports it, never a slam's", () => {
+    const late = 1000 + 5000;
+    const slam = createDamageBlow(host(), blow());
+    expect(slam.update(late)).toBe(false);
+
+    const effectHost = host();
+    const onImpact = vi.fn();
+    const flurry = createDamageBlow(effectHost, blow({ from: null, onImpact }));
+    const group = named(effectHost.scene, "damage-blow") as Object3D;
+    const ring = meshes(group).find((mesh) => "RING" in ((mesh.material as ShaderMaterial).defines ?? {}));
+    expect(flurry.update(late)).toBe(true);
+    expect(ring?.visible).toBe(true);
+    expect(onImpact).toHaveBeenCalledOnce();
+  });
+
   it("V12-1: a blow runs on the slam's clock, so a late first frame still lands at the slam's impact", () => {
     const effectHost = host();
     const effect = createDamageBlow(effectHost, blow());

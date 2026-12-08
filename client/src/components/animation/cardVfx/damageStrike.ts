@@ -900,7 +900,7 @@ export interface DamageBlowParams {
   startMs: number;
   /** When the slam lands, in seconds after it started, before pace. */
   impactS: number;
-  /** Runs once, on the frame the blow lands. A slam lands its own hit and ignores it. */
+  /** Runs once, on the frame the blow lands; only a blow no slam draws has it. */
   onImpact?(): void;
 }
 
@@ -910,7 +910,7 @@ export function createDamageBlow(host: EffectHost, { from, to, amount, tier, pac
   const S = from && worldPoint(from, 0.5, 0.5);
   const dist = S ? Math.hypot(T[0] - S[0], T[1] - S[1]) : 0;
   const dir: Vec2 | null = S && dist > 0 ? [(T[0] - S[0]) / dist, (T[1] - S[1]) / dist] : null;
-  const impact = onImpact ? { atS: impactS, land: onImpact } : null;
+  const impact = onImpact ? { atS: impactS, land: onImpact, showWhenLate: true } : null;
   const timing = { endS: impactS + BLOW_TAIL_S, pace, impact, startMs };
   const look = (parts: EffectParts) =>
     blowFrame({

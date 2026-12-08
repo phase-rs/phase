@@ -284,7 +284,8 @@ class CardVfxController {
             this.presentDamage(this.scene, spec, classic, onImpact);
             return;
           case "blow":
-            this.presentBlow(this.scene, spec, classic, onImpact);
+            // A slam draws and lands its own hit; a flurry's burst is its only one.
+            this.presentBlow(this.scene, spec, classic, spec.sourceId === null ? onImpact : undefined);
             return;
           case "knockback":
             this.presentKnockback(spec, classic);
@@ -612,7 +613,7 @@ class CardVfxController {
   }
 
   // Both surfaces are measured now, before the slam moves its creature.
-  private presentBlow(scene: CardVfxScene, spec: DamageBlowSpec, classic: () => void, onImpact: () => void) {
+  private presentBlow(scene: CardVfxScene, spec: DamageBlowSpec, classic: () => void, onImpact?: () => void) {
     const { target, sourceId } = spec;
     const targetEl = "Player" in target ? playerHudSurface(target.Player) : permanentSurface(target.Object);
     if (!targetEl || !this.canvas || spec.pace <= 0) {

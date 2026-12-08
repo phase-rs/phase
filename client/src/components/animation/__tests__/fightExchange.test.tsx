@@ -32,7 +32,8 @@ vi.mock("three", async (importOriginal) => {
       return Promise.resolve(scene);
     }
     render(scene: Scene) {
-      drawnImpacts.push(Boolean(scene.getObjectByName("damage-blow")?.children.at(-1)?.visible));
+      const blow = scene.getObjectByName("damage-blow");
+      drawnImpacts.push(Boolean(blow?.visible && blow.children.at(-1)?.visible));
     }
     dispose() {}
     forceContextLoss() {}
