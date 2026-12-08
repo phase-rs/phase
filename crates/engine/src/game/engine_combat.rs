@@ -734,13 +734,34 @@ pub(super) fn handle_assign_combat_damage(
     }
     let expected_total =
         super::combat_damage::normal_assignment_total(total_damage, blockers, trample);
+    // CR 702.19b + CR 702.19c + CR 702.19e: each nonzero excess field is a portion
+    // for the recipient it resolves to now: the attacked player, planeswalker or
+    // battle (or the defending player, once the attacked planeswalker has left
+    // combat under trample over planeswalkers), and that planeswalker's
+    // controller. A zero field assigns nothing and is no portion.
+    let excess_portions = [
+        (excess_target, trample_damage),
+        (pw_controller.map(DamageTarget::Player), controller_damage),
+    ]
+    .into_iter()
+    .filter(|(_, amount)| *amount > 0)
+    .map(|(target, amount)| {
+        target
+            .map(|target| DamageAssignment { target, amount })
+            .ok_or_else(|| {
+                EngineError::InvalidAction(
+                    "No current recipient for combat damage excess".to_string(),
+                )
+            })
+    })
+    .collect::<Result<Vec<_>, _>>()?;
     let blocker_ids: Vec<ObjectId> = blockers.iter().map(|slot| slot.blocker_id).collect();
-    validate_combat_damage_division(
+    let division = validate_combat_damage_division(
         attacker_id,
         assignments,
-        &[trample_damage, controller_damage],
-        expected_total,
         &blocker_ids,
+        excess_portions,
+        expected_total,
     )?;
 
     if (trample_damage > 0 || controller_damage > 0) && trample.is_none() {
@@ -800,41 +821,13 @@ pub(super) fn handle_assign_combat_damage(
     }
 
     if let Some(combat) = &mut state.combat {
-        for (blocker_id, amount) in assignments {
-            if *amount > 0 {
-                combat.pending_damage.push((
-                    attacker_id,
-                    DamageAssignment {
-                        target: DamageTarget::Object(*blocker_id),
-                        amount: *amount,
-                    },
-                ));
-            }
-        }
-
-        if trample_damage > 0 {
-            if let Some(target) = excess_target {
-                combat.pending_damage.push((
-                    attacker_id,
-                    DamageAssignment {
-                        target,
-                        amount: trample_damage,
-                    },
-                ));
-            }
-        }
-
-        if controller_damage > 0 {
-            if let Some(controller) = pw_controller {
-                combat.pending_damage.push((
-                    attacker_id,
-                    DamageAssignment {
-                        target: DamageTarget::Player(controller),
-                        amount: controller_damage,
-                    },
-                ));
-            }
-        }
+        // Record exactly the validated division; a zero blocker portion deals nothing.
+        combat.pending_damage.extend(
+            division
+                .into_iter()
+                .filter(|portion| portion.amount > 0)
+                .map(|portion| (attacker_id, portion)),
+        );
 
         combat.damage_step_index = Some(combat.damage_step_index.unwrap_or(0) + 1);
     }
@@ -847,25 +840,28 @@ pub(super) fn handle_assign_combat_damage(
 }
 
 /// CR 510.1c + CR 510.1d + CR 510.1e: validate one creature's submitted
-/// combat-damage division before anything is recorded. The portions —
-/// `assignments` plus any `excess_portions` (CR 702.19b trample excess,
-/// CR 702.19c planeswalker-controller excess) — must sum, without wrapping,
-/// to `expected_total`. Each entry must name one of `recipients`, and
-/// none twice: a division gives each recipient one portion. Zero portions
-/// are legal — unlike CR 601.2d / CR 608.2d, a combat division is
-/// "divided as its controller chooses" with no at-least-one rule.
+/// combat-damage division as a whole, before anything is recorded, and return
+/// it as resolved portions: the exact list the caller records, so validation
+/// and recording cannot diverge. The division is the submitted `assignments`
+/// (each `DamageTarget::Object` of one of `recipients`, the creatures it is
+/// blocked by or blocking, none named twice) followed by `excess_portions`,
+/// already keyed by the recipient each resolves to (CR 702.19b trample excess,
+/// CR 702.19c planeswalker-controller excess), no two resolving to the same
+/// recipient. All portions must sum, without wrapping, to `expected_total`.
+/// Zero portions are legal — unlike CR 601.2d / CR 608.2d, a combat division
+/// is "divided as its controller chooses" with no at-least-one rule.
 fn validate_combat_damage_division(
     source: ObjectId,
     assignments: &[(ObjectId, u32)],
-    excess_portions: &[u32],
-    expected_total: u32,
     recipients: &[ObjectId],
-) -> Result<(), EngineError> {
+    excess_portions: Vec<DamageAssignment>,
+    expected_total: u32,
+) -> Result<Vec<DamageAssignment>, EngineError> {
     let assigned_total = super::ability_utils::checked_division_total(
         assignments
             .iter()
             .map(|(_, amount)| *amount)
-            .chain(excess_portions.iter().copied()),
+            .chain(excess_portions.iter().map(|portion| portion.amount)),
     )
     .ok_or_else(|| {
         EngineError::InvalidAction(format!(
@@ -892,7 +888,29 @@ fn validate_combat_damage_division(
             )));
         }
     }
-    Ok(())
+    // CR 702.19b + CR 702.19e: once the attacked planeswalker has left combat,
+    // the trample excess and the controller excess both resolve to the defending
+    // player, who receives one portion of the division, not one per field.
+    for (index, portion) in excess_portions.iter().enumerate() {
+        if excess_portions[..index]
+            .iter()
+            .any(|earlier| earlier.target == portion.target)
+        {
+            return Err(EngineError::InvalidAction(format!(
+                "Combat damage assignment from {source:?} gives {:?} more than one excess portion",
+                portion.target
+            )));
+        }
+    }
+
+    Ok(assignments
+        .iter()
+        .map(|&(recipient, amount)| DamageAssignment {
+            target: DamageTarget::Object(recipient),
+            amount,
+        })
+        .chain(excess_portions)
+        .collect())
 }
 
 /// CR 510.1d + CR 702.22k: Record the active player's division of a banded
@@ -917,23 +935,28 @@ pub(super) fn handle_assign_blocker_damage(
 ) -> Result<WaitingFor, EngineError> {
     // CR 510.1d + CR 510.1e: the division must total the blocker's combat
     // power, among the attackers it blocks, each named once.
-    validate_combat_damage_division(blocker_id, assignments, &[], total_damage, attackers)?;
+    let division = validate_combat_damage_division(
+        blocker_id,
+        assignments,
+        attackers,
+        Vec::new(),
+        total_damage,
+    )?;
 
     if let Some(combat) = &mut state.combat {
         // Record into the per-sub-step resume-skip key so the re-entered blocker
         // loop in `collect_damage_assignments` skips this blocker. A non-empty
         // entry is what the skip check keys on; mirror the auto-split bookkeeping.
-        let mut recorded: Vec<DamageAssignment> = Vec::new();
-        for (attacker_id, amount) in assignments {
-            if *amount > 0 {
-                let da = DamageAssignment {
-                    target: DamageTarget::Object(*attacker_id),
-                    amount: *amount,
-                };
-                combat.pending_damage.push((blocker_id, da.clone()));
-                recorded.push(da);
-            }
-        }
+        let recorded: Vec<DamageAssignment> = division
+            .into_iter()
+            .filter(|portion| portion.amount > 0)
+            .collect();
+        combat.pending_damage.extend(
+            recorded
+                .iter()
+                .cloned()
+                .map(|portion| (blocker_id, portion)),
+        );
         // Guard against an all-zero division (would otherwise leave the skip key
         // empty and re-prompt forever); total_damage > 0 is guaranteed by the
         // power==0 skip in `collect_damage_assignments`, and the total-equality

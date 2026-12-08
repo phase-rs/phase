@@ -8,8 +8,11 @@
 //! The portions counted are the blockers' (CR 510.1c), the trample excess (CR 702.19b), the
 //! planeswalker controller's excess under trample over planeswalkers (CR 702.19c), and a banded
 //! blocker's division among the attackers it blocks (CR 510.1d + CR 702.22k). A division gives
-//! each recipient one portion, so naming a recipient twice is rejected too. Zero portions stay
-//! legal: unlike CR 601.2d / CR 608.2d, a combat division has no at-least-one rule.
+//! each recipient one portion, so naming a blocker or blocked attacker twice is rejected too, and
+//! so is a division whose two excess fields resolve to the same recipient: once the attacked
+//! planeswalker has left combat, trample over planeswalkers sends both to the defending player
+//! (CR 702.19e). Zero portions stay legal: unlike CR 601.2d / CR 608.2d, a combat division has no
+//! at-least-one rule, and a zero excess field is no portion at all.
 //!
 //! Every test drives the production combat pipeline (declare attackers, declare blockers, the
 //! assignment prompt) and submits through `GameRunner::act`. Each rejection must leave the game
@@ -18,17 +21,22 @@
 //!
 //! Oracle text verified verbatim against MTGJSON AtomicCards 5.3.0+20261207: War Mammoth
 //! ("Trample", 3/3), Thrasta, Tempest's Roar (7/7), Jace Beleren (loyalty 3; Scryfall's `+2:`
-//! loyalty-cost form), Benalish Hero (1/1, Banding), and the textless Grizzly Bears (2/2) and
-//! Craw Wurm (6/4).
+//! loyalty-cost form), Benalish Hero (1/1, Banding), Lightning Bolt ("Lightning Bolt deals 3
+//! damage to any target.", {R} instant), and the textless Grizzly Bears (2/2) and Craw Wurm (6/4).
 
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CombatDamageAssignmentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const WAR_MAMMOTH: &str = "Trample";
 const THRASTA: &str = "This spell costs {3} less to cast for each other spell cast this turn.\n\
@@ -56,6 +64,24 @@ fn grizzly_bears(scenario: &mut GameScenario) -> ObjectId {
 
 fn craw_wurm(scenario: &mut GameScenario) -> ObjectId {
     scenario.add_creature(P0, "Craw Wurm", 6, 4).id()
+}
+
+fn thrasta(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Thrasta, Tempest's Roar", 7, 7)
+        .as_legendary()
+        .from_oracle_text_with_keywords(
+            &["Trample", "Haste", "Trample over planeswalkers"],
+            THRASTA,
+        )
+        .id()
+}
+
+fn jace_beleren(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_planeswalker_from_oracle(P1, "Jace Beleren", "Jace", 3, JACE_BELEREN)
+        .as_legendary()
+        .id()
 }
 
 fn benalish_hero(scenario: &mut GameScenario) -> ObjectId {
@@ -89,10 +115,25 @@ fn drive_to_damage_prompt(
     bands: Vec<Vec<ObjectId>>,
     blocks: Vec<(ObjectId, ObjectId)>,
 ) {
+    declare_attacks(runner, attacks, bands);
+    block_and_reach_damage_prompt(runner, blocks);
+}
+
+/// From P0's precombat main phase: declare `attacks` in `bands`.
+fn declare_attacks(
+    runner: &mut GameRunner,
+    attacks: Vec<(ObjectId, AttackTarget)>,
+    bands: Vec<Vec<ObjectId>>,
+) {
     runner.pass_both_players();
     runner
         .act(GameAction::DeclareAttackers { attacks, bands })
         .expect("declare attackers");
+}
+
+/// After attackers are declared: declare P1's `blocks` (`(blocker, attacker)`), then pass priority
+/// until a combat-damage assignment prompt is open.
+fn block_and_reach_damage_prompt(runner: &mut GameRunner, blocks: Vec<(ObjectId, ObjectId)>) {
     // CR 508.2: the active player receives priority after attackers are declared.
     if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
         runner.pass_both_players();
@@ -298,18 +339,8 @@ fn blocker_portions_cannot_wrap_onto_a_non_tramplers_power() {
 #[test]
 fn planeswalker_controller_excess_cannot_wrap_onto_the_attackers_power() {
     let mut scenario = board();
-    let thrasta = scenario
-        .add_creature(P0, "Thrasta, Tempest's Roar", 7, 7)
-        .as_legendary()
-        .from_oracle_text_with_keywords(
-            &["Trample", "Haste", "Trample over planeswalkers"],
-            THRASTA,
-        )
-        .id();
-    let jace = scenario
-        .add_planeswalker_from_oracle(P1, "Jace Beleren", "Jace", 3, JACE_BELEREN)
-        .as_legendary()
-        .id();
+    let thrasta = thrasta(&mut scenario);
+    let jace = jace_beleren(&mut scenario);
     let bears = grizzly_bears(&mut scenario);
     let mut runner = scenario.build();
     drive_to_damage_prompt(
@@ -330,6 +361,67 @@ fn planeswalker_controller_excess_cannot_wrap_onto_the_attackers_power() {
     // CR 120.3c + CR 704.5i: 3 damage removes Jace's 3 loyalty counters.
     assert_eq!(zone(&runner, jace), Zone::Graveyard);
     assert_eq!(life_before - runner.life(P1), 2);
+    finish_combat(&mut runner);
+}
+
+/// A5 — CR 702.19e + CR 702.19b + CR 510.1e: Thrasta attacks Jace Beleren, P0's Lightning Bolt
+/// removes Jace from combat, and Grizzly Bears blocks. With the planeswalker gone, the trample
+/// excess and the controller excess both resolve to the defending player, so 2 to the Bears, 2
+/// trample and 3 controller damage would be two portions to P1 and must be rejected. The
+/// canonical 2 to the Bears and 5 controller damage then deals P1 one 5-damage portion.
+#[test]
+fn both_excess_fields_resolving_to_the_defender_after_the_planeswalker_leaves_is_rejected() {
+    let mut scenario = board();
+    let thrasta = thrasta(&mut scenario);
+    let jace = jace_beleren(&mut scenario);
+    let bears = grizzly_bears(&mut scenario);
+    let db = shared_card_db().expect("card database");
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    declare_attacks(
+        &mut runner,
+        vec![(thrasta, AttackTarget::Planeswalker(jace))],
+        vec![],
+    );
+    let outcome = runner.cast(bolt).target_object(jace).resolve();
+    // CR 120.3c + CR 704.5i + CR 506.4: 3 damage removes Jace's 3 loyalty counters, and leaving
+    // the battlefield removes it from combat.
+    assert_eq!(outcome.zone_of(jace), Zone::Graveyard, "the Bolt resolved");
+    assert!(outcome.state().stack.is_empty());
+    block_and_reach_damage_prompt(&mut runner, vec![(bears, thrasta)]);
+    assert_attacker_prompt(&runner, thrasta, 7, &[bears]);
+
+    assert_rejected_unchanged(&mut runner, assign_attacker(vec![(bears, 2)], 2, 3));
+
+    let life_before = runner.life(P1);
+    let result = runner
+        .act(assign_attacker(vec![(bears, 2)], 0, 5))
+        .expect("lethal to the Bears, then all 5 excess to the defending player, is legal");
+    let thrasta_damage: Vec<(TargetRef, u32)> = result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: true,
+                ..
+            } if *source_id == thrasta => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        thrasta_damage
+            .iter()
+            .filter(|(target, _)| *target == TargetRef::Player(P1))
+            .collect::<Vec<_>>(),
+        vec![&(TargetRef::Player(P1), 5)],
+        "one 5-damage portion to the defending player, got {thrasta_damage:?}"
+    );
+    assert_eq!(life_before - runner.life(P1), 5);
+    assert_eq!(zone(&runner, bears), Zone::Graveyard);
     finish_combat(&mut runner);
 }
 
