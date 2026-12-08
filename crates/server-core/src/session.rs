@@ -4804,13 +4804,14 @@ mod tests {
         assert_eq!(session.state.stack.back().unwrap().source_id, ankh);
         assert!(!view(&session.state, P1).auto_pass_recommended);
         assert!(session.handle_interaction(&guest, queued).is_err());
+        // The guest's standing Auto-pass answers the host's Ankh trigger itself, so
+        // the window is the host's (Full control), never the guest's.
         assert_eq!(
             session.state.waiting_for,
-            WaitingFor::Priority { player: P1 }
+            WaitingFor::Priority { player: P0 }
         );
-        assert!(session.state.priority_passes.is_empty());
-        assert!(filter_state_for_player(&session.state, P1).priority_passing_interrupted(P1));
-        assert!(!filter_state_for_player(&session.state, P0).priority_passing_interrupted(P1));
+        assert!(session.state.priority_passes.contains(&P1));
+        assert!(session.state.priority_passing_interrupted.is_empty());
 
         session
             .handle_action(&host, GameAction::Concede { player_id: P0 })
@@ -9597,6 +9598,192 @@ mod tests {
         let (code, token0) = mgr.create_game(make_deck(), None);
         let (token1, _) = join_game(&mut mgr, &code, make_deck(), None).expect("second seat joins");
         (mgr, code, token0, token1)
+    }
+
+    /// Four authenticated seats in Two-Headed Giant (teams {0, 1} and {2, 3}),
+    /// opening hands kept, at the first priority window. Returns the tokens by
+    /// seat, the seat holding the window and its teammate.
+    fn started_two_headed_giant_game() -> (SessionManager, String, Vec<String>, PlayerId, PlayerId)
+    {
+        let mut mgr = SessionManager::new();
+        let (code, token0) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                4,
+                MatchConfig::default(),
+                Some(FormatConfig::two_headed_giant()),
+            )
+            .expect("supported format config");
+        let mut tokens = vec![token0];
+        for _ in 0..3 {
+            let (token, _) =
+                join_game(&mut mgr, &code, make_deck(), None).expect("a teammate seat joins");
+            tokens.push(token);
+        }
+        keep_opening_hands(&mgr, &code, &tokens);
+        let WaitingFor::Priority { player: holder } =
+            mgr.try_session(&code).unwrap().state.waiting_for.clone()
+        else {
+            panic!("reach guard: the kept game opens a priority window");
+        };
+        let teammate = PlayerId(holder.0 ^ 1);
+        (mgr, code, tokens, holder, teammate)
+    }
+
+    /// The engine-issued Pass turn submission `viewer` may send right now.
+    fn pass_turn_offer(state: &GameState, viewer: PlayerId) -> Option<InteractionSubmission> {
+        let filtered = filter_state_for_player(state, viewer);
+        engine::game::derived_views::derive_filtered_views(state, &filtered, Some(viewer))
+            .pass_turn_submission
+    }
+
+    fn end_of_turn() -> AutoPassMode {
+        AutoPassMode::UntilTurnBoundary {
+            until: engine::types::game_state::TurnBoundary::EndOfCurrentTurn,
+        }
+    }
+
+    /// CR 805.5b + CR 117.3d: a Pass turn captured on one decision is never spent
+    /// on a newer one. In Two-Headed Giant the holder's teammate passes for
+    /// itself through the authenticated session, leaving the same holder, phase
+    /// and stack; the holder's captured submission is then refused and changes
+    /// nothing, while the offer published for the new decision installs.
+    #[test]
+    fn a_stale_pass_turn_capture_is_refused_after_a_teammates_public_pass() {
+        use engine::types::game_state::{AutoPassRequest, FirstPass, TurnBoundary};
+
+        let (mgr, code, tokens, holder, teammate) = started_two_headed_giant_game();
+        let holder_token = tokens[usize::from(holder.0)].clone();
+        let teammate_token = tokens[usize::from(teammate.0)].clone();
+        let (captured, phase, stack) = {
+            let session = mgr.try_session(&code).unwrap();
+            (
+                pass_turn_offer(&session.state, holder).expect("the holder is offered Pass turn"),
+                session.state.phase,
+                session.state.stack.clone(),
+            )
+        };
+
+        mgr.try_session(&code)
+            .unwrap()
+            .handle_action(
+                &teammate_token,
+                GameAction::SetAutoPass {
+                    mode: AutoPassRequest::UntilTurnBoundary {
+                        until: TurnBoundary::EndOfCurrentTurn,
+                        first_pass: FirstPass::Unconditional,
+                    },
+                },
+            )
+            .expect("the teammate passes for itself");
+        let before = mgr.try_session(&code).unwrap().state.clone();
+        assert_eq!(
+            before.waiting_for,
+            WaitingFor::Priority { player: holder },
+            "reach guard: the same holder"
+        );
+        assert_eq!(
+            (before.phase, &before.stack),
+            (phase, &stack),
+            "reach guard: same phase and stack"
+        );
+        assert!(
+            before.priority_passes.contains(&teammate) && !before.priority_passes.contains(&holder),
+            "reach guard: only the teammate has passed"
+        );
+
+        let stale = mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_interaction_with_rejection(&holder_token, captured.clone());
+        match stale {
+            Err(SessionActionError::Rejected(rejection)) => assert_eq!(
+                rejection.code,
+                engine::types::action_rejection::ActionRejectionCode::StaleInteraction,
+                "the capture answered an older decision"
+            ),
+            Err(error) => panic!("the capture must be refused as stale, got: {error:?}"),
+            Ok(_) => panic!("the capture answered an older decision and must be refused"),
+        }
+        {
+            let session = mgr.try_session(&code).unwrap();
+            let after = &session.state;
+            assert_eq!(after.waiting_for, before.waiting_for);
+            assert_eq!(after.priority_passes, before.priority_passes);
+            assert_eq!(after.stack, before.stack);
+            assert_eq!(after.auto_pass.get(&holder), None, "no request installed");
+            assert!(!after.pass_turn_shortcuts.contains_key(&holder));
+        }
+
+        let fresh = pass_turn_offer(&mgr.try_session(&code).unwrap().state, holder)
+            .expect("the new decision is offered Pass turn");
+        assert_ne!(fresh, captured, "the new decision has its own submission");
+        mgr.try_session(&code)
+            .unwrap()
+            .handle_interaction(&holder_token, fresh)
+            .expect("the current submission is admitted");
+        let session = mgr.try_session(&code).unwrap();
+        let after = &session.state;
+        assert_eq!(after.auto_pass.get(&holder), Some(&end_of_turn()));
+        assert_eq!(
+            after
+                .pass_turn_shortcuts
+                .get(&holder)
+                .map(|record| record.installer),
+            Some(holder)
+        );
+    }
+
+    /// The control: with no intervening action the captured Pass turn is
+    /// admitted once and installs the holder's reaction-aware request.
+    #[test]
+    fn an_unchanged_pass_turn_capture_installs_the_request() {
+        let (mgr, code, tokens, holder, teammate) = started_two_headed_giant_game();
+        let holder_token = tokens[usize::from(holder.0)].clone();
+        let captured = pass_turn_offer(&mgr.try_session(&code).unwrap().state, holder)
+            .expect("the holder is offered Pass turn");
+
+        mgr.try_session(&code)
+            .unwrap()
+            .handle_interaction(&holder_token, captured.clone())
+            .expect("the unchanged decision admits its Pass turn");
+
+        {
+            let session = mgr.try_session(&code).unwrap();
+            let after = &session.state;
+            assert_eq!(after.auto_pass.get(&holder), Some(&end_of_turn()));
+            assert_eq!(
+                after
+                    .pass_turn_shortcuts
+                    .get(&holder)
+                    .map(|record| record.installer),
+                Some(holder)
+            );
+            assert_eq!(
+                after.auto_pass.get(&teammate),
+                None,
+                "the holder's press installs nothing for the teammate"
+            );
+        }
+        // The install is a fresh decision boundary, so the spent submission's
+        // interaction no longer exists: it is refused as stale, not for any
+        // unrelated reason.
+        match mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_interaction_with_rejection(&holder_token, captured)
+        {
+            Err(SessionActionError::Rejected(rejection)) => assert_eq!(
+                rejection.code,
+                engine::types::action_rejection::ActionRejectionCode::StaleInteraction,
+                "the same submission is spent once"
+            ),
+            Err(error) => panic!("the spent submission must be refused as stale, got: {error:?}"),
+            Ok(_) => panic!("the same submission is spent once"),
+        };
     }
 
     #[test]

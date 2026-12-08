@@ -1,0 +1,278 @@
+{
+  "name": "Hela's Arcanum",
+  "mana_cost": {
+    "type": "Cost",
+    "shards": [
+      "Black",
+      "Black"
+    ],
+    "generic": 3
+  },
+  "card_type": {
+    "supertypes": [],
+    "core_types": [
+      "Instant"
+    ],
+    "subtypes": [
+      "Arcane"
+    ]
+  },
+  "power": null,
+  "toughness": null,
+  "loyalty": null,
+  "defense": null,
+  "oracle_text": "Choose up to five {P} worth of modes. You may choose the same mode more than once.\n{P} — Target creature gets +1/+0 and gains deathtouch until end of turn.\n{P}{P} — Until end of turn, target creature gains \"When this creature dies, return it to the battlefield tapped under its owner's control.\"\n{P}{P}{P} — Destroy each non-Zombie creature with power 3 or less.",
+  "non_ability_text": null,
+  "flavor_name": null,
+  "keywords": [],
+  "abilities": [
+    {
+      "kind": "Spell",
+      "effect": {
+        "type": "GenericEffect",
+        "static_abilities": [
+          {
+            "mode": "Continuous",
+            "affected": {
+              "type": "ParentTarget"
+            },
+            "modifications": [
+              {
+                "type": "AddPower",
+                "value": 1
+              },
+              {
+                "type": "AddToughness",
+                "value": 0
+              },
+              {
+                "type": "AddKeyword",
+                "keyword": "Deathtouch"
+              }
+            ],
+            "condition": null,
+            "affected_zone": null,
+            "effect_zone": null,
+            "active_zones": [],
+            "characteristic_defining": false,
+            "description": "get +1/+0 and gains deathtouch"
+          }
+        ],
+        "duration": "UntilEndOfTurn",
+        "target": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature"
+          ],
+          "controller": null,
+          "properties": []
+        }
+      },
+      "cost": null,
+      "sub_ability": null,
+      "duration": "UntilEndOfTurn",
+      "description": null,
+      "target_prompt": null,
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "forward_result": false,
+      "pawprint_row": {
+        "block": 0,
+        "line": 1
+      }
+    },
+    {
+      "kind": "Spell",
+      "effect": {
+        "type": "GenericEffect",
+        "static_abilities": [
+          {
+            "mode": "Continuous",
+            "affected": {
+              "type": "ParentTarget"
+            },
+            "modifications": [
+              {
+                "type": "GrantTrigger",
+                "trigger": {
+                  "mode": "ChangesZone",
+                  "execute": {
+                    "kind": "Spell",
+                    "effect": {
+                      "type": "ChangeZone",
+                      "origin": "Graveyard",
+                      "destination": "Battlefield",
+                      "target": {
+                        "type": "SelfRef"
+                      },
+                      "owner_library": false,
+                      "enter_transformed": false,
+                      "enter_tapped": true,
+                      "enters_attacking": false
+                    },
+                    "cost": null,
+                    "sub_ability": null,
+                    "duration": null,
+                    "description": null,
+                    "target_prompt": null,
+                    "condition": null,
+                    "optional_targeting": false,
+                    "optional": false,
+                    "forward_result": false
+                  },
+                  "valid_card": {
+                    "type": "SelfRef"
+                  },
+                  "origin": "Battlefield",
+                  "destination": "Graveyard",
+                  "trigger_zones": [
+                    "Graveyard"
+                  ],
+                  "phase": null,
+                  "optional": false,
+                  "damage_kind": "Any",
+                  "secondary": false,
+                  "valid_target": null,
+                  "valid_source": null,
+                  "description": "When ~ dies, return it to the battlefield tapped under its owner's control.",
+                  "constraint": null,
+                  "condition": null,
+                  "batched": false
+                }
+              }
+            ],
+            "condition": null,
+            "affected_zone": null,
+            "effect_zone": null,
+            "active_zones": [],
+            "characteristic_defining": false,
+            "description": "gain \"When ~ dies, return it to the battlefield tapped under its owner's control.\""
+          }
+        ],
+        "duration": "UntilEndOfTurn",
+        "target": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature"
+          ],
+          "controller": null,
+          "properties": []
+        }
+      },
+      "cost": null,
+      "sub_ability": null,
+      "duration": "UntilEndOfTurn",
+      "description": null,
+      "target_prompt": null,
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "forward_result": false,
+      "pawprint_row": {
+        "block": 0,
+        "line": 2
+      }
+    },
+    {
+      "kind": "Spell",
+      "effect": {
+        "type": "DestroyAll",
+        "target": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature",
+            {
+              "Non": {
+                "Subtype": "Zombie"
+              }
+            }
+          ],
+          "controller": null,
+          "properties": [
+            {
+              "type": "PtComparison",
+              "stat": "Power",
+              "scope": "Current",
+              "comparator": "LE",
+              "value": {
+                "type": "Fixed",
+                "value": 3
+              }
+            }
+          ]
+        },
+        "cant_regenerate": false
+      },
+      "cost": null,
+      "sub_ability": null,
+      "duration": null,
+      "description": null,
+      "target_prompt": null,
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "forward_result": false,
+      "pawprint_row": {
+        "block": 0,
+        "line": 3
+      }
+    }
+  ],
+  "triggers": [],
+  "static_abilities": [],
+  "replacements": [],
+  "color_override": null,
+  "color_identity": [
+    "Black"
+  ],
+  "scryfall_oracle_id": "4332a59b-f4b5-45c9-8a59-5baa59b46153",
+  "modal": {
+    "min_choices": 0,
+    "max_choices": 5,
+    "mode_count": 3,
+    "mode_descriptions": [
+      "Target creature gets +1/+0 and gains deathtouch until end of turn.",
+      "Until end of turn, target creature gains \"When ~ dies, return it to the battlefield tapped under its owner's control.\"",
+      "Destroy each non-Zombie creature with power 3 or less."
+    ],
+    "allow_repeat_modes": true,
+    "mode_pawprints": [
+      1,
+      2,
+      3
+    ],
+    "chooser": {
+      "type": "Controller"
+    },
+    "pawprint_block": {
+      "id": 0,
+      "rows": [
+        {
+          "block": 0,
+          "line": 1
+        },
+        {
+          "block": 0,
+          "line": 2
+        },
+        {
+          "block": 0,
+          "line": 3
+        }
+      ]
+    }
+  },
+  "metadata": {
+    "source_printing_ids": [
+      "738f0bc9-075c-45de-a1c3-7509b8bdb55b"
+    ]
+  },
+  "legalities": {},
+  "printings": [
+    "MDD"
+  ],
+  "rarities": [
+    "rare"
+  ]
+}

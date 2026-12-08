@@ -14,6 +14,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { getPlayerId, useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import { previewAutomaticManaPayment } from "../../game/manaPaymentPreview.ts";
@@ -121,6 +122,7 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
   const hasPriority = useGameStore((s) =>
     canActForWaitingState && s.waitingFor?.type === "Priority",
   );
+  const { priorityPauseLit } = useStateDisplay();
 
   const playableObjectIds = useMemo(() => {
     return new Set(Object.keys(legalActionsByObject ?? {}).map(Number));
@@ -714,6 +716,7 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
               hoverY={verticalMetrics.hoverY}
               marginLeft={i === 0 ? 0 : fan.overlap}
               isPlayable={isPlayable}
+              showPlayableGlow={priorityPauseLit}
               isSelected={selectedCardId === obj.id}
               hasPriority={hasPriority}
               isMobile={isMobile}
@@ -873,6 +876,7 @@ interface HandCardProps {
   hoverY: number;
   marginLeft: string | number;
   isPlayable: boolean;
+  showPlayableGlow: boolean;
   isSelected: boolean;
   isDragging: boolean;
   hasPriority: boolean;
@@ -908,6 +912,7 @@ const HandCard = memo(function HandCard({
   hoverY,
   marginLeft,
   isPlayable,
+  showPlayableGlow,
   isSelected,
   isDragging,
   hasPriority,
@@ -991,7 +996,7 @@ const HandCard = memo(function HandCard({
   // The open chooser's ring replaces the playable glow and selection ring: all
   // three are cyan, and the ring is the one that says "this card is asking".
   const choosing = useAbilityChoiceRing(objectId);
-  const glowClass = !choosing && hasPriority && isPlayable
+  const glowClass = !choosing && showPlayableGlow && hasPriority && isPlayable
     ? "shadow-[0_0_16px_4px_rgba(34,211,238,0.6)] ring-2 ring-cyan-400"
     : "";
 

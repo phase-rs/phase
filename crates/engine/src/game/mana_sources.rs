@@ -24,7 +24,9 @@ use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
 use crate::types::card_type::Supertype;
 use crate::types::events::{GameEvent, ManaTapState};
-use crate::types::game_state::{GameState, ManaAbilityResume, ProductionOverride, WaitingFor};
+use crate::types::game_state::{
+    GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence, WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{
     ManaColor, ManaCostShard, ManaPip, ManaRestriction, ManaSourceOutput, ManaSourceQuantity,
@@ -382,6 +384,24 @@ impl ManaSourceOption {
                 },
             )
             .collect()
+    }
+
+    /// CR 608.2d: this row's selections keyed by the occurrence they belong
+    /// to, the tap of this row's own source.
+    pub(super) fn taps_for_mana_occurrence_selections(
+        &self,
+    ) -> impl Iterator<Item = (TapsForManaOccurrence, ProductionOverride)> + '_ {
+        self.taps_for_mana_overrides
+            .iter()
+            .map(|(definition, selection)| {
+                (
+                    TapsForManaOccurrence {
+                        definition: definition.clone(),
+                        tapped_source: self.object_id,
+                    },
+                    selection.clone(),
+                )
+            })
     }
 
     pub fn semantic_selection(&self, state: &GameState) -> Option<ManaSourceSelection> {
@@ -1281,6 +1301,7 @@ pub(crate) fn activate_mana_source_option_with_output(
     events: &mut Vec<GameEvent>,
     resume: ManaAbilityResume,
 ) -> Result<WaitingFor, EngineError> {
+    let start = events.len();
     let waiting_for = if let Some(ability_index) = option.ability_index {
         let ability = state
             .objects
@@ -1318,7 +1339,7 @@ pub(crate) fn activate_mana_source_option_with_output(
     } else {
         state
             .pending_taps_for_mana_overrides
-            .extend(option.taps_for_mana_overrides.iter().cloned());
+            .extend(option.taps_for_mana_occurrence_selections());
         let tapped = super::object_state::resolve_and_apply_object_edit(
             state,
             option.object_id,
@@ -1380,6 +1401,17 @@ pub(crate) fn activate_mana_source_option_with_output(
 
     if option.penalty.is_undoable() {
         record_undoable_mana_tap(state, player, option.object_id, events);
+    }
+    // CR 605.4a + CR 608.2d: the fallback tap has no mana-ability frame whose
+    // completion settles its range, so it is the last owner of the selections
+    // it wrote for its own tap. Its coupled triggered mana abilities that only
+    // add mana resolve here, using those selections, and what none of them
+    // took is released. One that does more (Overabundance's damage) is left
+    // to the caller's fixed point; this row produces one type, so that
+    // occurrence owes no choice and needs no selection.
+    if option.ability_index.is_none() {
+        super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
+        super::triggers::release_tap_selections(state, &events[start..]);
     }
     Ok(waiting_for)
 }
@@ -1499,6 +1531,10 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// a tap made after an observed one is not undoable either. A tap whose
 /// triggered mana abilities are still suspended on a choice is not recorded:
 /// their observers are collected only once the choice is answered.
+/// CR 605.4a: nor is a tap recorded when a triggered mana ability it sets off
+/// does more than add mana (Overabundance's damage, Winter's Night's "doesn't
+/// untap" effect); that ability resolves with the tap, and undo reverses only
+/// the mana and the tap ([`tap_sets_off_non_mana_triggered_mana`]).
 /// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first.
 pub(crate) fn record_undoable_mana_tap(
     state: &mut GameState,
@@ -1526,6 +1562,7 @@ pub(crate) fn record_undoable_mana_tap(
             .deferred_triggers
             .iter()
             .any(|context| context.observes_mana_production())
+        || tap_sets_off_non_mana_triggered_mana(state, player, source_id, events)
     {
         return;
     }
@@ -1534,6 +1571,41 @@ pub(crate) fn record_undoable_mana_tap(
         .entry(player)
         .or_default()
         .push(source_id);
+}
+
+/// CR 605.4a + CR 605.3b: whether a triggered mana ability that `player`'s
+/// tap of `source_id` sets off does more than add mana. It resolves with the
+/// tap (CR 605.4a): after this record on the `ability_index: None` fallback
+/// route, before it on the printed-ability and `ActivateAbility` routes.
+/// Either way an undo returns only the mana and the tap, never the ability's
+/// damage or "doesn't untap" effect. The abilities asked about come from the
+/// inline pass's own coupling builder, its condition gate included, so the
+/// record and the resolution agree on which abilities fire.
+fn tap_sets_off_non_mana_triggered_mana(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    events: &[GameEvent],
+) -> bool {
+    super::layers::flush_layers(state);
+    super::trigger_index::ensure_ready(state);
+    let state = &*state;
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::TappedForMana { player_id, source_id: tapped, .. }
+                    | GameEvent::ManaAbilityProduced { player_id, source_id: tapped, .. }
+                    if *player_id == player && *tapped == source_id
+            )
+        })
+        .any(|event| {
+            let candidates = super::trigger_index::candidates_for_event(state, event);
+            super::triggers::inline_tap_mana_trigger_abilities(state, event, candidates)
+                .iter()
+                .any(|(_, ability)| !mana_abilities::chain_is_all_mana(ability))
+        })
 }
 
 /// CR 605.3b: withdraw any undo recorded for `player`'s tap of `source_id` once
@@ -2225,14 +2297,17 @@ pub(crate) fn trigger_chain_benefits_controller(trigger: &TriggerDefinition) -> 
 /// ability — mode `TapsForMana`, `ManaAbilityProduced`, or `ManaAdded` whose `execute` chain contains
 /// any effect other than mana production.
 ///
-/// Such a trigger FAILS CR 605.1b's mana-ability criteria (it does not "add mana
-/// to a player's mana pool when it resolves"), so it goes on the stack and uses
-/// a priority window (CR 603.3) — unlike a pure-mana tap trigger, which is a
-/// mana ability that resolves inline without the stack (CR 605.4a). That stack
-/// use is exactly why a beneficial one is worth holding for. A whole-`Effect::Mana`
-/// chain (the aura mana-fixing case: Utopia Sprawl, Fertile Ground) is excluded —
-/// mirrors `chain_has_non_mana_effect`, but here the top-level `execute.effect`
-/// is also inspected (it carries the trigger's own effect, not mana production).
+/// When no link of that chain adds mana, the trigger fails CR 605.1b and goes on
+/// the stack, using a priority window (CR 605.5a, CR 603.3); that stack use is why
+/// a beneficial one is worth holding for. When the chain also adds mana
+/// (Overabundance, Barbflare Gremlin, Winter's Night) it is a triggered mana
+/// ability that resolves immediately without the stack (CR 605.1, CR 605.4a), and
+/// this predicate over-approximates it; no such printed chain passes
+/// [`trigger_chain_benefits_controller`], so no hold decision reads the
+/// over-approximation. A whole-`Effect::Mana` chain (the aura mana-fixing case:
+/// Utopia Sprawl, Fertile Ground) is excluded — mirrors
+/// `chain_has_non_mana_effect`, but here the top-level `execute.effect` is also
+/// inspected (it carries the trigger's own effect, not mana production).
 pub(crate) fn is_non_mana_tap_trigger(trigger: &TriggerDefinition) -> bool {
     matches!(
         trigger.mode,
@@ -3413,17 +3488,30 @@ fn usable_mana_ability_net(
     Some(gross.saturating_sub(activation_cost))
 }
 
+/// Which of the mana abilities auto-tap cannot activate a payment query counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManualManaAbilityScope {
+    /// Every one: a non-tap cost, a tap cost that chooses an object, or a
+    /// payer-decided resolution (reveal-then-mana, inline preamble).
+    AnyManual,
+    /// CR 107.1c + CR 701.20a: only a reveal-then-mana ability (Metalworker),
+    /// which reads hand cards without moving them.
+    HandReveal,
+}
+
 /// CR 117.1d + CR 601.2g: True when cost payment can involve a currently
 /// activatable mana ability that auto-tap cannot activate for the player: a
 /// non-tap ability (Treasure/Spawn/KCI-style sacrifice mana, unrestricted
 /// discard mana, pay-life mana abilities, etc.), or a `{T}` ability whose cost
 /// asks the player to choose an object (Phyrexian Tower's sacrifice, Holdout
-/// Settlement's tapped creature).
+/// Settlement's tapped creature). `scope` narrows the set to reveal-then-mana
+/// abilities (CR 107.1c), which read hand cards without moving them.
 pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
     state: &GameState,
     controller: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
+    scope: ManualManaAbilityScope,
 ) -> bool {
     state.battlefield.iter().any(|&object_id| {
         if Some(object_id) == exclude {
@@ -3439,25 +3527,31 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
             if ability.kind != AbilityKind::Activated || !mana_abilities::is_mana_ability(ability) {
                 return false;
             }
-            // Choice-free tap-cost and unambiguous self-sacrifice abilities
-            // (Sol Ring, Gold, Treasure) are already covered by
-            // `is_active_tap_mana_ability` on the auto-tap path; a tap cost that
-            // chooses an object (CR 605.3a) belongs here with the ambiguous
-            // non-tap costs (KCI's "Sacrifice an artifact", discard, pay-life).
-            // A reveal-then-mana ability (Metalworker) is never auto-tapped: its
-            // reveal is the payer's choice at resolution (CR 107.1c), so it stays
-            // here even though its cost is a plain {T}. An inline-preamble ability
-            // (Empowered Autogenerator) likewise resolves its counter and colour
-            // choice live, which auto-tap does not drive.
-            let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
-                || crate::types::ability::inline_mana_preamble(ability).is_some();
-            if !payer_chooses_at_resolution
-                && ((has_tap_component(&ability.cost)
-                    && !mana_abilities::cost_requires_object_choice(
-                        state, controller, object_id, ability,
-                    ))
-                    || has_unambiguous_self_sacrifice_component(&ability.cost))
-            {
+            let in_scope = match scope {
+                ManualManaAbilityScope::HandReveal => reveal_then_mana_shape(ability).is_some(),
+                ManualManaAbilityScope::AnyManual => {
+                    // Choice-free tap-cost and unambiguous self-sacrifice abilities
+                    // (Sol Ring, Gold, Treasure) are already covered by
+                    // `is_active_tap_mana_ability` on the auto-tap path; a tap cost
+                    // that chooses an object (CR 605.3a) belongs here with the
+                    // ambiguous non-tap costs (KCI's "Sacrifice an artifact",
+                    // discard, pay-life). A reveal-then-mana ability (Metalworker) is
+                    // never auto-tapped: its reveal is the payer's choice at
+                    // resolution (CR 107.1c), so it stays here even though its cost
+                    // is a plain {T}. An inline-preamble ability (Empowered
+                    // Autogenerator) likewise resolves its counter and colour choice
+                    // live, which auto-tap does not drive.
+                    let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
+                        || crate::types::ability::inline_mana_preamble(ability).is_some();
+                    payer_chooses_at_resolution
+                        || !((has_tap_component(&ability.cost)
+                            && !mana_abilities::cost_requires_object_choice(
+                                state, controller, object_id, ability,
+                            ))
+                            || has_unambiguous_self_sacrifice_component(&ability.cost))
+                }
+            };
+            if !in_scope {
                 return false;
             }
             if !mana_abilities::can_activate_mana_ability_now(

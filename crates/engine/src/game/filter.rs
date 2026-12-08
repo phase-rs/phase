@@ -5380,6 +5380,91 @@ pub fn matches_target_filter_against_face_scoped(
     target_filter_face_state(face, filter, scope) == Some(true)
 }
 
+/// Whether `target_filter_face_state` answers a filter without reading the face.
+#[derive(Clone, Copy)]
+pub(crate) enum FaceFilterRead {
+    /// The evaluator answers this filter without reading the face, and the answer is a
+    /// match: every face is admitted.
+    AdmitsEveryFace,
+    /// The face must be typed and handed to the evaluator, which stays the single
+    /// authority (including for filters it rejects without reading the face, such as
+    /// `TargetFilter::None` and the live-object forms).
+    ReadsFace,
+}
+
+/// How `target_filter_face_state` answers `filter`: independently of the face, or by
+/// reading it. The match is exhaustive so a new `TargetFilter` variant must be
+/// classified here.
+pub(crate) fn face_filter_read(filter: &TargetFilter) -> FaceFilterRead {
+    match filter {
+        // Restates `target_filter_face_state`'s `TargetFilter::Any => Some(true)` arm:
+        // the evaluator answers `Any` without reading the face.
+        TargetFilter::Any => FaceFilterRead::AdmitsEveryFace,
+        // Every other filter defers to `target_filter_face_state` on the typed face.
+        TargetFilter::None
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Typed(_)
+        | TargetFilter::Not { .. }
+        | TargetFilter::Or { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => FaceFilterRead::ReadsFace,
+    }
+}
+
 /// Three-state evaluation of a `TargetFilter` against a bare `CardFace`.
 ///
 /// `Some(true)`/`Some(false)` = definitely matches / definitely does not.
@@ -7827,6 +7912,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         keywords: lki.keywords.clone(),
         trigger_definitions: Vec::new(),
         trigger_source_context: None,
+        departure_copy: None,
         power: lki.power,
         toughness: lki.toughness,
         // CR 208.4b + CR 613.4b: Carry base P/T into the synthesized record so
@@ -13022,10 +13108,14 @@ fn matches_filter_prop(
         // restricted card-type choice ("Choose creature or land"), as a
         // capitalized `Label` that names a card type — `chosen_card_type_of`
         // resolves both forms to a `CoreType`.
-        FilterProp::IsChosenCardType => {
-            crate::game::game_object::chosen_card_type_of(&source.chosen_attributes)
-                .is_some_and(|chosen| obj.card_types.core_types.contains(&chosen))
-        }
+        FilterProp::IsChosenCardType => source
+            .ability
+            .and_then(|ability| ability.instruction_card_type)
+            .map_or_else(
+                || crate::game::game_object::chosen_card_type_of(&source.chosen_attributes),
+                |binding| binding.answer,
+            )
+            .is_some_and(|chosen| obj.card_types.core_types.contains(&chosen)),
         FilterProp::MatchesLastChosenCardPredicate => matches_last_chosen_card_predicate(
             &state.last_named_choice,
             &obj.card_types.core_types,
@@ -29352,6 +29442,7 @@ mod tests {
             keywords: vec![Keyword::Changeling],
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
+            departure_copy: None,
             power: Some(2),
             toughness: Some(3),
             base_power: Some(2),
@@ -33422,6 +33513,7 @@ mod attached_set_host_filter_tests {
         let source = creature(&mut state, PlayerId(0), "Trigger source");
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(source, host)],
+            blocker_incarnations: Vec::new(),
         });
         let filter = host_filter(TargetFilter::ParentTarget);
         let mut ability = ability(destroyed(), vec![]);
@@ -33893,6 +33985,7 @@ mod attached_set_host_filter_tests {
         // fire).
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         });
         let source_ctx = FilterContext::from_source_with_controller(blocker, PlayerId(0));
         assert!(matches_target_filter(

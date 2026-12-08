@@ -115,6 +115,7 @@ fn set_etb_event(state: &mut GameState, entering: ObjectId) {
             block_pairs: Vec::new(),
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
+            departure_copy: None,
             co_departed: Vec::new(),
             co_entered: Vec::new(),
             instruction_lead: None,

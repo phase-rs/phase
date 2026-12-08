@@ -415,12 +415,12 @@ pub fn resolve(
 
     bind_contextual_filter_to_condition(&mut condition, &ability.targets);
 
-    // CR 603.7b: "until your next turn" is fixed at CREATION. The parser emits the
+    // CR 603.7b: The next-turn window is fixed at creation. The parser emits the
     // symbolic `AfterCreationTurn` floor (compile-time AST has no runtime turn
     // number); stamp it to the actual creation turn here, mirroring the
     // `AtNextPhaseForPlayer` gate rewrite below.
     if let DelayedTriggerCondition::WheneverEvent {
-        expiry: crate::types::ability::WheneverEventExpiry::UntilControllersNextTurn { after },
+        expiry: crate::types::ability::WheneverEventExpiry::UntilControllersNextTurn { after, .. },
         ..
     } = &mut condition
     {
@@ -4181,6 +4181,7 @@ mod tests {
         let attacking_bear = ObjectId(10);
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(blocker_asp, attacking_bear)],
+            blocker_incarnations: Vec::new(),
         });
 
         let effect_def = AbilityDefinition::new(
@@ -4831,6 +4832,7 @@ mod tests {
                     trigger: Box::new(trigger),
                     expiry: WheneverEventExpiry::UntilControllersNextTurn {
                         after: TurnGate::AfterCreationTurn,
+                        ends: crate::types::ability::NextTurnExpiryBoundary::Start,
                     },
                 },
                 effect: Box::new(effect_def),
@@ -4853,6 +4855,7 @@ mod tests {
             *expiry,
             WheneverEventExpiry::UntilControllersNextTurn {
                 after: TurnGate::After(7),
+                ends: crate::types::ability::NextTurnExpiryBoundary::Start,
             },
             "AfterCreationTurn must be stamped to After(creation turn = 7)"
         );

@@ -155,6 +155,7 @@ function renderPermanent(
   undoableTapObjectIds = new Set<number>(),
   manaTappableObjectIds = new Set<number>(),
   combat: { committedAttackerIds?: Set<number>; incomingAttackerCounts?: Map<number, number> } = {},
+  showActivationRings = true,
 ) {
   return render(
     <BoardInteractionContext.Provider
@@ -167,6 +168,7 @@ function renderPermanent(
         manaTappableObjectIds,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds: new Set(),
+        showActivationRings,
         undoableTapObjectIds,
         validAttackerIds: new Set(),
         validTargetObjectIds,
@@ -2680,6 +2682,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set([39]),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -2790,6 +2793,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set([40]),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -2852,6 +2856,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set([41]),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -2904,6 +2909,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -2991,6 +2997,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -3053,6 +3060,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -3117,6 +3125,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -3376,13 +3385,12 @@ describe("PermanentCard", () => {
       const ringOf = (container: HTMLElement) =>
         container.querySelector<HTMLElement>('[data-ability-choice-ring="true"]');
 
-      it("draws the approved ring on Prodigal Pyromancer exactly while its chooser is open", () => {
+      it.each([false, true])("draws the approved chooser ring with passive activation rings %s", (showActivationRings) => {
         seedPrintedActivation();
         usePreferencesStore.setState({ confirmActivations: true });
-        const { container } = renderPermanent(new Set(), new Set(), new Set(), new Set([1]));
+        const { container } = renderPermanent(new Set(), new Set(), new Set(), new Set([1]), new Set(), new Set(), {}, showActivationRings);
         expect(ringOf(container)).toBeNull();
-        // The "you can act on this" glow is the same cyan; it gives way to the ring.
-        expect(affordanceHighlightClass(container)).toContain("ring-cyan-400");
+        expect(affordanceHighlightClass(container)?.includes("ring-cyan-400") ?? false).toBe(showActivationRings);
 
         fireEvent.click(screen.getByLabelText("Prodigal Pyromancer"));
         expect(affordanceHighlightClass(container)).toBeUndefined();
@@ -3394,7 +3402,7 @@ describe("PermanentCard", () => {
 
         act(() => useUiStore.getState().setPendingAbilityChoice(null));
         expect(ringOf(container)).toBeNull();
-        expect(affordanceHighlightClass(container)).toContain("ring-cyan-400");
+        expect(affordanceHighlightClass(container)?.includes("ring-cyan-400") ?? false).toBe(showActivationRings);
       });
 
       it("keeps the ring while the chooser is peeked away and follows a replaced prompt", () => {

@@ -1825,10 +1825,8 @@ fn restore_accepting_frame_operands(
 /// PRESENCE (not `min >= 2`) so a future "any number of target players each …"
 /// host (`Some { max: None }`, `min: 0`) is not false-negatived; the runtime
 /// resolved-to-<2-players case is handled separately by the by-exclusion
-/// fail-closed read (→ 0). Parker Luck (`multi_target` present) keeps its parsed
-/// `LoseLife`; Keen Duelist ("you and target opponent each", lowered to
-/// `RevealTop { player: Any }`, no `multi_target`) stays honest-red until its
-/// compound-subject distribution is built.
+/// fail-closed read (→ 0). A coordinated reveal can also prove its pair with
+/// the controller-and-declared-player scope shared by its crosswise consumer.
 pub(super) fn gate_other_revealed_card_on_multiplayer_reveal(def: &mut AbilityDefinition) {
     if chain_has_multiplayer_reveal(def) {
         return;
@@ -2079,9 +2077,19 @@ pub(super) fn refuse_unenforced_aggregate_resolution_selection(def: &mut Ability
     });
 }
 
-/// True when any def in the chain is a `RevealTop` carrying a `multi_target` spec.
+/// Find a targeted reveal fan-out or a coordinated reveal with its scoped reader.
 fn chain_has_multiplayer_reveal(def: &AbilityDefinition) -> bool {
-    if matches!(&*def.effect, Effect::RevealTop { .. }) && def.multi_target.is_some() {
+    if matches!(&*def.effect, Effect::RevealTop { .. })
+        && (def.multi_target.is_some()
+            || matches!(
+                &def.player_scope,
+                Some(PlayerFilter::AnyOf { filters })
+                    if filters.as_slice() == [PlayerFilter::Controller, PlayerFilter::TargetPlayer]
+            ) && def.sub_ability.as_deref().is_some_and(|reader| {
+                reader.player_scope == def.player_scope
+                    && effect_reads_other_revealed_card(&reader.effect)
+            }))
+    {
         return true;
     }
     def.sub_ability
@@ -18507,10 +18515,7 @@ mod tests {
     /// snake_case CATEGORY key belonging to a named producer, not a clause-gap
     /// verdict and not the clause's first word.
     ///
-    /// This producer has no corpus witness at the phase base (Parker Luck keeps its
-    /// lowered `LoseLife` because `multi_target` is present; Keen Duelist fails
-    /// closed further upstream), so the gate is driven directly here — the only
-    /// venue where the rewritten node is observable at all.
+    /// Exercise the gate directly with an anaphor whose reveal proof is absent.
     #[test]
     fn other_revealed_card_gap_uses_a_category_key_not_a_clause_gap_verdict() {
         const CLASS_FRAGMENT: &str =
