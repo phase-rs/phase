@@ -204,6 +204,44 @@ describe("owner art reads per-oracle shards through private resources", () => {
     expect(recorder.shards().map((request) => request.path)).toEqual(["/scryfall-printings-shard-7.json"]);
   });
 
+  // release() ends the name-only prepare's right to lease: without the generation bump the stale
+  // prepare would lease Eternal Witness's shard after release and no idle grace would ever drop it.
+  it("a name-only prepare released while it awaited leases no shard afterwards", async () => {
+    vi.useFakeTimers();
+    const recorder = stub();
+    const service = await boot(recorder);
+    const released = service.createOwnerArtCatalogReader();
+    const stale = released.prepare({ cardName: "Eternal Witness", faceIndex: 0, offline: false });
+    released.release();
+    await stale;
+    const second = service.createOwnerArtCatalogReader();
+    await second.prepare(lookup(WITNESS_ORACLE));
+    expect(second.read(lookup(WITNESS_ORACLE)).printings).not.toBeNull();
+    second.release();
+    await vi.advanceTimersByTimeAsync(2000); // OWNER_ART_IDLE_GRACE_MS
+    expect(service.createOwnerArtCatalogReader().read(lookup(WITNESS_ORACLE)).printings).toBeNull();
+  });
+
+  // A name-only prepare that is superseded while its shard read is held must not go on to read the
+  // singletons sidecar for its finished printing: the newer prepare owns the reader.
+  it("a name-only prepare superseded during its shard read does not read the singletons sidecar", async () => {
+    const gate = deferred();
+    const recorder = stub((request) => request.path === "/scryfall-printings-shard-3.json" ? gate.promise : undefined);
+    const service = await boot(recorder);
+    const reader = service.createOwnerArtCatalogReader();
+    const stale = reader.prepare({
+      cardName: "Eternal Witness", faceIndex: 0, offline: false, finishedPrinting: { setCode: "zzz", collectorNumber: "999" },
+    });
+    await vi.waitFor(() => expect(recorder.shards().map((request) => request.path))
+      .toEqual(["/scryfall-printings-shard-3.json"]));
+    const live = reader.prepare(lookup(WAR_ROOM_ORACLE));
+    gate.open();
+    await Promise.all([stale, live]);
+    await flush();
+    expect(reader.read(lookup(WAR_ROOM_ORACLE)).printings).not.toBeNull();
+    expect(recorder.requests.some((request) => request.path === "/scryfall-printings-singletons.json")).toBe(false);
+  });
+
   it("does not read the singletons sidecar when the oracle's list admits the finished printing", async () => {
     const recorder = stub();
     const service = await boot(recorder);

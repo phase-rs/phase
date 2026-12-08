@@ -1987,10 +1987,10 @@ async function acquireOwnerSnapshot<T>(
  * loader (`PRINTINGS_SHARD_LOAD_LIMIT`); a reader leases one shard resource at a
  * time. Each reader retains its prepared resources until release(); its current
  * locale replaces the previous locale lease. A prepare that release() or a newer
- * prepare superseded while it awaited leases nothing further. Last-consumer release keeps settled data
- * for 2000 ms to cover rapid remounts/toggles, then drops snapshots, name indexes
- * and unused locale and printings-shard entries. In-flight completions with no
- * consumers are discarded.
+ * prepare superseded while it awaited leases nothing further. Last-consumer
+ * release keeps settled data for 2000 ms to cover rapid remounts/toggles, then
+ * drops snapshots, name indexes and unused locale and printings-shard entries.
+ * In-flight completions with no consumers are discarded.
  * Online callers joining a cache-only miss coalesce one online acquisition;
  * failed online attempts do not automatically retry. Network permission is checked
  * against live consumers immediately before fetch, including caller connectivity.
