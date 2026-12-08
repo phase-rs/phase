@@ -343,7 +343,7 @@ describe("engine worker — requests", () => {
     try {
       await client.initialize();
       await (fakeSelf.onmessage as (message: { data: unknown }) => Promise<void>)({
-        data: { type: "loadCardDb", id: 700, cardDataText: "{}" },
+        data: { type: "loadCardDb", id: 700, cardData: new TextEncoder().encode("{}") },
       });
       const deck = { player: { main_deck: ["Typhoid Rats"] } };
       const result = method === "initializeGame"
