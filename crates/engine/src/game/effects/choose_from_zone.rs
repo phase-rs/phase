@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::types::game_state::RandomDraw;
 use rand::seq::IndexedRandom; // rand 0.9: `choose_multiple` on `[T]` lives here.
 
@@ -13,8 +15,8 @@ use crate::types::ability::{
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    DeferredSubstitutes, GameState, PendingPerPlayerZoneChoice, ResolvingTriggerContext,
-    StackEntryKind, WaitingFor, ZoneOpponentChooserPurpose,
+    GameState, PendingPerPlayerZoneChoice, ResolvingTriggerContext, StackEntryKind, WaitingFor,
+    ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::player::PlayerId;
@@ -1170,7 +1172,7 @@ fn next_pool(
     ability: &ResolvedAbility,
     spec: &PerPlayerSpec,
     remaining: &[PlayerId],
-    deferred_substitutes: &DeferredSubstitutes,
+    deferred_substitutes: &BTreeMap<PlayerId, Option<PlayerId>>,
     tracked_pool: Option<TrackedSetId>,
     prior_choices: &PublicZoneChoices,
 ) -> NextPool {
@@ -1253,7 +1255,7 @@ fn admit_per_player_park(state: &GameState, ability: &ResolvedAbility) -> Result
 struct PerPlayerCursor {
     prior_choices: PublicZoneChoices,
     completed_players: Vec<PlayerId>,
-    deferred_substitutes: DeferredSubstitutes,
+    deferred_substitutes: BTreeMap<PlayerId, Option<PlayerId>>,
     /// Players not yet chosen for (never including `current`).
     remaining: Vec<PlayerId>,
     /// The player whose pool choice is pending; `None` while the order is.

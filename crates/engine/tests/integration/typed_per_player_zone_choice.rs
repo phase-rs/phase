@@ -2081,7 +2081,8 @@ fn sadistic_reorders_a_departed_seat_and_preserves_its_nominee() {
         .unwrap()
         .unwrap();
     let mut wire = json!(frame);
-    wire["deferred_substitutes"] = json!([[P3, P0]]);
+    wire["deferred_substitutes"] =
+        serde_json::to_value(std::collections::BTreeMap::from([(P3, Some(P0))])).unwrap();
     broken.push_per_player_zone_choice(serde_json::from_value(wire).unwrap());
     assert!(matches!(
         persisted(broken).prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated),
