@@ -389,49 +389,40 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
   await expect(card).toHaveAttribute("data-took-click", "");
 });
 
-for (const previewDelayMs of [0, 300]) test(`a hand card lifts and previews only once the pointer rests on it (${previewDelayMs}ms preference)`, async ({ page }) => {
-  await load(page, 1440, 900, "closed", 7, 2, "no-preference", 0, previewDelayMs);
-  // The fan eases in; measure from rest.
+test("a hand card ignores a pointer passing across it", async ({ page }) => {
+  await load(page, 1440, 900, "closed", 7, 2, "no-preference");
   await page.waitForTimeout(1000);
-  const card = page.locator("[data-hand-card]").nth(3); // Island
-  // Sampled in the page, so a slow host cannot stretch the early reading.
-  await card.evaluate((node) => {
-    const rest = node.getBoundingClientRect().top;
-    node.addEventListener("pointerenter", () => {
-      const read = (key: string) => {
-        const lifted = rest - node.getBoundingClientRect().top;
-        document.body.dataset[key] = `${lifted > 4} ${document.querySelector("[data-card-preview]") != null}`;
-      };
-      setTimeout(() => read("early"), 60);
-      setTimeout(() => read("rested"), 900);
-    }, { once: true });
-  });
+  const card = page.locator("[data-hand-card]").nth(3);
   const box = (await card.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + 20);
-  await expect(page.locator("body")).toHaveAttribute("data-rested", "true true");
-  await expect(page.locator("body")).toHaveAttribute("data-early", "false false");
-
-  const next = page.locator("[data-hand-card]").last(); // Forest
-  await next.evaluate((node) => {
-    const rest = node.getBoundingClientRect().top;
-    node.addEventListener("pointerenter", () => {
-      const read = (key: string) => {
-        const preview = document.querySelector("[data-card-preview]");
-        const previewText = [
-          preview?.textContent ?? "",
-          ...Array.from(preview?.querySelectorAll("img") ?? [], (image) => image.alt),
-        ].join(" ");
-        document.body.dataset[key] = `${rest - node.getBoundingClientRect().top > 4} ${previewText.includes("Island")} ${previewText.includes("Forest")}`;
+  const x = box.x + box.width / 2;
+  // Down across the card and onto the bar at once, as a reach for the bar does.
+  // Dispatched in the page, so a slow host cannot stretch the gaps into a rest.
+  await card.evaluate((node, x) => {
+    const top = node.getBoundingClientRect().top;
+    const fire = (type: string, y: number) => node.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, pointerType: "mouse", clientX: x, clientY: y,
+    }));
+    fire("pointerover", top + 4);
+    return new Promise<void>((done) => {
+      let step = 0;
+      const tick = () => {
+        fire("pointermove", top + 4 + 30 * ++step);
+        if (step < 3) return void setTimeout(tick, 12);
+        node.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
+        done();
       };
-      setTimeout(() => read("retargetEarly"), 60);
-      setTimeout(() => read("retargetRested"), 900);
-    }, { once: true });
-  });
-  const nextBox = (await next.boundingBox())!;
-  // The outermost card has an exposed centre, clear of the lifted Island.
-  await page.mouse.move(nextBox.x + nextBox.width / 2, nextBox.y + 20);
-  await expect(page.locator("body")).toHaveAttribute("data-retarget-early", "false true false");
-  await expect(page.locator("body")).toHaveAttribute("data-retarget-rested", "true false true");
+      setTimeout(tick, 12);
+    });
+  }, x);
+  await page.waitForTimeout(500);
+  expect((await card.boundingBox())!.y).toBeCloseTo(box.y, 0);
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+
+  // The same card, with the pointer brought to rest on it.
+  await page.mouse.move(x, box.y + 20);
+  await expect.poll(async () => box.y - (await card.boundingBox())!.y).toBeGreaterThan(4);
+  await expect(page.locator("[data-card-preview]")).toBeVisible();
+
 });
 
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {

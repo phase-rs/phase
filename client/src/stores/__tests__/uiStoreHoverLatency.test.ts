@@ -113,57 +113,6 @@ describe("uiStore inspectObject hover latency", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(6);
   });
 
-  it.each([0, 100, 300])("keeps the slim hand's 150ms minimum when retargeting with a %ims preference", (delay) => {
-    usePreferencesStore.setState({ cardPreviewHoverDelayMs: delay });
-    useUiStore.getState().inspectObject(5, undefined, "immediate");
-
-    useUiStore.getState().inspectObject(6, undefined, "hover", "cursor", "playerHand", 150);
-    expect(useUiStore.getState().inspectedObjectId).toBe(5);
-    vi.advanceTimersByTime(149);
-    expect(useUiStore.getState().inspectedObjectId).toBe(5);
-    vi.advanceTimersByTime(1);
-    expect(useUiStore.getState().inspectedObjectId).toBe(6);
-  });
-
-  it.each([0, 100, 300])("uses the longer of the first-show preference (%ims) and the slim hand's minimum", (delay) => {
-    usePreferencesStore.setState({ cardPreviewHoverDelayMs: delay });
-    useUiStore.getState().inspectObject(5, undefined, "hover", "cursor", "playerHand", 150);
-    vi.advanceTimersByTime(Math.max(delay, 150) - 1);
-    expect(useUiStore.getState().inspectedObjectId).toBeNull();
-    vi.advanceTimersByTime(1);
-    expect(useUiStore.getState().inspectedObjectId).toBe(5);
-  });
-
-  it("keeps the old preview while briefly crossing another hand card, then waits afresh on the next card", () => {
-    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
-    useUiStore.getState().inspectObject(5, undefined, "immediate");
-    useUiStore.getState().inspectObject(6, undefined, "hover", "cursor", "playerHand", 150);
-    vi.advanceTimersByTime(60);
-    useUiStore.getState().inspectObject(null);
-    useUiStore.getState().inspectObject(7, undefined, "hover", "cursor", "playerHand", 150);
-    vi.advanceTimersByTime(149);
-    expect(useUiStore.getState().inspectedObjectId).toBe(5);
-    vi.advanceTimersByTime(1);
-    expect(useUiStore.getState().inspectedObjectId).toBe(7);
-  });
-
-  it("cancels the slim hand's pending retarget when the pointer leaves all cards", () => {
-    vi.spyOn(document, "querySelector").mockReturnValue(null);
-    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
-    useUiStore.getState().inspectObject(5, undefined, "immediate");
-    useUiStore.getState().inspectObject(6, undefined, "hover", "cursor", "playerHand", 150);
-    vi.advanceTimersByTime(60);
-    useUiStore.getState().inspectObject(null);
-    vi.advanceTimersByTime(500);
-    expect(useUiStore.getState().inspectedObjectId).toBeNull();
-  });
-
-  it("does not apply the slim hand minimum to explicit immediate inspections", () => {
-    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
-    useUiStore.getState().inspectObject(5, undefined, "immediate", "cursor", "playerHand", 150);
-    expect(useUiStore.getState().inspectedObjectId).toBe(5);
-  });
-
   it("ignores the latency in shift bind-key mode", () => {
     usePreferencesStore.setState({ cardPreviewMode: "shift", cardPreviewHoverDelayMs: 300 });
     useUiStore.getState().inspectObject(5);
