@@ -24,13 +24,13 @@
 use crate::database::card_db::FaceHeaderView;
 use crate::game::effects::token::{no_token, resolve_token_owner};
 use crate::game::effects::token_copy::drive_copy_token_batches;
-use crate::game::filter::matches_target_filter_against_face;
+use crate::game::filter::{face_filter_read, matches_target_filter_against_face, FaceFilterRead};
 use crate::game::game_object::{DisplayIdentity, DisplaySource};
 use crate::game::printed_cards::{
     copiable_values_from_face, printed_prepare_face, printed_ref_from_face,
 };
 use crate::game::quantity::resolve_quantity_with_targets;
-use crate::types::ability::{Comparator, EffectError, EffectKind, ResolvedAbility, TargetFilter};
+use crate::types::ability::{Comparator, EffectError, EffectKind, ResolvedAbility};
 use crate::types::card::CardFace;
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -91,12 +91,12 @@ pub fn resolve(
     // 4. CR 205 + CR 111.5 + CR 202.3: one predicate decides eligibility, used
     // by BOTH the count and the pick below so they can never disagree. Header
     // conjuncts first; the type filter types a candidate only when it needs the face.
-    let read = type_filter_read(&type_filter);
+    let read = face_filter_read(&type_filter);
     let is_candidate = |&(key, header): &(&str, FaceHeaderView<'_>)| {
         header_is_eligible(header, mv, bound)
             && match read {
-                TypeFilterRead::AdmitsEveryFace => true,
-                TypeFilterRead::ReadsFace => db
+                FaceFilterRead::AdmitsEveryFace => true,
+                FaceFilterRead::ReadsFace => db
                     .face_for_key(key)
                     .is_some_and(|face| face_is_eligible(face, mv, bound, &type_filter)),
             }
@@ -251,86 +251,5 @@ fn header_is_eligible(header: FaceHeaderView<'_>, mv: Comparator, bound: i32) ->
         Comparator::LT => mana_value < bound,
         Comparator::GE => mana_value >= bound,
         Comparator::GT => mana_value > bound,
-    }
-}
-
-/// Whether the random draw types a candidate to answer the effect's type filter. Only a filter the face-filter evaluator admits without reading the face skips typing; every other filter, including those it rejects without reading the face (`TargetFilter::None` and the live-object forms), defers to that evaluator on the typed candidate so it stays the single authority.
-#[derive(Clone, Copy)]
-enum TypeFilterRead {
-    /// The face-filter evaluator answers this filter without reading the face, and the
-    /// answer is a match: every header-eligible candidate is in the pool.
-    AdmitsEveryFace,
-    /// The candidate is typed and handed to `face_is_eligible`.
-    ReadsFace,
-}
-
-/// How the random draw answers `filter` for a header-eligible candidate.
-fn type_filter_read(filter: &TargetFilter) -> TypeFilterRead {
-    match filter {
-        // Restates `target_filter_face_state`'s `TargetFilter::Any => Some(true)` arm
-        // (`game/filter.rs`): the evaluator answers `Any` without reading the face.
-        TargetFilter::Any => TypeFilterRead::AdmitsEveryFace,
-        // Every other filter defers to the face-filter authority on the typed candidate.
-        TargetFilter::None
-        | TargetFilter::Player
-        | TargetFilter::Controller
-        | TargetFilter::SourceController
-        | TargetFilter::ControllerAndControlledPermanents { .. }
-        | TargetFilter::Opponent
-        | TargetFilter::SelfRef
-        | TargetFilter::GrantingObject { .. }
-        | TargetFilter::SourceOrPaired
-        | TargetFilter::Typed(_)
-        | TargetFilter::Not { .. }
-        | TargetFilter::Or { .. }
-        | TargetFilter::And { .. }
-        | TargetFilter::StackAbility { .. }
-        | TargetFilter::StackSpell
-        | TargetFilter::CastingSpell
-        | TargetFilter::SpecificObject { .. }
-        | TargetFilter::SpecificPlayer { .. }
-        | TargetFilter::PlayerWhoChoseLabel { .. }
-        | TargetFilter::PlayerMatching { .. }
-        | TargetFilter::Neighbor { .. }
-        | TargetFilter::ScopedPlayer
-        | TargetFilter::AttachedTo
-        | TargetFilter::LastCreated
-        | TargetFilter::LastRevealed
-        | TargetFilter::LastZoneChanged
-        | TargetFilter::CostPaidObject
-        | TargetFilter::AmassedArmy
-        | TargetFilter::ChosenCard
-        | TargetFilter::TrackedSet { .. }
-        | TargetFilter::TrackedSetFiltered { .. }
-        | TargetFilter::ChoiceAssignment { .. }
-        | TargetFilter::ExiledBySource
-        | TargetFilter::ExiledCardByIndex { .. }
-        | TargetFilter::TriggeringSpellController
-        | TargetFilter::TriggeringSpellOwner
-        | TargetFilter::TriggeringPlayer
-        | TargetFilter::TriggeringSource
-        | TargetFilter::AttackedPlayerOrPlaneswalker
-        | TargetFilter::EventTarget
-        | TargetFilter::TriggeringSourceController
-        | TargetFilter::EventTargetController
-        | TargetFilter::ParentTarget
-        | TargetFilter::ParentTargetSlot { .. }
-        | TargetFilter::DeclaredPlayer { .. }
-        | TargetFilter::ParentTargetController
-        | TargetFilter::ParentTargetOwner
-        | TargetFilter::AffectedObjectOwner
-        | TargetFilter::SourceChosenPlayer
-        | TargetFilter::OriginalController
-        | TargetFilter::OriginalSource
-        | TargetFilter::PostReplacementSourceController
-        | TargetFilter::PostReplacementDamageSource
-        | TargetFilter::PostReplacementDamageTarget
-        | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer { .. }
-        | TargetFilter::HasChosenName
-        | TargetFilter::ChosenDamageSource { .. }
-        | TargetFilter::Named { .. }
-        | TargetFilter::Owner
-        | TargetFilter::AllPlayers => TypeFilterRead::ReadsFace,
     }
 }

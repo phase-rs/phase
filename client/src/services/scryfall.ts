@@ -317,7 +317,8 @@ export function loadPrintingsData(): Promise<PrintingsDataMap | null> {
 
 /**
  * True when both card-data maps are already in memory, so a caller that needs
- * them can run without a fetch.
+ * them can run without fetching either map (pack planning may still retry a
+ * shard warm-up that last failed).
  *
  * `scryfall-data.json` is 36,748,238 bytes and `scryfall-printings.json` is
  * 39,541,979 bytes, and the two loaders above memoize at module scope — so this
