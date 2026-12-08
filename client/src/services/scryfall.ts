@@ -335,19 +335,19 @@ export function loadPrintingsData(): Promise<PrintingsDataMap | null> {
  *    `fetchCardImageAssetByOracleId` each await `loadScryfallData` and nothing
  *    else, so any rendered card image has it.
  *  - `scryfall-printings.json` is loaded only by callers of `loadPrintingsData`:
- *    the visual-pack membership planners (`planCuratedPack`, `planMembership`)
- *    and the deck-entry whole-catalog gate `usePrintingsLoaded` (deck builder
- *    surfaces and My Decks tiles). No other per-card printing decision makes it
- *    resident; those read one oracle's shard through `getCardPrintings`
- *    (owner-art admission fetches a private copy that never becomes resident).
+ *    the visual-pack membership planners (`planCuratedPack`, `planMembership`).
+ *    Per-card printing decisions never make it resident: they read one oracle's
+ *    list through `getCardPrintings`, which is that oracle's shard unless a
+ *    planner has made the catalog resident (owner-art admission fetches a
+ *    private copy that never becomes resident).
  *
- * So a user who has not opened My Decks or the deck builder, or selected a
- * visual pack, can play a whole game, with any art preferences, and still have
- * the printings map unloaded — and this stays false for the life of the tab.
- * That user is not exotic; `PackSelector` ships a `curatedDefaultNote` written
- * for exactly them. For them the drift badge does not appear on mount, and
- * becomes available only when something else loads printings or when they
- * select the curated option, which plans a membership and loads both.
+ * So a user who has not selected a visual pack can play a whole game, with any
+ * art preferences, and still have the printings map unloaded — and this stays
+ * false for the life of the tab. That user is not exotic; `PackSelector` ships
+ * a `curatedDefaultNote` written for exactly them. For them the drift badge
+ * does not appear on mount, and becomes available only when something else
+ * loads printings or when they select the curated option, which plans a
+ * membership and loads both.
  *
  * The conjunction is still the right test and must NOT be widened:
  * `planCuratedPack` needs both maps, so either one missing means measuring
