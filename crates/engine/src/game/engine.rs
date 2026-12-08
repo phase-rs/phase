@@ -10682,9 +10682,12 @@ fn auto_pass_decision_detail(
     // outranks this player's own bounded session (Pass turn, resolve all) for the
     // window: it passes over an opposing top that would end the session. A legacy
     // interruption latch or a CR 732.2c precast shortcut (`Holds`) keeps the
-    // window. Explicit consent clears the latch at action ingress.
-    // A phase stop still ends the player's own turn-boundary request, even if
-    // its reaction-aware record consumed that stop before the mode changed.
+    // window, as an older bounded session already could not acknowledge an object
+    // a legacy latch recorded. Explicit consent clears the latch at action ingress.
+    // A phase stop still ends the player's own turn-boundary request (`Finish`
+    // drops it), even if its reaction-aware record consumed that stop before the
+    // mode changed: a request that outlived its stop would go on to submit an
+    // empty attack declaration for the player.
     if let Some(standing) = priority::auto_pass_standing(state, player) {
         return (
             match standing {
