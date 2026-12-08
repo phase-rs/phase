@@ -547,7 +547,15 @@ fn a_parked_damage_loss_keeps_its_source_through_save_reload_and_answer() {
         );
     let mut runner = scenario.build();
 
-    let before = attack_unblocked(&mut runner, &[attacker]);
+    let mut before = attack_unblocked(&mut runner, &[attacker]);
+    // The modifiers' own body could block: decline, then deal the damage.
+    before.extend(
+        runner
+            .declare_blockers(&[])
+            .expect("no block is legal")
+            .events,
+    );
+    before.extend(runner.combat_damage().events().to_vec());
 
     let WaitingFor::ReplacementChoice { player, .. } = &runner.state().waiting_for else {
         panic!(
