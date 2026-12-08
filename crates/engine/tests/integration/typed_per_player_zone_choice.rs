@@ -1700,3 +1700,74 @@ fn sadistic_uses_the_next_elector_when_the_controller_leaves_at_their_pick() {
     assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
     assert!(state.active_per_player_zone_choice().is_none());
 }
+
+#[test]
+fn rejoin_returns_chosen_card_under_live_controller_after_commandeer_ends() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    scene.at_phase(Phase::PreCombatMain);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let thief_bear = scene.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let spell = scene.add_real_card(P0, "Rejoin the Fight", Zone::Hand, db);
+    let commandeer = scene.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    let milled = ["First mill", "Second mill", "Third mill"]
+        .map(|name| scene.add_card_to_library_top(P1, name));
+    scene.with_mana_pool(
+        P0,
+        (0..6)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scene.with_mana_pool(
+        P1,
+        (0..7)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+
+    let mut runner = scene.build();
+    runner.cast(spell).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(commandeer).target_object(spell).commit();
+    for _ in 0..8 {
+        if runner.state().objects[&commandeer].zone == Zone::Graveyard {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority).unwrap(),
+            WaitingFor::OptionalEffectChoice { .. } => runner
+                .act(GameAction::DecideOptionalEffect { accept: false })
+                .unwrap(),
+            ref other => panic!("unexpected Commandeer prompt: {other:?}"),
+        };
+    }
+    assert_eq!(runner.state().objects[&commandeer].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&spell].controller, P1);
+    for _ in 0..4 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+
+    let state = runner.state_mut();
+    // CR 109.5: the stolen spell mills for P1 and offers P1's graveyard to P2.
+    for id in milled {
+        assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+    }
+    prompt(state, P2, vec![thief_bear]);
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    // CR 800.4a + CR 109.5: the spell returns to P0, so both the pool and
+    // the return instruction's "under your control" refer to P0.
+    assert_eq!(state.objects[&spell].controller, P0);
+    prompt(state, P2, vec![caster_bear]);
+    pick(state, P2, &[caster_bear]);
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&caster_bear].controller, P0);
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+}

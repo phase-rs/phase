@@ -13,7 +13,7 @@ use crate::types::ability::{
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    GameState, PendingPerPlayerZoneChoice, ResolvingTriggerContext, WaitingFor,
+    GameState, PendingPerPlayerZoneChoice, ResolvingTriggerContext, StackEntryKind, WaitingFor,
     ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
@@ -1853,6 +1853,8 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
             ..
         }
     ) {
+        let source_id = frame.ability.source_id;
+        let cast_occurrence = frame.ability.cast_occurrence;
         // CR 109.5 + CR 800.4a: bind the recomputed pool to the object's
         // controller after control effects granted to departing players end.
         super::rebind_parked_ability_to_live_controller(state, |state| {
@@ -1863,6 +1865,23 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
                     .ability
                     .as_mut(),
             )
+        });
+        // CR 109.5 + CR 800.4a: bind the same spell's remaining instructions
+        // to its live controller too. The chooser owns the stack top, so the
+        // only eligible continuation is its immediate parent.
+        super::rebind_parked_ability_to_live_controller(state, |state| {
+            let entry = state.resolving_stack_entry.as_ref()?;
+            if entry.id != source_id || !matches!(entry.kind, StackEntryKind::Spell { .. }) {
+                return None;
+            }
+            let chain = state
+                .resolution_stack
+                .ability_continuation_at_top_or_parent_mut()?
+                .pending
+                .chain
+                .as_mut();
+            (chain.source_id == source_id && chain.cast_occurrence == cast_occurrence)
+                .then_some(chain)
         });
     }
     let pending = state
