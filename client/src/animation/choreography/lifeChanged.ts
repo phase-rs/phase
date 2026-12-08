@@ -1,10 +1,8 @@
-import { damageCauseState } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   isLossOfHit,
   isPlayerDamageAnimationEvent,
-  lifeChangeImpactDelayMs,
 } from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
 import { lifePopShows } from "../lifePop.ts";
@@ -12,33 +10,12 @@ import { lifePopShows } from "../lifePop.ts";
 export const presentLifeChanged: Choreography = (effect, context) => {
   const { event } = effect;
   if (event.type !== "LifeChanged") return;
-  const { classic, cardVfx, pace, stepEffects, vfxQuality } = context;
+  const { classic, cardVfx, landings, pace, stepEffects, vfxQuality } = context;
   const { player_id, amount, new_total } = event.data;
 
-  // When the hit behind this change lands. The total and the number both wait
-  // for it, so a gain never shows ahead of the damage that causes it.
-  const impactDelayMs =
-    lifeChangeImpactDelayMs(effect, stepEffects, player_id, damageCauseState()) * pace;
-
-  // Tick every life readout the moment this hit lands, rather than
-  // leaving them on the pre-action snapshot until the whole step queue
-  // has drained. The engine supplies the resulting total, so nothing is
-  // derived here; an event from a peer that predates the field has none,
-  // and those readouts keep their snapshot value as before.
-  if (new_total !== undefined) {
-    const impactEpoch = useGameStore.getState().engineCommitEpoch;
-    const members = useGameStore.getState().gameState?.derived?.shared_life
-      ?.find((side) => side.members.includes(player_id))?.members ?? [player_id];
-    classic.scheduleStepTimeout(
-      () => {
-        if (useGameStore.getState().engineCommitEpoch !== impactEpoch) return;
-        useAnimationStore.getState().recordDisplayedLife(
-          members, new_total, impactEpoch, effect.sourceEventOrder ?? 0, context.snapshotSeq,
-        );
-      },
-      impactDelayMs,
-    );
-  }
+  const impactEpoch = useGameStore.getState().engineCommitEpoch;
+  const members = useGameStore.getState().gameState?.derived?.shared_life
+    ?.find((side) => side.members.includes(player_id))?.members ?? [player_id];
 
   // A hit shows its own number for the life it takes (CR 120.3a), so only the
   // loss the engine names as that hit's goes unnumbered. Any other change that
@@ -66,9 +43,15 @@ export const presentLifeChanged: Choreography = (effect, context) => {
     }
   };
 
-  if (impactDelayMs > 0) {
-    classic.scheduleStepTimeout(showLifeChange, impactDelayMs);
-  } else {
+  // Tick every readout from the engine's supplied total on the report itself,
+  // never by accumulating the change amount or waiting for the queue to drain.
+  landings.presentLife(effect, () => {
+    // A later commit has its own total; this change's number still shows.
+    if (new_total !== undefined && useGameStore.getState().engineCommitEpoch === impactEpoch) {
+      useAnimationStore.getState().recordDisplayedLife(
+        members, new_total, impactEpoch, effect.sourceEventOrder ?? 0, context.snapshotSeq,
+      );
+    }
     showLifeChange();
-  }
+  });
 };

@@ -175,6 +175,7 @@ export function applyCardSlam(
   onImpact: () => void,
   start: number,
   strike?: CombatStrikeBand,
+  onCancel?: () => void,
 ): boolean {
   if (activeSlams.has(element) || !element.isConnected) return false;
   activeSlams.add(element);
@@ -237,6 +238,10 @@ export function applyCardSlam(
     surface.release();
     activeSlams.delete(element);
     if (swing) liveSwings.delete(swing);
+    if (!impactFired) {
+      impactFired = true;
+      onCancel?.();
+    }
   };
   swing = { cancel: end };
   liveSwings.add(swing);

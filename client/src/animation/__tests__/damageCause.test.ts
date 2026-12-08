@@ -9,7 +9,6 @@ import {
   CARD_SLAM_FLIGHT_MS,
   DAMAGE_CAUSE_IMPACT_MS,
   impactDelayMsForAnimationEvent,
-  latestLandingMs,
   lifeChangeImpactDelayMs,
 } from "../types.ts";
 
@@ -105,9 +104,10 @@ describe("a gain beside a struck permanent", () => {
   });
 });
 
-describe("the latest landing in a step", () => {
+describe("the sound timeline's latest contact", () => {
   it("is read from a step larger than a call's argument list can hold", () => {
     const effects = Array.from({ length: 500_000 }, () => ({ event: damage(SPELL, { Object: PINGER }), duration: 800 }));
-    expect(latestLandingMs(effects, null)).toBe(CARD_SLAM_FLIGHT_MS);
+    const life = { event: { type: "LifeChanged", data: { player_id: 0, amount: 2 } } as AnimationEvent, duration: 300 };
+    expect(lifeChangeImpactDelayMs(life, effects, 0)).toBe(CARD_SLAM_FLIGHT_MS);
   });
 });

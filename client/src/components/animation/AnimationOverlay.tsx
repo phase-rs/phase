@@ -27,8 +27,8 @@ import type {
   DeathClone,
   PendingDeath,
 } from "../../animation/presenters/types.ts";
-import { damageCauseState } from "./cardVfx/cardVfxSpecs.ts";
-import { latestLandingMs, type StepEffect } from "../../animation/types.ts";
+import { stepLandings } from "../../animation/stepLandings.ts";
+import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -259,6 +259,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   // Explicit invalidation is independent of natural step promotion/drain.
   useLayoutEffect(() => {
     const cancel = () => {
+      const step = useAnimationStore.getState().activeStep;
+      if (step) stepLandings(step.effects).cancel();
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
     };
@@ -300,6 +302,9 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     if (!activeStep) return;
     const { context, classicPresenter } = latestPresentation.current;
     presentationLifetimeRef.current ??= new AbortController();
+    const landings = stepLandings(activeStep.effects);
+    const cancelLandings = () => landings.cancel();
+    presentationLifetimeRef.current.signal.addEventListener("abort", cancelLandings, { once: true });
     const capturedContext = {
       ...context,
       presentationLifetime: presentationLifetimeRef.current.signal,
@@ -308,9 +313,11 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     for (const effect of activeStep.effects) {
       presentEffect(effect, capturedContext);
     }
-    director.presented(activeStep, latestLandingMs(activeStep.effects, damageCauseState()));
+    director.presented(activeStep);
 
     return () => {
+      presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);
+      landings.cancel();
       for (const stepTimeout of stepTimeoutsRef.current) clearTimeout(stepTimeout);
       stepTimeoutsRef.current = [];
       classicPresenter.clearVignette();

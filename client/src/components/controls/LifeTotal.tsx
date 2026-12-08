@@ -3,17 +3,16 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { lifePopOwnsStep } from "../../animation/lifePop.ts";
-import { lifeChangeImpactDelayMs } from "../../animation/types.ts";
+import { stepLandings } from "../../animation/stepLandings.ts";
+import type { StepEffect } from "../../animation/types.ts";
 import {
   formatLifeReadout,
   lifeReadoutTitle,
   lifeTierClass,
 } from "../../hooks/useDisplayedLife.ts";
 import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
-import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { damageCauseState } from "../animation/cardVfx/cardVfxSpecs.ts";
 import { HordeClockReadout } from "./HordeClockReadout.tsx";
 
 interface LifeTotalProps {
@@ -47,10 +46,8 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   // Display only: it is the event's own amount, never a second life total.
   const [pop, setPop] = useState<{ amount: number; key: number } | null>(null);
   const reducedMotion = useReducedMotion();
-  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const pace = usePresentationPace();
-  const impactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashTimerRef = useRef<number | undefined>(undefined);
+  const lastFlashedEffectRef = useRef<StepEffect | null>(null);
 
   // Engine-supplied totals are the sole authority for the displayed number —
   // the committed snapshot, or, while its animation is still playing, the
@@ -72,32 +69,18 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
     if (effect?.event.type === "LifeChanged") {
       const lifeEvent = effect.event;
 
-      const flashLifeChange = () => {
+      return stepLandings(activeStep.effects).whenLife(effect, () => {
+        if (lastFlashedEffectRef.current === effect) return;
+        lastFlashedEffectRef.current = effect;
         setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
-        if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-        flashTimerRef.current = setTimeout(() => setFlashColor(null), 400);
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = window.setTimeout(() => setFlashColor(null), 400);
         if (popsAmount && !reducedMotion && lifeEvent.data.amount !== 0 && lifePopOwnsStep(activeStep.effects, playerId)) {
           setPop((previous) => ({ amount: lifeEvent.data.amount, key: (previous?.key ?? 0) + 1 }));
         }
-      };
-
-      // Same delay the overlay records the new total on, so the flash and the
-      // number it is flashing about land together.
-      const impactDelay = lifeChangeImpactDelayMs(effect, activeStep.effects, playerId, damageCauseState());
-      if (impactDelay > 0) {
-        impactTimerRef.current = setTimeout(flashLifeChange, impactDelay * pace);
-      } else {
-        flashLifeChange();
-      }
+      });
     }
-
-    return () => {
-      if (impactTimerRef.current) {
-        clearTimeout(impactTimerRef.current);
-        impactTimerRef.current = null;
-      }
-    };
-  }, [activeStep, playerId, pace, reducedMotion, popsAmount]);
+  }, [activeStep, playerId, reducedMotion, popsAmount]);
 
   const colorClass = model?.numberColorHex ? "" : lifeTierClass(readout);
   const numberColor = model?.numberColorHex ?? null;

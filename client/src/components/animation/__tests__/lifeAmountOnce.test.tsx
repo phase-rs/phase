@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { director } from "../../../animation/director.ts";
+import { HIT_LANDING_TIMEOUT_MS } from "../../../animation/stepLandings.ts";
 import {
   CARD_SLAM_FLIGHT_MS,
   defaultPacingMultipliers,
@@ -14,11 +16,31 @@ import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { LifeTotal } from "../../controls/LifeTotal.tsx";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
+import { cancelCardSlams } from "../CardSlamAnimation.tsx";
+import type { CardVfxSpec } from "../cardVfx/cardVfxSpecs.ts";
+import type { CardVfxLayerHandle } from "../cardVfx/CardVfxLayer.tsx";
 
 vi.mock("../ParticleCanvas.tsx", () => ({ ParticleCanvas: () => null }));
+
+const layer = vi.hoisted(() => ({
+  supported: false,
+  present: vi.fn<(spec: CardVfxSpec, classic: () => void, onImpact?: () => void) => void>(),
+}));
+vi.mock("../cardVfx/CardVfxLayer.tsx", async () => {
+  // The mock factory is hoisted before imports; React must load inside it.
+  const { forwardRef, useImperativeHandle } = await import("react");
+  return {
+    cardVfxSupported: () => layer.supported,
+    CardVfxLayer: forwardRef<CardVfxLayerHandle>((_props, ref) => {
+      useImperativeHandle(ref, () => ({ present: layer.present }));
+      return null;
+    }),
+  };
+});
 
 const motionPreference = vi.hoisted(() => ({ reduced: false }));
 vi.mock("framer-motion", async (importOriginal) => ({
@@ -305,10 +327,10 @@ describe("each hit paints its own amount at its own impact", () => {
         const { steps, paints } = record(unequalHits, ["-1", "-2"]);
         expect(paints.map(({ amount }) => amount)).toEqual(["-1", "-2"]);
         const [first, second] = paints;
-        expect(first.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
+        expect(first.at).toBe(0);
         expect(first.at).toBeLessThan(steps[0].duration);
         expect(first.total).toBe(19);
-        expect(second.at).toBeGreaterThanOrEqual(steps[0].duration + CARD_SLAM_FLIGHT_MS);
+        expect(second.at).toBe(steps[0].duration);
         expect(second.total).toBe(17);
       });
 
@@ -367,11 +389,13 @@ describe("each hit paints its own amount at its own impact", () => {
               motionPreference.reduced = reduced;
               const { paints, landedAt } = record([...events], [amount], readoutOnHud, 0);
               expect(paints.map((paint) => paint.amount)).toEqual([amount]);
-              // With the damage: not before it, nor a frame or two after.
-              expect(paints[0].at).toBeGreaterThanOrEqual(impact);
-              expect(paints[0].at).toBeLessThan(impact + 40);
+              // No source card is mounted: full motion takes the immediate
+              // path. Reduced motion owns a still cue; a flurry owns its burst.
+              const contact = impact === GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS || reduced ? impact : 0;
+              expect(paints[0].at).toBeGreaterThanOrEqual(contact);
+              expect(paints[0].at).toBeLessThan(contact + 40);
               expect(paints[0].total).toBe(total);
-              expect(landedAt).toBeGreaterThanOrEqual(impact);
+              expect(landedAt).toBe(paints[0].at);
             });
           }
         }
@@ -424,11 +448,8 @@ describe("each hit paints its own amount at its own impact", () => {
               expect(paints.map((paint) => paint.amount).sort()).toEqual([`+${amount}`, `-${amount}`]);
               const loss = paints.find((paint) => paint.amount === `-${amount}`)!;
               const gain = paints.find((paint) => paint.amount === `+${amount}`)!;
-              expect(gain.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
-              expect(loss.at).toBeLessThanOrEqual(gain.at);
-              // No card slams here: the damage number shows at once, or with the
-              // landed total under reduced motion.
-              if (reduced) expect(loss.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
+              expect(gain.at).toBe(reduced ? CARD_SLAM_FLIGHT_MS : 0);
+              expect(loss.at).toBe(gain.at);
               expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
             });
           }
@@ -436,4 +457,169 @@ describe("each hit paints its own amount at its own impact", () => {
       }
     });
   }
+});
+
+describe("presenter-reported landing through the mounted overlay and HUD", () => {
+  let cards: HTMLElement[];
+  let frames: FrameRequestCallback[];
+  const instant = { ...defaultPacingMultipliers(), combat: 0, effects: 0 };
+  const permanentHit: GameEvent = {
+    type: "DamageDealt",
+    data: { source_id: 11, target: { Object: 12 }, amount: 2, is_combat: false },
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    cards = [];
+    frames = [];
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((frame) => {
+      frames.push(frame);
+      return frames.length;
+    });
+    currentSnapshot.clear();
+    useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
+    usePreferencesStore.setState({ cardAnimationStyle: "classic", vfxQuality: "full", animationSpeedMultiplier: 1 });
+    layer.present.mockImplementation((_spec, classic) => classic());
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const card of cards) card.remove();
+    useAnimationStore.getState().clearQueue();
+    useAnimationStore.getState().setCardVfxReady(false);
+    useGameStore.getState().reset();
+    currentSnapshot.clear();
+    motionPreference.reduced = false;
+    layer.supported = false;
+    layer.present.mockReset();
+    vi.clearAllTimers();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function mountCard(id: number) {
+    const card = document.createElement("div");
+    card.dataset.objectId = String(id);
+    card.getBoundingClientRect = () => new DOMRect(id * 30, 100, 63, 88);
+    document.body.append(card);
+    cards.push(card);
+    return card;
+  }
+
+  function lateClassicHit() {
+    mountCard(11);
+    mountCard(12);
+    play([permanentHit, attackerChange(2, 22)], true, false, 0, 0, instant);
+    expect(cards[0].style.zIndex).toBe("100"); // The real applyCardSlam started.
+    expect(frames.length).toBeGreaterThan(0);
+    act(() => { vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS + 40); });
+    expect(painted("-2")).toEqual({ floats: 0, pops: 0 });
+    expect(painted("+2")).toEqual({ floats: 0, pops: 0 });
+    expect(screen.getByText("20")).toBeInTheDocument();
+    expect(useAnimationStore.getState().activeStep).not.toBeNull();
+  }
+
+  it("F1: an Instant-paced Classic slam lands damage, gain and 22 on its late impact frame before draining", () => {
+    lateClassicHit();
+    act(() => { for (const frame of frames.splice(0)) frame(CARD_SLAM_FLIGHT_MS + 40); });
+    expect(painted("-2")).toEqual({ floats: 1, pops: 0 });
+    expect(painted("+2")).toEqual({ floats: 0, pops: 1 });
+    expect(screen.getByText("22")).toBeInTheDocument();
+    expect(useAnimationStore.getState().activeStep).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+  });
+
+  it("F2: a delayed WebGL fight impact paints both hits, the return's gain and 21 together", () => {
+    layer.supported = true;
+    let impact: (() => void) | undefined;
+    layer.present.mockImplementation((spec, classic, onImpact) => {
+      if (spec.kind === "damage") impact = onImpact;
+      else classic();
+    });
+    usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
+    useAnimationStore.getState().setCardVfxReady(true);
+    const kogla = gameObjectFactory.withId(11).named("Kogla, the Titan Ape").creature(7, 6).onBattlefield().build();
+    const chaplain = gameObjectFactory.withId(12).named("Daybreak Chaplain").ownedBy(1).creature(1, 3).onBattlefield().build();
+    useGameStore.setState({ gameState: buildGameState({
+      objects: buildObjectMap(kogla, chaplain),
+      stack: [buildStackEntry({ id: 90, source_id: 11 })],
+    }) });
+    mountCard(11);
+    mountCard(12);
+    play([
+      { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 7, is_combat: false } },
+      { type: "DamageDealt", data: { source_id: 12, target: { Object: 11 }, amount: 1, is_combat: false } },
+      change(1, 21),
+    ], true, false, 0, 1, instant);
+    expect(impact).toBeTypeOf("function");
+    act(() => { vi.advanceTimersByTime(650); });
+    for (const amount of ["-7", "-1", "+1"]) expect(painted(amount)).toEqual({ floats: 0, pops: 0 });
+    expect(screen.getByText("20")).toBeInTheDocument();
+    expect(useAnimationStore.getState().activeStep).not.toBeNull();
+    act(() => impact!());
+    expect(painted("-7")).toEqual({ floats: 1, pops: 0 });
+    expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
+    expect(painted("+1")).toEqual({ floats: 0, pops: 1 });
+    expect(screen.getByText("21")).toBeInTheDocument();
+    expect(useAnimationStore.getState().activeStep).not.toBeNull();
+    act(() => impact!());
+    expect(painted("-7")).toEqual({ floats: 1, pops: 0 });
+    expect(painted("-1")).toEqual({ floats: 1, pops: 0 });
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+  });
+
+  it("F3: an Instant-paced reduced-motion permanent hit paints once and advances without a flight wait", () => {
+    motionPreference.reduced = true;
+    play([{ ...permanentHit, data: { ...permanentHit.data, amount: 3 } }], false, false, 0, 1, instant);
+    expect(painted("-3")).toEqual({ floats: 1, pops: 0 });
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+    act(() => { vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS + 1); });
+    expect(painted("-3")).toEqual({ floats: 1, pops: 0 });
+  });
+
+  it("a cancelled slam lands pending totals once instead of leaving a hold", () => {
+    lateClassicHit();
+    act(() => cancelCardSlams());
+    expect(painted("-2")).toEqual({ floats: 1, pops: 0 });
+    expect(painted("+2")).toEqual({ floats: 0, pops: 1 });
+    expect(screen.getByText("22")).toBeInTheDocument();
+    act(() => { for (const frame of frames.splice(0)) frame(300); vi.advanceTimersByTime(1); });
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+    expect(painted("-2")).toEqual({ floats: 1, pops: 0 });
+  });
+
+  it("caps a renderer that never reports and ignores its eventual stale frame", () => {
+    lateClassicHit();
+    act(() => { vi.advanceTimersByTime(HIT_LANDING_TIMEOUT_MS + 1); });
+    expect(painted("-2")).toEqual({ floats: 1, pops: 0 });
+    expect(painted("+2")).toEqual({ floats: 0, pops: 1 });
+    expect(screen.getByText("22")).toBeInTheDocument();
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+    act(() => { for (const frame of frames.splice(0)) frame(300); });
+    expect(painted("-2")).toEqual({ floats: 1, pops: 0 });
+  });
+
+  it.each(["block", "all", "abandon", "hidden", "cancelled"] as const)(
+    "%s drops a cancelled run's pending totals and rejects stale impact callbacks", (reason) => {
+      lateClassicHit();
+      act(() => {
+        if (reason === "block" || reason === "all") director.skip(reason);
+        else if (reason === "abandon") director.abandon();
+        else if (reason === "cancelled") useAnimationStore.getState().cancelPresentation();
+        else {
+          vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
+      });
+      act(() => { for (const frame of frames.splice(0)) frame(300); vi.advanceTimersByTime(1); });
+      expect(painted("-2")).toEqual({ floats: 0, pops: 0 });
+      expect(painted("+2")).toEqual({ floats: 0, pops: 0 });
+      expect(screen.queryByText("22")).not.toBeInTheDocument();
+      expect(useAnimationStore.getState().displayedLife).toBeNull();
+      expect(useAnimationStore.getState().activeStep).toBeNull();
+    },
+  );
 });
