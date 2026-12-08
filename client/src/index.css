@@ -591,8 +591,8 @@ select.select-dark option {
 
 .split-seat-band {
   --seat-header-base: 3.5rem;
-  --game-seat-header-height: calc(var(--seat-header-base) * var(--screen-scale));
-  flex-basis: calc(60% + var(--game-seat-header-height) - var(--seat-header-base));
+  /* The seat header zooms itself; the band grows by what that adds. */
+  flex-basis: calc(60% + var(--seat-header-base) * var(--screen-scale) - var(--seat-header-base));
 }
 
 @media (min-width: 1200px) {

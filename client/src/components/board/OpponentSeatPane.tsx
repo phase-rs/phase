@@ -68,6 +68,7 @@ export function OpponentSeatPane({
     "--card-size-scale": "0.62",
     "--card-w": "clamp(30px, 2.7vw, 58px)",
     "--card-h": "clamp(42px, 3.8vw, 81px)",
+    "--game-seat-header-height": "3.5rem",
     "--game-seat-hand-peek": "calc(var(--card-h) * 0.56)",
     borderColor: turnChrome ? turnChrome.border : `${seatColor}55`,
     boxShadow: turnChrome
@@ -99,12 +100,7 @@ export function OpponentSeatPane({
         className="pointer-events-none absolute inset-x-0 top-0 h-0.5 opacity-80 transition-opacity duration-200 group-hover/opponent-seat:opacity-100 group-focus-within/opponent-seat:opacity-100"
         style={laneAccentStyle}
       />
-      <div
-        className="game-scaled-chrome absolute inset-x-1 top-1 z-40"
-        style={{ "--game-seat-header-height": "var(--seat-header-base, 3.5rem)" } as CSSProperties}
-      >
-        {/* The header's zoom scales its own 3.5rem; the hand and piles outside
-            the zoomed subtree reserve that visual height once. */}
+      <div className="absolute inset-x-1 top-1 z-40">
         <OpponentSeatHeader
           playerId={playerId}
           compact={false}
@@ -124,7 +120,7 @@ export function OpponentSeatPane({
           so the preview never opens. The container stays pointer-events-none and
           only the card <img>s re-enable pointer events, so gaps between cards
           still fall through to the header (click-to-target, life, kick). */}
-      <div className="pointer-events-none absolute inset-x-0 top-[calc(0.25rem+var(--game-seat-header-height,2.25rem))] z-40 grid h-[var(--game-seat-hand-peek,2rem)] grid-cols-[1fr_auto_1fr] overflow-hidden">
+      <div className="pointer-events-none absolute inset-x-0 top-[calc(0.25rem+var(--game-seat-header-height,2.25rem)*var(--split-chrome-scale,var(--screen-scale)))] z-40 grid h-[var(--game-seat-hand-peek,2rem)] grid-cols-[1fr_auto_1fr] overflow-hidden">
         <div className="flex min-w-0 items-center justify-start pl-1.5">
           {waitingReasonText && (
             <span
@@ -141,7 +137,7 @@ export function OpponentSeatPane({
           <OpponentHand playerId={playerId} layout="split" />
         </div>
       </div>
-      <div className="relative z-30 flex min-h-0 min-w-0 flex-col px-1 pb-1 pt-[calc(var(--game-seat-header-height,2.25rem)+0.45rem)]">
+      <div className="relative z-30 flex min-h-0 min-w-0 flex-col px-1 pb-1 pt-[calc(var(--game-seat-header-height,2.25rem)*var(--split-chrome-scale,var(--screen-scale))+0.45rem)]">
         <div className="flex min-w-0 items-start justify-end gap-1">
           <div
             className="flex min-w-[calc(var(--card-w)*3+0.5rem)] shrink-0 items-start justify-end gap-1 overflow-visible"

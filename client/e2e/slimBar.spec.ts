@@ -773,3 +773,20 @@ for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 
     }
   });
 });
+
+// The opponent hand strip starts where a split seat's header ends, so no card
+// back can paint over the plate or its life bar.
+for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160]]) {
+  test(`split seats keep the hand strip below the opponent plate at ${width}x${height}`, async ({ page }) => {
+    await load(page, width, height, "closed", 7, 4);
+    for (const seat of [1, 2, 3]) {
+      const plate = page.getByTestId(`opponent-seat-header-${seat}`);
+      const strip = page.locator(`[data-opponent-hand="${seat}"]`);
+      await expect.poll(async () => {
+        const header = await plate.boundingBox();
+        const hand = await strip.boundingBox();
+        return header!.y + header!.height - hand!.y;
+      }).toBeLessThanOrEqual(0.5);
+    }
+  });
+}

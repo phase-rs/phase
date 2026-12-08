@@ -124,7 +124,7 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
 
   return (
     <div
-      className={`relative z-10 flex min-w-0 items-center justify-end rounded-sm border shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${rootStateChrome} ${rootTargetChrome} ${
+      className={`game-scaled-chrome relative z-10 flex min-w-0 items-center justify-end rounded-sm border shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${rootStateChrome} ${rootTargetChrome} ${
         isValidPlayerTarget ? "border-dashed ring-1 ring-lime-300/60" : ""
       }`}
       data-testid={`opponent-seat-header-${playerId}`}
@@ -132,10 +132,11 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
       data-turn-active={turnActive ? "true" : undefined}
       style={showTurnFill
         ? {
+            zoom: "var(--split-chrome-scale, var(--screen-scale))",
             borderTopColor: `${seatColor}aa`,
             boxShadow: `inset 0 -3px 0 ${seatColor}, inset 0 0 20px ${seatColor}44`,
           }
-        : { borderTopColor: `${seatColor}aa` }}
+        : { borderTopColor: `${seatColor}aa`, zoom: "var(--split-chrome-scale, var(--screen-scale))" }}
     >
       <NextUpBadge
         playerId={playerId}
