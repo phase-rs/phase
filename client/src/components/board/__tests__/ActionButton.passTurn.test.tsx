@@ -311,6 +311,50 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeInTheDocument();
   });
 
+  it("offers Pass turn alongside Resolve and the Full Control run's cancel, without another Resolve All", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+    mountEnvelope(plainOwnRequest, {
+      auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 1, policy: "Committed" } },
+      derived: { pass_destination: { type: "Resolve" }, stack_run_pause: "FullControl", pass_turn_submission: PASS_TURN },
+    });
+    useGameStore.setState({ viewerInteraction: null });
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: /^Resolve$/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /^Resolve All$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+    expect(submitted()).toEqual([]);
+  });
+
+  it("transitions from Stop passing beside Resolve All to Resolve beside the Full Control run's cancel", () => {
+    mountEnvelope(heldOwnSeat);
+    render(<ActionButton />);
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Resolve All$/ })).toBeEnabled();
+
+    act(() => {
+      const state = useGameStore.getState().gameState!;
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 1, policy: "Committed" } },
+          derived: { ...state.derived, pass_destination: { type: "Resolve" }, stack_run_pause: "FullControl" },
+        },
+        viewerInteraction: null,
+      });
+    });
+
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Resolve All$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Resolve$/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Resolving Stack..." }));
+    expect(sent()).toEqual([{ type: "CancelAutoPass" }]);
+  });
+
   it.each(["Standard", "FullControl", "AutoPass", "SkipLowUseWindows"] as PriorityPassingMode[])(
     "%s: held shows the priority row, not held shows the cancel",
     (mode) => {

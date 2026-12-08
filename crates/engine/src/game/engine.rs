@@ -11203,6 +11203,10 @@ pub(crate) fn take_and_restore_stack_resolution_session(state: &mut GameState) -
 /// Ordinary passes don't advance the step mid-resolution, so the stop is read
 /// here, when the saved requests return; an effect that ends the turn can advance
 /// it, and then the stop read is the Cleanup step's.
+/// CR 117.1 + CR 117.3d: a reaction-aware request restored at a pending Full
+/// Control window finishes there too. Cancellation skips the ordinary runner,
+/// so teardown must retire it; otherwise leaving Full Control revives the armed
+/// request. Seats that already passed or await another side's window keep it.
 fn retire_stopped_turn_requests(state: &mut GameState) {
     let stopped: Vec<PlayerId> = state
         .auto_pass
@@ -11216,6 +11220,19 @@ fn retire_stopped_turn_requests(state: &mut GameState) {
         .collect();
     for seat in stopped {
         scrub_seat_auto_pass(state, seat);
+    }
+    if state.pass_turn_shortcuts.is_empty() {
+        return;
+    }
+    let WaitingFor::Priority { player: holder } = state.waiting_for else {
+        return;
+    };
+    for seat in side_pass_candidates(state, holder) {
+        if priority::holds_full_control(state, seat)
+            && priority::pass_turn_shortcut(state, seat).is_some()
+        {
+            scrub_seat_auto_pass(state, seat);
+        }
     }
 }
 

@@ -613,6 +613,156 @@ fn pass_turn_full_control_write_scrubs_the_request_for_good() {
     assert_eq!(runner.life(P0), 17);
 }
 
+/// CR 117.1 + CR 117.3d: an armed request can be saved under Resolve All's
+/// overlay. Full Control pauses that run, publishing Resolve; cancelling the
+/// run restores the request and the same boundary scrubs it without passing.
+/// Returning to Fewer stops cannot revive either the request or its record.
+#[test]
+fn pass_turn_full_control_scrubs_the_request_restored_from_resolve_all() {
+    use engine::game::derived_views::{PassDestination, StackRunPause};
+    use engine::types::actions::ResolveAllScope;
+
+    let db = shared_card_db().expect("the committed integration fixture");
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+    assert_eq!(waiting_player(&runner), P0);
+    assert!(record(&runner, P0).is_some(), "reach guard: armed and held");
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("the preference write does not itself drive the request");
+    assert!(record(&runner, P0).is_some());
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("P0 starts its own run over the held Bolt");
+    let session = runner
+        .state()
+        .stack_resolution_session
+        .as_ref()
+        .expect("reach guard: the committed run is parked");
+    assert!(matches!(
+        session.auto_pass_overlay.baseline.get(&P0),
+        Some(AutoPassMode::UntilTurnBoundary { .. })
+    ));
+    let filtered = filter_state_for_viewer(runner.state(), P0);
+    let views = derive_filtered_views(runner.state(), &filtered, Some(P0));
+    assert_eq!(views.stack_run_pause, Some(StackRunPause::FullControl));
+    assert_eq!(views.pass_destination, Some(PassDestination::Resolve));
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+
+    runner
+        .act(GameAction::CancelAutoPass)
+        .expect("the run's cancel restores then retires the armed request");
+    assert!(runner.state().stack_resolution_session.is_none());
+    assert!(!runner.state().auto_pass.contains_key(&P0));
+    assert!(record(&runner, P0).is_none());
+    assert_eq!(waiting_player(&runner), P0);
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    let filtered = filter_state_for_viewer(runner.state(), P0);
+    assert_eq!(
+        derive_filtered_views(runner.state(), &filtered, Some(P0)).stack_run_pause,
+        None
+    );
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::SkipLowUseWindows,
+        },
+    )
+    .expect("P0 returns to Fewer stops");
+    assert!(!runner.state().auto_pass.contains_key(&P0));
+    assert!(record(&runner, P0).is_none());
+    assert_eq!(waiting_player(&runner), P0);
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+}
+
+/// CR 117.3d + CR 117.4: cancelling while the other seat answers the run does
+/// not prematurely retire the restored request. Full Control takes its next
+/// window over the Bolt and then scrubs the request and record.
+#[test]
+fn pass_turn_full_control_teardown_awaits_its_own_pending_window() {
+    use engine::types::actions::ResolveAllScope;
+
+    let db = shared_card_db().expect("the committed integration fixture");
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+    runner
+        .act(armed())
+        .expect("P0 arms and passes the empty stack");
+    assert_eq!(waiting_player(&runner), P1);
+    cast_bolt(&mut runner, bolt, P0);
+    assert!(runner.state().priority_passes.is_empty());
+    assert!(record(&runner, P0).is_some());
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P1 keeps its next window");
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("P1 starts its own run and keeps its window");
+    assert_eq!(waiting_player(&runner), P1);
+    assert!(runner.state().stack_resolution_session.is_some());
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 selects Full Control while P1 answers");
+
+    apply(runner.state_mut(), P1, GameAction::CancelAutoPass)
+        .expect("P1 cancels its run while P0 awaits its own window");
+    assert!(runner.state().stack_resolution_session.is_none());
+    assert!(runner.state().auto_pass.contains_key(&P0));
+    assert!(record(&runner, P0).is_some());
+    assert_eq!(waiting_player(&runner), P1);
+    assert_eq!(runner.life(P0), 20);
+
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(waiting_player(&runner), P0);
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert!(!runner.state().auto_pass.contains_key(&P0));
+    assert!(record(&runner, P0).is_none());
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes the Bolt");
+    assert_eq!(runner.life(P0), 17);
+    assert!(runner.state().stack.is_empty());
+    assert!(!runner.state().auto_pass.contains_key(&P0));
+    assert!(record(&runner, P0).is_none());
+}
+
 /// Switching to Auto-pass restores its ordinary phase-stop semantics: a stop
 /// consumed under Fewer stops ends the request and retires its record.
 #[test]
