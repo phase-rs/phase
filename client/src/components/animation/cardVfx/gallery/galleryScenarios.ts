@@ -190,10 +190,10 @@ function moveAll(ids: ObjectId[], from: Zone, to: Zone, event?: (id: ObjectId) =
     });
 }
 
-function lifeChanged(player_id: number, amount: number, state: GameState): GameEvent {
+function lifeChanged(player_id: number, amount: number, state: GameState, damage_source?: ObjectId): GameEvent {
   const player = state.players[player_id];
   player.life += amount;
-  return { type: "LifeChanged", data: { player_id, amount, new_total: { total: player.life } } };
+  return { type: "LifeChanged", data: { player_id, amount, new_total: { total: player.life }, damage_source } };
 }
 
 const CREATURES = [BEARS, ANGEL, HILL_GIANT, AIR_ELEMENTAL];
@@ -209,6 +209,19 @@ const damage = (source_id: ObjectId, target: TargetRef, amount: number, is_comba
   type: "DamageDealt",
   data: { source_id, target, amount, is_combat },
 });
+
+/** A hit on a player as the engine reports it: the life it takes, naming its
+ *  source (CR 120.3a), then the damage. */
+const hitPlayer = (
+  source_id: ObjectId,
+  player_id: number,
+  amount: number,
+  state: GameState,
+  is_combat = false,
+): GameEvent[] => [
+  lifeChanged(player_id, -amount, state, source_id),
+  damage(source_id, { Player: player_id }, amount, is_combat),
+];
 
 export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
   castAndResolve: {
@@ -420,8 +433,7 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
     batches: [
       cast(BOLT, YOU),
       (state) => [
-        damage(BOLT, { Player: OPPONENT }, 3),
-        lifeChanged(OPPONENT, -3, state),
+        ...hitPlayer(BOLT, OPPONENT, 3, state),
         { type: "EffectResolved", data: { kind: "DealDamage", source_id: BOLT } },
         ...moveAll([BOLT], "Stack", "Graveyard")(state),
       ],
@@ -433,10 +445,8 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
     batches: [
       cast(PSIONIC_BLAST, YOU),
       (state) => [
-        damage(PSIONIC_BLAST, { Player: OPPONENT }, 4),
-        lifeChanged(OPPONENT, -4, state),
-        damage(PSIONIC_BLAST, { Player: YOU }, 2),
-        lifeChanged(YOU, -2, state),
+        ...hitPlayer(PSIONIC_BLAST, OPPONENT, 4, state),
+        ...hitPlayer(PSIONIC_BLAST, YOU, 2, state),
         { type: "EffectResolved", data: { kind: "DealDamage", source_id: PSIONIC_BLAST } },
         ...moveAll([PSIONIC_BLAST], "Stack", "Graveyard")(state),
       ],
@@ -492,8 +502,7 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
       (state) => {
         state.objects[HILL_GIANT] = { ...state.objects[HILL_GIANT], damage_marked: 2 };
         return [
-          damage(ANGEL, { Player: OPPONENT }, 4, true),
-          lifeChanged(OPPONENT, -4, state),
+          ...hitPlayer(ANGEL, OPPONENT, 4, state, true),
           damage(BEARS, { Object: HILL_GIANT }, 2, true),
           damage(HILL_GIANT, { Object: BEARS }, 3, true),
           ...moveAll([BEARS], "Battlefield", "Graveyard", diedOfDamage)(state),
@@ -568,8 +577,7 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
         const sources = [BEARS, ANGEL];
         for (let hit = 0; hit < GROUPED_COMBAT_DAMAGE_THRESHOLD; hit++) {
           const source = sources[hit % sources.length];
-          events.push(damage(source, { Player: OPPONENT }, 1, true));
-          events.push(lifeChanged(OPPONENT, -1, state));
+          events.push(...hitPlayer(source, OPPONENT, 1, state, true));
         }
         return events;
       },
