@@ -109,6 +109,9 @@ function face(container: HTMLElement, id: number) {
   return outer(container, id).querySelector<HTMLElement>("[data-hand-card-face]")!;
 }
 
+/** Whether the zoom has taken the card's face. */
+const faceHidden = (container: HTMLElement, id: number) => face(container, id).classList.contains("opacity-0");
+
 const ringOf = (container: HTMLElement, id: number) =>
   outer(container, id).querySelector<HTMLElement>('[data-ability-choice-ring="true"]');
 
@@ -265,11 +268,11 @@ describe("PlayerHand zoom source with the real preview", () => {
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
 
     act(() => useUiStore.setState({ altHeld: true }));
-    expect(face(container, 402)).not.toHaveClass("opacity-0");
+    expect(faceHidden(container, 402)).toBe(false);
     expect(pips().closest(".opacity-0")).toBeNull();
 
     act(() => useUiStore.setState({ altHeld: false }));
-    expect(face(container, 402)).toHaveClass("opacity-0");
+    expect(faceHidden(container, 402)).toBe(true);
     expect(pips().closest(".opacity-0")).not.toBeNull();
   });
 
@@ -314,7 +317,7 @@ describe("PlayerHand zoom source with the real preview", () => {
     const replacement = structuredClone(useGameStore.getState().gameState!);
     replacement.objects[402].name = name;
     act(() => useGameStore.setState({ gameSessionGeneration: session() + 1, gameState: replacement }));
-    expect(face(container, 402)).not.toHaveClass("opacity-0");
+    expect(faceHidden(container, 402)).toBe(false);
 
     // The inspection ends with its game, so looking again in the new one,
     // without moving away first, takes the card as usual.
