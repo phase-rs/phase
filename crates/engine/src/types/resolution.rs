@@ -18,9 +18,10 @@ use frame_vec::{FrameSlot, FrameVec};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    AbilityDefinition, ChosenGroupId, ContinuousEffectOnset, DieResultBranch, DieRollIgnoreRule,
-    DieRollModifier, DiscardedCardResult, EffectKind, ForwardedResultContext,
-    ParentTargetMissingReason, ResolvedAbility, TargetRef,
+    AbilityDefinition, ChosenGroupId, ContinuousEffectOnset, CostPaidObjectSnapshot,
+    DieResultBranch, DieRollIgnoreRule, DieRollModifier, DiscardedCardResult, Effect, EffectKind,
+    ForwardedResultContext, ObjectScope, ParentTargetMissingReason, QuantityExpr, QuantityRef,
+    ResolvedAbility, RevealedCardsByPlayer, TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -44,7 +45,7 @@ use crate::types::identifiers::{
 };
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
-use crate::types::zones::EtbTapState;
+use crate::types::zones::{EtbTapState, Zone};
 
 /// The complete shipped draw authority carried by one `MultiDraw` frame.
 ///
@@ -6478,11 +6479,15 @@ impl ResolutionStack {
 /// their historical continuation without reconstructing missing tail work.
 /// Version 23 retains the CR 303.4f host restriction on parked entries; earlier
 /// writers have none and an older reader would drop it.
-/// Version 24 reports `LifeChanged.new_total` as `{total, projection}`; earlier
+/// Version 24 records coordinated reveal bindings for paused readers.
+/// Version 25 reports `LifeChanged.new_total` as `{total, projection}`; earlier
 /// writers report a bare integer and an older reader cannot decode the object.
 /// A reported or parked life loss may also name its damage source
 /// (`damage_source`); an earlier save decodes with none.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 24;
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 25;
+
+/// The last writer without per-reader coordinated reveal bindings.
+const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
 
 /// Last resolution wire version that predates the cleanup discard cohort.
 pub const LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
@@ -7987,7 +7992,8 @@ impl ResolutionStateWire {
             | 20
             | LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
             | 22
-            | 23
+            | LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION
+            | 24
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8461,6 +8467,9 @@ impl ResolutionStateWire {
                 if version <= LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION && !terminal {
                     crate::game::turns::restore_legacy_cleanup_choices(&mut wire.state)?;
                 }
+                if version <= LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION && !terminal {
+                    migrate_legacy_coordinated_reveal(&mut wire.state)?;
+                }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
                     || wire.state.pending_cleanup_discards.is_some()
@@ -8480,6 +8489,128 @@ impl ResolutionStateWire {
                 }
             })
     }
+}
+
+const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COORDINATED_REVEAL: This saved game paused during a two-player reveal and does not identify both revealed cards. The remaining life loss cannot be determined.";
+
+fn legacy_reveal_readers(
+    stack: &mut ResolutionStack,
+) -> impl Iterator<Item = &mut ResolvedAbility> {
+    stack.frames.iter_mut().filter_map(|frame| {
+        let ResolutionFrame::AbilityContinuation(frame) = frame else {
+            return None;
+        };
+        let mut node = frame.pending.chain.as_mut();
+        loop {
+            // The released fan-out appends a narrowed LoseLife -> ChangeZone
+            // tail to this frame. An unstarted reveal will bind its own readers.
+            if matches!(node.effect, Effect::RevealTop { .. }) {
+                return None;
+            }
+            if node.context.revealed_cards_by_player.is_none()
+                && matches!(
+                    node.effect,
+                    Effect::LoseLife {
+                        amount: QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectManaValue {
+                                scope: ObjectScope::OtherRevealedCard,
+                            }
+                        },
+                        ..
+                    }
+                )
+            {
+                return Some(node);
+            }
+            node = node.sub_ability.as_deref_mut()?;
+        }
+    })
+}
+
+/// CR 608.2c + CR 701.20b: recover a released reveal reader only while the
+/// exact first move is still parked and both revealed cards are still the tops
+/// of their owners' libraries, in the original APNAP order (CR 101.4 + CR 108.3).
+/// The pending move and queued reader independently identify the two cards.
+/// The global reveal list alone has no such provenance.
+fn migrate_legacy_coordinated_reveal(state: &mut GameState) -> Result<(), String> {
+    if legacy_reveal_readers(&mut state.resolution_stack).count() == 0 {
+        return Ok(());
+    }
+
+    let binding = (|| {
+        let pending = state.pending_replacement.as_ref()?;
+        let ProposedEvent::ZoneChange {
+            object_id,
+            from: Zone::Library,
+            to: Zone::Hand,
+            cause: Some(source),
+            ..
+        } = &pending.proposed
+        else {
+            return None;
+        };
+        let [first, second] = state.last_revealed_ids.as_slice() else {
+            return None;
+        };
+        let other_id = if first == object_id {
+            second
+        } else if second == object_id {
+            first
+        } else {
+            return None;
+        };
+        let first = state.objects.get(object_id)?;
+        let second = state.objects.get(other_id)?;
+        let owners_in_order = crate::game::players::apnap_order(state)
+            .into_iter()
+            .filter(|owner| [first.owner, second.owner].contains(owner));
+        if !owners_in_order.eq([first.owner, second.owner])
+            || [first, second].into_iter().any(|card| {
+                card.zone != Zone::Library || state.library_of(card.owner).front() != Some(&card.id)
+            })
+        {
+            return None;
+        }
+        let cards = [first, second]
+            .into_iter()
+            .map(|card| {
+                let snapshot =
+                    CostPaidObjectSnapshot::capture(card, card.snapshot_public_characteristics());
+                (card.owner, Some(snapshot))
+            })
+            .collect();
+        Some((
+            *source,
+            second.owner,
+            *other_id,
+            second.incarnation,
+            RevealedCardsByPlayer { cards },
+        ))
+    })();
+
+    let refusal = || LEGACY_COORDINATED_REVEAL_RESTORE_ERROR.to_string();
+    let (source, player, card, incarnation, cards) = binding.ok_or_else(refusal)?;
+    let mut readers = legacy_reveal_readers(&mut state.resolution_stack);
+    let reader = readers.next().ok_or_else(refusal)?;
+    if readers.next().is_some()
+        || reader.source_id != source
+        || reader.targets != [TargetRef::Player(player), TargetRef::Object(card)]
+        || reader.scoped_player.is_some_and(|scoped| {
+            scoped != player && Some(scoped) != reader.context.trigger_bound_player
+        })
+        || reader
+            .effect_context_object
+            .as_ref()
+            .is_none_or(|own| own.object_id != card || own.incarnation != incarnation)
+    {
+        return Err(refusal());
+    }
+    // The released phase trigger scoped its whole chain to the turn player.
+    // The narrowed reader instead belongs to its saved player target.
+    reader.scoped_player = Some(player);
+    reader.context.trigger_bound_player = None;
+    reader.context.revealed_cards_by_player = Some(Box::new(cards));
+    Ok(())
 }
 
 /// CR 608.1: a spell or ability resolves once all players have passed in
@@ -9840,7 +9971,10 @@ mod tests {
                 entry: ObjectId(81),
             });
         let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        assert_eq!(current["state"]["resolution_state_version"], 24);
+        assert_eq!(
+            current["state"]["resolution_state_version"],
+            RESOLUTION_STATE_WIRE_VERSION
+        );
         assert!(
             serde_json::from_value::<PersistedGameState>(current.clone())
                 .map_err(|error| error.to_string())
@@ -14865,7 +14999,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 24);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 25);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -14878,7 +15012,8 @@ mod tests {
             20,
             LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION,
             22,
-            23,
+            LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION,
+            24,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
