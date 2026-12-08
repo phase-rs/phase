@@ -1843,17 +1843,17 @@ test("a first-run hint yields when a band resize carries an opponent's rows unde
 });
 
 // A narrow-rail board against a wide-rail one that is wider (700 x 740, then
-// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 875): the
+// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 885): the
 // hint's footprint follows the viewport's height as well as its width. At each
 // pair the wide hint's column is clear of the opponent's creatures, so one park
 // position meets all three conditions below. The room depends on how the wide
-// hint wraps, so on the font: with Noto Sans it measures 50 px and 35 px, and
+// hint wraps, so on the font: with Noto Sans it measures 50 px and 45 px, and
 // DejaVu Sans (the hosted runner's), whose wide hint is taller, leaves less. At
 // 760 x 740 the wide column takes in a creature the narrow one does not, and no
 // park position exists.
 const orientationCases = [
   { change: "a wider", portrait: { width: 700, height: 740 }, landscape: { width: 900, height: 740 } },
-  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 875 } },
+  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 885 } },
 ] as const;
 for (const { change, portrait, landscape } of orientationCases) test(`a first-run hint measures afresh at a new viewport size: yielded where the rail is narrow, shown once ${change} wide-rail board fits it, yielded again where it is narrow`, async ({ page }) => {
   // The rail keeps one Customize Layout offset across viewport sizes. Where
