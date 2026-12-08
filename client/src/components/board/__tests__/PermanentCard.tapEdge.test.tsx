@@ -573,6 +573,37 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.flashes).toEqual([card]);
   });
 
+  it("spends the flash on hide after a breakpoint change has settled the turn", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const island = useGameStore.getState().gameState!.objects[7];
+    const objects = Array.from({ length: 6 }, (_, index) => ({
+      ...island, id: 7 + index, tapped: index < 5,
+    }));
+    publish(objects, []);
+    const { container } = render(<GroupedLands />);
+    const card = container.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
+    await advanceMotionTime(1000);
+    act(() => publish(objects.map((obj) => ({ ...obj, tapped: true })), [{
+      type: "PermanentTapped", data: { object_id: 12 },
+    }]));
+    expect(card.querySelector("[data-tap-flash]")).not.toBeNull();
+    act(() => {
+      vi.stubGlobal("innerHeight", 499);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(card.querySelector("[data-tap-flash]")).not.toBeNull();
+
+    act(() => {
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    act(() => {
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(card.querySelector("[data-tap-flash]")).toBeNull();
+  });
+
   it("discards a turn hidden before its first frame instead of replaying it on resume", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const { container } = render(<PermanentCard objectId={7} />);
@@ -644,6 +675,10 @@ describe("PermanentCard tap edges", () => {
       pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
     }));
     expect(drawn.rotationStarts).toEqual([card]);
+    // The turn still ends at its original 220 ms deadline, not a stretched 440 ms.
+    await advanceMotionTime(130);
+    expect(rotate.get()).toBe(initiallyTapped ? 0 : 90);
+    expect(rotate.isAnimating()).toBe(false);
     await advanceMotionTime(2000);
 
     expect(rotate.get()).toBe(initiallyTapped ? 0 : 90);
