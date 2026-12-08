@@ -11,10 +11,12 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::CastPaymentMode;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -26,6 +28,10 @@ II, III \u{2014} Until end of turn, whenever a Kraken, Leviathan, Merfolk, Octop
 Ward {2}";
 const STEADY_PROGRESS: &str = "Proliferate.\nDraw a card.";
 const RIGHTEOUS_CAUSE: &str = "Whenever a creature attacks, you gain 1 life.";
+const MAGE_HUNTERS_ONSLAUGHT: &str = "Destroy target creature or planeswalker.\nWhenever a creature blocks this turn, its controller loses 1 life.";
+const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
+const FLICKER_OF_FATE: &str =
+    "Exile target creature or enchantment, then return it to the battlefield under its owner's control.";
 const BATTLE_CRY: &str = "Untap all white creatures you control.\nWhenever a creature blocks this turn, it gets +0/+1 until end of turn.";
 const CONSUMING_RAGE: &str = "Whenever a Minotaur attacks this turn, it gets +2/+0 until end of turn. Destroy that creature at end of combat.";
 const GARRUK: &str = "Whenever a creature you control with power 4 or greater enters, draw a card.\n+2: Untap up to two target lands.\n\u{2212}3: Create a 4/4 green Beast creature token with trample.\n\u{2212}4: Until your next turn, whenever one or more creatures attack one of your opponents, those creatures get +2/+2 and gain trample until end of turn.";
@@ -501,6 +507,159 @@ fn batched_delayed_attack_trigger_draws_once() {
     attack(&mut runner, &[a1, a2], P1);
     settle(&mut runner, &[]);
     assert_eq!(hand(&runner, P0), p0_hand + 1, "one firing, one draw");
+}
+
+/// CR 603.2c + CR 603.7b + CR 509.3a + CR 119.3: Mage Hunters' Onslaught's
+/// delayed watcher fires once for each of two distinct blockers. CR 608.2c
+/// applies the destroy instruction before installing the watcher, and CR 514.2
+/// removes the watcher at cleanup. The
+/// blocking creature's controller, rather than the destroyed target's
+/// controller, loses life.
+#[test]
+fn mage_hunters_onslaught_drains_each_blocker_and_expires_at_cleanup() {
+    let mut scenario = board();
+    let target = scenario.add_creature(P0, "Separate Target", 2, 2).id();
+    let attacker = scenario.add_creature(P0, "Zero-Power Attacker", 0, 5).id();
+    let blocker_a = scenario.add_creature(P1, "Blocker A", 1, 1).id();
+    let blocker_b = scenario.add_creature(P1, "Blocker B", 1, 1).id();
+    let spell = free_spell(
+        &mut scenario,
+        P0,
+        "Mage Hunters' Onslaught",
+        false,
+        MAGE_HUNTERS_ONSLAUGHT,
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(spell).target_object(target).resolve();
+    assert_eq!(
+        zone(&runner, target),
+        Zone::Graveyard,
+        "reach guard: destroy clause resolved"
+    );
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "reach guard: delayed block watcher installed"
+    );
+
+    attack(&mut runner, &[attacker], P1);
+    block(&mut runner, &[(blocker_a, attacker), (blocker_b, attacker)]);
+    settle(&mut runner, &[]);
+
+    assert_eq!(runner.life(P1), 18, "each blocker costs P1 one life");
+    assert_eq!(runner.life(P0), 20, "P0 does not lose life");
+    assert_eq!(
+        zone(&runner, blocker_a),
+        Zone::Battlefield,
+        "blocker A survives"
+    );
+    assert_eq!(
+        zone(&runner, blocker_b),
+        Zone::Battlefield,
+        "blocker B survives"
+    );
+
+    let turn = runner.state().turn_number;
+    drive_until(&mut runner, |r| r.state().phase == Phase::End);
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "watcher remains until end-of-turn cleanup"
+    );
+    drive_until(&mut runner, |r| r.state().turn_number > turn);
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "end-of-turn cleanup removes the delayed watcher"
+    );
+}
+
+/// CR 400.7 + CR 608.2h + CR 509.3a + CR 119.3: Mage Hunters' Onslaught
+/// ("Whenever a creature blocks this turn, its controller loses 1 life") keeps
+/// the controller of the blocker that caused the firing, even when that
+/// blocker is blinked before the delayed ability resolves. The whole sequence
+/// after setup uses public cast, priority, combat, and resolution actions.
+#[test]
+fn mage_hunters_onslaught_uses_blocker_incarnation_after_blink() {
+    let mut scenario = board();
+    let target = scenario.add_creature(P1, "Glory Seeker", 2, 2).id();
+    let attacker = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let blocker = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let control_magic = scenario
+        .add_artifact_to_hand_from_oracle(P1, "Control Magic", CONTROL_MAGIC)
+        .with_subtypes(vec!["Aura"])
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let onslaught = free_spell(
+        &mut scenario,
+        P0,
+        "Mage Hunters' Onslaught",
+        false,
+        MAGE_HUNTERS_ONSLAUGHT,
+    );
+    let flicker = free_spell(&mut scenario, P0, "Flicker of Fate", true, FLICKER_OF_FATE);
+    let mut runner = scenario.build();
+    {
+        let object = runner.state_mut().objects.get_mut(&control_magic).unwrap();
+        object.card_types.core_types = vec![CoreType::Enchantment];
+        object.base_card_types = object.card_types.clone();
+        let enchant = Keyword::Enchant(engine::types::ability::TargetFilter::Typed(
+            engine::types::ability::TypedFilter::creature(),
+        ));
+        object.keywords.push(enchant.clone());
+        object.base_keywords.push(enchant);
+    }
+
+    // P1 controls the original blocker through a real Aura cast.
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    runner.cast(control_magic).target_object(blocker).resolve();
+    assert_eq!(runner.state().objects[&blocker].controller, P1);
+
+    // P0 casts Onslaught at a separate P1 creature, then attacks with Hill Giant.
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.cast(onslaught).target_object(target).resolve();
+    attack(&mut runner, &[attacker], P1);
+    block(&mut runner, &[(blocker, attacker)]);
+
+    // The delayed life-loss trigger is on the stack. P0 responds with Flicker,
+    // which returns the blocker under its owner's control and creates a new
+    // incarnation at the same storage id.
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to P0's response window");
+    }
+    assert!(
+        !runner.state().stack.is_empty(),
+        "the delayed life-loss trigger must be pending before Flicker resolves"
+    );
+    let old_incarnation = runner.state().objects[&blocker].incarnation;
+    runner.cast(flicker).target_object(blocker).resolve();
+    assert_ne!(
+        runner.state().objects[&blocker].incarnation,
+        old_incarnation,
+        "reach guard: Flicker of Fate created a new blocker object"
+    );
+    assert_eq!(runner.state().objects[&blocker].controller, P0);
+
+    settle(&mut runner, &[]);
+    assert_eq!(
+        runner.life(P1),
+        19,
+        "the original P1 controller of the blocking incarnation loses life"
+    );
+    assert_eq!(
+        runner.life(P0),
+        20,
+        "the returned blocker does not retarget life loss"
+    );
 }
 
 /// Basri Ket −2 (batched): two nontoken attackers and one token attacker →

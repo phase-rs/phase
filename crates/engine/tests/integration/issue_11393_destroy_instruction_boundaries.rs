@@ -244,7 +244,7 @@ fn fight_to_the_death_reaches_both_combat_roles_in_one_occurrence() {
         .expect("P0 declares the blocker");
     assert!(block.events.iter().any(|event| matches!(
         event,
-        GameEvent::BlockersDeclared { assignments }
+        GameEvent::BlockersDeclared { assignments, ..}
             if assignments.as_slice() == [(blocker, attacker)]
     )));
     assert_eq!(runner.state().phase, Phase::DeclareBlockers);

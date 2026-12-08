@@ -14,12 +14,14 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::actions::GameAction;
+use crate::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
 use crate::types::player::PlayerId;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, REPLAY_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, FULL_AUTO_PASS_FORMAT_VERSION,
+    REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
 use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
@@ -278,6 +280,7 @@ impl ReplayPlayer {
             None => return Err(ReplayError::MissingFormatVersion),
         };
         validate_resolve_all_boundaries(&log)?;
+        reject_pre_full_auto_pass_recording(&log, version)?;
         let initial = reconstruct_initial_state_for_version(&log.header, db, combos, version)?;
         let mut checkpoints = BTreeMap::new();
         checkpoints.insert(0, initial);
@@ -457,6 +460,33 @@ fn reject_pre_window_combat_recording(
         });
     }
     Ok(())
+}
+
+/// CR 117.3d: before `FULL_AUTO_PASS_FORMAT_VERSION` an Auto-pass player kept the
+/// window over a new opposing stack object and recorded its own answer there. The
+/// current engine passes that window itself, so such a recording is rejected.
+fn reject_pre_full_auto_pass_recording(log: &ReplayLog, version: u32) -> Result<(), ReplayError> {
+    if version >= FULL_AUTO_PASS_FORMAT_VERSION {
+        return Ok(());
+    }
+    let selects_auto_pass = log.actions.iter().find(|recorded| {
+        matches!(
+            recorded.action,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass
+            }
+        )
+    });
+    match selects_auto_pass {
+        Some(recorded) => Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {FULL_AUTO_PASS_FORMAT_VERSION}: \
+                 Auto-pass stopped for new opposing stack objects when it was recorded"
+            ),
+        }),
+        None => Ok(()),
+    }
 }
 
 fn validate_resolve_all_boundaries(log: &ReplayLog) -> Result<(), ReplayError> {
@@ -665,6 +695,29 @@ mod tests {
             ReplayError::UnsupportedFormatVersion { version }
                 if version == REPLAY_FORMAT_VERSION + 1
         ));
+    }
+
+    #[test]
+    fn a_pre_full_auto_pass_recording_that_selects_auto_pass_is_rejected() {
+        let log = |version: u32, mode: crate::types::game_state::PriorityPassingMode| {
+            let mut log = ReplayLog::new(two_player_header(1));
+            log.format_version = Some(version);
+            log.actions.push(crate::types::replay::RecordedAction {
+                seq: 0,
+                actor: PlayerId(0),
+                action: crate::types::actions::GameAction::SetPriorityPassingMode { mode },
+                kind: Default::default(),
+            });
+            ReplayPlayer::load(log, None, &ComboTable::default())
+        };
+        use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+        let error = log(7, AutoPass).expect_err("the old Auto-pass rule cannot be replayed");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, message } if message.contains("Auto-pass")
+        ));
+        log(7, FullControl).expect("other modes keep replaying");
+        log(REPLAY_FORMAT_VERSION, AutoPass).expect("a current recording loads");
     }
 
     #[test]

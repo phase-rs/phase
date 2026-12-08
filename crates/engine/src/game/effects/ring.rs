@@ -421,6 +421,7 @@ mod tests {
             &mut state,
             &[GameEvent::BlockersDeclared {
                 assignments: vec![(blocker, bearer)],
+                blocker_incarnations: Vec::new(),
             }],
         );
 

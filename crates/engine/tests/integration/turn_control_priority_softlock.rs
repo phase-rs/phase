@@ -16,12 +16,178 @@
 //! Reproduced from a real Commander game (turn 23) where P0 cast Mindslaver to
 //! control P1's turn; every PassPriority returned `Priority { player: P1 }` with
 //! the stack frozen.
+//!
+//! The same ownership rule decides standing preferences (CR 723.5): on a
+//! controlled window Auto-pass follows the controller's mode, over a live response.
 
-use engine::game::engine::apply_as_current;
-use engine::game::scenario::{GameScenario, P0, P1};
+use std::collections::BTreeSet;
+
+use engine::game::engine::{apply, apply_as_current};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::turn_control::{
+    authorized_submitter_for_player, pending_decision_bindings, DecisionBinding,
+};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, PriorityPassingMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+use engine::types::PlayerId;
+
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
+
+fn assert_priority(runner: &GameRunner, seat: PlayerId) {
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: seat }
+    );
+}
+
+fn passes(runner: &GameRunner) -> BTreeSet<PlayerId> {
+    runner.state().priority_passes.iter().copied().collect()
+}
+
+fn pass(runner: &mut GameRunner, actor: PlayerId) {
+    apply(runner.state_mut(), actor, GameAction::PassPriority).expect("the pass is accepted");
+}
+
+/// P0 activates Mindslaver ("{4}, {T}, Sacrifice Mindslaver: You control target
+/// player during that player's next turn.") on P1, and passes carry the game to
+/// P1's upkeep, where P1 (decided by P0) and P2 pass. `mode_seat` then selects
+/// Auto-pass, and P3 activates Prodigal Pyromancer ("{T}: This creature deals 1
+/// damage to any target.") at P1, keeping priority.
+fn pyromancer_response_on_a_mindslaver_turn(mode_seat: PlayerId) -> GameRunner {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in [P0, P1, P2, P3] {
+        for _ in 0..8 {
+            scenario.add_card_to_library_top(seat, "Forest");
+        }
+    }
+    let mindslaver = scenario.add_real_card(P0, "Mindslaver", Zone::Battlefield, db);
+    let pyromancer = scenario.add_real_card(P3, "Prodigal Pyromancer", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .activate(mindslaver, 0)
+        .target_player(P1)
+        .pay_with(&[mindslaver])
+        .resolve();
+    let scheduled = &runner.state().scheduled_turn_controls;
+    assert_eq!(scheduled.len(), 1, "reach: the activation resolved");
+    assert_eq!(scheduled[0].target_player, P1);
+    assert_eq!(scheduled[0].controller, P0);
+
+    for _ in 0..64 {
+        if runner.state().active_player == P1
+            && runner.state().waiting_for == (WaitingFor::Priority { player: P1 })
+        {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the window passes");
+    }
+    assert_eq!(runner.state().active_player, P1, "reach: P1's turn");
+    assert_priority(&runner, P1);
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(runner.state().turn_decision_controller, Some(P0));
+    assert_eq!(authorized_submitter_for_player(runner.state(), P1), P0);
+
+    pass(&mut runner, P0);
+    pass(&mut runner, P2);
+    assert_priority(&runner, P3);
+
+    apply(
+        runner.state_mut(),
+        mode_seat,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("a seat may always set its own mode");
+
+    // CR 602.2: the activation puts the ability on the stack.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P3 activates Prodigal Pyromancer");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P1 is a legal target");
+    assert_eq!(runner.stack_names(), ["Prodigal Pyromancer"]);
+    // CR 117.3c: the activating player receives priority afterward.
+    assert_priority(&runner, P3);
+    assert!(runner.state().priority_passes.is_empty());
+    assert!(runner.state().priority_passing_interrupted.is_empty());
+    assert!(runner.state().objects[&pyromancer].tapped);
+    runner
+}
+
+/// CR 723.5 + CR 117.3d + CR 117.4: on a controlled turn the controller's
+/// Auto-pass passes the controlled player's window over a live activated ability,
+/// and the controlled player's own Auto-pass does not.
+#[test]
+fn auto_pass_on_a_mindslaver_turn_follows_the_controller_over_a_live_activation() {
+    // The controller selects Auto-pass: P3's pass carries P0's and P1's.
+    let mut runner = pyromancer_response_on_a_mindslaver_turn(P0);
+    let life = runner.state().players[1].life;
+    pass(&mut runner, P3);
+    assert_eq!(passes(&runner), BTreeSet::from([P3, P0, P1]));
+    assert_priority(&runner, P2);
+    assert_eq!(runner.stack_names(), ["Prodigal Pyromancer"]);
+    assert_eq!(runner.state().players[1].life, life);
+    pass(&mut runner, P2);
+    assert_eq!(runner.state().players[1].life, life - 1);
+    assert!(runner.stack_names().is_empty());
+
+    // Only the controlled player selects Auto-pass: its window waits for P0.
+    let mut runner = pyromancer_response_on_a_mindslaver_turn(P1);
+    assert_eq!(
+        runner.state().priority_passing_mode(P1),
+        PriorityPassingMode::AutoPass
+    );
+    assert_eq!(
+        runner.state().priority_passing_mode(P0),
+        PriorityPassingMode::Standard
+    );
+    let life = runner.state().players[1].life;
+    pass(&mut runner, P3);
+    pass(&mut runner, P0);
+    assert_priority(&runner, P1);
+    assert_eq!(passes(&runner), BTreeSet::from([P3, P0]));
+    assert_eq!(
+        pending_decision_bindings(runner.state()),
+        vec![DecisionBinding {
+            semantic_owner: P1,
+            authorized_actor: P0,
+        }]
+    );
+    assert_eq!(runner.stack_names(), ["Prodigal Pyromancer"]);
+    // CR 723.5: P0 makes P1's pass.
+    pass(&mut runner, P0);
+    assert_eq!(passes(&runner), BTreeSet::from([P3, P0, P1]));
+    assert_priority(&runner, P2);
+    pass(&mut runner, P2);
+    assert_eq!(runner.state().players[1].life, life - 1);
+    assert!(runner.stack_names().is_empty());
+}
 
 /// With an empty stack, two consecutive passes (the controlled seat, then the
 /// controller's own seat) must complete the round and advance the phase — not
