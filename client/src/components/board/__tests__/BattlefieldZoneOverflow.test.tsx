@@ -108,6 +108,7 @@ function renderOverflow(options: {
         manaTappableObjectIds: new Set([1]),
         selectableSacrificeObjectIds: options.selectableSacrificeObjectIds ?? new Set(),
         selectableManaCostCreatureIds: new Set(),
+        showActivationRings: true,
         undoableTapObjectIds: new Set(),
         validAttackerIds: new Set(),
         validTargetObjectIds: options.validTargetObjectIds ?? new Set(),
