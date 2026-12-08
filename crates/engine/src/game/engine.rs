@@ -9649,6 +9649,17 @@ pub(crate) fn drain_pending_cost_move_resume(
     }) {
         return Ok(None);
     }
+    // CR 605.4a + CR 605.3b: a mana-ability payment interrupted by a paused accepted
+    // triggered mana ability belongs to that occurrence's carrier, which resumes it
+    // when the occurrence finishes; no boundary resumes it first.
+    if triggers::triggered_mana_carrier_owns_interrupted_payment(state)
+        && matches!(
+            state.pending_cost_move_resume,
+            Some(PendingCostMoveResume::ManaAbilityPayment { .. })
+        )
+    {
+        return Ok(None);
+    }
     let eligible = match boundary {
         CostMoveDrainBoundary::ReplacementDelivered { .. }
         | CostMoveDrainBoundary::ReplacementAbandoned { .. } => matches!(
@@ -9941,9 +9952,12 @@ pub(super) fn resume_pending_continuation_if_priority(
                 .pending_cast
                 .as_deref()
                 .is_some_and(|pending| pending_cast_is_draw_cost_activation(state, pending));
+            // CR 601.2h + CR 605.4a: a live triggered-mana carrier owns the
+            // interrupted payment and resumes it itself.
             if matches!(state.waiting_for, WaitingFor::Priority { .. })
                 && state.active_ability_continuation().is_none()
                 && draw_cost_activation
+                && !triggers::triggered_mana_carrier_owns_interrupted_payment(state)
                 && super::engine_replacement::resume_active_draw_sequences(state, events).is_none()
             {
                 state.waiting_for =
@@ -14359,8 +14373,7 @@ fn apply_non_priority_pass_action(
                 &mut events,
             )?;
             // CR 605.4a: Triggered mana abilities coupled to this semantic
-            // land activation resolve immediately. This also consumes any
-            // engine-authored Aura color override before the public boundary.
+            // land activation resolve immediately.
             triggers::resolve_tap_mana_triggers_inline(state, &mut events, events_before);
             waiting_for
         }
@@ -17676,13 +17689,23 @@ fn apply_non_priority_pass_action(
                 casting_costs::abandon_stale_resolution_sacrifice_cursor(state, &mut events)
             {
                 waiting_for
-            } else if let Some(waiting_for) =
-                engine_replacement::refresh_legacy_damage_replacement_order(state, &mut events)?
-            {
-                waiting_for
             } else {
-                let index = replacement::remember_replacement_choice(state, choice);
-                engine_replacement::handle_replacement_choice(state, index, &mut events)?
+                // CR 616.1 + CR 605.4a: the answer may finish a paused triggered mana ability.
+                engine_replacement::answer_replacement_choice(
+                    state,
+                    &mut events,
+                    |state, events| {
+                        if let Some(waiting_for) =
+                            engine_replacement::refresh_legacy_damage_replacement_order(
+                                state, events,
+                            )?
+                        {
+                            return Ok(waiting_for);
+                        }
+                        let index = replacement::remember_replacement_choice(state, choice);
+                        engine_replacement::handle_replacement_choice(state, index, events)
+                    },
+                )?
             }
         }
         (WaitingFor::ReplacementChoice { .. }, GameAction::ChooseReplacement { index }) => {
@@ -17691,7 +17714,14 @@ fn apply_non_priority_pass_action(
             {
                 waiting_for
             } else {
-                engine_replacement::handle_replacement_choice(state, index, &mut events)?
+                // CR 616.1 + CR 605.4a: the answer may finish a paused triggered mana ability.
+                engine_replacement::answer_replacement_choice(
+                    state,
+                    &mut events,
+                    |state, events| {
+                        engine_replacement::handle_replacement_choice(state, index, events)
+                    },
+                )?
             }
         }
         (
