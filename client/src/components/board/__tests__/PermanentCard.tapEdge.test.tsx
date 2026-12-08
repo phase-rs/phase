@@ -3,17 +3,19 @@ import type * as Motion from "framer-motion";
 import type { HTMLAttributes } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameObject } from "../../../adapter/types.ts";
+import type { GameAction, GameEvent, GameObject, SubmitResult } from "../../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
+import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildLegalActionsResult } from "../../../test/factories/gameStateFactory.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
+import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { inspectTapEdgeRecordsForTests, PermanentCard } from "../PermanentCard.tsx";
 import { PERMANENT_SPRING } from "../tapGeometry.ts";
 
@@ -24,18 +26,26 @@ interface MotionSpec {
 const drawn = vi.hoisted(() => ({
   reduced: false, compact: false, card: {} as MotionSpec, flash: {} as MotionSpec,
   turns: [] as { element: Element; rotate: unknown }[],
+  flashes: [] as Element[],
 }));
 vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof Motion>();
   // vi.mock runs before static React bindings have initialized.
   const React = await import("react");
   const Div = React.forwardRef<HTMLDivElement, Record<string, unknown>>((props, ref) => {
+    const element = React.useRef<HTMLDivElement>(null);
+    React.useImperativeHandle(ref, () => element.current!);
+    const isFlash = props["data-tap-flash"] !== undefined;
+    React.useEffect(() => {
+      const card = element.current?.closest("[data-permanent-card]");
+      if (isFlash && card) drawn.flashes.push(card);
+    }, [isFlash]);
     const spec = { animate: props.animate, transition: props.transition } as MotionSpec;
     if (props["data-permanent-card"] === 7) drawn.card = spec;
     if (props["data-tap-flash"] !== undefined) drawn.flash = spec;
     const rest = { ...props };
     for (const key of ["animate", "transition", "initial", "exit", "layoutId", "whileHover", "whileTap"]) delete rest[key];
-    return <div {...rest as HTMLAttributes<HTMLDivElement>} ref={ref}
+    return <div {...rest as HTMLAttributes<HTMLDivElement>} ref={element}
       data-test-rotate={props["data-permanent-card"] === undefined ? undefined : JSON.stringify(spec.animate?.rotate)} />;
   });
   return {
@@ -113,6 +123,7 @@ beforeEach(() => {
   drawn.flash = {};
   drawn.turns = [];
   useGameStore.getState().reset();
+  drawn.flashes = [];
   useAnimationStore.setState({ veiledObjectIds: new Set() });
   usePreferencesStore.setState({
     battlefieldCardDisplay: "full_card", tapRotation: "classic", animationSpeedMultiplier: 1,
@@ -354,24 +365,76 @@ describe("PermanentCard tap edges", () => {
     expect(card?.querySelector("[data-tap-flash]") !== null).toBe(!restore);
   });
 
-  it("turns and flashes both the crowded overview and its open drawer on tap and untap", () => {
+  it("activates Llanowar Elves through the foreground drawer with exactly one turn and flash per surface", async () => {
     seedCreatures(false, []);
-    const { container } = render(<CrowdedCreatures />);
+    const activation: GameAction = { type: "ActivateAbility", data: { source_id: 7, ability_index: 0 } };
+    const elves = gameObjectFactory.creature(1, 1).onBattlefield().withId(7).named("Llanowar Elves")
+      .params({
+        tapped: false, incarnation: 1, has_summoning_sickness: false, entered_battlefield_turn: 1,
+        abilities: [{
+          kind: "Activated", is_mana_ability: true, cost: { type: "Tap" },
+          description: "{T}: Add {G}.",
+          effect: { type: "Mana", produced: { type: "Fixed", colors: ["Green"] } },
+        }],
+      }).build();
+    const state = {
+      ...useGameStore.getState().gameState!, turn_number: 2,
+      objects: { ...useGameStore.getState().gameState!.objects, 7: elves },
+    };
+    const after = { ...state, objects: { ...state.objects, 7: { ...elves, tapped: true } } };
+    const tap: GameEvent = { type: "PermanentTapped", data: { object_id: 7 } };
+    const adapter = buildEngineAdapterMock(after, {
+      submitAction: vi.fn().mockResolvedValue({ events: [tap], log_entries: [] } satisfies SubmitResult),
+      getSnapshot: vi.fn(async () => ({
+        state: after, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+      })),
+    });
+    useGameStore.setState({ adapter, gameMode: "ai" });
+    useGameStore.getState().commitEngineSnapshot({
+      state, seq: nextSnapshotSeq(),
+      legalResult: buildLegalActionsResult({
+        actions: [activation], legalActionsByObject: { 7: [activation] },
+      }),
+    }, { events: [] });
+    const { container } = render(
+      <BoardInteractionContext.Provider value={{
+        activatableObjectIds: new Set(), manaTappableObjectIds: new Set([7]),
+        blockableAttackerIds: new Set(), boardChoiceObjectIds: new Set(),
+        committedAttackerIds: new Set(), incomingAttackerCounts: new Map(),
+        selectableSacrificeObjectIds: new Set(), selectableManaCostCreatureIds: new Set(),
+        showActivationRings: true, undoableTapObjectIds: new Set(),
+        validAttackerIds: new Set(), validTargetObjectIds: new Set(),
+      }}>
+        <CrowdedCreatures />
+      </BoardInteractionContext.Provider>,
+    );
     fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
     const drawer = screen.getByRole("dialog");
-    expect(document.querySelectorAll('[data-permanent-card="7"]').length).toBe(2);
+    const foreground = drawer.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
+    const overview = container.querySelector('[data-permanent-card="7"]')!;
+    expect(document.querySelectorAll('[data-permanent-card="7"]').length).to.equal(2);
+    expect(drawn.turns.length).to.equal(0);
+    expect(drawn.flashes.length).to.equal(0);
 
-    for (const tapped of [true, false]) {
-      act(() => seedCreatures(tapped, [{
-        type: tapped ? "PermanentTapped" : "PermanentUntapped", data: { object_id: 7 },
-      }]));
-      for (const surface of [container, drawer]) {
-        const card = surface.querySelector('[data-permanent-card="7"]');
-        expect(card?.getAttribute("data-test-rotate")).toBe(JSON.stringify(tapped ? [null, 95, 90] : [null, -5, 0]));
-        expect(card?.querySelector("[data-tap-flash]")).not.toBeNull();
-      }
-      act(() => vi.advanceTimersByTime(300));
+    await act(async () => {
+      fireEvent.click(foreground);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(adapter.submitAction.mock.calls.length).to.equal(1);
+    expect(adapter.submitAction.mock.calls[0]).to.deep.equal([activation, 0]);
+    for (const card of [foreground, overview]) {
+      expect(card.getAttribute("data-test-rotate")).to.equal(JSON.stringify([null, 95, 90]));
+      expect(card.querySelectorAll("[data-tap-flash]").length).to.equal(1);
+      expect(drawn.turns.filter((turn) => turn.element === card)).to.deep.equal([
+        { element: card, rotate: [null, 95, 90] },
+      ]);
+      expect(drawn.flashes.filter((element) => element === card).length).to.equal(1);
     }
+    act(() => vi.advanceTimersByTime(300));
+    expect(foreground.querySelector("[data-tap-flash]")).to.equal(null);
+    expect(drawn.turns.filter((turn) => turn.element === foreground).length).to.equal(1);
+    expect(drawn.flashes.filter((element) => element === foreground).length).to.equal(1);
   });
 
   it("does not replay a stale tap when the crowded creature drawer opens later", () => {

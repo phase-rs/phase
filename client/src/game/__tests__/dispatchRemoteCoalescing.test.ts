@@ -81,6 +81,25 @@ function snapshot(turn: number): EngineSnapshot {
   };
 }
 
+function mountainSnapshot(turn: number, tapped = false): EngineSnapshot {
+  const next = snapshot(turn);
+  const mountain = gameObjectFactory.land().onBattlefield().withId(7).named("Mountain")
+    .params({ tapped, incarnation: 1 }).build();
+  return {
+    ...next,
+    state: { ...next.state, objects: buildObjectMap(mountain), battlefield: [7] },
+  };
+}
+
+function renderMountain() {
+  usePreferencesStore.setState({
+    battlefieldCardDisplay: "full_card", tapRotation: "classic",
+    pacingMultipliers: { effects: 1, combat: 1, banners: 1 },
+  });
+  useGameStore.getState().commitEngineSnapshot(mountainSnapshot(0), { events: [] });
+  return render(createElement(PermanentCard, { objectId: 7 }));
+}
+
 /** An event that normalizes to a real (timed) animation step; `amount` tags it. */
 function lifeEvent(amount = -1): GameEvent[] {
   return [{ type: "LifeChanged", data: { player_id: 1, amount } }];
@@ -394,58 +413,102 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(isDispatchIdle()).toBe(true);
   });
 
-  it.each(["visible merge", "hidden arrival"])(
-    "settles a %s tap without a flash and presents the next ordinary tap",
-    async (catchUp) => {
-      usePreferencesStore.setState({
-        battlefieldCardDisplay: "full_card", tapRotation: "classic",
-        pacingMultipliers: { effects: 1, combat: 1, banners: 1 },
-      });
-      const mountain = gameObjectFactory.land().onBattlefield().withId(7).named("Mountain")
-        .params({ tapped: false, incarnation: 1 }).build();
-      function mountainSnapshot(turn: number, tapped = false): EngineSnapshot {
-        const next = snapshot(turn);
-        return {
-          ...next,
-          state: { ...next.state, objects: buildObjectMap({ ...mountain, tapped }), battlefield: [7] },
-        };
+  it("settles a visible merge tap without a flash and presents the next ordinary tap", async () => {
+    const { container } = renderMountain();
+    const card = () => container.querySelector('[data-permanent-card="7"]');
+    const tap: GameEvent = { type: "PermanentTapped", data: { object_id: 7 } };
+    const commits = recordCommits();
+    const [beat] = normalizeEvents(lifeEvent());
+    const calls: Promise<void>[] = [];
+    await act(async () => {
+      for (let turn = 1; turn <= 6; turn++) {
+        calls.push(processRemoteUpdate(mountainSnapshot(turn, turn === 6),
+          turn === 6 ? [...lifeEvent(), tap] : lifeEvent()));
       }
-      useGameStore.getState().commitEngineSnapshot(mountainSnapshot(0), { events: [] });
-      const { container } = render(createElement(PermanentCard, { objectId: 7 }));
-      const card = () => container.querySelector('[data-permanent-card="7"]');
-      const tap: GameEvent = { type: "PermanentTapped", data: { object_id: 7 } };
-      const commits = recordCommits();
-      const [beat] = normalizeEvents(lifeEvent());
-      const calls: Promise<void>[] = [];
-      await act(async () => {
-        for (let turn = 1; turn <= 6; turn++) {
-          if (turn === 2 && catchUp === "hidden arrival") setDocumentHidden(true);
-          calls.push(processRemoteUpdate(mountainSnapshot(turn, turn === 6),
-            turn === 6 ? [...lifeEvent(), tap] : lifeEvent()));
-        }
-        // The hidden batch arrives in the background but drains in the foreground.
-        setDocumentHidden(false);
-        await vi.advanceTimersByTimeAsync(beat.duration * (catchUp === "visible merge" ? 4 : 1));
-        await Promise.all(calls);
-      });
-      expect(commits).toEqual(catchUp === "visible merge" ? [1, 2, 3, 4, 6] : [1, 6]);
-      expect(card()?.getAttribute("data-test-rotate")).toBe("90");
-      expect(container.querySelector("[data-tap-flash]")).toBeNull();
-      expect(useGameStore.getState().events).toContainEqual(tap);
-      expect(useGameStore.getState().eventHistory).toContainEqual(tap);
+      await vi.advanceTimersByTimeAsync(beat.duration * 4);
+      await Promise.all(calls);
+    });
+    expect(commits).to.deep.equal([1, 2, 3, 4, 6]);
+    expect(card()?.getAttribute("data-test-rotate")).to.equal("90");
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    expect(useGameStore.getState().events).to.deep.include(tap);
+    expect(useGameStore.getState().eventHistory).to.deep.include(tap);
 
-      await act(async () => {
-        await processRemoteUpdate(mountainSnapshot(7), []);
-      });
-      expect(card()?.getAttribute("data-test-rotate")).toBe("0");
-      expect(container.querySelector("[data-tap-flash]")).toBeNull();
-      await act(async () => {
-        await processRemoteUpdate(mountainSnapshot(8, true), [tap]);
-      });
-      expect(card()?.getAttribute("data-test-rotate")).toBe(JSON.stringify([null, 95, 90]));
-      expect(container.querySelectorAll("[data-tap-flash]").length).toBe(1);
-    },
-  );
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(7), []);
+    });
+    expect(card()?.getAttribute("data-test-rotate")).to.equal("0");
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(8, true), [tap]);
+    });
+    expect(card()?.getAttribute("data-test-rotate")).to.equal(JSON.stringify([null, 95, 90]));
+    expect(container.querySelectorAll("[data-tap-flash]").length).to.equal(1);
+  });
+
+  it("settles a single unmerged hidden-arrival tap after becoming visible without a flash", async () => {
+    const { container } = renderMountain();
+    const card = container.querySelector('[data-permanent-card="7"]');
+    const tap: GameEvent = { type: "PermanentTapped", data: { object_id: 7 } };
+    const commits = recordCommits();
+    const [beat] = normalizeEvents(lifeEvent());
+    await act(async () => {
+      const running = processRemoteUpdate(mountainSnapshot(1), lifeEvent());
+      setDocumentHidden(true);
+      const queued = processRemoteUpdate(mountainSnapshot(2, true), [tap]);
+      setDocumentHidden(false);
+      await vi.advanceTimersByTimeAsync(beat.duration);
+      await Promise.all([running, queued]);
+    });
+    expect(commits).to.deep.equal([1, 2]);
+    expect(card?.getAttribute("data-test-rotate")).to.equal("90");
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    expect(useGameStore.getState().events).to.deep.include(tap);
+    expect(useGameStore.getState().eventHistory).to.deep.include(tap);
+
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(3), []);
+    });
+    expect(card?.getAttribute("data-test-rotate")).to.equal("0");
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(4, true), [tap]);
+    });
+    expect(card?.getAttribute("data-test-rotate")).to.equal(JSON.stringify([null, 95, 90]));
+    expect(container.querySelectorAll("[data-tap-flash]").length).to.equal(1);
+  });
+
+  it("does not replay a tap that finishes hidden when its card remounts, then presents the next ordinary tap", async () => {
+    const first = renderMountain();
+    first.unmount();
+    const tap: GameEvent = { type: "PermanentTapped", data: { object_id: 7 } };
+    const running = processRemoteUpdate(mountainSnapshot(1, true), [...lifeEvent(), tap]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useGameStore.getState().gameState?.objects[7].tapped).to.equal(false);
+    expect(useAnimationStore.getState().activeStep).not.to.equal(null);
+
+    setDocumentHidden(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await running;
+    expect(useGameStore.getState().gameState?.objects[7].tapped).to.equal(true);
+    expect(useGameStore.getState().events).to.deep.include(tap);
+    expect(useGameStore.getState().eventHistory).to.deep.include(tap);
+
+    // No time advances: remount within the pending edge's 100 ms mount window.
+    setDocumentHidden(false);
+    const { container } = render(createElement(PermanentCard, { objectId: 7 }));
+    const card = container.querySelector('[data-permanent-card="7"]');
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    expect(card?.getAttribute("data-test-rotate")).to.equal("90");
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(2), []);
+    });
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(3, true), [tap]);
+    });
+    expect(card?.getAttribute("data-test-rotate")).to.equal(JSON.stringify([null, 95, 90]));
+    expect(container.querySelectorAll("[data-tap-flash]").length).to.equal(1);
+  });
 
   it("(l) a merged batch spanning several turn starts flashes only the latest turn's banner", async () => {
     const me = getPlayerId();
