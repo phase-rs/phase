@@ -9043,7 +9043,8 @@ mod fifo_scheduler {
     }
 
     /// The fence's first step, shared by every entry. CR 905.2a: a draft has
-    /// no priority, so commands are answered as they arrive. Nothing advances
+    /// no priority, so no seat's command waits on another seat. The command
+    /// handler serializes work behind any held result. Nothing advances
     /// past a held result: when a result is held its row is saved
     /// (a failure returns the save error and changes nothing) and committed.
     /// It neither publishes nor reconciles; each caller orders its own answer,

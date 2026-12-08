@@ -776,7 +776,8 @@ impl DraftSession {
         if self.session.status != DraftStatus::Drafting {
             return None;
         }
-        // CR 905.2a: a draft has no active player or system of priority, so no seat waits on another; the server takes bot seats in seat order.
+        // CR 905.2a: a draft has no active player or system of priority, so no seat waits on another.
+        // Visiting eligible bot seats in seat order is the server's scheduling choice.
         let mut bot_seats = self
             .session
             .seats
