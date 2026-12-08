@@ -372,6 +372,21 @@ describe("each hit paints its own amount at its own impact", () => {
         }
       }
 
+      // A kicked Archangel of Wrath's 2 damage to Air Elemental, and its controller's gain.
+      for (const readoutOnHud of [true, false]) {
+        it(`a struck permanent and the gain land together under reduced motion, ${readoutOnHud ? "with" : "without"} a readout`, () => {
+          motionPreference.reduced = true;
+          const { paints, landedAt } = record([
+            { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 2, is_combat: false } },
+            attackerChange(2, 22),
+          ], ["-2", "+2"], readoutOnHud, 0);
+          expect(paints.map((paint) => paint.amount).sort()).toEqual(["+2", "-2"]);
+          expect(paints[0].at).toBe(paints[1].at);
+          expect(landedAt).toBe(paints[0].at);
+          expect(paints.map((paint) => paint.total)).toEqual([22, 22]);
+        });
+      }
+
       // Each card is aimed at its own controller.
       for (const [card, amount] of [["Lightning Helix", 3], ["a kicked Archangel of Wrath", 2]] as const) {
         for (const readoutOnHud of [true, false]) {

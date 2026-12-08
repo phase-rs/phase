@@ -243,7 +243,7 @@ export function lifeChangeImpactDelayMs(
 
 /** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
  *  A struck permanent takes as long to reach as a struck player. */
-function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
+export function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
   const { event, strikeBand } = effect;
   if (event.type === "DamageDealt" && !("Player" in event.data.target)) {
     return damageFlightMs(event, causeState, strikeBand);

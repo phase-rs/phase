@@ -6,6 +6,7 @@ import {
 import { damageCauseState } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
 import {
   CARD_SLAM_FLIGHT_MS,
+  damageLandingMs,
   impactDelayMsForAnimationEvent,
   lifeChangeImpactDelayMs,
   type StepEffect,
@@ -38,10 +39,16 @@ export const presentDamageDealt: Choreography = (effect, context) => {
    * vignette land on that frame instead of jumping ahead of them.
    */
   const landStillHit = () => {
+    // A struck permanent whose step also changes a life total lands on that
+    // change's clock (CR 120.3f: lifelink's gain).
+    const permanentDelayMs = () =>
+      stepEffects.some((e) => e.event.type === "LifeChanged")
+        ? damageLandingMs(effect, damageCauseState())
+        : impactDelayMsForAnimationEvent(event, damageCauseState(), effect.strikeBand);
     const delayMs =
       ("Player" in target
         ? lifeChangeImpactDelayMs(effect, stepEffects, target.Player, damageCauseState())
-        : impactDelayMsForAnimationEvent(event, damageCauseState(), effect.strikeBand)) * pace;
+        : permanentDelayMs()) * pace;
     const isPlayerTarget = "Player" in target;
     if (delayMs > 0) {
       classic.scheduleStepTimeout(
