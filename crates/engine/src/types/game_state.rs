@@ -83638,7 +83638,8 @@ pub(crate) mod pass_turn_recurrence_loop_tests {
     /// prompt; any prompt here fails the fixture. Each was put on the stack by
     /// its own allocation, so their entry ids still run bottom to top, one per
     /// token. The player-chosen, non-identity witness of the same allocation
-    /// order is the Dryad/Verdant Force upkeep in `pass_turn_reaction_gate`.
+    /// order is the Verdant Force/Fountain of Renewal upkeep in
+    /// `pass_turn_reaction_gate`.
     pub(crate) fn two_warden_triggers() -> (GameState, ObjectId, ObjectId) {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
