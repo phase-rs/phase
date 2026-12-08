@@ -355,14 +355,17 @@ describe("LifeTotal effects pacing", () => {
       const strike = screen.getByTestId("strike-11");
       const row = strike.parentNode!;
       act(() => strike.remove());
-      act(() => vi.advanceTimersByTime(swingEnd - impactDelay / 2 - 1));
-      expect(screen.queryByText("17")).toBeNull();
-      act(() => vi.advanceTimersByTime(1));
-      expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(true);
-      expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
-      act(() => vi.advanceTimersByTime(duration));
-      await playback;
-      row.appendChild(strike); // React unmounts the node it rendered.
+      try {
+        act(() => vi.advanceTimersByTime(swingEnd - impactDelay / 2 - 1));
+        expect(screen.queryByText("17")).toBeNull();
+        act(() => vi.advanceTimersByTime(1));
+        expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(true);
+        expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+        act(() => vi.advanceTimersByTime(duration));
+        await playback;
+      } finally {
+        row.appendChild(strike); // React unmounts the node it rendered, even after a failure.
+      }
     });
   });
 
