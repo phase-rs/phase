@@ -798,9 +798,15 @@ export const PermanentCard = memo(function PermanentCard({
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
   const tapEdgeActive = tapEdge?.tapped === tapped && !reduceMotion && effectPace > 0;
-  // A layout effect publishes the consumed edge. Do not start the resting
-  // spring in the preceding commit while that eligible edge is still pending.
+  // Keep the last declarative target while the imperative edge owns rotation.
+  // Removing the key makes Motion start a competing fallback animation.
   const tapTurnPending = pendingTap !== undefined && tapEdgeEligible && document.visibilityState !== "hidden";
+  const restingRotate = tapped ? tapAngle : 0;
+  const previousRotate = useRef(restingRotate);
+  const declarativeRotate = tapEdgeActive || tapTurnPending ? previousRotate.current : restingRotate;
+  useLayoutEffect(() => {
+    previousRotate.current = declarativeRotate;
+  }, [declarativeRotate]);
   const tapTurnTransition = useMemo(() => ({
     type: "tween" as const, duration: 0.22 * effectPace, times: [0, 0.7, 1], ease: "easeOut" as const,
   }), [effectPace]);
@@ -1184,7 +1190,7 @@ export const PermanentCard = memo(function PermanentCard({
             : undefined,
       }}
       animate={{
-        ...(tapEdgeActive || tapTurnPending ? {} : { rotate: tapped ? tapAngle : 0 }),
+        rotate: declarativeRotate,
         opacity: tapOpacity,
         y: lungeY ?? attackSlide,
         ...(lungeScale ? { scale: lungeScale } : {}),
