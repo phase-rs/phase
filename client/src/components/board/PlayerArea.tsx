@@ -179,8 +179,11 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       // into the denominator. Fit the whole swept group, including fixed peeks.
       const reservedHeight = parseFloat(getComputedStyle(probe).height);
       let zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
+      const probeZoom = zoom ?? 1;
       const apply = (value: number | null) => {
         fittedRow.style.zoom = value === null ? "" : String(value);
+        // Only what this row shrinks past the probe's own zoom is undone on its controls (KEEP_TAP_SIZE).
+        fittedRow.style.setProperty("--row-zoom", String(value === null ? 1 : Math.min(1, value / probeZoom)));
       };
       // The probe is the one-line footprint of an attachment group. A row taller
       // than the band for any other reason (cards wrapped onto a second line in
@@ -398,7 +401,9 @@ export function PlayerArea({
 
   // Many seats on a small screen: a split pane (or the viewer's area beside them) that does not fit is zoomed until it does.
   const seatContentRef = useRef<HTMLDivElement>(null);
-  useFitSeatZoom(seatContentRef, splitOverview || fitSeat);
+  const seatIds = gameState?.battlefield.filter((id) => gameState.objects[id]?.controller === playerId).join(",") ?? "";
+  // The seat's element exists only once there is a game and the area is not the compact strip.
+  useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds);
 
   if (!gameState) return null;
 

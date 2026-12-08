@@ -531,7 +531,9 @@ function ZoneSummaryTile({
       }
     >
       {showCollapseControl && (zone === "lands" || zone === "support") && (
-        <ZoneCollapseControl zone={zone} />
+        <div style={KEEP_TAP_SIZE}>
+          <ZoneCollapseControl zone={zone} />
+        </div>
       )}
       <button
         type="button"

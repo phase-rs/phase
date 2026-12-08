@@ -332,6 +332,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
               event.stopPropagation();
               setPickerOpen((open) => !open);
             }}
+            style={KEEP_TAP_SIZE}
             className="absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300"
             aria-label={t("permanent.chooseToken", { name: group.name })}
             aria-expanded={pickerOpen}

@@ -61,6 +61,7 @@ import {
 } from "../../viewmodel/cardActionChoice.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
+import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -1128,6 +1129,7 @@ export const PermanentCard = memo(function PermanentCard({
           className="absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           title={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
           aria-label={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
+          style={KEEP_TAP_SIZE}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={openAttachmentFan}
         >
@@ -1444,6 +1446,7 @@ export const PermanentCard = memo(function PermanentCard({
             width: attachmentBadgeSize,
             height: attachmentBadgeSize,
             fontSize: attachmentBadgeFontSize,
+            ...KEEP_TAP_SIZE,
           }}
           title={t("permanent.viewAttachmentsFor", { count: attachmentFanCardCount, name: obj.name })}
           aria-label={t("permanent.viewAttachmentsFor", { count: attachmentFanCardCount, name: obj.name })}

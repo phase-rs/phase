@@ -695,7 +695,7 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
         for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
         return card.offsetWidth * zoom;
       });
-      return { seat: area.getAttribute("data-testid"), cards: widths.length, largest: Math.max(...widths), smallest: Math.min(...widths) };
+      return { seat: area.getAttribute("data-testid"), cards: widths.length, widths: widths.sort((a, b) => a - b) };
     }));
     const board = { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 8 } as const;
     await loadBoard(page, { ...board, tappedCreatures: [] });
@@ -708,8 +708,8 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
     expect(tapped.map((seat) => [seat.seat, seat.cards])).toEqual(untapped.map((seat) => [seat.seat, seat.cards]));
     tapped.forEach((seat, index) => {
       // 4%: tapped cards on two wrapped lines of an opponent's pane take a few pixels to keep their tilts apart.
-      expect(seat.largest, `${seat.seat} largest card`).toBeGreaterThanOrEqual(untapped[index].largest * 0.96);
-      expect(seat.smallest, `${seat.seat} smallest card`).toBeGreaterThanOrEqual(untapped[index].smallest * 0.96);
+      const smaller = seat.widths.filter((width, card) => width < untapped[index].widths[card] * 0.96);
+      expect(smaller, `${seat.seat} cards drawn smaller than untapped (${untapped[index].widths.join(" ")})`).toEqual([]);
     });
   });
 }
@@ -1125,6 +1125,51 @@ for (const [tapped, battles] of [["alternate", 8], ["all", 6]] as const) {
     expect(lines.tight).toEqual([]);
   });
 }
+
+// A seat is only redrawn when the board gives it a reason: a tap on your own land changes no opponent's seat and no zoom, in any frame.
+for (const [width, height, seats] of [[768, 1024, 6], [1024, 768, 8]] as const) {
+  test(`${seats} seats split ${width}x${height}: tapping a land redraws no seat at another size, in any frame`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
+    await page.waitForTimeout(5000);
+    expect(await seatZoom(page, 1), "an opponent's seat is zoomed to fit").toBeLessThan(1);
+    await page.evaluate(() => {
+      const seen = new Set<string>();
+      (window as unknown as { seen: Set<string> }).seen = seen;
+      const look = () => {
+        seen.add(Array.from(document.querySelectorAll('[data-testid^="player-area-"]'), (area) => {
+          const zoom = Number(area.querySelector<HTMLElement>(":scope > [style*=zoom]")?.style.zoom || 1);
+          const widths = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => Math.round(card.offsetWidth * zoom));
+          return `${area.getAttribute("data-testid")} zoom ${zoom.toFixed(3)} cards ${widths.join(",")}`;
+        }).join("; "));
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    await page.getByTestId("player-area-0").locator("[data-permanent-card]").filter({ hasText: "Island" }).first().click({ force: true });
+    await expect(page.getByTestId("player-area-0").locator("[data-tap-angle]")).toHaveCount(1);
+    await page.waitForTimeout(4000);
+    expect(await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen])).toHaveLength(1);
+  });
+}
+
+// A seat zoomed to fit its cards keeps every control in it at full size.
+test("8 seats split 1024x768: every control in a zoomed seat draws at full size", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", equipment: 2, extras: { group: "staggered", commander: true } });
+  await page.waitForTimeout(5000);
+  await page.getByTestId("player-area-1").locator("[data-permanent-card]").filter({ hasText: "Serra Angel" }).first().click({ force: true });
+  await page.waitForTimeout(4000);
+  expect(await seatZoom(page, 1), "the seat is zoomed to fit").toBeLessThan(1);
+  const controls = await page.getByTestId("player-area-1").locator("button, select").evaluateAll((nodes) => nodes.map((node) => {
+    let zoom = 1;
+    for (let at: Element | null = node; at; at = at.parentElement) zoom *= Number(getComputedStyle(at).zoom) || 1;
+    return { name: node.getAttribute("aria-label") ?? node.textContent ?? "", zoom };
+  }));
+  expect(controls.map((control) => control.name).join(" | ")).toMatch(/attached cards/i);
+  // The commander in the dock is a card face: it is drawn with the seat's other cards.
+  expect(controls.filter((control) => control.zoom < 0.999 && control.name !== "Isamaru, Hound of Konda")).toEqual([]);
+});
 
 const seatZoom = (page: Page, seat: number) => page.getByTestId(`player-area-${seat}`).evaluate((area) => Number(area.querySelector<HTMLElement>(":scope > [style*=zoom]")?.style.zoom || 1));
 

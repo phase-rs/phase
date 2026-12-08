@@ -1,7 +1,9 @@
-import { type RefObject, useLayoutEffect } from "react";
+import { type RefObject, useLayoutEffect, useRef } from "react";
 
-/** A control that undoes the seat's zoom: a seat zoomed to fit its cards must not shrink what a player taps. */
-export const KEEP_TAP_SIZE = { zoom: "calc(1 / var(--seat-zoom, 1))" } as const;
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+
+/** A control that undoes the zoom of its seat and of a fitted row: shrinking cards to fit must not shrink what a player taps. */
+export const KEEP_TAP_SIZE = { zoom: "calc(1 / (var(--seat-zoom, 1) * var(--row-zoom, 1)))" } as const;
 
 /** Smallest zoom a seat shrinks to; below it the cards are not worth drawing smaller. */
 const MIN_SEAT_ZOOM = 0.35;
@@ -61,11 +63,28 @@ function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
     && Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top) > ROW_OVERLAP_PX));
 }
 
+/** Layout preferences: changing one can give a seat its size back. */
+const layoutPreferences = () => {
+  const p = usePreferencesStore.getState();
+  return [p.cardSize, p.battlefieldCardDisplay, p.tapRotation, p.collapseLands, p.collapseSupport, p.showKeywordStrip,
+    JSON.stringify(p.flexLayout)].join("|");
+};
+
+/** How long after a change the cards are looked at: the tap and layout springs have stopped by then. */
+const SETTLE_MS = 900;
+
 /**
  * Shrink a seat that does not fit its pane (many seats on a small screen), and only then: a seat that fits keeps its size.
  * Takes the largest zoom at which it fits.
+ *
+ * Trying full size again redraws the seat unzoomed for a few frames, so it happens only when the seat can have gained room: a
+ * permanent left it, a pile was regrouped or expanded, a fan closed, the pane or a layout preference changed. Every other change
+ * (a tap, a card arriving, any other render) can only make a seat tighter, and then it only ever steps down from where it is.
  */
-export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, enabled: boolean): void {
+export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, enabled: boolean, seatIds: string): void {
+  const relaxRef = useRef<() => void>(() => {});
+  const idsRef = useRef(seatIds);
+
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content || !enabled) return;
@@ -75,16 +94,18 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       if (zoom) content.style.setProperty("--seat-zoom", zoom);
       else content.style.removeProperty("--seat-zoom");
     };
-    const fit = () => {
-      setZoom("");
+    // The largest zoom at which the seat fits, no larger than `from` ("" is full size).
+    const fit = (from = "") => {
+      setZoom(from);
       if (seatFits(content, true)) return;
+      const top = Number(from || 1);
       // A tilted corner on another row's card is worth a little size, never much: beyond the floor, fit the places alone.
-      setZoom(String(TILT_SHRINK_FLOOR));
+      setZoom(String(Math.min(top, TILT_SHRINK_FLOOR)));
       const corners = seatFits(content, true);
-      setZoom("");
+      setZoom(from);
       if (!corners && seatFits(content)) return;
-      let low = corners ? TILT_SHRINK_FLOOR : MIN_SEAT_ZOOM;
-      let high = 1;
+      let low = corners ? Math.min(top, TILT_SHRINK_FLOOR) : MIN_SEAT_ZOOM;
+      let high = top;
       for (let step = 0; step < 7; step++) {
         const mid = (low + high) / 2;
         setZoom(String(mid));
@@ -93,20 +114,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       }
       setZoom(String(low));
     };
-    fit();
-    // Card art loading, the seat resizing and cards tilting change what fits; wait for the tap spring before the last look.
+
     let frame = 0;
-    const schedule = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        fit();
-      });
-    };
-    // A zoomed seat gives its rows different room, so their card sizes are only true for the zoom they were solved at, and a seat
-    // that would fit at full size can look as if it did not. Try full size for real: drop the zoom, let the rows re-solve, and keep
-    // it if the seat fits. A seat that still does not fit goes back to its zoom and is fitted from there as before.
-    let relook = 0;
     // The rows re-solve over several renders: wait until no card has moved for three frames (a second at most).
     const afterRowsResolve = (then: () => void) => {
       let last = "";
@@ -120,66 +129,149 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         still = now === last ? still + 1 : 0;
         last = now;
         if (still >= 3 || --frames === 0) then();
-        else relook = requestAnimationFrame(look);
+        else frame = requestAnimationFrame(look);
       };
-      relook = requestAnimationFrame(look);
+      frame = requestAnimationFrame(look);
     };
-    // Rows can still be re-solving or cards still sliding when a size is chosen, and nothing renders here when they stop: look again
-    // after the spring. A seat that no longer fits steps down from where it is, a few times at most, so it cannot swing back.
-    let settled = 0;
+
+    // What the seat holds, whatever size it is drawn at. A change elsewhere on the board leaves it alone.
+    const footprint = () => ["[data-permanent-card]", "[data-tap-angle]", "[data-fan-reserve]"]
+      .map((selector) => content.querySelectorAll(selector).length).join();
+    let fitted = "";
+    let timer = 0;
+    let busy = false;
+    let wanted: "none" | "tighten" | "relax" = "none";
+    // Rows can still be re-solving or cards still sliding when a size is chosen: look again after the spring. A seat that no longer
+    // fits steps down from where it is, a few times at most, so it cannot swing back.
     const confirm = (looks = 3) => {
-      window.clearTimeout(settled);
-      settled = window.setTimeout(() => {
+      fitted = footprint();
+      timer = window.setTimeout(() => {
         if (looks === 0 || seatFits(content)) return;
-        let zoom = Number(content.style.zoom || 1);
-        while (zoom > MIN_SEAT_ZOOM && !seatFits(content)) {
-          zoom = Math.max(MIN_SEAT_ZOOM, zoom - 0.01);
-          setZoom(String(zoom));
-        }
+        fit(content.style.zoom);
         confirm(looks - 1);
-      }, 900);
+      }, SETTLE_MS);
     };
-    const settle = () => {
+    const done = () => {
+      busy = false;
+      if (wanted === "none") confirm();
+      else schedule(wanted);
+    };
+    // Fit from the rows as full size solved them, then once more from the rows as that zoom solved them.
+    const fitSettled = () => {
+      fit();
+      afterRowsResolve(() => {
+        if (content.style.zoom) fit();
+        done();
+      });
+    };
+    const run = () => {
+      const relaxing = wanted === "relax";
+      wanted = "none";
       const zoomed = content.style.zoom;
-      if (!zoomed) {
-        fit();
+      if (relaxing && zoomed) {
+        // A zoomed seat gives its rows different room, so their card sizes are only true for the zoom they were solved at, and a
+        // seat that would fit at full size can look as if it did not. Try full size for real.
+        busy = true;
+        setZoom("");
+        afterRowsResolve(() => {
+          if (seatFits(content, true)) {
+            done();
+            return;
+          }
+          setZoom(zoomed);
+          afterRowsResolve(fitSettled);
+        });
+        return;
+      }
+      if (!relaxing && footprint() === fitted) return;
+      if (seatFits(content)) {
         confirm();
         return;
       }
-      setZoom("");
+      fit(zoomed);
+      // The rows now have other room: measure once more from the sizes they solve for it.
+      busy = true;
       afterRowsResolve(() => {
-        if (seatFits(content, true)) {
-          confirm();
-          return;
-        }
-        setZoom(zoomed);
-        afterRowsResolve(() => {
-          fit();
-          confirm();
-        });
+        if (content.style.zoom) fit();
+        done();
       });
     };
-    settled = window.setTimeout(settle, 900);
-    const observer = new ResizeObserver(schedule);
-    if (content.parentElement) observer.observe(content.parentElement);
-    // Expanding or regrouping a pile changes the footprint inside a pane that does not resize and renders nothing here. Only cards
-    // mounting or unmounting count: this hook's own zoom writes and hover decorations do not. The cards are fitted once they stop:
-    // a look taken mid-slide would zoom the seat to a size no resting layout needs.
+    const schedule = (kind: "tighten" | "relax") => {
+      if (wanted !== "relax") wanted = kind;
+      // A fit under way picks the request up when it ends: cutting it off could leave the seat unzoomed.
+      if (busy) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(run, SETTLE_MS);
+    };
+
+    busy = true;
+    setZoom("");
+    afterRowsResolve(fitSettled);
+
+    // Expanding or regrouping a pile changes the footprint inside a pane that does not resize and renders nothing here. Cards
+    // mounting, tapping or fanning out count: this hook's own zoom writes and hover decorations do not.
     const holdsCard = (node: Node) => node instanceof Element && (node.matches("[data-permanent-card]") || node.querySelector("[data-permanent-card]") !== null);
-    const mounted = new MutationObserver((records) => {
-      // A fan opened by selection widens its host without mounting anything: its reserve attribute says so.
-      if (!records.some((record) => record.type === "attributes" || [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
-      window.clearTimeout(settled);
-      settled = window.setTimeout(settle, 900);
+    const changed = new MutationObserver((records) => {
+      let kind: "tighten" | "relax" | null = null;
+      for (const record of records) {
+        if (record.type === "childList") {
+          if ([...record.addedNodes, ...record.removedNodes].some(holdsCard)) kind ??= "tighten";
+          continue;
+        }
+        const now = (record.target as Element).getAttribute(record.attributeName!);
+        const regrouped = record.attributeName === "data-expanded-groups" && now !== record.oldValue;
+        const fanClosed = record.attributeName === "data-fan-reserve" && Number(now ?? 0) < Number(record.oldValue ?? 0);
+        if (regrouped || fanClosed) kind = "relax";
+        else kind ??= "tighten";
+      }
+      if (kind) schedule(kind);
     });
-    mounted.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-fan-reserve"] });
+    changed.observe(content, {
+      childList: true, subtree: true, attributeOldValue: true,
+      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups"],
+    });
+
+    let pane = "";
+    let resizeFrame = 0;
+    const resized = new ResizeObserver(([entry]) => {
+      const size = `${Math.round(entry.contentRect.width)}x${Math.round(entry.contentRect.height)}`;
+      const before = pane;
+      pane = size;
+      if (!before || before === size) return;
+      // Keep the seat inside its pane while it is being resized, then try full size once it stops.
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = requestAnimationFrame(() => {
+        if (!busy) fit();
+        schedule("relax");
+      });
+    });
+    if (content.parentElement) resized.observe(content.parentElement);
+
+    let preferences = layoutPreferences();
+    const unsubscribe = usePreferencesStore.subscribe(() => {
+      const now = layoutPreferences();
+      if (now !== preferences) schedule("relax");
+      preferences = now;
+    });
+    relaxRef.current = () => schedule("relax");
+
     return () => {
-      observer.disconnect();
-      mounted.disconnect();
+      relaxRef.current = () => {};
+      changed.disconnect();
+      resized.disconnect();
+      unsubscribe();
+      window.clearTimeout(timer);
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(relook);
-      window.clearTimeout(settled);
+      cancelAnimationFrame(resizeFrame);
       setZoom("");
     };
-  });
+  }, [contentRef, enabled]);
+
+  // A permanent that left the seat leaves room behind.
+  useLayoutEffect(() => {
+    const before = idsRef.current;
+    idsRef.current = seatIds;
+    const now = new Set(seatIds.split(","));
+    if (before.split(",").some((id) => id !== "" && !now.has(id))) relaxRef.current();
+  }, [seatIds]);
 }

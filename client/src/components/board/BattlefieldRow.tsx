@@ -14,6 +14,7 @@ import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill
 import { useTiltClearance } from "./useTiltClearance.ts";
 import { TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 import {
   getGroupRenderMode,
   groupCardScale,
@@ -422,6 +423,7 @@ export function BattlefieldRow({
     <div
       ref={containerRef}
       data-battlefield-row={rowType}
+      data-expanded-groups={expandedGroupIds.size || undefined}
       data-opponent-cards={opponentCards ? "" : undefined}
       className={`relative flex ${minH} ${rowType === "creatures" ? `${creatureClass} ${creatureWrap ? "gap-x-2 gap-y-3" : "gap-2"}` : nonCreatureClass} ${ROW_JUSTIFY[rowType]} ${className ?? ""}`}
       style={{
@@ -462,6 +464,7 @@ export function BattlefieldRow({
         <button
           type="button"
           className="absolute right-1 top-1 z-50 flex h-7 w-7 items-center justify-center rounded-full bg-black/85 text-white ring-1 ring-white/70 shadow-[0_2px_8px_rgba(0,0,0,0.7)] transition-transform hover:scale-105 hover:bg-slate-800"
+          style={KEEP_TAP_SIZE}
           onClick={() => setExpandedGroupIds(new Set())}
           aria-label={t("board.regroupCreatures")}
           title={t("board.regroupCreatures")}

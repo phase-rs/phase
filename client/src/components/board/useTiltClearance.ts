@@ -71,7 +71,9 @@ export function useTiltClearance(rowRef: RefObject<HTMLDivElement | null>, enabl
         }
       }
       const drop = Math.min(Math.ceil(need), onlyIntoFreeSpace ? Math.floor(room) : MAX_NUDGE_PX);
-      if (drop > 0) row.style.top = `${drop}px`;
+      // The boxes are measured on screen; inside a zoomed seat a CSS pixel is smaller than a screen pixel.
+      const zoom = Number(row.closest<HTMLElement>('[style*="--seat-zoom:"]')?.style.zoom || 1);
+      if (drop > 0) row.style.top = `${drop / zoom}px`;
     };
     clear();
     // Either side's rows can be sized after this commit, without this row rendering again.
