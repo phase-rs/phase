@@ -4840,6 +4840,9 @@ export interface TurnView {
   owner: TurnOwner | null;
 }
 
+/** Why the viewer's own Resolve All run waits on the viewer's pass. */
+export type StackRunPause = "FullControl";
+
 export interface DerivedViews {
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
@@ -4849,6 +4852,10 @@ export interface DerivedViews {
   /** The engine's reaction-aware Pass turn for the viewer's decision, as the
    *  exact interaction submission. `null` or absent: nothing to send. */
   pass_turn_submission?: InteractionSubmission | null;
+  /** CR 117.1 + CR 117.4: the viewer's own Resolve All run waits on their
+   *  explicit pass at a window they answer (absent otherwise). Visibility only:
+   *  `pass_destination` says whether the pass can be sent now. */
+  stack_run_pause?: StackRunPause;
   /** A shortened-shortcut refusal for the eligible viewer, or a server frame without a decision. */
   auto_pass_refusal?: "ShortenedShortcut" | "NoDecision";
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;

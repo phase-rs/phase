@@ -5876,6 +5876,35 @@ mod tests {
     }
 
     #[test]
+    fn auto_pass_passes_when_a_land_tap_sets_off_a_mixed_triggered_mana_ability() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        const OVERABUNDANCE: &str = "Whenever a player taps a land for mana, that player adds one mana of any type that land produced, and this enchantment deals 1 damage to the player.";
+        const MANABARBS: &str =
+            "Whenever a player taps a land for mana, this enchantment deals 1 damage to that player.";
+        for (name, oracle, expected) in [
+            ("Overabundance", OVERABUNDANCE, true),
+            ("Manabarbs", MANABARBS, false),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.add_enchantment_from_oracle(P0, name, oracle);
+            scenario.add_basic_land(P1, ManaColor::Red);
+            let mut runner = scenario.build();
+            runner.act(GameAction::PassPriority).unwrap();
+            let state = runner.state();
+            // CR 605.1b + CR 605.4a: Overabundance's tap trigger is a triggered
+            // mana ability that resolves without the stack, so tapping creates
+            // no priority window to hold for; CR 605.5a: Manabarbs's cannot add
+            // mana and uses the stack.
+            assert_eq!(
+                super::auto_pass_recommended(state, &super::flat_priority_actions(state)),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn auto_pass_skips_pure_triggered_mana_bonus_when_no_mana_is_spendable() {
         let mut state = setup_opponent_priority(Phase::PreCombatMain);
         let land = create_land(&mut state, "Forest", &[]);

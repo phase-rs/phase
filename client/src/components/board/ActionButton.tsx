@@ -109,6 +109,10 @@ export function ActionButton() {
   // not offer disables the pass control. The secondary's `SetAutoPass` has its
   // own engine-published refusal.
   const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
+  // CR 117.1 + CR 117.4: the engine publishes when the viewer's own Resolve
+  // All run waits on their explicit pass at this window. It only decides that
+  // Resolve is shown; `passWithheld` still decides whether it can be pressed.
+  const stackRunPause = useGameStore((s) => s.gameState?.derived?.stack_run_pause);
   const passWithheld = useGameStore(isPassWithheld);
   const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refusal != null);
   const passLabel =
@@ -307,6 +311,11 @@ export function ActionButton() {
   // passing cancels it (PassPriority keeps the armed request).
   const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
   const isResolvingStack = stateDisplay.autoPass === "stackResolving";
+  // A stack window offers Resolve, and, during the viewer's own run, only when
+  // the engine says that run waits on the viewer's pass; the run's cancel
+  // stays beside it.
+  const showsStackResolve =
+    (mode === "priority-stack" && !isResolvingStack) || stackRunPause != null;
   const canActDuringAutoPass =
     mode === "combat-attackers" || mode === "combat-blockers";
   // The cancel control follows the engine's answer; a viewer it cannot cancel
@@ -440,9 +449,9 @@ export function ActionButton() {
           </>
         )}
 
-        {mode === "priority-stack" && !isResolvingStack && (
+        {showsStackResolve && (
           <>
-            {canCompanionToHand && (
+            {!isResolvingStack && canCompanionToHand && (
               <button
                 disabled={actionBlocked}
                 onClick={() => dispatchAction({ type: "CompanionToHand" })}
@@ -454,7 +463,7 @@ export function ActionButton() {
             {/* CR 116.2c: pay a continuous effect's printed termination cost.
                 No timing gate — the engine offers this at any priority window
                 for as long as the effect lives and the cost is payable. */}
-            {endContinuousEffectOffers.map((offer) => (
+            {!isResolvingStack && endContinuousEffectOffers.map((offer) => (
               <button
                 key={offer.data.group}
                 disabled={actionBlocked}
@@ -491,19 +500,21 @@ export function ActionButton() {
                 </GameplayTooltip>
               </button>
               {stackTurnControl}
-              <button
-                disabled={actionBlocked}
-                onClick={() => {
-                  void dispatchResolveAll(playerId);
-                }}
-                aria-describedby={resolveAllTooltipId}
-                className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} ${rowButtonClass} group relative` })}
-              >
-                {t("actionButton.resolveAll")}
-                <GameplayTooltip id={resolveAllTooltipId}>
-                  {t("actionButton.resolveAllTooltip")}
-                </GameplayTooltip>
-              </button>
+              {!isResolvingStack && (
+                <button
+                  disabled={actionBlocked}
+                  onClick={() => {
+                    void dispatchResolveAll(playerId);
+                  }}
+                  aria-describedby={resolveAllTooltipId}
+                  className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} ${rowButtonClass} group relative` })}
+                >
+                  {t("actionButton.resolveAll")}
+                  <GameplayTooltip id={resolveAllTooltipId}>
+                    {t("actionButton.resolveAllTooltip")}
+                  </GameplayTooltip>
+                </button>
+              )}
             </div>
           </>
         )}

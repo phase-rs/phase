@@ -105,6 +105,41 @@ function workspaceVersion(): string {
   }
 }
 
+const PRINTINGS_SHARD_FILENAME = /^scryfall-printings-shard-([0-9a-f]+)\.json$/;
+
+function hexPrefixes(width: number): string[] {
+  return Array.from({ length: 16 ** width }, (_, i) => i.toString(16).padStart(width, "0"));
+}
+
+/**
+ * Prefix width of the per-oracle printings shard family: the partition of
+ * `scryfall-printings.json` by the lowercase prefix of each oracle id that
+ * `scripts/gen-scryfall-printings.sh` emits beside the full catalog. The
+ * family's `scryfall-printings-shard-<prefix>.json` entries in data-files.json
+ * are the one declaration of this width; the generator reads it from there too.
+ * Fails closed unless the family lists every lowercase hex prefix of one width
+ * exactly once (fixed-width hex in index order is already lexicographic).
+ */
+function printingsShardPrefixWidth(manifest: readonly string[]): number {
+  const prefixes = manifest
+    .map((filename) => PRINTINGS_SHARD_FILENAME.exec(filename)?.[1])
+    .filter((prefix): prefix is string => prefix !== undefined)
+    .sort();
+  const width = prefixes[0]?.length ?? 0;
+  // The count check runs first, so a malformed long prefix never sizes the
+  // expected list.
+  if (
+    width === 0 ||
+    prefixes.length !== 16 ** width ||
+    hexPrefixes(width).some((prefix, index) => prefix !== prefixes[index])
+  ) {
+    throw new Error(
+      "data-files.json must list scryfall-printings-shard-<prefix>.json for every lowercase hex prefix of one width",
+    );
+  }
+  return width;
+}
+
 // Single source of truth: ../data-files.json lists every shared JSON the
 // frontend fetches at runtime. Generate one `__<NAME>_URL__` define per
 // filename so adding a new file is one line in data-files.json + one line
@@ -221,6 +256,16 @@ function dataFileDefines(mode: string, buildHash: string): Record<string, string
       process.env.SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE ||
         (base ? `${base}/scryfall-images.v2.{lng}.json` : "/scryfall-images.v2.{lng}.json"),
     ),
+    // Per-oracle printings shard URL template ({prefix} replaced at runtime by
+    // the shard key of an oracle id) and the family's prefix width. The shards
+    // are explicit data-files.json entries, so they share the manifest's
+    // upload/verify/strip lifecycle, and the loop below still mints their
+    // per-file `__SCRYFALL_PRINTINGS_SHARD_<P>_URL__` tokens like the locale
+    // tokens; the client reaches the family through this template instead.
+    __SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__: JSON.stringify(
+      `${base}/scryfall-printings-shard-{prefix}.json`,
+    ),
+    __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: JSON.stringify(printingsShardPrefixWidth(manifest)),
   };
   for (const filename of manifest) {
     // "card-names.json" → "__CARD_NAMES_URL__"; "card-data.de.json" →
@@ -269,6 +314,16 @@ export default defineConfig(({ mode }) => {
   const singletonRoute = /^https?:\/\//i.test(singletonUrl)
     ? `^${new URL(singletonUrl).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$|`
     : "";
+  const shardTemplate = JSON.parse(define.__SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__) as string;
+  const shardPrefixWidth = JSON.parse(define.__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__) as number;
+  const shardFile = `scryfall-printings-shard-[0-9a-f]{${shardPrefixWidth}}\\.json$`;
+  // `new URL(".", template)` drops the `{prefix}` file segment and normalizes
+  // the host, as `singletonRoute` does for its exact URL.
+  const shardRoute = new RegExp(
+    (/^https?:\/\//i.test(shardTemplate)
+      ? `^${new URL(".", shardTemplate).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${shardFile}|`
+      : "") + `\\/${shardFile}`,
+  );
   const offlineShellMarkerFilename = `offline-shell-${buildHash}.json`;
 
   return {
@@ -455,6 +510,23 @@ export default defineConfig(({ mode }) => {
             options: {
               cacheName: "audio-r2",
               expiration: { maxEntries: 50, maxAgeSeconds: 2592000 },
+            },
+          },
+          {
+            // Per-oracle printings shards (`scryfall-printings-shard-<prefix>.json`).
+            // Mutable like the data-json files below — regenerated each deploy
+            // and served `max-age=60, must-revalidate` — so StaleWhileRevalidate.
+            // They get their own cache because data-json's `maxEntries: 12`
+            // equals the number of names its pattern lists, so shards stored
+            // there would evict those siblings; `maxEntries` here equals the
+            // family size so every shard can stay available offline. The
+            // anchored branch follows the singleton-route reasoning: Workbox
+            // requires a cross-origin match at index 0 of the href.
+            urlPattern: shardRoute,
+            handler: "StaleWhileRevalidate",
+            options: {
+              cacheName: "printings-shards",
+              expiration: { maxEntries: 16 ** shardPrefixWidth, purgeOnQuotaError: true },
             },
           },
           {

@@ -9651,6 +9651,17 @@ pub(crate) fn drain_pending_cost_move_resume(
     }) {
         return Ok(None);
     }
+    // CR 605.4a + CR 605.3b: a mana-ability payment interrupted by a paused accepted
+    // triggered mana ability belongs to that occurrence's carrier, which resumes it
+    // when the occurrence finishes; no boundary resumes it first.
+    if triggers::triggered_mana_carrier_owns_interrupted_payment(state)
+        && matches!(
+            state.pending_cost_move_resume,
+            Some(PendingCostMoveResume::ManaAbilityPayment { .. })
+        )
+    {
+        return Ok(None);
+    }
     let eligible = match boundary {
         CostMoveDrainBoundary::ReplacementDelivered { .. }
         | CostMoveDrainBoundary::ReplacementAbandoned { .. } => matches!(
@@ -9943,9 +9954,12 @@ pub(super) fn resume_pending_continuation_if_priority(
                 .pending_cast
                 .as_deref()
                 .is_some_and(|pending| pending_cast_is_draw_cost_activation(state, pending));
+            // CR 601.2h + CR 605.4a: a live triggered-mana carrier owns the
+            // interrupted payment and resumes it itself.
             if matches!(state.waiting_for, WaitingFor::Priority { .. })
                 && state.active_ability_continuation().is_none()
                 && draw_cost_activation
+                && !triggers::triggered_mana_carrier_owns_interrupted_payment(state)
                 && super::engine_replacement::resume_active_draw_sequences(state, events).is_none()
             {
                 state.waiting_for =
@@ -11337,6 +11351,27 @@ fn stack_resolution_session_priority_decision(
     decision
 }
 
+/// Why a stack-resolution session never auto-passes its holder's own window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionHolderStop {
+    FullControl,
+    Interrupted,
+}
+
+/// The first gate of [`inspect_stack_resolution_session`], the single read of
+/// both reasons. CR 117.1: a Full Control holder is never auto-passed.
+/// CR 117.3d: an interrupted Auto-pass holder keeps the window for a fresh
+/// decision. Full Control is checked first.
+fn session_holder_stop(state: &GameState, holder: PlayerId) -> Option<SessionHolderStop> {
+    if priority::holds_full_control(state, holder) {
+        Some(SessionHolderStop::FullControl)
+    } else if priority::auto_pass_interrupted(state, holder) {
+        Some(SessionHolderStop::Interrupted)
+    } else {
+        None
+    }
+}
+
 /// The decision of [`stack_resolution_session_priority_decision`] without its
 /// teardown. `None` is an expired fence; only the executing caller may tear it
 /// down, so a recommendation or a candidate scan can ask without side effects.
@@ -11361,8 +11396,7 @@ fn inspect_stack_resolution_session(
         // representative's older consent nor another seat's session covers an
         // object a legacy latch recorded (CR 117.3d).
         if matches!(pass_kind, StackResolutionSessionPassKind::Automatic)
-            && (priority::holds_full_control(state, holder)
-                || priority::auto_pass_interrupted(state, holder))
+            && session_holder_stop(state, holder).is_some()
         {
             return Some(StackResolutionSessionPriorityDecision::Pause);
         }
@@ -11399,6 +11433,64 @@ fn inspect_stack_resolution_session(
     };
 
     decision.map(|limit| StackResolutionSessionPriorityDecision::Resolve { limit })
+}
+
+/// CR 117.1 + CR 117.4: whether `viewer`'s own committed Resolve All run waits
+/// on `viewer`'s explicit pass at the live window, read from
+/// `session_holder_stop`, the first gate of the decision the session runner
+/// applies there (`inspect_stack_resolution_session`). The gate is read for
+/// the seat the runner itself asks about: the window holder's representative
+/// (CR 805.5b), the seat `select_auto_pass_drive` passes to the decision.
+/// CR 723.5: a controller answers a controlled seat's window with its own
+/// mode, so the window may belong to another seat as long as the viewer is its
+/// authorized actor. Only a run the viewer owns qualifies: the run's overlay is
+/// keyed by its representative seat and each viewer's snapshot keeps only its
+/// own overlay, so a run submitted for a controlled seat (CR 723.5) or a
+/// teammate's seat-local request (CR 805.5b) has no overlay of the viewer's to
+/// pair with. Whether the pass can be sent now is the separate pass offer.
+pub(crate) fn stack_run_pause(
+    state: &GameState,
+    viewer: PlayerId,
+) -> Option<crate::game::derived_views::StackRunPause> {
+    let WaitingFor::Priority { player: holder } = state.waiting_for else {
+        return None;
+    };
+    let session = state.stack_resolution_session.as_ref()?;
+    let viewer_owns_run = session.policy == StackResolutionPolicy::Committed
+        && session.representatives.contains(&viewer)
+        && matches!(
+            state.auto_pass.get(&viewer),
+            Some(AutoPassMode::UntilStackEmpty {
+                policy: StackResolutionPolicy::Committed,
+                ..
+            })
+        );
+    if !viewer_owns_run {
+        return None;
+    }
+    // CR 805.5b: the seat the runner asks the session about. A passed
+    // representative is skipped by `select_auto_pass_drive`, and a passed seat
+    // has no pending binding, so the clause below also covers that case.
+    let runner_seat = super::topology::priority_pass_representative(state, holder);
+    // CR 723.5: the window may be a controlled seat's, answered by the viewer.
+    let viewer_answers_runner_seat = super::turn_control::pending_decision_bindings(state)
+        .iter()
+        .any(|binding| binding.semantic_owner == runner_seat && binding.authorized_actor == viewer);
+    if !viewer_answers_runner_seat {
+        return None;
+    }
+    // CR 117.1: the session's first gate (`session_holder_stop`, the one
+    // `inspect_stack_resolution_session` applies to an automatic pass) stops
+    // the run at the window of a seat whose answering player holds Full Control.
+    // The binding above makes that player the viewer, so this reads the viewer's
+    // own mode. The interruption latch is the gate's other reason and publishes
+    // no run pause.
+    match session_holder_stop(state, runner_seat)? {
+        SessionHolderStop::FullControl => {
+            Some(crate::game::derived_views::StackRunPause::FullControl)
+        }
+        SessionHolderStop::Interrupted => None,
+    }
 }
 
 /// A fence, a bounded session or a standing mode can decide a window before the
@@ -14790,8 +14882,7 @@ fn apply_non_priority_pass_action(
                 &mut events,
             )?;
             // CR 605.4a: Triggered mana abilities coupled to this semantic
-            // land activation resolve immediately. This also consumes any
-            // engine-authored Aura color override before the public boundary.
+            // land activation resolve immediately.
             triggers::resolve_tap_mana_triggers_inline(state, &mut events, events_before);
             waiting_for
         }
@@ -18107,13 +18198,23 @@ fn apply_non_priority_pass_action(
                 casting_costs::abandon_stale_resolution_sacrifice_cursor(state, &mut events)
             {
                 waiting_for
-            } else if let Some(waiting_for) =
-                engine_replacement::refresh_legacy_damage_replacement_order(state, &mut events)?
-            {
-                waiting_for
             } else {
-                let index = replacement::remember_replacement_choice(state, choice);
-                engine_replacement::handle_replacement_choice(state, index, &mut events)?
+                // CR 616.1 + CR 605.4a: the answer may finish a paused triggered mana ability.
+                engine_replacement::answer_replacement_choice(
+                    state,
+                    &mut events,
+                    |state, events| {
+                        if let Some(waiting_for) =
+                            engine_replacement::refresh_legacy_damage_replacement_order(
+                                state, events,
+                            )?
+                        {
+                            return Ok(waiting_for);
+                        }
+                        let index = replacement::remember_replacement_choice(state, choice);
+                        engine_replacement::handle_replacement_choice(state, index, events)
+                    },
+                )?
             }
         }
         (WaitingFor::ReplacementChoice { .. }, GameAction::ChooseReplacement { index }) => {
@@ -18122,7 +18223,14 @@ fn apply_non_priority_pass_action(
             {
                 waiting_for
             } else {
-                engine_replacement::handle_replacement_choice(state, index, &mut events)?
+                // CR 616.1 + CR 605.4a: the answer may finish a paused triggered mana ability.
+                engine_replacement::answer_replacement_choice(
+                    state,
+                    &mut events,
+                    |state, events| {
+                        engine_replacement::handle_replacement_choice(state, index, events)
+                    },
+                )?
             }
         }
         (

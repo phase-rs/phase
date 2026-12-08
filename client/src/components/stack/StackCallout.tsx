@@ -157,8 +157,11 @@ export function StackCallout({
         const frameHeight = bubble.offsetHeight - (content?.clientHeight ?? 0);
         const maxContentHeight = fitsBoard ? null : Math.max(0, Math.floor(height - frameHeight));
         const hostBox = host && host !== document.body ? host.getBoundingClientRect() : null;
-        const originLeft = hostBox ? hostBox.left + host!.clientLeft : 0;
-        const originTop = hostBox ? hostBox.top + host!.clientTop : 0;
+        // The board (contain: paint) is the bubble's containing block, so the bubble moves with
+        // the board's scrolled content: a board scrolled by focus, though it hides its overflow,
+        // would otherwise draw the bubble that far off, over the panel.
+        const originLeft = hostBox ? hostBox.left + host!.clientLeft - host!.scrollLeft : 0;
+        const originTop = hostBox ? hostBox.top + host!.clientTop - host!.scrollTop : 0;
         const { left: roomLeft, right: roomRight } = stackCalloutSideRoom(panelBox, board);
         let next: CalloutPlacement;
         if (Math.max(roomLeft, roomRight) >= STACK_CALLOUT_MIN_WIDTH_PX) {

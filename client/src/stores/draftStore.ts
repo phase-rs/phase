@@ -657,9 +657,9 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
   if (operation.persistence === "schedule") schedulePersistence(0);
 }
 
-async function prepareCardDatabase(): Promise<string> {
+async function prepareCardDatabase(): Promise<Uint8Array> {
   const response = await fetch(__CARD_DATA_URL__);
-  return response.text();
+  return new Uint8Array(await response.arrayBuffer());
 }
 
 /**
