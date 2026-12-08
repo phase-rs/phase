@@ -45,6 +45,7 @@ import {
   serverProtocolRejection,
   type ServerInfo,
 } from "../ws-adapter";
+import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -319,28 +320,7 @@ vi.stubGlobal("localStorage", {
   removeItem: vi.fn(),
 });
 
-// An attached adapter pings on a real interval until it is disposed. One left
-// alive here can tick after the file's DOM is torn down and fail the whole run.
-const pingingAdapters = new Set<WebSocketAdapter>();
-const pingOwner = WebSocketAdapter.prototype as unknown as {
-  startPing(this: WebSocketAdapter): void;
-};
-const startPing = pingOwner.startPing;
-// A renamed method would leave nothing tracked and the hook below passing.
-if (typeof startPing !== "function") throw new Error("WebSocketAdapter.startPing is gone");
-pingOwner.startPing = function () {
-  pingingAdapters.add(this);
-  startPing.call(this);
-};
-
-afterEach(() => {
-  for (const pinging of pingingAdapters) pinging.dispose();
-  const leaked = [...pingingAdapters].filter(
-    (pinging) => (pinging as unknown as { pingInterval: unknown }).pingInterval !== null,
-  );
-  pingingAdapters.clear();
-  expect(leaked).toHaveLength(0);
-});
+disposePingingAdaptersAfterEach();
 
 function createMockState(): GameState {
   return {
@@ -4280,16 +4260,23 @@ describe("WebSocketAdapter", () => {
       );
     });
 
-    it("sends the action frame and keeps the promise pending on a healthy socket", () => {
+    it("sends the action frame and keeps the promise pending on a healthy socket", async () => {
       ws.send.mockClear();
-      // Disposal after the test rejects the still-pending submission.
-      void adapter.submitAction({ type: "PassPriority" }, 0).catch(() => undefined);
+      const pending = trackRejection(adapter.submitAction({ type: "PassPriority" }, 0));
       expect(ws.send).toHaveBeenCalledWith(
         JSON.stringify({
           type: "Action",
           data: { action: { type: "PassPriority" } },
         }),
       );
+      expect(await pending()).toBe("never settled");
+
+      adapter.dispose();
+
+      expect(await pending()).toMatchObject({
+        code: "WS_CLOSED",
+        message: "Adapter disposed during action",
+      });
     });
 
     it("sends only the compact replacement selector and settles ActionNoOp", async () => {
