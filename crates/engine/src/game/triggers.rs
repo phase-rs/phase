@@ -63175,6 +63175,7 @@ pub mod tests {
             constraints: vec![],
             mode_costs: vec![],
             mode_pawprints: vec![],
+            pawprint_block: None,
             entwine_cost: None,
             chooser: PlayerFilter::Controller,
             selection: crate::types::ability::TargetSelectionMode::Chosen,

@@ -11398,6 +11398,7 @@ fn instruction_outlives_declined_gate(
         linked_exile_role,
         declares_return_result,
         reads_return_result,
+        instruction_card_type,
         announced_usage_key: _,
         // Printed gates, branches, repetition, choosers and "you may": each reads
         // or asks about what happened earlier in the resolution, so each must be
@@ -11505,6 +11506,7 @@ fn instruction_outlives_declined_gate(
         && linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
+        && instruction_card_type.is_none()
         && else_ability.is_none()
         && coin_branches.is_none()
         && repeat_for.is_none()
@@ -16405,6 +16407,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         reads_chosen_group: _, // bound selected targets
         linked_exile_role: _, // printed operand binding; no per-seat choice
         declares_return_result: _, // publication marker
+        instruction_card_type: _, // local answer carried by its consumer
         reads_return_result: _, // consumes a settled value
         source_id: _,     // object id
         cast_occurrence: _, // cast provenance
@@ -26418,6 +26421,7 @@ fn target_choice_positions_read_created_referent(
              constraints,
              mode_costs: _,
              mode_pawprints: _,
+             pawprint_block: _,
              entwine_cost: _,
              chooser,
              selection: _,
