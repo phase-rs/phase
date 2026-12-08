@@ -162,6 +162,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
       active={isOpen}
       containerRef={panelRef}
       initialFocusRef={closeRef}
+      preventInitialScroll
       onEscape={() => setOpen(false)}
     >
       {({ onKeyDown }) => (
