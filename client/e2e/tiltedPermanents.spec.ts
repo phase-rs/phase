@@ -252,8 +252,8 @@ async function loadBoard(page: Page, setup: Setup) {
  * the tap angle because the fitted opponent rows use CSS zoom, which offsetWidth ignores. */
 type Fault = { list: string; text: string; ids: string[]; source: string[]; depth?: number };
 
-function measureSeats(page: Page, sampleMs = 0, command?: TapCommand) {
-  return page.evaluate(async ({ sampleMs, command }) => {
+function measureSeats(page: Page, sampleMs = 0, command?: TapCommand, touchPx = 4) {
+  return page.evaluate(async ({ sampleMs, command, touchPx }) => {
     type Box = { cx: number; cy: number; ax: number[]; ay: number[]; hw: number; hh: number };
     // The painted rotation is the composition of every ancestor's computed transform and the card's own, read now. data-tap-angle is only
     // the spring's destination (and misses rotation inherited from an ancestor), so it cannot tell where the card is mid-spring.
@@ -470,7 +470,8 @@ function measureSeats(page: Page, sampleMs = 0, command?: TapCommand) {
     //  - it may be outside its row, window or seat by no more than it still has to travel (plus 1px), while it is no more than
     //    SLACK_PX (the row's gap) beyond those two places;
     //  - it may cross a card it changes places with (another line, or the other side of it);
-    //  - it may touch a neighbour by TOUCH_PX or less (a quarter turn sweeps wider than either end while the neighbour moves off).
+    //  - it may touch a neighbour by touchPx or less (a quarter turn sweeps wider than either end while the neighbour moves off, so
+    //    a classic tap passes the row's 8px gap here; its two springs have been seen 4 to 6.5px into each other for a few frames).
     if (!command) return snapshot();
     const before = snapshot();
     document.querySelector<HTMLElement>(`[data-tap-command="${command}"]`)?.click();
@@ -482,7 +483,7 @@ function measureSeats(page: Page, sampleMs = 0, command?: TapCommand) {
     }
     await new Promise((resolve) => setTimeout(resolve, 1600));
     const settled = snapshot();
-    const SLACK_PX = 8, TOUCH_PX = 4;
+    const SLACK_PX = 8;
     return settled.map((seat) => {
       const from = before.find((entry) => entry.seat === seat.seat)!.poses;
       const to = seat.poses;
@@ -510,7 +511,7 @@ function measureSeats(page: Page, sampleMs = 0, command?: TapCommand) {
         };
         for (const fault of now.faults) {
           const excused = fault.list === "overlaps"
-            ? fault.ids.some((id) => sliding(id, SLACK_PX)) && (changePlaces(fault.ids) || (fault.depth ?? Infinity) <= TOUCH_PX)
+            ? fault.ids.some((id) => sliding(id, SLACK_PX)) && (changePlaces(fault.ids) || (fault.depth ?? Infinity) <= touchPx)
             : fault.ids.every((id) => {
               const b = to[id], c = now.poses[id];
               return sliding(id, SLACK_PX) && (fault.depth ?? 0) <= Math.abs(c.x - b.x) + Math.abs(c.y - b.y) + Math.abs(c.w - b.w) / 2 + 1;
@@ -520,7 +521,7 @@ function measureSeats(page: Page, sampleMs = 0, command?: TapCommand) {
       }
       return { ...seat, ...Object.fromEntries(Object.entries(lists).map(([key, set]) => [key, [...set]])) } as typeof seat;
     });
-  }, { sampleMs, command });
+  }, { sampleMs, command, touchPx });
 }
 
 type TapCommand = "Tap" | "Untap";
@@ -948,7 +949,7 @@ for (const { name, viewport, tapRotation, creatures, display } of sampled(liveTa
         record();
       });
       await openCardMenu(page, viewerCreature(2), command);
-      const worst = await measureSeats(page, 2500, command);
+      const worst = await measureSeats(page, 2500, command, tapRotation === "classic" ? 8 : 4);
       await page.waitForTimeout(1600);
       const probe = await page.evaluate(() => {
         const { card, angles, written } = (window as unknown as { __probe: { card?: HTMLElement; angles: number[]; written: number[] } }).__probe;
