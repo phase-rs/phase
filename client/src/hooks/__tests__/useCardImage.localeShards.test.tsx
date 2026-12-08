@@ -166,6 +166,29 @@ describe("useCardImage over per-oracle locale shards", () => {
     expect(renders.cathar).toBeGreaterThan(catharBefore);
   });
 
+  it("an unresolved card that moves the language latch re-renders no other tile", async () => {
+    const { useCardImage, service } = await load("de");
+    const de1 = service.localeArtShardUrl("de", "1")!;
+    stubFetch(undefined, [de1]);
+    const renders = { cathar: 0 };
+    renderHook(() => {
+      renders.cathar += 1;
+      return useCardImage("Brutal Cathar", { oracleId: CATHAR });
+    });
+    await flush();
+    // Cathar's shard read is held; the "" oracle has no shard and is unready under "de".
+    await service.loadLocaleArt("en", "");
+    expect(service.isLocaleArtReady("de", "")).toBe(false);
+    const catharBefore = renders.cathar;
+
+    // No oracle: this tile's load is the one that moves the latch, and it must dispatch nothing.
+    renderHook(() => useCardImage("Unknown Card"));
+    await flush();
+    // Reach guard: the unresolved card's load ran and made "" ready, so its dispatch guard was reached.
+    expect(service.isLocaleArtReady("de", "")).toBe(true);
+    expect(renders.cathar).toBe(catharBefore);
+  });
+
   it("does not spin on a failed shard, and the card's next request asks again", async () => {
     let status = 503;
     const { useCardImage, service } = await load("de");

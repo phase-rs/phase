@@ -480,8 +480,10 @@ function canonicalLocaleArt(oracleId: string | null | undefined): OracleLocaleAr
 }
 
 /**
- * True when `localizeImageUrl` already resolves `oracleId` in `lang`, i.e. the resident
- * locale holds this oracle. A language without an art family (`localeArtShards`: English, or a
+ * True when `localizeImageUrl` already resolves `oracleId` in `lang`: `lang` is the resident
+ * locale and this tab knows the oracle's art there (`residentLocaleArt`), either because it was
+ * read or because there is nothing to read (no shard can hold the id, or the server does not
+ * serve its shard). A language without an art family (`localeArtShards`: English, or a
  * UI language whose art is not published) is ready only when *no* locale is resident, because
  * its art is defined by the absence of one. Reporting it ready unconditionally would let a
  * de → en (or de → pl) switch skip the load that drops the German art, leaving German art
