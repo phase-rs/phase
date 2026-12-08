@@ -224,25 +224,24 @@ for (const seats of [2, 4]) {
   });
 }
 
-for (const [name, width, height] of [["iPad landscape", 1024, 768]] as const) {
-  test.describe(`${name}, touch hold`, () => {
-    test.use({ viewport: { width, height }, hasTouch: true });
+test.describe("iPad landscape, touch hold", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
 
-    test("a held card leaves the fan under the zoom and returns on release", async ({ page }) => {
-      await loadHand(page, 2, "normal");
-      // The touch layout settles after the hand mounts.
-      await expect.poll(() => handPoint(page)).not.toBeNull();
-      const at = await handPoint(page);
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at!.x, y: at!.y }] });
+  // From 1024 px up a held card gets the ordinary zoom beside it, not one grown
+  // out of the card, so the card must stay as it is and stay uncovered.
+  test("a held card gets a visible zoom that does not cover it", async ({ page }) => {
+    await loadHand(page, 2, "normal");
+    await expect.poll(() => handPoint(page)).not.toBeNull();
+    const at = await handPoint(page);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at!.x, y: at!.y }] });
 
-      await expect.poll(async () => (await measure(page)).zoom).toBe(1);
-      const during = await measure(page);
-      expect(during.faces.filter((f) => f === 0)).toHaveLength(1);
-      expect(during.faces.filter((f) => f === 1)).toHaveLength(HAND.length - 1);
-
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await expect.poll(async () => allVisible((await measure(page)).faces)).toBe(true);
-    });
+    await expect.poll(async () => (await measure(page)).zoom).toBe(1);
+    expect(allVisible((await measure(page)).faces)).toBe(true);
+    const zoom = await page.locator("[data-card-preview]").boundingBox();
+    const covered = zoom != null
+      && at!.x >= zoom.x && at!.x <= zoom.x + zoom.width && at!.y >= zoom.y && at!.y <= zoom.y + zoom.height;
+    expect(covered).toBe(false);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   });
-}
+});

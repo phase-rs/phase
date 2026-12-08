@@ -142,6 +142,22 @@ function nextHandZoomToken(): number {
   return handZoomTokenCounter;
 }
 
+/** Where an open zoom rests: fully opaque, unrotated, at its own place. */
+function previewRestingPose(left: number | undefined, duration: number) {
+  return {
+    left,
+    opacity: 1,
+    rotate: 0,
+    scale: 1,
+    x: 0,
+    y: 0,
+    transition: {
+      duration,
+      ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
+    },
+  };
+}
+
 export function CardPreview({
   cardName,
   objectId,
@@ -770,6 +786,10 @@ function CardPreviewInner({
     && animatePreview
     && !shouldReduceMotion;
 
+  const enterDuration = (
+    shouldReduceMotion ? 0.12 : handPreview ? 0.24 : 0.2
+  ) * animationSpeedMultiplier;
+
   useLayoutEffect(() => {
     if (activeMobileHandDragObjectId != null) {
       const duration = (
@@ -789,9 +809,6 @@ function CardPreviewInner({
       return;
     }
 
-    const duration = (
-      shouldReduceMotion ? 0.12 : handPreview ? 0.24 : 0.2
-    ) * animationSpeedMultiplier;
     const handSourceChanged =
       handPreview
       && handOrigin.objectId !== previousHandSourceRef.current;
@@ -812,21 +829,13 @@ function CardPreviewInner({
     }
 
     previousHandSourceRef.current = handPreview ? handOrigin.objectId : null;
-    void previewControls.start({
-      left: handPreview ? handPreviewLeft : undefined,
-      opacity: 1,
-      rotate: 0,
-      scale: 1,
-      x: 0,
-      y: 0,
-      transition: {
-        duration,
-        ease: [0.22, 1, 0.36, 1],
-      },
-    });
+    void previewControls.start(
+      previewRestingPose(handPreview ? handPreviewLeft : undefined, enterDuration),
+    );
   }, [
     activeMobileHandDragObjectId,
     animationSpeedMultiplier,
+    enterDuration,
     handOrigin,
     handPreview,
     handPreviewLeft,
@@ -883,6 +892,22 @@ function CardPreviewInner({
       claimHandZoomSource(handZoomSourceId, token);
     }
   }, [handZoomSourceId, handZoomOwner, isPresent, fadesInPlace, fadeSettled, claimHandZoomSource, releaseHandZoomSource]);
+  // A zoom brought back while it is leaving (same key) is put back by framer at
+  // its `initial` pose, which is invisible, and the effect that grows it in does
+  // not run again when nothing it reads has changed. Grow it in again here. This
+  // is a passive effect so that it lands after framer's own.
+  const hasLeftRef = useRef(false);
+  const returnPoseRef = useRef(previewRestingPose(undefined, 0));
+  returnPoseRef.current = previewRestingPose(handPreview ? handPreviewLeft : undefined, enterDuration);
+  useEffect(() => {
+    if (!isPresent) {
+      hasLeftRef.current = true;
+      return;
+    }
+    if (!hasLeftRef.current) return;
+    hasLeftRef.current = false;
+    if (activeMobileHandDragObjectId == null) void previewControls.start(returnPoseRef.current);
+  }, [isPresent, activeMobileHandDragObjectId, previewControls]);
   // Released when this zoom finally unmounts, which AnimatePresence defers until
   // the exit animation has shrunk the zoom back onto the card.
   useLayoutEffect(() => {
@@ -926,7 +951,10 @@ function CardPreviewInner({
           : false
       }
       animate={previewControls}
-      onAnimationComplete={() => { if (isPresent) setFadeSettled(true); }}
+      onAnimationComplete={(definition) => {
+        // Only an arrival counts: framer also completes its own return to `initial`.
+        if (isPresent && (definition as { opacity?: number }).opacity !== 0) setFadeSettled(true);
+      }}
       exit={{
         opacity: animatePreview && (!handPreview || !movePreview) ? 0 : 1,
         rotate: handPreview && movePreview ? handOrigin.rotation : 0,
