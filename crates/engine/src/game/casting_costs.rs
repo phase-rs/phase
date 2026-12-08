@@ -24312,6 +24312,10 @@ pub(super) fn maybe_pause_for_phyrexian_choice(
     // CR 605.4a: Resolve coupled `TapsForMana` triggered mana abilities inline so
     // the bonus mana is in the pool before Phyrexian shard options are computed.
     super::triggers::resolve_tap_mana_triggers_inline(&mut preview, &mut preview_events, 0);
+    // CR 605.4a + CR 107.4f: count the choice-free bonuses the live payment
+    // settles before the spend, as the affordability preview does;
+    // choice-owing bonuses are not counted here.
+    super::triggers::settle_echo_bonuses_for_preview(&mut preview, &preview_events);
 
     let spell_meta = payment_context
         .is_none()

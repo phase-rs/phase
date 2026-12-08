@@ -6458,6 +6458,20 @@ fn unclaimed_mana_frame_events(
     unclaimed
 }
 
+/// CR 603.2 + CR 603.3b: collect the normal and delayed triggers of the
+/// unclaimed suffix `events[start..]` of one mana frame, partitioned through
+/// the one triggered-mana classifier.
+fn collect_unclaimed_mana_frame_triggers(
+    state: &mut GameState,
+    events: &[GameEvent],
+    start: usize,
+) -> (Vec<AcceptedTriggeredMana>, Vec<PendingTriggerContext>) {
+    let unclaimed = unclaimed_mana_frame_events(state, events, start);
+    super::layers::flush_layers(state);
+    super::trigger_index::ensure_ready(state);
+    collect_mana_frame_triggers(state, &events[start..], Some(&unclaimed))
+}
+
 /// CR 605.4a + CR 608.2d: what one accepted triggered-mana firing may do at a
 /// pre-spend settlement boundary.
 ///
@@ -6465,26 +6479,30 @@ fn unclaimed_mana_frame_events(
 /// preview and the live rootless settlement, so "the preview counts it" and
 /// "the payment can resolve it without a continuation" cannot drift apart.
 pub(crate) enum ChoiceFreeManaFiring {
-    /// A delayed, mandatory, unrestricted production that owes no type choice:
-    /// a fixed, colorless, mixed, or single-type `TriggerEventManaType` echo.
-    ChoiceFreeDelayed,
+    /// A mandatory, unrestricted production that owes no type choice and that
+    /// the inline pass did not resolve: a delayed firing, a CR 603.2d
+    /// additional instance, or a battlefield firing the inline pass left. Its
+    /// production is a fixed, colorless, mixed, or single-type
+    /// `TriggerEventManaType` echo.
+    ChoiceFree,
     /// An unrestricted echo that owes a type choice. `options` are the distinct
     /// types it may produce (empty when the firing event carries no types).
     ChoiceOwing {
         options: Vec<crate::types::mana::ManaType>,
     },
-    /// A restricted, optional, stored-choice, or non-delayed production. A
-    /// rootless boundary must not resolve it.
+    /// A restricted, optional, or stored-choice production. A rootless
+    /// boundary must not resolve it.
     Unresolved,
 }
 
 /// CR 106.4 + CR 605.4a + CR 608.2d: classify one accepted triggered-mana
 /// context for a pre-spend settlement.
 ///
-/// Only a delayed deterministic production is settled without a prompt.
-/// Battlefield deterministic triggers were already resolved by
-/// `resolve_tap_mana_triggers_inline`, so applying a normal one again would
-/// double the bonus. `AnyOneColor` / `AnyCombination` / the `ChoiceAmong*`
+/// CR 605.4a + CR 603.2d: collection removes every occurrence the inline pass
+/// resolved (`collect_pending_triggers_with_collection`, the
+/// `inline_mana_trigger_already_resolved` guard), so an accepted context
+/// reaching here was left; resolving its deterministic production cannot
+/// double a bonus. `AnyOneColor` / `AnyCombination` / the `ChoiceAmong*`
 /// shapes and a multi-type `TriggerEventManaType` echo choose a type;
 /// `ChosenColor` / `NotedType` read a stored choice and are left out because an
 /// unset readback can surface a prompt. A restricted bonus cannot generally
@@ -6532,14 +6550,10 @@ fn classify_choice_free_mana_firing(view: &AcceptedTriggeredMana) -> ChoiceFreeM
         _ => false,
     };
     if deterministic_production
-        && matches!(
-            view.context.dispatch_origin,
-            PendingTriggerDispatchOrigin::Delayed
-        )
         && !view.context.pending.ability.optional
         && view.context.pending.ability.optional_for.is_none()
     {
-        ChoiceFreeManaFiring::ChoiceFreeDelayed
+        ChoiceFreeManaFiring::ChoiceFree
     } else {
         ChoiceFreeManaFiring::Unresolved
     }
@@ -6548,7 +6562,7 @@ fn classify_choice_free_mana_firing(view: &AcceptedTriggeredMana) -> ChoiceFreeM
 /// CR 605.4a + CR 608.2d + CR 601.2g-h: result of applying every choice-free
 /// firing in one collected mana frame.
 pub(crate) struct ChoiceFreeManaSettlement {
-    /// Number of delayed choice-free firings resolved into the pool.
+    /// Number of choice-free firings resolved into the pool.
     pub(crate) settled: usize,
     /// One entry per choice-owing echo firing, each entry the distinct types
     /// that firing may choose among (empty when the event carries none).
@@ -6559,16 +6573,20 @@ pub(crate) struct ChoiceFreeManaSettlement {
     pub(crate) carried: Vec<PendingTriggerContext>,
 }
 
-/// CR 605.4a + CR 608.2d: resolve every choice-free delayed firing in
-/// `accepted` into `state`, and report the work that still needs a player
-/// interaction.
+/// CR 605.4a + CR 608.2d: resolve every choice-free firing in `accepted` into
+/// `state`, and report the work that still needs a player interaction.
 ///
 /// Resolution goes through `resolve_triggered_mana_ability_inline`, the same
 /// inline triggered-mana authority the battlefield tap pass uses, so a
 /// deterministic bonus lands in the pool exactly once.
+///
+/// Each settled body's events are appended to `events`; the caller decides
+/// whether they are observed (the live rootless settlement) or dropped (a
+/// disposable preview).
 fn settle_choice_free_mana_firings(
     state: &mut GameState,
     accepted: Vec<AcceptedTriggeredMana>,
+    events: &mut Vec<GameEvent>,
 ) -> ChoiceFreeManaSettlement {
     let mut outcome = ChoiceFreeManaSettlement {
         settled: 0,
@@ -6577,7 +6595,7 @@ fn settle_choice_free_mana_firings(
     };
     for view in accepted {
         match classify_choice_free_mana_firing(&view) {
-            ChoiceFreeManaFiring::ChoiceFreeDelayed => {
+            ChoiceFreeManaFiring::ChoiceFree => {
                 let trigger_event = view
                     .context
                     .pending
@@ -6589,12 +6607,11 @@ fn settle_choice_free_mana_firings(
                     outcome.carried.push(view.context);
                     continue;
                 };
-                let mut scratch = Vec::new();
                 super::mana_abilities::resolve_triggered_mana_ability_inline(
                     state,
                     &view.context.pending.ability,
                     Some(&trigger_event),
-                    &mut scratch,
+                    events,
                     None,
                 );
                 outcome.settled += 1;
@@ -6612,14 +6629,12 @@ fn settle_choice_free_mana_firings(
 /// CR 605.4a + CR 608.2d + CR 601.2g-h: preview helper for the synchronous
 /// payment affordability probe.
 ///
-/// Deterministic delayed mana production — a fixed `{R}` (Molten Tide's "add an
+/// Deterministic mana production — a fixed `{R}` (Molten Tide's "add an
 /// additional {R}") or a single-type `TriggerEventManaType` echo (Selesnya's
 /// "add one mana of any type that land produced" after a single-type tap) —
 /// owes no type choice, so it is resolved straight into the disposable preview
 /// `state` through the same inline triggered-mana authority the live payment
-/// uses, and the caller re-reads the pool. Only delayed deterministic contexts
-/// are applied: battlefield deterministic triggers were already resolved by
-/// `resolve_tap_mana_triggers_inline`.
+/// uses, and the caller re-reads the pool.
 ///
 /// Choice-owing firings are reported as one entry per owed echo firing, each
 /// entry the distinct bonus types that firing may choose among. Collection runs
@@ -6636,7 +6651,8 @@ pub(crate) fn settle_echo_bonuses_for_preview(
     super::layers::flush_layers(state);
     super::trigger_index::ensure_ready(state);
     let (accepted, _ordinary) = collect_mana_frame_triggers(state, events, None);
-    let mut settlement = settle_choice_free_mana_firings(state, accepted);
+    let mut settled_events = Vec::new();
+    let mut settlement = settle_choice_free_mana_firings(state, accepted, &mut settled_events);
     // The preview only reasons about firings that can actually contribute a
     // bonus; an echo event with no produced types is still carried by the live
     // rootless boundary, so keep it in the count rather than dropping it.
@@ -6646,11 +6662,11 @@ pub(crate) fn settle_echo_bonuses_for_preview(
     settlement
 }
 
-/// CR 605.4a + CR 608.2d + CR 603.3b: settle delayed choice-free mana for a
-/// payment that cannot suspend for a player interaction.
+/// CR 605.4a + CR 608.2d + CR 603.3b: settle choice-free mana for a payment
+/// that cannot suspend for a player interaction.
 ///
-/// Every choice-free delayed firing in the frame is resolved into the pool,
-/// whether or not other firings in the same frame owe a choice. A firing this
+/// Every choice-free firing in the frame is resolved into the pool, whether or
+/// not other firings in the same frame owe a choice. A firing this
 /// boundary cannot resolve — a choice-owing echo or a restricted/optional
 /// production — is carried to the owner's next release boundary through the
 /// same deferred-trigger authority that carries ordinary observers, instead of
@@ -6659,32 +6675,62 @@ pub(crate) fn settle_echo_bonuses_for_preview(
 /// re-enters the inline triggered-mana authority, so a carried mana ability
 /// still resolves without using the stack and pauses for its real choice there.
 ///
-/// The completed frame is claimed once, exactly as the resumable settlement
+/// The settled bodies' events are appended to `events`, like the inline pass's,
+/// and observed once after the frame's own collection. The completed frame,
+/// both ranges, is then claimed once, exactly as the resumable settlement
 /// does, so the suppressed post-action scan cannot collect it a second time.
-pub(crate) fn settle_choice_free_delayed_mana(
+pub(crate) fn settle_choice_free_mana(
     state: &mut GameState,
-    events: &[GameEvent],
+    events: &mut Vec<GameEvent>,
     events_before: usize,
 ) -> Result<(), super::engine::EngineError> {
     if events_before >= events.len() {
         return Ok(());
     }
-    let unclaimed = unclaimed_mana_frame_events(state, events, events_before);
-    super::layers::flush_layers(state);
-    super::trigger_index::ensure_ready(state);
-    let (accepted, ordinary) =
-        collect_mana_frame_triggers(state, &events[events_before..], Some(&unclaimed));
-    let settlement = settle_choice_free_mana_firings(state, accepted);
+    // Snapshot for the backstop below: taken before collection, which records
+    // admission ledgers, and before the settled bodies append to `events`.
+    let entry = state.clone();
+    let entry_len = events.len();
+    let (accepted, ordinary) = collect_unclaimed_mana_frame_triggers(state, events, events_before);
+    let settled_start = events.len();
+    let settlement = settle_choice_free_mana_firings(state, accepted, events);
     if settlement.settled == 0 && settlement.carried.is_empty() && ordinary.is_empty() {
         return Ok(());
     }
     defer_rejected_mana_frame_contexts(state, ordinary);
     defer_rejected_mana_frame_contexts(state, settlement.carried);
+    // CR 603.2 + CR 605.4a: a settled body's own events (Barbflare Gremlin's
+    // damage, its life loss) are observed once, here, before the frame is
+    // claimed. An accepted firing they produce is carried to the release
+    // boundary like every firing this boundary does not resolve.
+    if events.len() > settled_start {
+        let (children, emitted_ordinary) =
+            collect_unclaimed_mana_frame_triggers(state, events, settled_start);
+        defer_rejected_mana_frame_contexts(state, emitted_ordinary);
+        defer_rejected_mana_frame_contexts(
+            state,
+            children.into_iter().map(|view| view.context).collect(),
+        );
+    }
     claim_mana_frame_batch(state, events, events_before);
     // CR 118.12 + CR 605.3b + CR 616.1: a replacement choice surfaced by the
     // settlement's own resolution is an in-progress payment this rootless
     // boundary cannot resume.
     if super::casting::mana_ability_cost_payment_is_paused(state) {
+        return Err(super::engine::EngineError::InvalidAction(
+            "Mana payment is awaiting a replacement choice".to_string(),
+        ));
+    }
+    // CR 605.4a + CR 616.1: a firing this rootless boundary resolved left an
+    // interaction it cannot carry (tracker #11908). Fail closed: restore the
+    // state from before collection and drop the settled bodies' events, so no
+    // parked replacement question, half-resolved body, deferral or claim
+    // survives. The frame `events[events_before..entry_len]` stays unclaimed,
+    // so the owner's post-action scan collects it. The effect-payment
+    // preflight refuses such a source before paying, so this is a backstop.
+    if mana_frame_left_interaction_unanswered(&entry, state) {
+        *state = entry;
+        events.truncate(entry_len);
         return Err(super::engine::EngineError::InvalidAction(
             "Mana payment is awaiting a replacement choice".to_string(),
         ));
@@ -16600,6 +16646,23 @@ fn is_accepted_triggered_mana_pause(waiting_for: &WaitingFor) -> bool {
             // resumes it like any other whitelisted pause.
             | WaitingFor::ChooseManaColor { .. }
     )
+}
+
+/// CR 605.3b + CR 605.4a + CR 616.1: whether resolving a mana frame from
+/// `before` to `after` left an interaction unanswered: a whitelisted wait the
+/// frame raised, or an open replacement question. It reads the frame, not who
+/// raised it, so it covers a triggered mana ability (Overabundance's damage
+/// under Furnace of Rath and Torbran) and an activated mana ability's own
+/// effect (Battlefield Forge's damage under Urza's Armor and Furnace of Rath)
+/// alike. A payment with no resume root can carry neither (tracker #11908).
+pub(crate) fn mana_frame_left_interaction_unanswered(
+    before: &GameState,
+    after: &GameState,
+) -> bool {
+    (after.waiting_for != before.waiting_for
+        && is_accepted_triggered_mana_pause(&after.waiting_for))
+        || (after.pending_replacement.is_some()
+            && after.pending_replacement != before.pending_replacement)
 }
 
 /// CR 605.4a: rebind one accepted occurrence's rules-execution node together
