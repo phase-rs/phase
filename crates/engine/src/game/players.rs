@@ -163,14 +163,16 @@ pub fn next_player_in_turn_order(state: &GameState, current: PlayerId) -> Player
 /// choose, so the next player in turn order after them elects instead
 /// (CR 800.4h). "Another player" is any player other than the one who left —
 /// every player still in the game, in APNAP order, the elector included
-/// (CR 102.1). The second sentence of CR 800.4g does not apply to either
-/// caller: the original choice was the one the object's instructions give its
-/// controller (CR 608.2c + CR 608.2d), made by whoever controlled it when the
-/// choice was to be made — not by an opponent of the controller. A later change
-/// of control (a thief leaving, CR 800.4a) makes another player the object's
-/// controller; it does not turn that controller's own choice into an opponent's
-/// choice, and the new controller is the player its instructions now name
-/// (CR 608.2c).
+/// (CR 102.1). When the original choice was to be made by an opponent of the
+/// object's controller, the second sentence of CR 800.4g applies: the elector
+/// must choose another opponent of that controller if possible
+/// ([`SubstituteChooserPreference::PreserveOpponentRelation`]). It does not
+/// apply to a choice the object's instructions give its controller
+/// (CR 608.2c + CR 608.2d): a later change of control (a thief leaving,
+/// CR 800.4a) makes another player the object's controller without turning
+/// that controller's own choice into an opponent's choice, and the new
+/// controller is the player its instructions now name
+/// ([`SubstituteChooserPreference::Unrestricted`]).
 pub(crate) struct SubstituteChooserElection {
     pub elector: PlayerId,
     pub candidates: Vec<PlayerId>,
