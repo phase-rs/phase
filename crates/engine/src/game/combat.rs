@@ -1532,6 +1532,14 @@ pub fn choose_entry_attack_target_or_enter(
     object_id: ObjectId,
     controller: PlayerId,
 ) -> Option<PlayerId> {
+    // CR 506.3a + CR 800.4a: a departure can remove the continuous effect
+    // that made this entrant a creature when its choice was first offered.
+    super::layers::flush_layers(state);
+    let entrant = state.objects.get(&object_id)?;
+    if !entrant.card_types.core_types.contains(&CoreType::Creature) {
+        return None;
+    }
+
     let valid_targets = valid_entry_attack_targets(
         state,
         controller,
@@ -8245,6 +8253,15 @@ pub fn declare_blockers_for_player(
 
     let event = GameEvent::BlockersDeclared {
         assignments: assignments.to_vec(),
+        blocker_incarnations: assignments
+            .iter()
+            .map(|(blocker_id, _)| {
+                state
+                    .objects
+                    .get(blocker_id)
+                    .map(|object| object.incarnation)
+            })
+            .collect(),
     };
     combat
         .pending_blocker_declaration_events
@@ -19794,6 +19811,7 @@ mod tests {
                     lhs: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Recipient,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                     comparator: Comparator::LE,
@@ -20368,6 +20386,7 @@ mod tests {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: ObjectScope::Source,
+                                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                                 },
                             },
                         },

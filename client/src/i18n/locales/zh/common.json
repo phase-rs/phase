@@ -148,6 +148,8 @@
     "startGame": "开始游戏",
     "startNow": "立即开始",
     "fillWithAi": "用 AI 补满",
+    "hordeNeedsAiSeat": "没有留给部落的AI座位，开始将会失败。请将一名玩家替换为AI，或使用额外AI座位重新建房。",
+    "hordeSeat": "部落",
     "joinLinkCopied": "已复制加入链接",
     "copyJoinLink": "复制加入链接：{{joinShare}}"
   },

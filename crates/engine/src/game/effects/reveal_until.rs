@@ -2141,8 +2141,8 @@ mod tests {
     /// the top of your library until you reveal a nonland permanent card. You may
     /// put that card onto the battlefield."); the runner is at the kept choice.
     /// The ability is built by hand (creature filter, preserved rest order; neither
-    /// changes the route) because the parsed Genesis Storm carries a stray
-    /// bottom-placement sub-ability, a known parser defect.
+    /// changes the route) so the test pins the kept-choice route independently of
+    /// Genesis Storm's parse.
     fn accepted_jammer_board(seed: u64) -> (crate::game::scenario::GameRunner, ObjectId) {
         const HAMMER_JAMMER: &str = "As this creature enters, roll a six-sided die. This creature enters with a number of +1/+1 counters on it equal to the result.\nWhenever you roll a die, remove all +1/+1 counters from this creature, then put a number of +1/+1 counters on it equal to the result.";
         const BARBARIAN_CLASS_L1: &str = "If you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll.";

@@ -575,7 +575,7 @@ fn clone_is_reported_only_after_its_last_entry_choice() {
     assert!(reports(&prompt.events, spell).is_empty());
     let checkpoint_revision = r.state().state_revision;
     let archive = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
-    assert_eq!(archive["state"]["resolution_state_version"], 21);
+    assert_eq!(archive["state"]["resolution_state_version"], 23);
     assert_eq!(
         archive["state"]["resolving_stack_outcome"]["Instructions"]["entry"],
         serde_json::json!(spell)
@@ -1176,11 +1176,8 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
             WaitingFor::OptionalCostChoice { .. }
         ));
         r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
-        assert!(matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
-        r.act(GameAction::SelectCards {
-            cards: vec![island],
-        })
-        .unwrap();
+        // CR 701.9b: the Island is the whole hand, so the discard is paid
+        // without a selection prompt.
         assert!(matches!(
             r.state().waiting_for,
             WaitingFor::ManaPayment { .. }
@@ -3024,7 +3021,7 @@ fn solitary_confinement_upkeep_with_two_replacements(pay: bool) {
             "another player cannot own this discard"
         );
         let mut legacy = wire;
-        assert_eq!(legacy["state"]["resolution_state_version"], 21);
+        assert_eq!(legacy["state"]["resolution_state_version"], 23);
         legacy["state"]["resolution_state_version"] = serde_json::json!(19);
         assert!(
             restore(legacy).is_err(),

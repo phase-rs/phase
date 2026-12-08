@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::validation::{LimitedDeckError, STANDARD_BASIC_LANDS};
 use engine::types::card::DraftEffect;
-use engine::types::card_printing::DeckPrinting;
+use engine::types::card_printing::{CardPrinting, DeckPrinting};
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::player::PlayerId;
 
@@ -1330,6 +1330,9 @@ pub struct DraftCardInstance {
     pub set_code: String,
     pub collector_number: String,
     pub rarity: String,
+    /// Exact printing of an opened copy, when the source supplies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printing: Option<CardPrinting>,
     /// Color identity letters, e.g. ["W", "U"]. Populated at pack generation from set pool data.
     #[serde(default)]
     pub colors: Vec<String>,
@@ -1716,6 +1719,13 @@ pub enum DraftAction {
         /// companion-free submission keeps its pre-companion bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         companion: Option<String>,
+        /// Ordered main-deck slots. A null slot is a virtual addable copy.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_copy_selection"
+        )]
+        copy_selection: Option<Vec<Option<String>>>,
         /// Optional owner choices; native ingress bounds them before dispatch.
         /// Name-only and server-generated submissions carry no annotations.
         #[serde(
@@ -2049,6 +2059,33 @@ pub struct DraftDeckSubmission {
         deserialize_with = "engine::types::card_printing::deserialize_deck_printings"
     )]
     pub printings: Vec<DeckPrinting>,
+    /// Exact main-deck printings accepted from the seat's physical pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_printings: Option<Vec<DeckPrinting>>,
+    /// Authoritative physical allocation, present for accepted explicit selections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_copy_partition: Option<AcceptedCopyPartition>,
+}
+
+/// Physical allocation snapshotted when the reducer accepts a deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedCopyPartition {
+    /// One slot per submitted main-deck name. A virtual copy has no pool ID.
+    pub main_slots: Vec<Option<AcceptedPhysicalCopy>>,
+    /// CR 100.4b: unused pool copies in pool order, including the companion.
+    pub sideboard: Vec<AcceptedPhysicalCopy>,
+    /// The designated companion's index in the inclusive sideboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_index: Option<usize>,
+}
+
+/// Identity and optional printing of an accepted physical pool occurrence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedPhysicalCopy {
+    pub instance_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printing: Option<CardPrinting>,
 }
 
 /// Win/loss record for a player in the draft event.
@@ -2183,6 +2220,81 @@ pub const MAX_DRAFT_DURATION_MS: u32 = 86_400_000;
 
 pub fn valid_draft_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_DRAFT_ID_BYTES && !id.chars().any(char::is_control)
+}
+
+/// Same slot budget as native main-deck lists.
+pub const MAX_DECK_COPY_SELECTION: usize = 500;
+
+/// The workspace allows 1,000 virtual basics in addition to the opened pool.
+/// A four-seat shared-stack cube can put the whole pod's cards in one pool.
+pub const MAX_LOCAL_DECK_COPY_SELECTION: usize =
+    1_000 + 4 * MAX_PACK_COUNT as usize * u8::MAX as usize;
+
+pub fn validate_copy_selection_bounds(
+    selection: &[Option<String>],
+    max_slots: usize,
+) -> Result<(), &'static str> {
+    if selection.len() > max_slots {
+        return Err("SubmitDeck.copy_selection exceeds the slot limit");
+    }
+    if selection.iter().flatten().any(|id| !valid_draft_id(id)) {
+        return Err("SubmitDeck.copy_selection contains an invalid card ID");
+    }
+    Ok(())
+}
+
+/// Bound the wire list while reading it, including null (virtual) slots.
+pub fn deserialize_copy_selection<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<Option<String>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_copy_selection_with_limit(deserializer, MAX_DECK_COPY_SELECTION)
+}
+
+pub fn deserialize_copy_selection_with_limit<'de, D>(
+    deserializer: D,
+    max_slots: usize,
+) -> Result<Option<Vec<Option<String>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct CopySelectionVisitor {
+        max_slots: usize,
+    }
+
+    impl<'de> serde::de::Visitor<'de> for CopySelectionVisitor {
+        type Value = Option<Vec<Option<String>>>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an ordered array of draft card IDs or null slots")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            use serde::de::{Error, IgnoredAny};
+
+            let mut selection = Vec::new();
+            while selection.len() < self.max_slots {
+                match seq.next_element()? {
+                    Some(slot) => selection.push(slot),
+                    None => break,
+                }
+            }
+            if selection.len() == self.max_slots && seq.next_element::<IgnoredAny>()?.is_some() {
+                return Err(Error::custom(
+                    "SubmitDeck.copy_selection exceeds the slot limit",
+                ));
+            }
+            validate_copy_selection_bounds(&selection, self.max_slots).map_err(Error::custom)?;
+            Ok(Some(selection))
+        }
+    }
+
+    deserializer.deserialize_seq(CopySelectionVisitor { max_slots })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -148,6 +148,8 @@
     "startGame": "ゲームを開始",
     "startNow": "今すぐ開始",
     "fillWithAi": "AIで埋める",
+    "hordeNeedsAiSeat": "Horde用のAI座席が残っていないため、開始に失敗します。プレイヤーをAIに置き換えるか、AI用の追加座席を用意してホストし直してください。",
+    "hordeSeat": "Horde",
     "joinLinkCopied": "参加リンクをコピーしました",
     "copyJoinLink": "参加リンクをコピー: {{joinShare}}"
   },

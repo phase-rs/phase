@@ -2693,12 +2693,12 @@ fn malformed_coin_carrier_refuses_before_rng_or_mutation_and_canonical_executes(
     assert_finished(&runner);
 }
 
-// Real cards: the two ParentTarget rows use Goblin Bangchuckers, printed (Goblin Bangchuckers
-// ("{T}: Flip a coin. If you win the flip, this creature deals 2 damage to any target. If you lose
-// the flip, this creature deals 2 damage to itself.")); the engine parses its loss clause as a
-// ParentTarget damage with no declaration of its own (the printed meaning is damage to itself; see
-// the PR body). The self-damage row is a made-up control for that printed meaning, because the
-// parser cannot yet produce it. Orcish Captain ("{1}: Flip a coin. If you win the flip, target Orc
+// Real cards: Goblin Bangchuckers, printed ("{T}: Flip a coin. If you win the flip, this creature
+// deals 2 damage to any target. If you lose the flip, this creature deals 2 damage to itself."),
+// runs the first two rows. Its loss clause lowers to a SelfRef damage with no `DamageSource`,
+// which resolves to the source itself; the third row is a made-up SelfRef AST control for the
+// same printed meaning, asserting the printed parse and the explicit control take the same path.
+// Orcish Captain ("{1}: Flip a coin. If you win the flip, target Orc
 // creature gets +2/+0 until end of turn. If you lose the flip, it gets -0/-2 until end of turn.")
 // has a loss clause whose "it" refers to the win clause's target; this test does not model that and
 // the PR body lists it as a known limitation.
@@ -2708,8 +2708,7 @@ fn bangchuckers_shaped_loss_never_borrows_the_win_only_target() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let source = if self_damage {
-            // Control: the printed loss semantics (the creature damages itself) as an AST, because
-            // the parser cannot yet produce it (the printed text parses to a ParentTarget loss).
+            // Control: the printed loss semantics (the creature damages itself) as a SelfRef AST.
             let damage = |target| Effect::DealDamage {
                 amount: QuantityExpr::Fixed { value: 2 },
                 target,
@@ -2734,7 +2733,7 @@ fn bangchuckers_shaped_loss_never_borrows_the_win_only_target() {
                 .id()
         } else {
             // Goblin Bangchuckers, printed text: the engine parses its loss clause as a
-            // ParentTarget damage with no declaration of its own.
+            // SelfRef damage with no `DamageSource`.
             scenario
                 .add_creature_from_oracle(P0, "Goblin Bangchuckers", 2, 2, GOBLIN_BANGCHUCKERS)
                 .id()
@@ -2762,10 +2761,8 @@ fn bangchuckers_shaped_loss_never_borrows_the_win_only_target() {
             dealt,
             if won {
                 vec![(source, TargetRef::Object(target), 2)]
-            } else if self_damage {
-                vec![(source, TargetRef::Object(source), 2)]
             } else {
-                vec![]
+                vec![(source, TargetRef::Object(source), 2)]
             }
         );
         assert_eq!(runner.state().objects[&distractor].zone, Zone::Battlefield);

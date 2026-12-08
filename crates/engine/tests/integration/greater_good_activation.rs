@@ -255,23 +255,17 @@ fn discard_cost_populates_cost_paid_object() {
             payment_mode: engine::types::game_state::CastPaymentMode::Auto,
         })
         .expect("activating the discard-cost ability must succeed");
+    // CR 701.9b + CR 400.2 (#11684): the one card is the whole discardable hand,
+    // so the discard is paid without a prompt.
     assert!(
-        matches!(
+        !matches!(
             &runner.state().waiting_for,
-            engine::types::WaitingFor::PayCost {
-                kind: engine::types::PayCostKind::Discard,
-                ..
-            }
+            engine::types::WaitingFor::PayCost { .. }
         ),
-        "activating a Discard-cost ability must prompt for the discard, got {:?}",
+        "a forced discard surfaces no prompt, got {:?}",
         runner.state().waiting_for,
     );
-
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discard_id],
-        })
-        .expect("selecting the discarded card must succeed");
+    assert_eq!(runner.state().objects[&discard_id].zone, Zone::Graveyard);
     runner.advance_until_stack_empty();
 
     assert_eq!(
@@ -421,6 +415,7 @@ fn multi_sacrifice_cost_count_is_honored() {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             target: TargetFilter::Controller,
@@ -510,6 +505,7 @@ fn multi_sacrifice_cost_resolves_through_pipeline() {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::CostPaidObject,
+                        target_slot: engine::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -629,6 +625,7 @@ fn sacrifice_cost_selects_target_before_cost_paid_object_exists() {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)),

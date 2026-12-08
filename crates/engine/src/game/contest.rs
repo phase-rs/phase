@@ -434,8 +434,10 @@ fn drive<R>(
         return (None, ContestStep::NotInContest);
     };
     if terminal {
+        let baseline = state.clone();
         settle(state, events);
         publish_state(state);
+        super::engine::emit_power_toughness_presentation(&baseline, state, events);
         (Some(output), ContestStep::Settled)
     } else if changed {
         publish_state(state);

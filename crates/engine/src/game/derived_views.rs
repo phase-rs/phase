@@ -52,7 +52,7 @@ use crate::types::game_state::{
     SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
-use crate::types::interaction::InteractionId;
+use crate::types::interaction::{InteractionId, InteractionSubmission};
 use crate::types::keywords::Keyword;
 use crate::types::layers::Layer;
 use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
@@ -614,6 +614,29 @@ pub struct UnblockedAttackPreview {
     pub life_loss: u32,
 }
 
+/// CR 117.4: what consecutive passes would do, not a promise that the
+/// viewer's individual pass resolves anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum PassDestination {
+    Resolve,
+    Step(crate::types::phase::Phase),
+    NextTurn,
+    /// Passing is legal, but a choice or cleanup settlement can intervene.
+    Unknown,
+}
+
+/// Why the viewer cannot arm an end-of-turn auto-pass from the published frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoPassRefusal {
+    /// CR 732.2c: a shortened shortcut obliges the window's holder to act
+    /// differently before passing, so the reducer rejects the request.
+    ShortenedShortcut,
+    /// The frame is an intermediate snapshot that carries no decision to answer.
+    /// Set by a transport, never by the rules.
+    NoDecision,
+}
+
 /// CR 810.9 + CR 810.9a: one displayed pool, retaining individual event attribution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedLifeView {
@@ -649,6 +672,19 @@ pub struct TurnView {
 /// otherwise have to compute game logic (a CLAUDE.md violation).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DerivedViews {
+    /// Where the viewer's next pass leads. Serialized as an explicit `null` when
+    /// the engine withholds it, so a display can tell "withheld" apart from an
+    /// older writer that never carried the field.
+    #[serde(default)]
+    pub pass_destination: Option<PassDestination>,
+    /// The same opaque pass as the exact choice, even if that list was omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_submission: Option<InteractionSubmission>,
+    /// Why this viewer cannot arm an end-of-turn `SetAutoPass` on this frame. It
+    /// is not the manual pass: a teammate who already passed has no pass left
+    /// and may still arm the preference, so nothing is published for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_pass_refusal: Option<AutoPassRefusal>,
     /// Library pile keys for spells whose announcement starts before the card moves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stack_library_pile_seats: BTreeMap<ObjectId, PlayerId>,
@@ -681,6 +717,23 @@ pub struct DerivedViews {
     /// Serialization failure omits this field, selecting the client's legacy fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_identity: Option<CanonicalDigest>,
+    /// Identity of the current ordinary Priority window: one increment per applied boundary that
+    /// opens a new ordinary Priority decision (a private write such as SetAutoPass counts only
+    /// through the pass it causes; a fresh game state starts at 0; an auto-pass boundary that
+    /// crosses several windows increments once), published only while
+    /// `waiting_for` is ordinary Priority, identical for every viewer and spectator. Discloses
+    /// only that a new Priority window opened, which every seat observes; never an interaction
+    /// id, session, serial, action kind or actor, and nothing about prompts that are not
+    /// Priority (a hidden-information prompt advances nothing; the window that follows it
+    /// counts once). Unlike `state_revision` (which also bumps on preference writes) it stays
+    /// put for display preferences and for boundaries that applied nothing, so a client can key
+    /// its priority pause on it. Runtime-only: restarts at 0 for a restored game; clients key
+    /// it with their session generation. Accepted disclosure: arming Auto-pass from the holder's
+    /// own window (its pass moves the decision), a Priority-time TouchObject and a Debug action
+    /// are observable as "a window opened"; a teammate's Auto-pass write while the holder keeps
+    /// the window (Full Control) stays private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority_window_identity: Option<u64>,
     /// Existing authoritative transition count, for equality comparisons only.
     /// Includes accepted state-changing actions and internal repairs, disclosing their
     /// occurrence/count, never contents. Fresh-engine restores may lower the value.
@@ -961,6 +1014,17 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mana_ability_payment: Option<ManaAbilityPaymentView>,
 
+    /// CR 605.3b + CR 723.5: the recorded manual mana taps the live prompt
+    /// lets the viewer undo (`GameAction::UntapLandForMana`) — each seat's
+    /// taps, published to that seat's authorized submitter (so a player
+    /// controlling another player sees the controlled player's undos), and
+    /// each passes the reducer's own check
+    /// (`mana_sources::check_mana_tap_undoable`), so a land whose mana was
+    /// already spent is not offered. The board renders its undo affordance
+    /// from this list alone. Viewer-scoped, like `pending_payment_remaining`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undoable_mana_taps: Vec<ObjectId>,
+
     /// CR 901: Engine-authored Planechase presentation state. The frontend
     /// renders this directly instead of deriving the active plane from command
     /// zone objects or recomputing planar-die legality.
@@ -1132,6 +1196,14 @@ pub struct DerivedViews {
     /// viewer-independent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub teammates: BTreeMap<PlayerId, Vec<PlayerId>>,
+
+    /// CR 104.2c + CR 810.8a: every player who won the ended game
+    /// (`elimination::game_winners`), in side order — the whole winning team in a
+    /// game between teams, including members who left earlier; the winner alone in
+    /// an individual format. Empty, and omitted, while the game is in progress, on a
+    /// draw, and between games of a match. Viewer-independent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_winners: Vec<PlayerId>,
 }
 
 /// Serialize-only wrapper. The wire shape is
@@ -1846,13 +1918,30 @@ fn turn_view(state: &GameState) -> Option<TurnView> {
 /// viewing. Partner commanders under the same controller each get their
 /// own `CommanderDamageView` entry, not a summed total.
 pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews {
+    derive_views_with_authority(state, state, viewer)
+}
+
+/// `authority` is the unfiltered state: viewer projections clear interaction
+/// slots, so the pass window is derived from it, not from `state`.
+fn derive_views_with_authority(
+    state: &GameState,
+    authority: &GameState,
+    viewer: Option<PlayerId>,
+) -> DerivedViews {
+    let (priority_decision_bindings, pass_destination) = priority_window_view(authority, viewer);
     let (starting_life, shared_life) = life_views(state);
     let mut views = DerivedViews {
         starting_life,
         shared_life,
         turn: turn_view(state),
-        unique_authorized_submitter: unique_authorized_submitter(state),
-        priority_decision_bindings: priority_decision_bindings(state),
+        unique_authorized_submitter: unique_authorized_submitter(authority),
+        priority_decision_bindings,
+        pass_destination,
+        pass_submission: viewer
+            .filter(|_| pass_destination.is_some())
+            .and_then(|actor| super::interaction::pass_submission(authority, actor)),
+        auto_pass_refusal: viewer
+            .and_then(|actor| super::engine::end_turn_auto_pass_refusal(authority, actor)),
         scry_prompt_id: viewer
             .and_then(|viewer| crate::game::interaction::scry_prompt_id_for_viewer(state, viewer)),
         blocker_assignment_pairs: blocker_assignment_pairs(state),
@@ -1876,6 +1965,7 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
             _ => None,
         },
         teammates: teammate_seats(state),
+        game_winners: crate::game::elimination::game_winners(authority),
         ..DerivedViews::default()
     };
 
@@ -2107,6 +2197,8 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     if let Some(viewer) = viewer {
         views.pending_payment_remaining = pending_payment_remaining(state, viewer);
         views.mana_ability_payment = mana_ability_payment_view(state, viewer);
+        views.undoable_mana_taps =
+            crate::game::interaction::undoable_mana_taps_for_submitter(state, viewer);
     }
 
     if state.format_config.format.is_planechase_family() {
@@ -2365,7 +2457,7 @@ pub fn derive_filtered_views(
     filtered_state: &GameState,
     viewer: Option<PlayerId>,
 ) -> DerivedViews {
-    let mut views = derive_views(filtered_state, viewer);
+    let mut views = derive_views_with_authority(filtered_state, authoritative_state, viewer);
     // The viewer filter clears `resolving_begin_game_abilities`, the only signal
     // of a beginning-of-game ability prompt (CR 103.6), so the turn owner is read
     // from the pre-filter state or a viewer would see it before the first turn.
@@ -2401,8 +2493,14 @@ pub fn derive_filtered_views(
         }
         _ => Vec::new(),
     };
-    views.unique_authorized_submitter = unique_authorized_submitter(authoritative_state);
-    views.priority_decision_bindings = priority_decision_bindings(authoritative_state);
+    // CR 605.3b + CR 723.5: whether the live prompt accepts an undo reads the
+    // parked optional offer's payment (`optional_effect_pays_mana`), which the
+    // viewer projection does not carry. The answer names only permanents whose
+    // taps the viewer is authorized to undo, so it is read from authority like
+    // the reducer reads it.
+    views.undoable_mana_taps = viewer.map_or_else(Vec::new, |viewer| {
+        crate::game::interaction::undoable_mana_taps_for_submitter(authoritative_state, viewer)
+    });
     // CR 702.24a: whether the prompt continues a payment already begun is read
     // from the payment's parked owner, which the viewer projection drops.
     if let Some(draw) = views.unless_draw_cost.as_mut() {
@@ -2448,6 +2546,11 @@ pub fn derive_filtered_views(
     }
     views.waiting_for_identity = delivered_prompt_identity(filtered_state).ok();
     views.state_revision = Some(authoritative_state.state_revision);
+    // Presentation identity: read from the authoritative state (never `filtered_state`, whose
+    // in-process clone zeroes the count); the same value for every viewer and spectator.
+    views.priority_window_identity =
+        matches!(authoritative_state.waiting_for, WaitingFor::Priority { .. })
+            .then_some(authoritative_state.priority_windows_opened);
     views.debug_library_cards = debug_library_cards(authoritative_state, viewer);
     views.visible_exile_object_ids = visible_exile_object_ids(filtered_state);
     // CR 509.1g: blocking relationships are public information. Preserve this
@@ -2797,19 +2900,35 @@ fn unique_authorized_submitter(state: &GameState) -> Option<PlayerId> {
 /// engine re-derives to the controller. The list is published only when a
 /// teammate can act on the window, which keeps individual-seat updates
 /// unchanged.
-fn priority_decision_bindings(state: &GameState) -> Vec<DecisionBinding> {
+fn priority_window_view(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) -> (Vec<DecisionBinding>, Option<PassDestination>) {
     let WaitingFor::Priority { player: holder } = state.waiting_for else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let bindings = crate::game::turn_control::pending_decision_bindings(state);
-    let owners: Vec<PlayerId> = bindings
-        .iter()
-        .map(|binding| binding.semantic_owner)
-        .collect();
-    if owners == [holder] {
-        return Vec::new();
+    let mut bindings = crate::game::turn_control::pending_decision_bindings(state);
+    // CR 117.4 + CR 723.5: the destination goes only to an actor with an
+    // unpassed seat to answer for. A controller of several seats passes one
+    // seat per snapshot; `pass_submission` targets the first passable slot.
+    let destination = viewer
+        .filter(|actor| {
+            bindings.iter().any(|binding| {
+                binding.authorized_actor == *actor
+                    && super::priority::pass_offered(state, binding.semantic_owner)
+            })
+        })
+        .map(|_| {
+            if state.stack.is_empty() {
+                super::turns::projected_pass_step(state)
+            } else {
+                PassDestination::Resolve
+            }
+        });
+    if matches!(bindings.as_slice(), [only] if only.semantic_owner == holder) {
+        bindings.clear();
     }
-    bindings
+    (bindings, destination)
 }
 
 /// CR 103.1: the starting player of the game this state describes, once it has
@@ -3644,6 +3763,7 @@ mod tests {
     use crate::game::game_object::ObjectIncarnationRefExt;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::triggers::{PendingTrigger, PendingTriggerContext};
+    use crate::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
     use crate::game::zones::create_object;
     use crate::types::ability::{
         DelayedTriggerCondition, DelayedTriggerKind, Duration, Effect, EffectKind, ModalChoice,
@@ -3717,6 +3837,7 @@ mod tests {
                 trigger_event: None,
                 description: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -4234,6 +4355,48 @@ mod tests {
                 wire["derived"]["waiting_for_identity"],
                 "ae290362dc64d95b65ecb96ab3bd73cb33c820ddf926c06d687a9631c217bd1d"
             );
+        }
+    }
+
+    /// The priority-window identity is optional in base views, published only on
+    /// filtered delivery, only at ordinary Priority, and identical for every viewer.
+    #[test]
+    fn priority_window_identity_is_filtered_only_priority_only_and_viewer_independent() {
+        let mut state = GameState::new_two_player(0);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(0)
+            }
+        );
+        for base in [
+            DerivedViews::default(),
+            derive_views(&state, Some(PlayerId(0))),
+        ] {
+            let wire = serde_json::to_value(base).unwrap();
+            assert!(wire.get("priority_window_identity").is_none());
+        }
+        let legacy: DerivedViews = serde_json::from_str("{}").unwrap();
+        assert!(legacy.priority_window_identity.is_none());
+
+        // The first Priority window of a game publishes Some(0), not an omission.
+        for viewer in [Some(PlayerId(0)), Some(PlayerId(1)), None] {
+            let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+            assert_eq!(wire["derived"]["priority_window_identity"], 0);
+        }
+
+        state.priority_windows_opened = 5;
+        for viewer in [Some(PlayerId(0)), Some(PlayerId(1)), None] {
+            let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+            assert_eq!(wire["derived"]["priority_window_identity"], 5, "{viewer:?}");
+        }
+
+        // Not at ordinary Priority: omitted (reach guard: the counter is still non-zero).
+        state.waiting_for = WaitingFor::GameOver { winner: None };
+        assert_eq!(state.priority_windows_opened, 5);
+        for viewer in [Some(PlayerId(0)), None] {
+            let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+            assert!(wire["derived"].get("priority_window_identity").is_none());
         }
     }
 
@@ -5905,6 +6068,7 @@ mod tests {
                     description: Some("landfall".into()),
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -6389,6 +6553,7 @@ mod tests {
                 description: Some("Storm".to_string()),
                 source_name: "Grapeshot".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: Some(SyntheticTriggerProvenance::Storm { copy_count: 2 }),
             },
@@ -6490,6 +6655,7 @@ mod tests {
                 description: None,
                 source_name: "Twin Pumper".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -6788,6 +6954,7 @@ mod tests {
                 keywords: Vec::new(),
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
+                departure_copy: None,
                 power: None,
                 toughness: None,
                 base_power: None,
@@ -6843,6 +7010,7 @@ mod tests {
                 description: Some("hidden-zone trigger".to_string()),
                 source_name: "Watcher".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -6989,6 +7157,7 @@ mod tests {
                     description: None,
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -9370,6 +9539,7 @@ mod tests {
                 description: Some(MARKER.to_string()),
                 source_name: MARKER.to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -10752,5 +10922,95 @@ mod tests {
         // field so this row compiles both before and after the projection lands.
         let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
         assert_eq!(legacy, DerivedViews::default());
+    }
+
+    // ---------------------------------------------------------------------
+    // `game_winners` — the engine-projected winning set of an ended game.
+    //
+    // Every test below asserts through `derive_views` / `derive_filtered_views`
+    // / `ClientGameStateRef::wrap`, never through `elimination::game_winners`,
+    // so each one also covers the projection wiring: no test here can pass
+    // while the field is left unpopulated. The legacy `{}` row above already
+    // covers deserializing payloads that predate the field.
+    // ---------------------------------------------------------------------
+
+    /// A Two-Headed Giant game that ended with seat 2 as the deciding winner.
+    fn two_headed_giant_won_by_seat_2() -> GameState {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(2)),
+        };
+        state
+    }
+
+    /// CR 104.2c + CR 810.8a: the envelope carries the whole winning team, not
+    /// only the deciding winner.
+    #[test]
+    fn game_winners_carry_the_whole_team_on_the_wire() {
+        let state = two_headed_giant_won_by_seat_2();
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, None))
+            .expect("serialize client state");
+        assert_eq!(wire["derived"]["game_winners"], serde_json::json!([2, 3]));
+    }
+
+    /// The winning set is public: every viewer, seated or not, receives the
+    /// same projection.
+    #[test]
+    fn game_winners_are_identical_for_every_viewer() {
+        let state = two_headed_giant_won_by_seat_2();
+        let expected = derive_views(&state, None).game_winners;
+        assert!(
+            !expected.is_empty(),
+            "reach: the ended game projects winners"
+        );
+        assert_eq!(
+            derive_filtered_views(&state, &filter_state_for_unseated_viewer(&state), None)
+                .game_winners,
+            expected,
+            "the unseated viewer agrees"
+        );
+        for viewer in [PlayerId(0), PlayerId(2)] {
+            assert_eq!(
+                derive_filtered_views(
+                    &state,
+                    &filter_state_for_viewer(&state, viewer),
+                    Some(viewer)
+                )
+                .game_winners,
+                expected,
+                "filtered views agree for viewer {viewer:?}"
+            );
+        }
+    }
+
+    /// Omission rule: a game in progress and a drawn game (CR 104.4d) have no
+    /// winners, so the wire payload carries no `game_winners` key.
+    #[test]
+    fn game_winners_omitted_in_progress_and_on_a_draw() {
+        let wire_of = |state: &GameState| {
+            serde_json::to_value(ClientGameStateRef::wrap(state, None))
+                .expect("serialize client state")
+        };
+        assert!(
+            wire_of(&two_headed_giant_won_by_seat_2())["derived"]
+                .get("game_winners")
+                .is_some(),
+            "reach: an ended game carries the key"
+        );
+
+        let in_progress = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        assert!(
+            wire_of(&in_progress)["derived"]
+                .get("game_winners")
+                .is_none(),
+            "a game in progress omits game_winners"
+        );
+
+        let mut drawn = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        drawn.waiting_for = WaitingFor::GameOver { winner: None };
+        assert!(
+            wire_of(&drawn)["derived"].get("game_winners").is_none(),
+            "a drawn game omits game_winners"
+        );
     }
 }

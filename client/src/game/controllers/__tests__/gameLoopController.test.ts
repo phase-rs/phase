@@ -22,14 +22,19 @@ let storeState: {
   autoPassRecommended: boolean;
 };
 let waitingForSubscriber: (() => void) | null = null;
+/** Every store subscriber, the stale-state watchdog's included. */
+const storeSubscribers = new Set<() => void>();
 
 vi.mock("../../../stores/gameStore", () => ({
+  isAuthorityRemote: () => false,
   useGameStore: {
     getState: () => storeState,
     setState: vi.fn(),
     subscribe: (_selector: unknown, callback: () => void) => {
       waitingForSubscriber = callback;
+      storeSubscribers.add(callback);
       return () => {
+        storeSubscribers.delete(callback);
         if (waitingForSubscriber === callback) waitingForSubscriber = null;
       };
     },
@@ -41,14 +46,13 @@ let fullControl = false;
 
 vi.mock("../../../stores/preferencesStore", () => ({
   usePreferencesStore: {
-    getState: () => ({ aiSeats: [], animationSpeedMultiplier }),
+    getState: () => ({
+      aiSeats: [],
+      animationSpeedMultiplier,
+      priorityPassingMode: fullControl ? "FullControl" : "Standard",
+    }),
   },
-}));
-
-vi.mock("../../../stores/uiStore", () => ({
-  useUiStore: {
-    getState: () => ({ fullControl }),
-  },
+  holdsFullControl: (state: { priorityPassingMode: string }) => state.priorityPassingMode === "FullControl",
 }));
 
 vi.mock("../aiController", () => ({
@@ -85,6 +89,7 @@ describe("gameLoopController auto-pass authorization", () => {
     dispatchAction.mockResolvedValue(undefined);
     dispatchResolveAll.mockReset();
     waitingForSubscriber = null;
+    storeSubscribers.clear();
     animationSpeedMultiplier = 1.0;
     fullControl = false;
   });
@@ -264,6 +269,40 @@ describe("gameLoopController auto-pass authorization", () => {
     // machinery observes the promise it returns, which marks the rejection
     // handled no matter what the caller does.
     expect(attachedHandler).toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("retries a failed automated pass for an unchanged offer, up to a limit, then waits for a new offer", async () => {
+    // The engine's offer does not change when a submission is rejected or
+    // times out. A single failure must not silently end standing AutoPass for
+    // that offer, and a persistent one must not loop: the controller tries a
+    // bounded number of times (each failure is reported by `dispatchAction`),
+    // then waits for the engine to offer something new.
+    dispatchAction.mockRejectedValue(new Error("The host did not answer this action in time"));
+    const waitingFor = priority(1);
+    storeState = {
+      waitingFor,
+      gameState: stateFor(waitingFor, 0),
+      autoPassRecommended: true,
+      lastCommittedSeq: 7,
+    } as typeof storeState;
+
+    const controller = createGameLoopController({ mode: "online" });
+    controller.start();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(dispatchAction).toHaveBeenCalledTimes(3);
+
+    // A store update that leaves the offer unchanged does not retry again.
+    storeSubscribers.forEach((notify) => notify());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(dispatchAction).toHaveBeenCalledTimes(3);
+
+    // A new offer starts a fresh set of attempts.
+    storeState = { ...storeState, lastCommittedSeq: 8 } as typeof storeState;
+    storeSubscribers.forEach((notify) => notify());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(dispatchAction).toHaveBeenCalledTimes(6);
     controller.dispose();
   });
 

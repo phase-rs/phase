@@ -45,6 +45,11 @@
 //! `end_steps_started_this_turn` keys must be rewritten to
 //! `steps_started_this_turn` (`{"BeginCombat": n, "End": m}`, zeros dropped,
 //! placed at the first old key).
+//! The pre-0.129 `QuantityRef` tag must also be renamed
+//! (`"type":"SpellsCastThisTurn"` → `"type":"SpellsCast"`), which the decoder
+//! no longer accepts (the removed `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4` shim in
+//! `docs/LEGACY-COMPAT.md`); that rename was applied in place after the digests
+//! above were recorded.
 //!
 //! # What these fixtures do and do not prove
 //!

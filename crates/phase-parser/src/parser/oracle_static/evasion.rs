@@ -2260,7 +2260,7 @@ pub(crate) fn parse_assigns_damage_from_toughness(
             filter = filter.properties(vec![FilterProp::ToughnessGTPower]);
         } else {
             // Treat as keyword condition: "with defender", "with flying", etc.
-            let keyword: Keyword = with_clause.parse().ok()?;
+            let keyword = super::super::oracle_keyword::parse_oracle_keyword_from_str(with_clause)?;
             filter = filter.properties(vec![FilterProp::WithKeyword { value: keyword }]);
         }
     }

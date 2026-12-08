@@ -37,8 +37,8 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::events::{ExertOrigin, GameEvent};
 use engine::types::game_state::{
-    CastPaymentMode, ExileLink, ExileLinkKind, GameState, ManaChoice, PersistedGameState,
-    PersistedRestoreFinalization, WaitingFor,
+    CastPaymentMode, ExileLink, ExileLinkKind, GameState, ManaChoice, PendingCopyTokenBatch,
+    PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -1645,6 +1645,34 @@ fn historical_parked_copy_permission_restores_before_resolution_extraction() {
         outcome.final_waiting_for(),
         WaitingFor::ReplacementChoice { .. }
     ));
+    // Encode the actual offered copies at the two event boundaries a historical
+    // save used. The production resolver now offers both sources in one event.
+    let ProposedEvent::CreateToken { appended, .. } = &mut runner
+        .state_mut()
+        .pending_replacement
+        .as_mut()
+        .expect("real token replacement")
+        .proposed
+    else {
+        panic!("Twinflame must offer a compound token event");
+    };
+    assert_eq!(appended.len(), 1);
+    let sibling = appended.pop().expect("the second Twinflame copy");
+    assert!(sibling.applied.is_empty());
+    assert_eq!(sibling.redirected_to, None);
+    let owner = runner
+        .state_mut()
+        .active_copy_token_mut()
+        .expect("Twinflame parked its token owner");
+    assert!(owner.remaining.is_empty());
+    owner.remaining.push_back(PendingCopyTokenBatch {
+        owner: sibling.owner,
+        copy: sibling
+            .copy
+            .expect("the second batch copies Combat Celebrant"),
+        count: sibling.count,
+    });
+
     let original = runner
         .state()
         .pending_replacement

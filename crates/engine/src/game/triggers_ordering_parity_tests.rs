@@ -129,6 +129,9 @@ const CATEGORY_1_ROWS: &[&str] = &[
     // "each creature without a rope counter" census then matches every creature —
     // which creatures are exiled depends on order (CR 603.3b + CR 608.2h).
     "fraying line",
+    // Springheart Nantuko: a copied Champion of the Parish only gets a counter
+    // from the other Nantuko's Human copy if Champion enters first (CR 603.3b + CR 603.6a).
+    "springheart nantuko",
 ];
 
 /// §7 documented-conservative over-prompts: cards whose sweep decision-diff is a
@@ -1242,6 +1245,7 @@ fn ordering_parity_sweep() {
             "promise of tomorrow",
             "sidequest: hunt the mark",
             "spawn of mayhem",
+            "springheart nantuko",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -1280,6 +1284,7 @@ fn ctx(
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result,
         provenance: None,
     })
@@ -1300,6 +1305,7 @@ fn creature() -> TargetFilter {
 fn power_src() -> QuantityRef {
     QuantityRef::Power {
         scope: ObjectScope::Source,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }
 }
 fn put_counter_all(count: QuantityExpr) -> Effect {
@@ -1405,6 +1411,7 @@ fn empty_state() -> GameState {
 fn power_event() -> QuantityRef {
     QuantityRef::Power {
         scope: ObjectScope::EventSource,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }
 }
 /// R4: write the SHARED event object (`TriggeringSource` ⇒ `writes_event_object`):
@@ -1823,6 +1830,7 @@ fn ctx_c(
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     })
@@ -2684,6 +2692,7 @@ fn b5_event_live_read_freeze_placement() {
     let ev_read = || {
         with_count(qref(QuantityRef::Power {
             scope: ObjectScope::EventSource,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         }))
     };
     let neg = vec![

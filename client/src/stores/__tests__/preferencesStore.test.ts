@@ -864,6 +864,27 @@ describe("preferencesStore", () => {
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
   });
 
+  it.each(["FullControl", "AutoPass", "SkipLowUseWindows", "Standard"] as const)(
+    "keeps a saved %s priority mode at the current version",
+    (mode) => {
+      localStorage.setItem(
+        "phase-preferences",
+        JSON.stringify({ state: { priorityPassingMode: mode }, version: 42 }),
+      );
+      act(() => usePreferencesStore.persist.rehydrate());
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe(mode);
+    },
+  );
+
+  it("falls back to Standard for an unknown saved priority mode at the current version", () => {
+    localStorage.setItem(
+      "phase-preferences",
+      JSON.stringify({ state: { priorityPassingMode: "Aggressive" }, version: 42 }),
+    );
+    act(() => usePreferencesStore.persist.rehydrate());
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
   // --- Audio preferences ---
 
   it("has correct audio defaults", () => {

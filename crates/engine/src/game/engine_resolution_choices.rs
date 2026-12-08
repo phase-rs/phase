@@ -40,6 +40,27 @@ use super::{
     zone_pipeline,
 };
 
+/// CR 514.3a: advance only an uneventful, fully settled cleanup.
+pub(super) fn advance_after_cleanup_settlement(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    settled: &WaitingFor,
+) {
+    public_state::sync_waiting_for(state, settled);
+    super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
+    if matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.stack.is_empty()
+        && !turns::phase_transition_requires_settlement(state)
+        && matches!(
+            turns::advance_phase_once(state, events),
+            turns::AdvancePhaseOnce::Entry(_)
+        )
+    {
+        let advanced = super::engine::auto_advance_settling_deferral(state, events);
+        public_state::sync_waiting_for(state, &advanced);
+    }
+}
+
 /// CR 608.2c: does the parked zone-choice continuation `chain` treat
 /// the objects NOT picked as "the rest" for its next instruction (a
 /// `ChooseFromZone` partition)?
@@ -653,14 +674,15 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         replacement_action,
         ..
     } = frame.pending;
-    let (trigger_event, trigger_events, trigger_match_count) = match trigger_context {
+    let (trigger_event, trigger_events, trigger_match_count, damage_total) = match trigger_context {
         Some(ResolvingTriggerContext {
             event,
             events,
             match_count,
+            damage_total,
             die_result: _,
-        }) => (event, events, match_count),
-        None => (None, Vec::new(), None),
+        }) => (event, events, match_count, damage_total),
+        None => (None, Vec::new(), None, None),
     };
     effects::restore_continuation_trigger_firing(state, trigger_firing);
     effects::edit_player_actions_this_way(state, |actions| {
@@ -672,9 +694,11 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         trigger_event,
         trigger_events,
         trigger_match_count,
+        damage_total,
         return_result_occurrence,
         replacement_action,
         parked_poll: None,
+        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
 
     // CR 608.2n + CR 117.5: the ordinary boundary still owns finalization
@@ -852,7 +876,38 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
 pub(crate) fn settle_player_scope_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    // CR 800.4a + CR 805.6: keep surviving choices and selections.
+    turns::reconcile_cleanup_order(state);
+    if let WaitingFor::DiscardToHandSize { player, .. } = state.waiting_for {
+        if state.pending_cleanup_discards.is_some() && !super::players::is_alive(state, player) {
+            if departure_triggers != DepartureTriggers::CollectedByDeparture {
+                // CR 704.3 + CR 514.3a: the enclosing SBA pass must finish and
+                // collect its whole batch before any trigger can be placed.
+                let batch = state
+                    .pending_cleanup_discards
+                    .take()
+                    .expect("departed cleanup chooser retains collection authority");
+                let start = events.len();
+                turns::deliver_cleanup_discards_before_sba(state, *batch, start, events);
+                return Ok(DepartureSettlement::Settled);
+            }
+            let event_start = events.len();
+            let outcome = handle_resolution_choice(
+                state,
+                WaitingFor::DiscardToHandSize {
+                    player,
+                    count: 0,
+                    cards: Vec::new(),
+                },
+                GameAction::SelectCards { cards: Vec::new() },
+                events,
+            )?;
+            adopt_departure_choice_outcome(state, events, outcome, event_start);
+            return Ok(DepartureSettlement::Settled);
+        }
+    }
     match effects::scoped_discard::reconcile_player_scope_discard(state) {
         effects::scoped_discard::PlayerScopeDiscardReconciliation::Unchanged
         | effects::scoped_discard::PlayerScopeDiscardReconciliation::Retired => {}
@@ -1081,6 +1136,43 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// CR 508.4 + CR 608.2d + CR 609.3 + CR 800.4a: recompute the entering
+/// attacker's destinations after a departure removes defenders or changes
+/// control of their permanents. A sole destination is forced, several need
+/// a fresh choice, and an entrant with no legal destination stays out of combat.
+pub(crate) fn settle_entry_attack_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EntryAttackTargetChoice {
+        player,
+        object_id,
+        purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+        ..
+    } = state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    if !super::players::is_alive(state, player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    let controller = state
+        .objects
+        .get(&object_id)
+        .filter(|object| object.zone == Zone::Battlefield)
+        .map(|object| object.controller);
+    if controller.is_some_and(|controller| {
+        super::combat::choose_entry_attack_target_or_enter(state, object_id, controller).is_some()
+    }) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    set_priority(state, player);
+    resume_instructions_after_departure(state, events)?;
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 800.4a + CR 608.2d: refresh the copy-source options after the
 /// departure removes objects or ends control effects. Revisit the current
 /// chooser through the normal walk so an impossible choice is skipped
@@ -1223,6 +1315,7 @@ pub(crate) fn settle_player_choice_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     };
     if !choice_type.chooses_player()
+        || (source.is_none() && effects::scoped_library_search::awaits_team_order(state))
         || source.as_ref().is_some_and(|source| {
             source.binding == crate::types::game_state::NamedChoiceSourceBinding::PendingEntry
         })
@@ -1279,6 +1372,9 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    // CR 800.4f + CR 605.3a + CR 605.4a: an offer whose payer left while a mana
+    // ability they activated at it was unfinished returns to that payer first.
+    super::engine_payment_choices::return_departed_payer_to_optional_offer(state);
     let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
         return Ok(DepartureSettlement::NotSettled);
     };
@@ -1580,7 +1676,7 @@ fn collect_resumed_span_observer_triggers(
     // observers are collected by `copy_spell`, and a parked entry event by its
     // replay site.
     let trigger_events = super::triggers::paused_observer_trigger_events(state, candidates);
-    super::triggers::collect_triggers_into_deferred(state, &trigger_events);
+    super::triggers::collect_action_end_triggers_into_deferred(state, &trigger_events, events);
     if announced {
         return Some(ResolutionChoiceOutcome::WaitingFor(
             state.waiting_for.clone(),
@@ -7390,6 +7486,7 @@ pub(super) fn handle_resolution_choice(
             // optional-effect frame trigger-context round-trip.
             let prev_trigger_event = state.current_trigger_event.clone();
             let prev_trigger_match_count = state.current_trigger_match_count;
+            let prev_damage_total = state.current_trigger_damage_total;
             let prev_die_result = state.die_result_this_resolution;
             if let Some(ctx) = state
                 .active_ability_continuation_frame_mut()
@@ -7397,12 +7494,14 @@ pub(super) fn handle_resolution_choice(
             {
                 state.current_trigger_event = ctx.event;
                 state.current_trigger_match_count = ctx.match_count;
+                state.current_trigger_damage_total = ctx.damage_total;
                 state.die_result_this_resolution = ctx.die_result;
             }
             super::engine::resume_pending_continuation_if_priority(state, events)
                 .expect("a settled zone choice must resume its continuation");
             state.current_trigger_event = prev_trigger_event;
             state.current_trigger_match_count = prev_trigger_match_count;
+            state.current_trigger_damage_total = prev_damage_total;
             state.die_result_this_resolution = prev_die_result;
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
@@ -7508,6 +7607,14 @@ pub(super) fn handle_resolution_choice(
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            if count == 0
+                && (super::players::is_alive(state, player)
+                    || state.pending_cleanup_discards.is_none())
+            {
+                return Err(EngineError::InvalidAction(
+                    "No external zero-count cleanup answer".into(),
+                ));
+            }
             if chosen.len() != count {
                 return Err(EngineError::InvalidAction(format!(
                     "Must discard exactly {} card(s), got {}",
@@ -7515,10 +7622,20 @@ pub(super) fn handle_resolution_choice(
                     chosen.len()
                 )));
             }
-            for card_id in &chosen {
-                if !cards.contains(card_id) {
+            for (index, card_id) in chosen.iter().enumerate() {
+                if !cards.contains(card_id)
+                    || chosen[..index].contains(card_id)
+                    || !state
+                        .players
+                        .iter()
+                        .any(|p| p.id == player && p.hand.contains(card_id))
+                    || !state
+                        .objects
+                        .get(card_id)
+                        .is_some_and(|o| o.owner == player && o.zone == Zone::Hand)
+                {
                     return Err(EngineError::InvalidAction(
-                        "Selected card not in hand".to_string(),
+                        "Select distinct cards from the current owner hand".to_string(),
                     ));
                 }
             }
@@ -7533,7 +7650,9 @@ pub(super) fn handle_resolution_choice(
             // Synchronize the provisional priority first: this is the authority
             // that normalizes legacy waiting states and derives the authorized
             // priority submitter under turn control.
-            let provisional_cleanup_priority = WaitingFor::Priority { player };
+            let provisional_cleanup_priority = WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            };
             public_state::sync_waiting_for(state, &provisional_cleanup_priority);
             let settled = engine_priority::run_post_action_pipeline_from(
                 state,
@@ -7543,30 +7662,7 @@ pub(super) fn handle_resolution_choice(
                 false, // skip_trigger_scan
                 false, // skip_deferred_trigger_drain
             )?;
-            public_state::sync_waiting_for(state, &settled);
-
-            // A cleanup discard can be the final child of a nested resolution.
-            // Retire a now-complete carrier before asking the phase interpreter
-            // to cross Cleanup -> Untap; an unfinished carrier remains visible
-            // and the guarded transition below leaves the Priority window in
-            // place for the owner pipeline to resume it.
-            super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
-
-            if matches!(state.waiting_for, WaitingFor::Priority { .. })
-                && state.stack.is_empty()
-                && !turns::phase_transition_requires_settlement(state)
-            {
-                match turns::advance_phase_once(state, events) {
-                    turns::AdvancePhaseOnce::Deferred => {}
-                    turns::AdvancePhaseOnce::Entry(_) => {
-                        // CR 502.3 + CR 500.8: the run can enter an added untap step
-                        // whose leave ends the turn and defers; the deferral goes to
-                        // the settlement an untap-choice answer uses.
-                        let advanced = super::engine::auto_advance_settling_deferral(state, events);
-                        public_state::sync_waiting_for(state, &advanced);
-                    }
-                }
-            }
+            advance_after_cleanup_settlement(state, events, &settled);
 
             // The suffix pipeline above already processed this action's discard
             // events, including persistent delayed triggers. Return the completed
@@ -7639,6 +7735,7 @@ pub(super) fn handle_resolution_choice(
                 up_to,
                 unless_filter,
                 discard_frame,
+                occurrence_owner,
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -7782,6 +7879,12 @@ pub(super) fn handle_resolution_choice(
                             cause: crate::types::game_state::DiscardCause::Effect,
                             fan_out: None,
                             preceding_events: events[events_before_effect..].to_vec(),
+                            // CR 608.2f + CR 603.2c: the owner latched when
+                            // the prompt was raised. A standalone instruction
+                            // holds the cards already discarded through this
+                            // and any later pause, and its completion queues
+                            // every selected card as one occurrence.
+                            occurrence_owner,
                         },
                     ));
                     super::triggers::defer_observer_triggers_for_paused_choice(
@@ -7801,6 +7904,7 @@ pub(super) fn handle_resolution_choice(
             effects::finalize_discard_choice_completion(
                 state,
                 &completion,
+                source_id,
                 discard_frame,
                 &events[events_before_effect..],
             );
@@ -8805,6 +8909,8 @@ pub(super) fn handle_resolution_choice(
                             library_shuffle,
                             enter_attached_to,
                             with_entry_effect: with_entry_effect.clone(),
+                            // CR 303.4f: no restricted instruction raises a card choice.
+                            host_restriction: None,
                         };
                         let requests =
                             effects::change_zone::change_zone_member_requests(&ctx, &members);
@@ -8911,6 +9017,8 @@ pub(super) fn handle_resolution_choice(
                             // instruction's resolver entry, carried across the round-trip;
                             // never re-derived here.
                             with_entry_effect: with_entry_effect.clone(),
+                            // CR 303.4f: no restricted instruction raises a card choice.
+                            host_restriction: None,
                             library_placement: library_position.clone(),
                             // CR 701.24a + CR 730.3: the parked choice carries
                             // whether its position is a terminal shuffle's.
@@ -9012,6 +9120,7 @@ pub(super) fn handle_resolution_choice(
                                         // face-down profile across a further pause.
                                         face_down_profile: ctx.face_down_profile.clone(),
                                         with_entry_effect: ctx.with_entry_effect.clone(),
+                                        host_restriction: ctx.host_restriction.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
                                         enter_attached_to: ctx.enter_attached_to,
@@ -9090,6 +9199,7 @@ pub(super) fn handle_resolution_choice(
                                         // face-down profile across a further pause.
                                         face_down_profile: ctx.face_down_profile.clone(),
                                         with_entry_effect: ctx.with_entry_effect.clone(),
+                                        host_restriction: ctx.host_restriction.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
                                         enter_attached_to: ctx.enter_attached_to,
@@ -9455,6 +9565,8 @@ pub(super) fn handle_resolution_choice(
                         face_down_profile: face_down_profile.clone(),
                         // CR 611.2e + CR 614.12: carried across the round-trip, never re-derived.
                         with_entry_effect: with_entry_effect.clone(),
+                        // CR 303.4f: no restricted instruction raises a card choice.
+                        host_restriction: None,
                         library_placement: None,
                         library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                         // CR 118.1: a cost-payment exile is paid, not a forwarded Aura put;
@@ -9568,6 +9680,7 @@ pub(super) fn handle_resolution_choice(
                                         moved_count: None,
                                         face_down_profile: ctx.face_down_profile.clone(),
                                         with_entry_effect: ctx.with_entry_effect.clone(),
+                                        host_restriction: ctx.host_restriction.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
                                         enter_attached_to: None,
@@ -9618,6 +9731,7 @@ pub(super) fn handle_resolution_choice(
                                         moved_count: None,
                                         face_down_profile: ctx.face_down_profile.clone(),
                                         with_entry_effect: ctx.with_entry_effect.clone(),
+                                        host_restriction: ctx.host_restriction.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
                                         enter_attached_to: None,
@@ -9862,6 +9976,56 @@ pub(super) fn handle_resolution_choice(
             set_priority(state, player);
             resume_with_error_propagation(state, events)?;
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
+        }
+        (
+            WaitingFor::NamedChoice {
+                choice_type: ChoiceType::Player { .. },
+                source: None,
+                options,
+                ..
+            },
+            GameAction::ChooseOption { choice },
+        ) if effects::scoped_discard::awaits_team_order(state)
+            || effects::scoped_library_search::awaits_team_order(state)
+            || state
+                .pending_cleanup_discards
+                .as_ref()
+                .is_some_and(|batch| !batch.choices.is_empty())
+            || zone_pipeline::staged_discard_replacement_order_pending(state) =>
+        {
+            let seat = choice
+                .parse::<u8>()
+                .ok()
+                .filter(|_| options.contains(&choice))
+                .map(crate::types::player::PlayerId)
+                .ok_or_else(|| {
+                    EngineError::InvalidAction(
+                        "Choose a player with an outstanding decision".into(),
+                    )
+                })?;
+            if effects::scoped_discard::awaits_team_order(state) {
+                effects::scoped_discard::choose_team_order(state, seat)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    state.waiting_for.clone(),
+                ));
+            }
+            if effects::scoped_library_search::awaits_team_order(state) {
+                effects::scoped_library_search::choose_team_order(state, seat)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    state.waiting_for.clone(),
+                ));
+            }
+            let next = turns::choose_cleanup_discarder(state, seat)
+                .or_else(|| {
+                    zone_pipeline::choose_staged_discard_replacement_player(state, seat, events)
+                })
+                .ok_or_else(|| {
+                    EngineError::InvalidAction("No discard decision for that player".into())
+                })?;
+            public_state::sync_waiting_for(state, &next);
+            ResolutionChoiceOutcome::WaitingFor(next)
         }
         (
             WaitingFor::NamedChoice {
@@ -13452,6 +13616,7 @@ mod tests {
                             event: Some(event.clone()),
                             events: vec![event],
                             match_count: Some(1),
+                            damage_total: None,
                             die_result: None,
                         });
                     }
@@ -13528,6 +13693,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 }
@@ -18235,6 +18401,7 @@ mod random_result_resolution_context_tests {
             event: None,
             events: vec![],
             match_count: None,
+            damage_total: None,
             die_result: None,
         }
     }
@@ -18346,12 +18513,14 @@ mod random_result_resolution_context_tests {
             event: Some(departure.clone()),
             events: vec![departure],
             match_count: Some(3),
+            damage_total: None,
             die_result: None,
         };
         let ambient = ResolvingTriggerContext {
             event: Some(foreign.clone()),
             events: vec![foreign],
             match_count: Some(17),
+            damage_total: None,
             die_result: Some(79),
         };
         let mut carrier = ResolvedAbility::new(Effect::NoOp, vec![], source, P0);
@@ -18368,6 +18537,7 @@ mod random_result_resolution_context_tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -18692,6 +18862,7 @@ mod random_result_resolution_context_tests {
                 }
                 let ambient = ResolvingTriggerContext {
                     match_count: Some(53),
+                    damage_total: None,
                     die_result: Some(79),
                     ..foreign
                 };

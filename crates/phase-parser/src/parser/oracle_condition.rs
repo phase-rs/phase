@@ -593,7 +593,7 @@ fn parse_source_condition(text: &str) -> Option<ParsedCondition> {
     ))
     .parse(text)
     {
-        let keyword: Keyword = keyword_text.trim().parse().unwrap();
+        let keyword = super::oracle_keyword::parse_oracle_keyword_from_str(keyword_text.trim())?;
         if !matches!(keyword, Keyword::Unknown(_)) {
             return Some(ParsedCondition::SourceLacksKeyword { keyword });
         }

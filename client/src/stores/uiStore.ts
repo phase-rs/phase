@@ -12,6 +12,7 @@ import {
   TURN_BANNER_DURATION_MS,
 } from "../animation/types";
 import { usePreferencesStore } from "./preferencesStore";
+import { pointerOverCardHover } from "../utils/cardHoverProbe";
 import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
 
 /**
@@ -20,7 +21,8 @@ import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
  */
 export type BlockerAssignments = Map<ObjectId, Set<ObjectId>>;
 export type PreviewPlacement = "cursor" | "side";
-export type PreviewSource = "playerHand";
+/** Where a preview was opened, for a surface that must close only its own. */
+export type PreviewSource = "playerHand" | "stack";
 export type DebugContextMenuSurface =
   | "game"
   | "zone-viewer"
@@ -114,6 +116,9 @@ interface PendingPreviewShow {
   apply: () => void;
 }
 let pendingShow: PendingPreviewShow | null = null;
+// Counts the requests to show a preview (hover, immediate or sticky), so a caller waiting to
+// show one can tell a newer request came, even one already dismissed again.
+let previewRequestCount = 0;
 
 function cancelPendingShow(): void {
   if (pendingShow?.timer != null) clearTimeout(pendingShow.timer);
@@ -259,7 +264,6 @@ interface UiStoreState {
    *  keydown/keyup (unlike altHeld, which press-toggles). */
   shiftHeld: boolean;
   selectedCardIds: ObjectId[];
-  fullControl: boolean;
   autoPass: boolean;
   combatMode: "attackers" | "blockers" | null;
   selectedAttackers: ObjectId[];
@@ -350,6 +354,10 @@ interface UiStoreState {
    *  any zone via the standard debug context menu. `null` when closed. */
   debugLibraryViewer: { playerId: number } | null;
   helpSheetOpen: boolean;
+  /** Whether the game menu's dropdown is open. The menu owns it; page chrome
+   *  painted above the board (the game-over review banner) reads it to step
+   *  out of the dropdown's way. */
+  gameMenuOpen: boolean;
   /** Whether the "Report a card problem" picker dialog is open. A plain boolean
    *  open-flag, mirroring the sandbox-tools / help-sheet open patterns. */
   cardReportDialogOpen: boolean;
@@ -387,6 +395,10 @@ interface UiStoreActions {
     placement?: PreviewPlacement,
     source?: PreviewSource,
   ) => void;
+  /** Whether a card preview is shown, or asked for and waiting out the hover delay. */
+  isPreviewShownOrPending: () => boolean;
+  /** How many previews have been asked for so far; a later, larger value means a newer request. */
+  previewRequestMark: () => number;
   /** Open a preview from an explicit interaction and keep it visible until a
    * later outside interaction dismisses it. */
   inspectObjectSticky: (
@@ -404,7 +416,6 @@ interface UiStoreActions {
   cycleSelectedCard: (cardId: ObjectId, max: number) => void;
   setGroupSelectedCards: (groupIds: ObjectId[], selectedIds: ObjectId[]) => void;
   clearSelectedCards: () => void;
-  toggleFullControl: () => void;
   toggleAutoPass: () => void;
   setCombatMode: (mode: "attackers" | "blockers" | null) => void;
   toggleAttacker: (id: ObjectId) => void;
@@ -468,6 +479,7 @@ interface UiStoreActions {
   closeDebugLibraryViewer: () => void;
   setHelpSheetOpen: (open: boolean) => void;
   toggleHelpSheet: () => void;
+  setGameMenuOpen: (open: boolean) => void;
   openCardReportDialog: () => void;
   closeCardReportDialog: () => void;
   /** Set or clear the debug-panel preview highlight for an object. */
@@ -499,7 +511,6 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   altHeld: false,
   shiftHeld: false,
   selectedCardIds: [],
-  fullControl: false,
   autoPass: false,
   combatMode: null,
   selectedAttackers: [],
@@ -535,6 +546,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   debugContextMenu: null,
   debugLibraryViewer: null,
   helpSheetOpen: false,
+  gameMenuOpen: false,
   cardReportDialogOpen: false,
   debugHighlightedObjectId: null,
   debugHighlightedPlayerId: null,
@@ -548,8 +560,11 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setDebugHighlightedPlayerId: (id) => set({ debugHighlightedPlayerId: id }),
   setAltHeld: (held) => set({ altHeld: held }),
   setShiftHeld: (held) => set({ shiftHeld: held }),
+  isPreviewShownOrPending: () => get().inspectedObjectId != null || pendingShow != null,
+  previewRequestMark: () => previewRequestCount,
   inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source) => {
     if (id != null) {
+      previewRequestCount += 1;
       // Setting a new inspection target: cancel any pending clear, and drop a
       // pending delayed-show for a previous target before scheduling this one.
       if (pendingClearTimer != null) {
@@ -636,7 +651,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         // hover delay, where the re-show is deferred rather than instant).
         // `:hover` is the engine's continuous hit-test, correct with no
         // pointermove event at all.
-        if (document.querySelector("[data-card-hover]:hover") != null) {
+        // A control of its own inside a card (`data-card-hover-exempt`) is not the card.
+        if (pointerOverCardHover()) {
           flushPendingShow();
           return;
         }
@@ -655,6 +671,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   },
 
   inspectObjectSticky: (id, faceIndex = 0, placement = "cursor", fallbackCardName, source) => {
+    previewRequestCount += 1;
     if (pendingClearTimer != null) {
       clearTimeout(pendingClearTimer);
       pendingClearTimer = null;
@@ -733,9 +750,6 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     set({
       selectedCardIds: [],
     }),
-
-  toggleFullControl: () =>
-    set((state) => ({ fullControl: !state.fullControl })),
 
   toggleAutoPass: () =>
     set((state) => ({ autoPass: !state.autoPass })),
@@ -924,6 +938,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   closeDebugLibraryViewer: () => set({ debugLibraryViewer: null }),
   setHelpSheetOpen: (open) => set({ helpSheetOpen: open }),
   toggleHelpSheet: () => set((state) => ({ helpSheetOpen: !state.helpSheetOpen })),
+  setGameMenuOpen: (open) => set({ gameMenuOpen: open }),
   openCardReportDialog: () => set({ cardReportDialogOpen: true }),
   closeCardReportDialog: () => set({ cardReportDialogOpen: false }),
   // Engine-initiated visibility. Deliberately does NOT remember: the mount

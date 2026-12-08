@@ -751,6 +751,7 @@ mod tests {
             description: Some(description.to_string()),
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };

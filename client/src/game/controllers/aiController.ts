@@ -1,5 +1,5 @@
 import { AI_BASE_DELAY_MS, AI_DELAY_VARIANCE_MS, PLAYER_ID } from "../../constants/game";
-import { useGameStore } from "../../stores/gameStore";
+import { getLocalGameBinding, isAuthorityRemote, useGameStore } from "../../stores/gameStore";
 import {
   boundProfileForSeat,
   profileForSeat,
@@ -21,10 +21,13 @@ import {
   recordAiDecisionDiagnostic,
 } from "../aiDecisionDiagnostics";
 import { debugLog } from "../debugLog";
-import { dispatchAiActionProposal, isDispatchIdle, processRemoteUpdate } from "../dispatch";
-import { attemptStateRehydrate, isEnginePanic, notifyEngineLost, routePanic } from "../engineRecovery";
+import { abandonPendingDispatches, dispatchAiActionProposal, isDispatchIdle, processRemoteUpdate } from "../dispatch";
+import { attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "../engineRecovery";
 import { stateFingerprint } from "../staleStateWatchdog";
+import { currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate";
 import type { OpponentController } from "./types";
+
+const beforeRestoreCommit = () => abandonPendingDispatches({ cause: "recovery" });
 
 /**
  * Hard stop on AI controller after this many total consecutive failures on
@@ -191,6 +194,7 @@ async function llmActionProposal(
   isCurrent: () => boolean,
   setCharged: (charged: boolean) => void,
   settingsRevision: () => number,
+  lookup: <T>(call: () => T | Promise<T>) => Promise<T | null>,
 ): Promise<AiActionProposal | null> {
   if (llmSeatIndex == null) return null;
   const catalog = await loadProviderCatalog();
@@ -231,7 +235,7 @@ async function llmActionProposal(
     return true;
   };
   for (let resends = 0; ; resends += 1) {
-    const built = await adapter.buildLlmDecisionRequest(
+    const built = await lookup(() => adapter.buildLlmDecisionRequest!(
       difficulty,
       playerId,
       endpointJson,
@@ -240,7 +244,7 @@ async function llmActionProposal(
       // Both clocks as the request is built. The request goes out no earlier,
       // so an idle time measured from this reading errs long.
       { wallMs: Date.now(), monotonicMs: performance.now() },
-    );
+    ));
     if (signal.aborted || !isCurrent()) return null;
     // The engine builds nothing for a seat with no decision to make, such as
     // one that is not the decision's authorized actor. The provider was never
@@ -274,9 +278,10 @@ async function llmActionProposal(
     // a game action.
     // The thread turn travels back too, so the engine records the reply
     // against the request that produced it and no other.
-    const resolved = await adapter.getAiActionProposalFromLlmResponse(
+    const fingerprint = built.fingerprint;
+    const resolved = await lookup(() => adapter.getAiActionProposalFromLlmResponse!(
       playerId,
-      built.fingerprint,
+      fingerprint,
       built.threadTurn ?? null,
       profile.provider,
       status,
@@ -287,7 +292,7 @@ async function llmActionProposal(
       // leaves the two clocks apart, which the engine reads as a thread that
       // may have expired.
       { wallMs: Date.now(), monotonicMs: performance.now() },
-    );
+    ));
     // The call was paid for whether or not its reply is usable.
     recordLlmUsage("game", `seat ${llmSeatIndex}`, built.promptChars, resolved?.usage);
     // A decision that moved on while its reply was being read is never asked
@@ -328,6 +333,8 @@ export function createAIController(config: AIControllerConfig): AIController {
   interface AIAttempt {
     generation: number;
     gameSessionGeneration: number;
+    /** The engine claim the decision was asked under; a takeover ends it. */
+    claim: number;
     prompt: AttemptPrompt;
     playerId: number;
   }
@@ -487,6 +494,7 @@ export function createAIController(config: AIControllerConfig): AIController {
     const attempt: AIAttempt = {
       generation: ++attemptGeneration,
       gameSessionGeneration: store.gameSessionGeneration,
+      claim: currentEngineClaim(),
       prompt: { fence: enginePromptFence(state), waitingFor: state.waiting_for },
       playerId,
     };
@@ -494,10 +502,17 @@ export function createAIController(config: AIControllerConfig): AIController {
     return attempt;
   }
 
-  function isAttemptCurrent(attempt: AIAttempt): boolean {
+  function isAttemptCurrent(attempt: AIAttempt, mayReportSentFailure = false): boolean {
     if (!active || attempt.generation !== attemptGeneration) return false;
     const store = useGameStore.getState();
     if (store.gameSessionGeneration !== attempt.gameSessionGeneration) return false;
+    // A restore or an import that kept the generation and left the prompt
+    // identical still took the engine over.
+    if (attempt.claim !== currentEngineClaim()) return false;
+    // Recovery is replacing the game this decision was made for. Its work (a
+    // provider request included) stops here; the subscription decides again
+    // when recovery ends.
+    if (!mayReportSentFailure && isEngineRecovering(store)) return false;
     const state = store.gameState;
     const waitingFor = state?.waiting_for ?? null;
     if (!state || !waitingFor) return false;
@@ -530,6 +545,9 @@ export function createAIController(config: AIControllerConfig): AIController {
     if (!active || pending) return;
 
     const { gameState: state, pendingUndoId } = useGameStore.getState();
+    // Nothing starts while engine recovery restores a save; the subscription
+    // schedules again when it ends.
+    if (isEngineRecovering(useGameStore.getState())) return;
     // Nothing starts while an undo runs: until it commits, the store shows the
     // state being undone and the engine may already hold the restored one, so
     // a request built now could render another seat's decision. The store
@@ -598,8 +616,10 @@ export function createAIController(config: AIControllerConfig): AIController {
     // Start computing immediately — in parallel with the artificial delay.
     // This turns additive latency (delay + compute) into max(delay, compute),
     // which matters most for deeper engine-owned searches.
-    const { adapter, gameState } = useGameStore.getState();
-    let proposalAdapter = adapter;
+    const { adapter, gameMode, gameState } = useGameStore.getState();
+    const proposalAdapter = adapter;
+    const localOwner = adapter?.mutateLocal ? getLocalGameBinding() : undefined;
+    if (!localOwner && adapter?.mutateLocal && !isAuthorityRemote(gameMode)) return;
     // Each seat has its own difficulty — a controller driving three AI players
     // can simultaneously run Easy, Medium, and VeryHard policies.
     const difficulty = difficultyByPlayerId.get(playerId) ?? "Medium";
@@ -621,8 +641,32 @@ export function createAIController(config: AIControllerConfig): AIController {
     // Defer invocation into the promise chain. `Promise.resolve(call())`
     // evaluates `call()` first, so a synchronous adapter exception used to
     // bypass the timeout callback's catch/finally and strand `pending = true`.
+    let lookupFailed = false;
+    const lookup = async <T>(call: () => T | Promise<T>): Promise<T | null> => {
+      if (!isAttemptCurrent(attempt)) return null;
+      const sentClaim = currentEngineClaim();
+      const sent = useGameStore.getState();
+      try {
+        return await call();
+      } catch (error) {
+        if (!isEnginePanic(error) && !isStateLost(error)) throw error;
+        lookupFailed = true;
+        const current = useGameStore.getState();
+        if (!isAttemptCurrent(attempt, true) || sentClaim !== currentEngineClaim()
+          || sent.adapter !== current.adapter || sent.gameId !== current.gameId || sent.rewindCount !== current.rewindCount) return null;
+        if (localOwner) {
+          await handleOwnedLocalEngineFailure(error, localOwner, "ai-getAction", false, sentClaim, beforeRestoreCommit);
+        } else if (isEnginePanic(error)) {
+          await routePanic("ai-getAction-panic", error.panic, beforeRestoreCommit, sentClaim);
+        } else {
+          const recovered = await attemptStateRehydrate(beforeRestoreCommit, sentClaim);
+          if (!recovered && sentClaim === currentEngineClaim() && isAttemptCurrent(attempt)) notifyEngineLost("ai-getAction");
+        }
+        return null;
+      }
+    };
     const heuristicProposal = (): Promise<AiActionProposal | null> =>
-      Promise.resolve().then(() => getProposal.call(adapter, difficulty, playerId));
+      Promise.resolve().then(() => lookup(() => getProposal.call(adapter, difficulty, playerId)));
     // An LLM seat is tried first and falls back to the heuristic AI on any
     // failure. The tactical-fallback path deliberately skips the LLM entirely:
     // it exists to recover a seat whose proposals keep failing, and adding a
@@ -647,6 +691,7 @@ export function createAIController(config: AIControllerConfig): AIController {
         () => isAttemptCurrent(attempt),
         (charged) => { chargedToProvider = charged; },
         () => llmSettingsRevisions.get(playerId) ?? 0,
+        lookup,
       )
         .catch((error) => {
           if (abort.signal.aborted || !isAttemptCurrent(attempt)) return null;
@@ -657,7 +702,7 @@ export function createAIController(config: AIControllerConfig): AIController {
           return null;
         })
         .then((proposal) => {
-          if (!isAttemptCurrent(attempt)) return null;
+          if (lookupFailed || !isAttemptCurrent(attempt)) return null;
           // A cancelled call is not the provider's fault — the decision simply
           // moved on — so it must not count toward giving up on the seat.
           if (!abort.signal.aborted && chargedToProvider) {
@@ -686,54 +731,12 @@ export function createAIController(config: AIControllerConfig): AIController {
     timeoutId = setTimeout(async () => {
       timeoutId = null;
       let failed = false;
+      let waitForReplacement = false;
       try {
-        let proposal: AiActionProposal | null;
-        try {
-          proposal = await proposalPromise;
-        } catch (err) {
-          if (!isAttemptCurrent(attempt)) return;
-          // Engine panic: re-running the same AI search against the same
-          // (deterministic) state will re-panic. This is the path the
-            // user-reported AI retry came from — short-circuit
-          // with the captured panic so the modal can show the real cause.
-          if (isEnginePanic(err)) {
-            await routePanic("ai-getAction-panic", err.panic);
-            if (!isAttemptCurrent(attempt)) return;
-            throw err;
-          }
-          if (!isStateLost(err)) throw err;
-          // Engine lost state between scheduleAction and the timeout firing.
-          // Try to rehydrate from the store snapshot and recompute the AI
-          // action once. If recovery fails (or the retry still throws because
-          // restoreState silently failed in the worker), escalate to the
-          // user-prompt path.
-          debugLog("AI proposal lookup hit STATE_LOST; attempting rehydrate", "warn");
-          if (!isAttemptCurrent(attempt)) return;
-          const recovered = await attemptStateRehydrate();
-          if (!isAttemptCurrent(attempt)) return;
-          if (!recovered) {
-            notifyEngineLost("ai-getAction");
-            throw err;
-          }
-          try {
-            if (!isAttemptCurrent(attempt)) return;
-            const retryAdapter = useGameStore.getState().adapter;
-            const retryGetProposal = useTacticalFallback
-              ? retryAdapter?.getAiTacticalActionProposal
-              : retryAdapter?.getAiActionProposal;
-            if (!retryGetProposal) return;
-            proposalAdapter = retryAdapter;
-            proposal = await retryGetProposal.call(retryAdapter, difficulty, playerId);
-          } catch (retryErr) {
-            if (!isAttemptCurrent(attempt)) return;
-            if (isEnginePanic(retryErr)) {
-              await routePanic("ai-getAction-retry-panic", retryErr.panic);
-              if (!isAttemptCurrent(attempt)) return;
-            } else {
-              notifyEngineLost("ai-getAction-retry");
-            }
-            throw retryErr;
-          }
+        const proposal = await proposalPromise;
+        if (lookupFailed) {
+          waitForReplacement = true;
+          return;
         }
         // Re-check the complete attempt identity after every await. A matching
         // WaitingFor payload in a new game/session is still stale.
@@ -829,7 +832,7 @@ export function createAIController(config: AIControllerConfig): AIController {
             consecutiveFailures++;
             totalFailures++;
           }
-          if (active && useGameStore.getState().gameSessionGeneration === attempt.gameSessionGeneration) {
+          if (active && !waitForReplacement && useGameStore.getState().gameSessionGeneration === attempt.gameSessionGeneration) {
             checkAndSchedule();
             if (!pending) clearAiDecisionDiagnostic();
           }
@@ -859,6 +862,7 @@ export function createAIController(config: AIControllerConfig): AIController {
     let observedFence = enginePromptFence(initialStore.gameState);
     let observedSessionGeneration = initialStore.gameSessionGeneration;
     let observedPendingUndoId = initialStore.pendingUndoId;
+    let observedRecovering = isEngineRecovering(initialStore);
     let observedActor = initialStore.gameState
       ? authorizedAiPlayer(initialStore.gameState.waiting_for, initialStore.gameState)
       : null;
@@ -884,6 +888,12 @@ export function createAIController(config: AIControllerConfig): AIController {
         observedFence = fence;
         observedSessionGeneration = store.gameSessionGeneration;
         observedPendingUndoId = store.pendingUndoId;
+        // A recovery that ended without a new prompt or session (it failed, or
+        // its session was replaced) still lets the seats decide again. The
+        // attempt that raised it is left alone: it reports its own failure.
+        const recovering = isEngineRecovering(store);
+        const recoveryEnded = observedRecovering && !recovering;
+        observedRecovering = recovering;
         observedActor = actor;
 
         if (promptChanged || sessionChanged || undoChanged) {
@@ -891,6 +901,11 @@ export function createAIController(config: AIControllerConfig): AIController {
           // A new snapshot gets a fresh failure budget even for an A→A
           // transition whose serialized WaitingFor payload is identical.
           lastWaitingForKey = null;
+          // The store binds a newly published local installation in the
+          // same synchronous task as its coherent snapshot.
+          if (sessionChanged) queueMicrotask(checkAndSchedule);
+          else checkAndSchedule();
+        } else if (recoveryEnded) {
           checkAndSchedule();
         }
       },

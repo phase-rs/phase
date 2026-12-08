@@ -14,6 +14,7 @@ import { presentDestruction } from "./destruction.ts";
 import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
+import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
 import { presentSpellCast } from "./spellCast.ts";
 import { presentTokenCreated } from "./tokenCreated.ts";
 import { presentTurnStarted } from "./turnStarted.ts";
@@ -23,6 +24,7 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   GroupedDamageFlurry: presentGroupedDamageFlurry,
   DamageDealt: presentDamageDealt,
   LifeChanged: presentLifeChanged,
+  PowerToughnessChanged: presentPowerToughnessChanged,
   CreatureDestroyed: presentDestruction,
   PermanentSacrificed: presentDestruction,
   SpellCast: presentSpellCast,
@@ -35,6 +37,14 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
 
 function presentClassicEffect(effect: StepEffect, context: ChoreographyContext): void {
   CHOREOGRAPHIES[effect.event.type]?.(effect, context);
+}
+
+/** One step's events, built once per step: a 2,000-effect mass pump would otherwise copy the list for every effect. */
+const stepEventsByStep = new WeakMap<readonly StepEffect[], AnimationEvent[]>();
+function stepEventsOf(stepEffects: readonly StepEffect[]): AnimationEvent[] {
+  let events = stepEventsByStep.get(stepEffects);
+  if (!events) stepEventsByStep.set(stepEffects, events = stepEffects.map((stepEffect) => stepEffect.event));
+  return events;
 }
 
 /** Present one step effect: the card VFX layer's spec, or its Classic
@@ -52,7 +62,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
         pace: context.pace,
         owningStepMs: context.owningStepMs,
         snapshotSeq: context.snapshotSeq,
-        stepEvents: context.stepEffects.map((stepEffect) => stepEffect.event),
+        stepEvents: stepEventsOf(context.stepEffects),
       })
     : null;
   const onImpact =

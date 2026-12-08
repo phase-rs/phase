@@ -3616,6 +3616,7 @@ mod tests {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }]))
@@ -3654,6 +3655,7 @@ mod tests {
         let source_power = || QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let filter = TargetFilter::Typed(TypedFilter::default().properties(vec![
@@ -3738,6 +3740,7 @@ mod tests {
             let source_power = || QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             };
             let target =
@@ -4094,7 +4097,7 @@ mod tests {
                 assert_eq!(measurements.baseline_clones, 1);
                 assert_eq!(measurements.baseline_flushes, 1);
                 assert_eq!(measurements.candidate_clones, candidate_count);
-                assert_eq!(measurements.face_clones, candidate_count * face_count);
+                assert_eq!(measurements.face_clones, candidate_count * (face_count - 1));
                 assert_eq!(
                     measurements.projected_target_checks,
                     candidate_count * face_count

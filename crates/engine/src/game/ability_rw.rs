@@ -2002,7 +2002,7 @@ fn legacy_target_constraint(c: &TargetSelectionConstraint) -> bool {
     match c {
         TargetSelectionConstraint::TotalManaValue { value, .. } => legacy_quantity_expr(value),
         TargetSelectionConstraint::DifferentTargetPlayers
-        | TargetSelectionConstraint::DifferentObjectControllers
+        | TargetSelectionConstraint::ObjectControllers { relation: _ }
         | TargetSelectionConstraint::SameZoneOwner { .. } => false,
     }
 }
@@ -2511,7 +2511,10 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
         // The per-member narrowing is a nested object population;
         // the membership ledger itself stays non-legacy (see the group below).
         PlayerFilter::TrackedSetPossessor { filter, .. } => legacy_target_filter(filter),
-        PlayerFilter::OpponentLostLife
+        // Not one of the frozen retained D5 tags: the event-object controller
+        // follows its target-axis twin `TargetFilter::TriggeringSourceController`.
+        PlayerFilter::TriggeringSourceController
+        | PlayerFilter::OpponentLostLife
         | PlayerFilter::OpponentGainedLife
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
@@ -2730,6 +2733,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -3078,6 +3082,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -3946,6 +3951,7 @@ fn legacy_effect(x: &Effect) -> bool {
             enters_under,
             enter_with_counters,
             conditional_enter_with_counters,
+            host_restriction,
             ..
         } => {
             legacy_library_instruction_actor(actor)
@@ -3957,6 +3963,7 @@ fn legacy_effect(x: &Effect) -> bool {
                 || conditional_enter_with_counters
                     .iter()
                     .any(|(filter, _, q)| legacy_target_filter(filter) || legacy_quantity_expr(q))
+                || otf(host_restriction)
         }
         Effect::MoveCounters {
             source,
@@ -4570,6 +4577,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -5160,7 +5168,7 @@ fn rw_repeat_continuation(r: &RepeatContinuation) -> RwProfile {
 fn rw_target_constraint(c: &TargetSelectionConstraint) -> RwProfile {
     match c {
         TargetSelectionConstraint::DifferentTargetPlayers => RwProfile::empty(),
-        TargetSelectionConstraint::DifferentObjectControllers => RwProfile::empty(),
+        TargetSelectionConstraint::ObjectControllers { relation: _ } => RwProfile::empty(),
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => RwProfile::empty(),
         TargetSelectionConstraint::TotalManaValue {
             value,
@@ -5898,6 +5906,7 @@ fn rw_effect(
             library_position: _,
             library_shuffle: _,
             random_order: _,
+            host_restriction,
         } => {
             let (mut p, sc) = mem(target, *origin, *destination);
             for (_ct, q) in enter_with_counters {
@@ -5906,6 +5915,10 @@ fn rw_effect(
             for (filter, _ct, q) in conditional_enter_with_counters {
                 p.merge(rw_target_filter(filter));
                 p.merge(rw_quantity_expr(q));
+            }
+            // CR 303.4f: the host restriction reads what its filter reads.
+            if let Some(filter) = host_restriction {
+                p.merge(rw_target_filter(filter));
             }
             p.merge(rw_library_instruction_actor(actor));
             (p, sc)
@@ -8351,6 +8364,16 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         }
         // D5 carrier.
         PlayerFilter::TriggeringPlayer => legacy_ref(),
+        // CR 608.2h + CR 608.2k: a live read of the trigger event object's
+        // controller, outside the 12 retained D5 tags. The same profile as its
+        // target-axis twin `TargetFilter::TriggeringSourceController`: a non-D5
+        // event ref plus the per-member bit `member_bound_target_filter` gives it
+        // (an event-context referent bound per trigger instance).
+        PlayerFilter::TriggeringSourceController => {
+            let mut p = reads_event_live();
+            p.bind_per_member();
+            p
+        }
         PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -9104,6 +9127,7 @@ mod tests {
     fn power_src() -> QuantityRef {
         QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         }
     }
     fn base_power_target() -> QuantityRef {
@@ -9408,6 +9432,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         [pick, mass]
     }
@@ -10433,6 +10458,7 @@ mod tests {
             legacy(&ra(Effect::GainEnergy {
                 amount: qref(QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }),
             })),
             "CostPaidObject quantity scope"
@@ -10524,6 +10550,41 @@ mod tests {
         );
     }
 
+    /// CR 608.2h + CR 608.2k: `PlayerFilter::TriggeringSourceController` ("that
+    /// creature's controller" — Pandemonium: "Whenever a creature enters, that
+    /// creature's controller may have it deal damage equal to its power to any
+    /// target of their choice.") is a live read of the trigger event object's
+    /// controller, bound per trigger instance and outside the 12 retained D5 tags.
+    /// It must classify exactly as its target-axis twin.
+    #[test]
+    fn triggering_source_controller_player_filter_mirrors_its_target_twin() {
+        let p = rw_player_filter(&PlayerFilter::TriggeringSourceController);
+        assert_eq!(
+            p,
+            rw_target_filter(&TargetFilter::TriggeringSourceController),
+            "the player-axis referent mirrors its target-axis twin"
+        );
+        assert!(p.reads_event_live, "a live event-object read");
+        assert!(
+            p.reads_member_bound(),
+            "bound per trigger instance (fail-closed member binding)"
+        );
+        assert!(
+            !p.legacy_batch_prompt(),
+            "not one of the 12 retained D5 tags"
+        );
+        assert!(
+            !legacy_player_filter(&PlayerFilter::TriggeringSourceController),
+            "not a retained legacy ref"
+        );
+        // Discrimination: the D5 sibling IS a legacy ref, so the negative
+        // legacy assertion above cannot pass vacuously.
+        assert!(
+            legacy_player_filter(&PlayerFilter::TriggeringPlayer),
+            "TriggeringPlayer is a retained D5 tag"
+        );
+    }
+
     /// CR 603.10a + CR 603.3b: a P/T field carrying a frozen event-context tag must
     /// keep the batch-ordering prompt.
     #[test]
@@ -10566,7 +10627,10 @@ mod tests {
                 scope,
                 counter_type: None,
             },
-            |scope| QuantityRef::Power { scope },
+            |scope| QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         ];
         for read in reads {
             let mut expected = rw_quantity_ref(&read(bound));

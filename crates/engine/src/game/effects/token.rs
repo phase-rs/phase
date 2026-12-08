@@ -1027,13 +1027,18 @@ pub(crate) fn resolve_token_batch(
     enters_attacking: bool,
     destination: &TokenAttackDestination,
 ) -> (u32, bool, TokenAttackRequest) {
-    // CR 508.4: "or a planeswalker they control" also allows that player's
-    // planeswalker. No such choice is offered, so the tokens attack the
-    // player, as effects/myriad.rs does.
     let (count, named) = match destination {
         TokenAttackDestination::ControllerChooses => {
             let count = resolve_quantity_with_targets(state, count, ability).max(0) as u32;
-            return (count, enters_attacking, TokenAttackRequest::Unspecified);
+            // CR 508.4 + CR 802.2: Each entrant's controller chooses a defending
+            // player, their planeswalker, or a battle they protect. In multiplayer,
+            // every opponent of the attacking player is a defending player.
+            let request = if enters_attacking {
+                TokenAttackRequest::ChooseDefender
+            } else {
+                TokenAttackRequest::Unspecified
+            };
+            return (count, enters_attacking, request);
         }
         TokenAttackDestination::Player { player, scope: _ } => (
             resolve_quantity_with_targets(state, count, ability).max(0) as u32,
@@ -1041,6 +1046,9 @@ pub(crate) fn resolve_token_batch(
                 state, ability, player,
             )),
         ),
+        // CR 508.4: a `PlayerOrPlaneswalker` scope ("that player or a planeswalker
+        // they control") still seats the entrant at the player; the per-entrant
+        // planeswalker choice is not offered yet (as in effects/myriad.rs).
         TokenAttackDestination::EachPlayer { filter, scope: _ } => {
             // CR 608.2c + CR 608.2h: the players are enumerated once;
             // TokenAttackRequest::for_entrant seats each created token by its creation ordinal.
@@ -1639,8 +1647,11 @@ fn drive_token_event_delivery(
     // (`deliver_with_held_copy_owner`). The window closes before the owner is re-parked,
     // at whichever exit the delivery took, so the re-park reads the frame and the order
     // of the re-park is unchanged.
-    let (delivery, owed) = deliver_with_held_copy_owner(state, held_frame.as_ref(), |state| {
-        deliver_token_event_positions(state, cursor, pause_event, events)
+    // Keep the remaining positions of a resumed event in the same pre-entry board segment.
+    let (delivery, owed) = crate::game::pre_entry_view::with_copy_batch_board(state, |state| {
+        deliver_with_held_copy_owner(state, held_frame.as_ref(), |state| {
+            deliver_token_event_positions(state, cursor, pause_event, events)
+        })
     });
     // CR 608.2c: a paused exit hands over what it owes now and settles the
     // offered batch; a completed one hands over the event's ids.
@@ -2668,8 +2679,10 @@ pub(crate) fn materialize_token_copy_body(
     let mut values = copy.values.clone();
     let cda_pruning = super::copy_exception::prune_copy_exception_overridden_cdas(
         &values.static_definitions,
+        &mut values.keywords,
         &copy.additional_modifications,
     );
+    cda_pruning.restore_mana_cost_colors(&mut values.color, &values.mana_cost);
     values.static_definitions = Arc::new(cda_pruning.definitions);
     apply_copiable_values_to_liminal_object(object, &values, &copy.display);
 
@@ -3394,8 +3407,17 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
         // No as-enters host choice runs for a forced entry (the raw command
         // contract), so nothing is decided.
         TokenEntryMode::Forced => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
+        // CR 303.4f + CR 614.12: the tokens of the same batch (the copy-token
+        // resolution's and this batch's earlier ones) are entering at the same
+        // time, so they are never hosts. Read here rather than through
+        // `entering_token_co_entrants`: the liminal entry was removed above.
         TokenEntryMode::Standard if entry.attach_to.is_none() => {
-            crate::game::zone_pipeline::entering_aura_hosts(state, entry_ref)
+            let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
+                state,
+                entry_ref,
+                &entry.created_ids,
+            );
+            crate::game::zone_pipeline::entering_aura_hosts(state, entry_ref, &co_entrants)
         }
         TokenEntryMode::Standard => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
     };
@@ -6856,6 +6878,17 @@ mod tests {
             PlayerId(0),
         );
         resolve(&mut state, &twin, &mut events).unwrap();
+        assert!(matches!(
+            state.waiting_for,
+            crate::types::game_state::WaitingFor::EntryAttackTargetChoice { .. }
+        ));
+        crate::game::engine::apply_as_current_for_simulation(
+            &mut state,
+            crate::types::actions::GameAction::ChooseEntryAttackTarget {
+                target: crate::game::combat::AttackTarget::Player(PlayerId(1)),
+            },
+        )
+        .expect("choose the unnamed token's defender");
         let twin_token = state.last_created_token_ids[0];
 
         let attackers: Vec<ObjectId> = state
@@ -10004,8 +10037,11 @@ mod tests {
         );
 
         events.clear();
-        assert!(crate::game::turns::execute_cleanup(&mut state, &mut events).is_none());
-        crate::game::sba::check_state_based_actions(&mut state, &mut events);
+        // CR 514.3a: the Aura SBA opens priority even with no trigger on the stack.
+        assert!(matches!(
+            crate::game::turns::execute_cleanup(&mut state, &mut events),
+            Some(crate::types::game_state::WaitingFor::Priority { .. })
+        ));
 
         assert!(
             !state.objects[&foundry]
@@ -13442,6 +13478,7 @@ mod tests {
         let its_power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Recipient,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let (state, ability, _) = entry_counter_fixture(its_power.clone());

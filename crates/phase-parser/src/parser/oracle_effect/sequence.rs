@@ -11,10 +11,12 @@ use nom::Parser;
 
 use super::super::oracle_cost::parse_fixed_blight;
 use super::super::oracle_nom::bridge::nom_on_lower;
+use super::super::oracle_nom::condition::parse_werent;
 use super::super::oracle_nom::duration::parse_duration;
 use super::super::oracle_nom::enters_under::{
     bind_control_clause, fold_control_clauses, name_entry_control_antecedent,
 };
+use super::super::oracle_nom::filter::parse_not_chosen_this_way;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::primitives::parse_keyword_name;
 use super::super::oracle_nom::target::controller_phrase_among;
@@ -1052,8 +1054,9 @@ pub(super) fn clause_preserves_reveal_population(effect: &Effect) -> bool {
     )
 }
 
-/// CR 608.2c: The destination a "the other cards revealed this way" clause
-/// states, read through the shared partition-destination grammar
+/// CR 608.2c: The destination a "revealed this way" remainder clause states
+/// ("the other cards revealed this way", or "all cards revealed this way that
+/// weren't put <zone>"), read through the shared partition-destination grammar
 /// ([`parse_choice_partition_destination`]) so this path cannot drift from the
 /// engine's single authority for "into your graveyard" / "into their hand" /
 /// "on the bottom of ... library" spellings.
@@ -1063,9 +1066,11 @@ pub(super) fn clause_preserves_reveal_population(effect: &Effect) -> bool {
 /// prompt this instruction does not own, so it stays refused (the caller sees a
 /// parse miss) rather than silently kept in place.
 ///
-/// CR 404.3: an owner-ordered graveyard remainder also needs an ordering prompt
-/// this instruction does not own, so it stays refused rather than silently
-/// delivered in collection order.
+/// A graveyard destination is returned with `DigRestOrder::Preserve`; whether
+/// a CR 404.3 owner-ordered graveyard remainder is accepted is the caller's
+/// decision. The `RevealedRemainder` lowering refuses it, while the complement
+/// `PutRest` caller ([`parse_revealed_not_put_remainder`]) routes it through
+/// the Dig rest pile like every other Dig "put the rest into your graveyard".
 fn parse_revealed_remainder_destination(input: &str) -> OracleResult<'_, (Zone, DigRestOrder)> {
     let (input, destination) = parse_choice_partition_destination(input)?;
     if destination != Zone::Library {
@@ -1073,6 +1078,39 @@ fn parse_revealed_remainder_destination(input: &str) -> OracleResult<'_, (Zone, 
     }
     let (input, _) = tag::<_, _, OracleError<'_>>(" in a random order").parse(input)?;
     Ok((input, (Zone::Library, DigRestOrder::Random)))
+}
+
+/// CR 608.2c + CR 701.20a: the parts of a "<whole pile> that weren't put <zone> <rest>" clause.
+struct RevealedNotPutRemainder {
+    /// The zone the relative clause excludes ("that weren't put onto the battlefield").
+    excluded: Zone,
+    /// Where the complement goes.
+    destination: Zone,
+    rest_order: DigRestOrder,
+}
+
+/// CR 608.2c + CR 701.20a: the remainder clause that names a reveal's pile minus the cards put
+/// <zone> ("Then put all cards revealed this way that weren't put onto the battlefield into your
+/// graveyard" — Genesis Wave, Saheeli's Directive, Knickknack Ouphe, Genesis Storm). The
+/// relative clause makes the whole-pile subject the complement of the antecedent's put
+/// partition, i.e. its rest pile. The destination reuses [`parse_revealed_remainder_destination`]
+/// (CR 400.5 + CR 401.4: a library remainder only with an explicit random order).
+fn parse_revealed_not_put_remainder(input: &str) -> OracleResult<'_, RevealedNotPutRemainder> {
+    let (i, _) = opt(tag("then ")).parse(input)?;
+    let (i, _) = parse_reveal_until_put_verb(i)?;
+    let (i, _) = parse_reveal_until_whole_pile_ref(i)?;
+    let (i, _) = (tag(" that "), parse_werent, tag(" put ")).parse(i)?;
+    let (i, excluded) = parse_reveal_until_kept_zone_phrase(i)?;
+    let (i, (destination, rest_order)) = parse_revealed_remainder_destination(i)?;
+    let (i, _) = (opt(tag(".")), eof).parse(i)?;
+    Ok((
+        i,
+        RevealedNotPutRemainder {
+            excluded,
+            destination,
+            rest_order,
+        },
+    ))
 }
 
 /// Whole-line dig continuation "put the rest on the bottom of <owner's> library
@@ -3169,7 +3207,10 @@ fn starts_with_damage_amount_continuation(trimmed_lower: &str) -> bool {
     {
         return rest.is_empty() || rest.starts_with([' ', ',', '.']);
     }
-    let Some((_amount, rest)) = crate::parser::oracle_util::parse_count_expr(trimmed_lower) else {
+    let Some((_amount, rest)) = crate::parser::oracle_util::parse_count_expr(trimmed_lower)
+        .ok()
+        .flatten()
+    else {
         return false;
     };
     tag::<_, _, OracleError<'_>>("damage").parse(rest).is_ok()
@@ -4854,6 +4895,7 @@ fn mana_spent_amount_conjunct_prepend(before_and: &str, remainder_trimmed: &str)
     let amount_matches = match noun {
         ElidedHeadNoun::Damage => starts_with_damage_amount_continuation(remainder_sentence),
         ElidedHeadNoun::Life => parse_count_expr(remainder_sentence)
+            .ok()?
             .is_some_and(|(_, rest)| tag::<_, _, OracleError<'_>>("life").parse(rest).is_ok()),
     };
     if !amount_matches {
@@ -6478,6 +6520,7 @@ pub(super) fn apply_clause_continuation(
             destination,
             reorder_all,
             rest_order,
+            complement_of_put,
         } => {
             // CR 608.2c + CR 701.20b (Portent of Calamity): After a per-category
             // exile from among revealed cards, "put the rest into <zone>" moves
@@ -6488,7 +6531,9 @@ pub(super) fn apply_clause_continuation(
             // graveyard). Prefer this over Dig patching when both antecedents
             // exist in the clause list. The exiled-card tail ("put the rest of
             // the exiled cards …") is a distinct remainder set and must stay on
-            // the imperative `ExiledBySource` path.
+            // the imperative `ExiledBySource` path. A complement-named pile is a
+            // Dig/RevealUntil's own rest pile, never the per-category revealed
+            // remainder.
             let for_each_bound = defs.iter().rposition(|def| {
                 matches!(
                     &*def.effect,
@@ -6498,7 +6543,8 @@ pub(super) fn apply_clause_continuation(
                     }
                 )
             });
-            if for_each_bound.is_some() && destination != Zone::Hand {
+            if for_each_bound.is_some() && destination != Zone::Hand && complement_of_put.is_none()
+            {
                 defs.push(AbilityDefinition::new(
                     kind,
                     Effect::ChangeZoneAll {
@@ -6515,6 +6561,7 @@ pub(super) fn apply_clause_continuation(
                         library_position: None,
                         library_shuffle: Default::default(),
                         random_order: false,
+                        host_restriction: None,
                     },
                 ));
                 return;
@@ -6539,6 +6586,24 @@ pub(super) fn apply_clause_continuation(
                 None,
                 super::assembly::OnMiss::Ignore,
             );
+            // CR 608.2c + CR 701.20a: "all cards revealed this way that weren't put <zone>"
+            // is this reveal's rest pile only if its put partition went to that zone
+            // (see `rest_pile_is_put_complement`); otherwise the pile is unbound — fail
+            // closed rather than route a different set of cards.
+            if let Some(put_zone) = complement_of_put {
+                if !bound.is_some_and(|index| {
+                    rest_pile_is_put_complement(&defs[index].effect, put_zone, destination)
+                }) {
+                    defs.push(AbilityDefinition::new(
+                        kind,
+                        Effect::unimplemented(
+                            REVEALED_PUT_COMPLEMENT_UNBOUND,
+                            "all cards revealed this way that weren't put",
+                        ),
+                    ));
+                    return;
+                }
+            }
             if let Some(bound_index) = bound {
                 // CR 701.20a + CR 608.2c: Dynamic-count reveal-only Digs
                 // (`keep_count: 0`) return before `Dig.rest_destination` is
@@ -6564,6 +6629,7 @@ pub(super) fn apply_clause_continuation(
                             library_position,
                             library_shuffle: Default::default(),
                             random_order: matches!(rest_order, DigRestOrder::Random),
+                            host_restriction: None,
                         },
                     ));
                     return;
@@ -6702,8 +6768,12 @@ pub(super) fn apply_clause_continuation(
                         .then_some(LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order: matches!(rest_order, DigRestOrder::Random),
+                    host_restriction: None,
                 },
             ));
+        }
+        ContinuationAst::DigFromAmongFilterUnreadable { fragment } => {
+            append_unreadable_dig_filter(defs, kind, fragment);
         }
         ContinuationAst::DigFromAmong {
             quantity,
@@ -7127,6 +7197,7 @@ pub(super) fn apply_clause_continuation(
                                 library_position: None,
                                 library_shuffle: Default::default(),
                                 random_order: false,
+                                host_restriction: None,
                             },
                         ));
                     }
@@ -7245,6 +7316,26 @@ pub(super) fn apply_clause_continuation(
                     }
                     _ => {}
                 }
+            }
+        }
+        ContinuationAst::ChangeZoneHostRestriction { filter } => {
+            // CR 303.4f + CR 109.2: "Only <permanents> can be enchanted this way."
+            // restricts the hosts of the Auras the preceding put-onto-the-battlefield
+            // `ChangeZoneAll` moves. Recognition was gated on that effect; any other
+            // antecedent keeps the sentence honest rather than dropping it.
+            match defs.last_mut().map(|def| &mut *def.effect) {
+                Some(Effect::ChangeZoneAll {
+                    destination: Zone::Battlefield,
+                    host_restriction,
+                    ..
+                }) => *host_restriction = Some(filter),
+                _ => defs.push(AbilityDefinition::new(
+                    kind,
+                    Effect::unimplemented(
+                        "change_zone_host_restriction_without_mass_entry",
+                        "only those can be enchanted this way",
+                    ),
+                )),
             }
         }
         ContinuationAst::ChooseFromExile { count, chooser } => {
@@ -7495,6 +7586,7 @@ pub(super) fn apply_clause_continuation(
                         library_position: None,
                         library_shuffle: Default::default(),
                         random_order: false,
+                        host_restriction: None,
                     },
                 ),
             );
@@ -7903,6 +7995,7 @@ pub(super) fn apply_clause_continuation(
                                     .then_some(LibraryPosition::Bottom),
                                 library_shuffle: Default::default(),
                                 random_order: matches!(rest_order, DigRestOrder::Random),
+                                host_restriction: None,
                             },
                         );
                         // An independent following instruction, performed on every
@@ -8355,6 +8448,35 @@ pub(super) fn declared_selection_remainder(
     }
 }
 
+// Single source of truth for the receipt name; tests compare against the const.
+const REVEALED_PUT_COMPLEMENT_UNBOUND: &str = "revealed_put_complement_unbound";
+
+/// CR 608.2c + CR 701.20a: whether `effect`'s rest pile is exactly "the cards
+/// revealed this way that weren't put into `put_zone`" when that pile goes to
+/// `rest_zone`. A public `Dig` qualifies when its single kept partition went to
+/// `put_zone` (a second keep is another partition the complement would include).
+/// A single-hit `RevealUntil` qualifies only as an optional put whose accept zone
+/// is `put_zone` and whose decline zone is the rest zone (Genesis Storm); a
+/// mandatory kept clause has no printed card in this class and fails closed.
+fn rest_pile_is_put_complement(effect: &Effect, put_zone: Zone, rest_zone: Zone) -> bool {
+    match effect {
+        Effect::Dig {
+            reveal: true,
+            destination: Some(kept),
+            second_keep: None,
+            ..
+        } => *kept == put_zone,
+        Effect::RevealUntil {
+            matched_disposition: RevealUntilDisposition::KeepEach,
+            kept_destination_if: None,
+            kept_optional_to: Some(accept),
+            kept_destination,
+            ..
+        } => *accept == put_zone && *kept_destination == rest_zone,
+        _ => false,
+    }
+}
+
 /// Recursively patch `rest_destination` on Dig/RevealUntil effects reachable from
 /// `def` via `else_ability`. CR 608.2c: When a preceding def is a conditional
 /// "instead" wrapper (new_def with `else_ability = base_def`), a trailing
@@ -8509,8 +8631,12 @@ pub(super) fn continuation_absorbs_current(
         // lowering appends the placement under it (or fails closed).
         ContinuationAst::PutCountersOnLastCreated { .. } => true,
         ContinuationAst::TokenSourcePowerToughness { .. } => true,
-        ContinuationAst::DigFromAmong { .. } => true,
+        ContinuationAst::DigFromAmong { .. }
+        | ContinuationAst::DigFromAmongFilterUnreadable { .. } => true,
         ContinuationAst::FaceDownProfileSpec { .. } => true,
+        // CR 303.4f: recognition was gated on a preceding battlefield
+        // `ChangeZoneAll`; lowering patches it or fails closed.
+        ContinuationAst::ChangeZoneHostRestriction { .. } => true,
         ContinuationAst::GrantExtraTurnAfterControlledTurn => true,
         ContinuationAst::RevealUntilKept { .. } => true,
         ContinuationAst::RevealUntilAllToZone { .. } => true,
@@ -8666,17 +8792,42 @@ pub(super) fn parse_intrinsic_continuation_ast(
 /// CR 608.2c + CR 608.2k: Parse a Dig continuation's reveal/put filter with
 /// the enclosing context, so anaphoric references bind to a triggering subject
 /// when one exists.
-fn parse_dig_from_among_filter(filter_text: &str, ctx: &mut ParseContext) -> TargetFilter {
-    if filter_text.is_empty()
-        || filter_text == "card"
-        || filter_text == "cards"
-        || filter_text == "of them"
+fn parse_dig_from_among_filter<'a>(
+    filter_text: &'a str,
+    ctx: &mut ParseContext,
+) -> (TargetFilter, &'a str) {
+    // Preserve the unfiltered form for a bare card noun or no noun.
+    if let Ok((rest, _)) = all_consuming(alt((
+        tag::<_, _, OracleError<'_>>("cards"),
+        tag("card"),
+        tag("of them"),
+        eof,
+    )))
+    .parse(filter_text)
     {
-        TargetFilter::Any
+        (TargetFilter::Any, rest)
     } else {
-        let (filter, _) = parse_target_with_ctx(filter_text, ctx);
-        filter
+        parse_target_with_ctx(filter_text, ctx)
     }
+}
+
+pub(super) const UNREADABLE_DIG_FILTER: &str = "dig_from_among_filter";
+
+pub(super) fn unreadable_dig_filter(fragment: String) -> Effect {
+    Effect::unimplemented(UNREADABLE_DIG_FILTER, fragment)
+}
+
+// Keep the ability and effect temporaries off the shared continuation frame.
+#[inline(never)]
+fn append_unreadable_dig_filter(
+    defs: &mut Vec<AbilityDefinition>,
+    kind: AbilityKind,
+    fragment: String,
+) {
+    defs.push(AbilityDefinition::new(
+        kind,
+        unreadable_dig_filter(fragment),
+    ));
 }
 
 /// CR 701.20e + CR 608.2c: Parse "put/return up to N [filter] from among
@@ -8746,11 +8897,8 @@ pub(super) fn parse_dig_from_among(
     // is the same tracked-set continuation as "from among the milled cards",
     // but its filter appears before the "milled this way" marker rather than
     // before "from among".
-    if let Ok((_, before_milled)) = alt((
-        take_until::<_, _, OracleError<'_>>("that was milled this way"),
-        take_until("milled this way"),
-    ))
-    .parse(lower)
+    if let Ok((_, before_milled)) =
+        take_until::<_, _, OracleError<'_>>("milled this way").parse(lower)
     {
         let before_milled = before_milled.trim();
         // CR 701.20a vs 701.20e: capture whether the stripped verb is "reveal"
@@ -8806,7 +8954,7 @@ pub(super) fn parse_dig_from_among(
                 },
                 rest,
             )
-        } else if let Some((expr, remainder)) = parse_count_expr(after_put) {
+        } else if let Some((expr, remainder)) = parse_count_expr(after_put).ok()? {
             // CR 701.20e: literal → `Fixed` (identical lowering); "X" → `Variable`
             // → dynamic keep carried through `Dig.keep_count_expr`.
             (
@@ -8828,7 +8976,21 @@ pub(super) fn parse_dig_from_among(
             )
         };
 
-        let filter = parse_dig_from_among_filter(filter_text, ctx);
+        let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
+        if all_consuming(terminated(
+            opt(alt((
+                tag::<_, _, OracleError<'_>>("from among the cards"),
+                tag("that was"),
+            ))),
+            multispace0,
+        ))
+        .parse(rest.trim())
+        .is_err()
+        {
+            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                fragment: original.to_owned(),
+            });
+        }
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
         let filter =
             apply_where_x_to_filter(filter, WhereXBinding::bare(where_x_expression.as_deref()))?;
@@ -8872,7 +9034,9 @@ pub(super) fn parse_dig_from_among(
     // cards …" — the more specific grammar; try before the bare "put N of them"
     // idiom so "any number of Equipment cards from among them" never falls into
     // the count-only arm.
-    if let Ok((_, before_from)) = take_until::<_, _, OracleError<'_>>("from among").parse(lower) {
+    if let Ok((source_tail, before_from)) =
+        take_until::<_, _, OracleError<'_>>("from among ").parse(lower)
+    {
         let before_from = before_from.trim();
 
         // Strip leading "put " or "you may reveal " using nom combinators.
@@ -8917,7 +9081,7 @@ pub(super) fn parse_dig_from_among(
         } else if let Ok((rest, _)) = nom_primitives::parse_article.parse(after_put) {
             // "a creature card" / "an artifact card" — up_to 1 (player may choose none)
             (PutCount::up(1), rest)
-        } else if let Some((expr, remainder)) = parse_count_expr(after_put) {
+        } else if let Some((expr, remainder)) = parse_count_expr(after_put).ok()? {
             // CR 701.20e: explicit count — literal ("two creature cards" → exactly
             // 2, `Fixed`, identical lowering) or dynamic ("X cards from among them"
             // → `Variable`, carried through `Dig.keep_count_expr`; Stargaze).
@@ -8927,7 +9091,16 @@ pub(super) fn parse_dig_from_among(
         };
 
         // Parse the filter from the remaining text (e.g., "creature cards with mana value 3 or less").
-        let filter = parse_dig_from_among_filter(filter_text, ctx);
+        let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
+        if !rest
+            .trim_end_matches(|ch: char| ch.is_whitespace() || ch == '.')
+            .is_empty()
+            || parse_dig_from_among_source(source_tail).is_err()
+        {
+            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                fragment: original.to_owned(),
+            });
+        }
         // CR 202.3 + CR 107.3i: Bind the literal `X` in the filter's `Cmc` bound
         // with the stripped "where X is <expression>" defining clause.
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
@@ -9018,7 +9191,7 @@ pub(super) fn parse_dig_from_among(
                 nom_primitives::parse_number
                     .parse(rest)
                     .map_or(PutCount::up(1), |(_, n)| PutCount::up(n))
-            } else if let Some((expr, _)) = parse_count_expr(after_put) {
+            } else if let Some((expr, _)) = parse_count_expr(after_put).ok()? {
                 // CR 701.20e: literal → `Fixed`; "X" → `Variable` (dynamic keep).
                 // CR 608.2d: a "you may" verb prefix makes the keep optional.
                 if prefix_optional {
@@ -9102,13 +9275,27 @@ fn parse_milled_this_way_destination(lower: &str) -> Option<(Option<Zone>, bool,
     parse_dig_destination_tail(tail)
 }
 
+fn parse_dig_from_among_source(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        tag("from among "),
+        terminated(
+            alt((
+                tag("them"),
+                tag("those cards"),
+                tag("those"),
+                tag("the milled cards"),
+                tag("the revealed cards"),
+            )),
+            not(nom::character::complete::alphanumeric1),
+        ),
+    )
+    .parse(input)
+}
+
 fn parse_dig_from_among_destination(lower: &str) -> Option<(Option<Zone>, bool, bool)> {
     let (tail, _) = preceded(
-        take_until::<_, _, OracleError<'_>>("from among"),
-        (
-            tag::<_, _, OracleError<'_>>("from among "),
-            alt((tag("them"), tag("those cards"), tag("those"))),
-        ),
+        take_until::<_, _, OracleError<'_>>("from among "),
+        parse_dig_from_among_source,
     )
     .parse(lower)
     .ok()?;
@@ -10225,6 +10412,33 @@ pub(super) fn parse_followup_continuation_ast(
     parse_followup_continuation_ast_with_search_destination(text, previous_effect, ctx, false)
 }
 
+/// CR 608.2c: an admitted discard-scoped search can restate its delivery
+/// using the searcher's pronoun.
+pub(super) fn parse_discard_scoped_search_hand_restatement(
+    text: &str,
+    previous: &Effect,
+) -> Option<ContinuationAst> {
+    if !matches!(
+        previous,
+        Effect::ChangeZone {
+            origin: Some(Zone::Library),
+            destination: Zone::Hand,
+            ..
+        }
+    ) {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    let (_, (_, referent)) = all_consuming(parse_search_result_put_into_hand_restatement)
+        .parse(strip_search_result_subject(lower.trim()))
+        .ok()?;
+    matches!(
+        referent,
+        SearchResultReferent::It | SearchResultReferent::ThatCard
+    )
+    .then_some(ContinuationAst::SearchResultClauseHandled)
+}
+
 /// Variant used by the effect-chain assembler when the effective previous
 /// effect was produced by a structural `SearchDestination` continuation. The
 /// provenance is needed because multi-zone searches deliberately lower their
@@ -10513,6 +10727,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 destination: Zone::Library,
                 reorder_all: true,
                 rest_order: DigRestOrder::Preserve,
+                complement_of_put: None,
             })
         }
         Effect::SearchLibrary {
@@ -10547,6 +10762,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 destination: Zone::Exile,
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
+                complement_of_put: None,
             })
         }
         // CR 406.3 + CR 701.20e: "[then] exile it/them [face down]" after a
@@ -10584,6 +10800,25 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 player,
                 count: count.clone(),
                 face_down,
+            })
+        }
+        // CR 608.2c + CR 701.20a: "Then put all cards revealed this way that weren't
+        // put onto the battlefield <rest zone>" names a public reveal's rest pile by
+        // complement (Genesis Wave, Saheeli's Directive, Knickknack Ouphe, Genesis
+        // Storm). The from-among / "put that card" clause that decides the put zone is
+        // absorbed and patches the reveal only at lowering, so this sees the unpatched
+        // reveal: record the excluded zone and let lowering bind it (the `PutRest`
+        // branch of `apply_clause_continuation`). A private look publishes no
+        // "revealed this way" population. Checked before the generic Dig arm, which
+        // rejects any clause mentioning "onto the battlefield".
+        Effect::Dig { reveal: true, .. } | Effect::RevealUntil { .. }
+            if let Ok((_, remainder)) = parse_revealed_not_put_remainder(lower.trim()) =>
+        {
+            Some(ContinuationAst::PutRest {
+                destination: remainder.destination,
+                reorder_all: false,
+                rest_order: remainder.rest_order,
+                complement_of_put: Some(remainder.excluded),
             })
         }
         // "put the rest on the bottom" / "put them back" after Dig — sets
@@ -10632,6 +10867,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 destination,
                 reorder_all: false,
                 rest_order,
+                complement_of_put: None,
             })
         }
         // CR 608.2c + CR 701.20b (Portent of Calamity / Sanar class): "Put the
@@ -10659,6 +10895,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 destination,
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
+                complement_of_put: None,
             })
         }
         // CR 701.20a + CR 608.2c: A reveal-until rest-pile clause may be
@@ -10672,6 +10909,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 destination: parse_reveal_until_rest_zone(&lower).unwrap_or(Zone::Library),
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
+                complement_of_put: None,
             })
         }
         // CR 202.3 + CR 608.2c: "If its mana value is <comparator> <dynamic
@@ -10848,6 +11086,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 destination: destination.unwrap_or(Zone::Library),
                 reorder_all: false,
                 rest_order,
+                complement_of_put: None,
             })
         }
         // "create a ... token and suspect it" → chain suspect on last created token
@@ -10940,14 +11179,13 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             ..
         } if matches!(
             lower.trim(),
-            "reveal that card"
-                | "reveal those cards"
-                | "reveal the card"
-                | "reveal them"
-                | "reveal it"
-                | "put that card into your hand"
-                | "put it into your hand"
-        ) =>
+            "reveal that card" | "reveal those cards" | "reveal the card" | "reveal them" | "reveal it"
+        ) || all_consuming(parse_put_into_your_hand_prefix)
+            .parse(lower.trim())
+            .is_ok_and(|(_, referent)| matches!(
+                referent,
+                SearchResultReferent::It | SearchResultReferent::ThatCard
+            )) =>
         {
             Some(ContinuationAst::SearchResultClauseHandled)
         }
@@ -11021,6 +11259,15 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             ..
         } if let Some(continuation) = parse_moved_object_entry_counters_continuation(&lower) => {
             Some(continuation)
+        }
+        // CR 303.4f + CR 109.2: "Only <permanents> can be enchanted this way." after a
+        // put-onto-the-battlefield mass move (Retether) restricts the hosts of the Auras
+        // it moves. A miss falls through to the later arms.
+        Effect::ChangeZoneAll {
+            destination: Zone::Battlefield,
+            ..
+        } if let Some(filter) = parse_enchanted_this_way_host_restriction(&lower) => {
+            Some(ContinuationAst::ChangeZoneHostRestriction { filter })
         }
         // CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." (plural,
         // Cyber-Controller) or "It's a/an [types] [subtype] <core-type>." (singular,
@@ -11187,6 +11434,56 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
     }
 }
 
+/// CR 303.4f + CR 109.2: "only <permanents> can be enchanted this way[.]" — the
+/// whole lowercase sentence. The type phrase must name permanents only (permanent
+/// types or subtypes, optionally with a controller); a phrase with properties, a
+/// negation, or a non-permanent type ("creature cards", "creatures with flying",
+/// "nonlegendary creatures", "players") is not recognized and stays unimplemented.
+fn parse_enchanted_this_way_host_restriction(lower: &str) -> Option<TargetFilter> {
+    let (_, filter) = all_consuming(delimited(
+        tag::<_, _, OracleError<'_>>("only "),
+        super::super::oracle_nom::target::parse_type_phrase,
+        pair(tag(" can be enchanted this way"), opt(tag("."))),
+    ))
+    .parse(lower)
+    .ok()?;
+    match &filter {
+        TargetFilter::Typed(typed)
+            if !typed.type_filters.is_empty()
+                && typed.properties.is_empty()
+                && typed.type_filters.iter().all(is_permanent_host_type) =>
+        {
+            Some(filter)
+        }
+        _ => None,
+    }
+}
+
+/// CR 109.2: a type-line constraint only a permanent can satisfy as a host —
+/// a permanent type, a subtype, or a disjunction of those.
+fn is_permanent_host_type(type_filter: &TypeFilter) -> bool {
+    match type_filter {
+        TypeFilter::Creature
+        | TypeFilter::Land
+        | TypeFilter::Artifact
+        | TypeFilter::Enchantment
+        | TypeFilter::Planeswalker
+        | TypeFilter::Battle
+        | TypeFilter::Permanent
+        | TypeFilter::Subtype(_) => true,
+        TypeFilter::AnyOf(alternatives) => {
+            !alternatives.is_empty() && alternatives.iter().all(is_permanent_host_type)
+        }
+        TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_) => false,
+    }
+}
+
 fn is_reveal_until_rest_pile_clause_after_intervening_effect(lower: &str) -> bool {
     parse_reveal_until_rest_zone(lower).is_some()
         && (nom_primitives::scan_contains(lower, "that card")
@@ -11246,7 +11543,7 @@ fn parse_not_chosen_this_way_choose_and_sacrifice_rest_filter(
     ))
     .parse(input)?;
     let (input, _) = alt((parse_nonland_permanent_domain, parse_creature_domain)).parse(input)?;
-    let (input, _) = tag(" not chosen this way").parse(input)?;
+    let (input, _) = preceded(tag(" "), parse_not_chosen_this_way).parse(input)?;
     Ok((input, None))
 }
 
@@ -11381,6 +11678,7 @@ pub(super) fn source_token_power_value() -> PtValue {
     PtValue::Quantity(QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     })
 }
@@ -11444,7 +11742,7 @@ fn token_followup_pt_expr_is_allowed(expr: &QuantityExpr, stat: TokenFollowupSta
         return false;
     };
     let scope = match (qty, stat) {
-        (QuantityRef::Power { scope }, TokenFollowupStat::Power)
+        (QuantityRef::Power { scope, .. }, TokenFollowupStat::Power)
         | (QuantityRef::Toughness { scope }, TokenFollowupStat::Toughness) => scope,
         _ => return false,
     };
@@ -15148,6 +15446,7 @@ mod tests {
                 destination: Zone::Library,
                 reorder_all: false,
                 rest_order: DigRestOrder::PlayerChoice,
+                complement_of_put: None,
             })
         );
     }
@@ -15166,6 +15465,7 @@ mod tests {
                 destination: Zone::Library,
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
+                complement_of_put: None,
             })
         );
     }
@@ -15184,6 +15484,7 @@ mod tests {
                 destination: Zone::Graveyard,
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
+                complement_of_put: None,
             })
         );
     }
@@ -15202,6 +15503,7 @@ mod tests {
                 destination: Zone::Library,
                 reorder_all: false,
                 rest_order: DigRestOrder::Random,
+                complement_of_put: None,
             })
         );
     }
@@ -15220,6 +15522,7 @@ mod tests {
                 destination: Zone::Library,
                 reorder_all: true,
                 rest_order: DigRestOrder::Preserve,
+                complement_of_put: None,
             })
         );
     }
@@ -15238,6 +15541,7 @@ mod tests {
                 destination: Zone::Hand,
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
+                complement_of_put: None,
             })
         );
     }
@@ -15255,6 +15559,422 @@ mod tests {
             &mut ParseContext::default(),
         );
         assert_eq!(result, None);
+    }
+
+    // --- "all cards revealed this way that weren't put <zone>" remainder (#11793) ---
+
+    /// Genesis Wave, verbatim Oracle text.
+    const GENESIS_WAVE: &str = "Reveal the top X cards of your library. You may put any number of permanent cards with mana value X or less from among them onto the battlefield. Then put all cards revealed this way that weren't put onto the battlefield into your graveyard.";
+    /// Genesis Storm's reveal paragraph (its second Oracle line), verbatim.
+    const GENESIS_STORM_REVEAL: &str = "Reveal cards from the top of your library until you reveal a nonland permanent card. You may put that card onto the battlefield. Then put all cards revealed this way that weren't put onto the battlefield on the bottom of your library in a random order.";
+    /// The remainder sentence of Genesis Wave and Saheeli's Directive, verbatim.
+    const COMPLEMENT_TO_GRAVEYARD: &str = "Then put all cards revealed this way that weren't put onto the battlefield into your graveyard.";
+    /// The remainder sentence of Knickknack Ouphe and Genesis Storm, verbatim.
+    const COMPLEMENT_TO_RANDOM_BOTTOM: &str = "Then put all cards revealed this way that weren't put onto the battlefield on the bottom of your library in a random order.";
+
+    /// Whether `def`'s chain carries the strict failure for an unbound complement.
+    fn has_complement_gap(def: &AbilityDefinition) -> bool {
+        std::iter::successors(Some(def), |d| d.sub_ability.as_deref()).any(|d| {
+            matches!(
+                &*d.effect,
+                Effect::Unimplemented { name, .. } if name == REVEALED_PUT_COMPLEMENT_UNBOUND
+            )
+        })
+    }
+
+    /// Parses `text`, checks its `reach` guard, and asserts the strict failure
+    /// for an unbound complement.
+    fn refused_complement(text: &str, reach: fn(&Effect) -> bool) -> AbilityDefinition {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(
+            reach(&def.effect),
+            "{text}: reach guard, got {:?}",
+            def.effect
+        );
+        assert!(has_complement_gap(&def), "{text}: got {def:?}");
+        def
+    }
+
+    /// CR 608.2c + CR 701.20a: the lowered public reveal routes its complement
+    /// pile, with no stray sibling instruction and no strict failure.
+    fn assert_dig_routes_complement(def: &AbilityDefinition, rest: Zone, order: DigRestOrder) {
+        assert!(
+            matches!(
+                &*def.effect,
+                Effect::Dig {
+                    reveal: true,
+                    destination: Some(Zone::Battlefield),
+                    rest_destination: Some(rest_destination),
+                    rest_remainder: DigRestRemainder::Route,
+                    rest_order,
+                    ..
+                } if *rest_destination == rest && *rest_order == order
+            ),
+            "expected the Dig to route its rest pile to {rest:?} ({order:?}), got {:?}",
+            def.effect
+        );
+        assert!(
+            def.sub_ability.is_none(),
+            "no stray sibling instruction, got {:?}",
+            def.sub_ability
+        );
+        assert!(
+            !crate::parser::oracle::has_unimplemented(def),
+            "no strict failure in the chain, got {def:?}"
+        );
+    }
+
+    /// CR 608.2c + CR 701.20a: the combinator reads the whole-pile subject, the
+    /// "that weren't put <zone>" relative clause and the reused remainder
+    /// destination; a library remainder needs an explicit random order (CR 400.5
+    /// + CR 401.4), and the "other cards" rest subject belongs to another arm.
+    #[test]
+    fn revealed_not_put_remainder_combinator_reads_the_class_and_refuses_other_shapes() {
+        fn parts(text: &str) -> Option<(&str, Zone, Zone, DigRestOrder)> {
+            parse_revealed_not_put_remainder(text)
+                .ok()
+                .map(|(rest, parts)| (rest, parts.excluded, parts.destination, parts.rest_order))
+        }
+        let graveyard = Some((
+            "",
+            Zone::Battlefield,
+            Zone::Graveyard,
+            DigRestOrder::Preserve,
+        ));
+        for text in [
+            "then put all cards revealed this way that weren't put onto the battlefield into your graveyard.",
+            "put all cards revealed this way that weren't put onto the battlefield into your graveyard.",
+            "then put all cards revealed this way that weren't put onto the battlefield into your graveyard",
+            "then put all cards revealed this way that weren\u{2019}t put onto the battlefield into your graveyard.",
+        ] {
+            assert_eq!(parts(text), graveyard, "{text}");
+        }
+        assert_eq!(
+            parts("then put all cards revealed this way that weren't put onto the battlefield on the bottom of your library in a random order."),
+            Some(("", Zone::Battlefield, Zone::Library, DigRestOrder::Random))
+        );
+
+        // Refusals; the paired positives are the accepted shapes above.
+        for text in [
+            // CR 401.4: an owner-ordered library remainder has no prompt here
+            // (Warp World's unstated order; Morphic Tide's "in any order").
+            "then put all cards revealed this way that weren't put onto the battlefield on the bottom of your library.",
+            "then put all cards revealed this way that weren't put onto the battlefield on the bottom of their library in any order.",
+            // The rest subject is `parse_revealed_remainder_clause`'s.
+            "then put all other cards revealed this way that weren't put onto the battlefield into your graveyard.",
+        ] {
+            assert_eq!(parts(text), None, "{text}");
+        }
+    }
+
+    /// CR 608.2c + CR 701.20a: detection fires against the RAW reveal — the
+    /// clause that puts cards onto the battlefield is absorbed and patches the
+    /// reveal only at lowering, so the reveal seen here has no put zone yet. A
+    /// private look publishes no "revealed this way" population and is refused.
+    #[test]
+    fn revealed_not_put_remainder_detects_against_the_raw_reveal() {
+        let dig = parse_effect_chain(
+            "Reveal the top X cards of your library.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(
+                &*dig.effect,
+                Effect::Dig {
+                    reveal: true,
+                    destination: None,
+                    ..
+                }
+            ),
+            "precondition: an unpatched public reveal, got {:?}",
+            dig.effect
+        );
+        assert_eq!(
+            parse_followup_continuation_ast(
+                COMPLEMENT_TO_GRAVEYARD,
+                &dig.effect,
+                &mut ParseContext::default()
+            ),
+            Some(ContinuationAst::PutRest {
+                destination: Zone::Graveyard,
+                reorder_all: false,
+                rest_order: DigRestOrder::Preserve,
+                complement_of_put: Some(Zone::Battlefield),
+            })
+        );
+
+        let reveal_until = parse_effect_chain(
+            "Reveal cards from the top of your library until you reveal a nonland permanent card.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(
+                &*reveal_until.effect,
+                Effect::RevealUntil {
+                    kept_optional_to: None,
+                    kept_destination: Zone::Hand,
+                    ..
+                }
+            ),
+            "precondition: an unpatched reveal-until, got {:?}",
+            reveal_until.effect
+        );
+        assert_eq!(
+            parse_followup_continuation_ast(
+                COMPLEMENT_TO_RANDOM_BOTTOM,
+                &reveal_until.effect,
+                &mut ParseContext::default()
+            ),
+            Some(ContinuationAst::PutRest {
+                destination: Zone::Library,
+                reorder_all: false,
+                rest_order: DigRestOrder::Random,
+                complement_of_put: Some(Zone::Battlefield),
+            })
+        );
+
+        // Synthetic: no printed card follows a look with this sentence; nearest
+        // printed card Genesis Wave. Paired positive: the reveal above.
+        let look = parse_effect_chain(
+            "Look at the top X cards of your library.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(&*look.effect, Effect::Dig { reveal: false, .. }),
+            "precondition: a private look, got {:?}",
+            look.effect
+        );
+        let after_look = parse_followup_continuation_ast(
+            COMPLEMENT_TO_GRAVEYARD,
+            &look.effect,
+            &mut ParseContext::default(),
+        );
+        assert!(
+            !matches!(
+                after_look,
+                Some(ContinuationAst::PutRest {
+                    complement_of_put: Some(_),
+                    ..
+                })
+            ),
+            "a private look has no revealed pile, got {after_look:?}"
+        );
+    }
+
+    /// CR 608.2c + CR 701.20a: each printed Dig card lowers to ONE public reveal
+    /// whose rest pile is the complement of its battlefield partition — the
+    /// remainder is routed, not left in the library, and no second
+    /// put-onto-the-battlefield instruction is emitted.
+    #[test]
+    fn revealed_not_put_remainder_lowers_onto_the_dig_cards() {
+        let genesis_wave = crate::parser::oracle::parse_oracle_text(
+            GENESIS_WAVE,
+            "Genesis Wave",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        assert_dig_routes_complement(
+            &genesis_wave.abilities[0],
+            Zone::Graveyard,
+            DigRestOrder::Preserve,
+        );
+
+        let saheelis_directive = crate::parser::oracle::parse_oracle_text(
+            "Improvise (Each artifact you tap after you're done activating mana abilities pays for {1}.)\nReveal the top X cards of your library. You may put any number of artifact cards with mana value X or less from among them onto the battlefield. Then put all cards revealed this way that weren't put onto the battlefield into your graveyard.",
+            "Saheeli's Directive",
+            &["Improvise".to_string()],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        assert_dig_routes_complement(
+            &saheelis_directive.abilities[0],
+            Zone::Graveyard,
+            DigRestOrder::Preserve,
+        );
+
+        let knickknack_ouphe = crate::parser::oracle::parse_oracle_text(
+            "This creature enters with X +1/+1 counters on it.\nWhen this creature enters, reveal the top X cards of your library. You may put any number of Aura cards with mana value X or less from among them onto the battlefield. Then put all cards revealed this way that weren't put onto the battlefield on the bottom of your library in a random order.",
+            "Knickknack Ouphe",
+            &[],
+            &["Creature".to_string()],
+            &["Ouphe".to_string()],
+        );
+        let execute = knickknack_ouphe.triggers[0]
+            .execute
+            .as_deref()
+            .expect("the enters trigger has an effect");
+        assert_dig_routes_complement(execute, Zone::Library, DigRestOrder::Random);
+    }
+
+    /// CR 608.2c + CR 701.20a: the complement names the reveal's rest pile only
+    /// when the reveal's put partition went to the named zone. Otherwise the
+    /// pile is unbound and lowering fails closed. Both shapes are synthetic (no
+    /// printed card; nearest printed card Genesis Wave).
+    #[test]
+    fn revealed_not_put_remainder_refuses_a_dig_with_another_partition() {
+        // Paired positive.
+        assert_dig_routes_complement(
+            &parse_effect_chain(GENESIS_WAVE, AbilityKind::Spell),
+            Zone::Graveyard,
+            DigRestOrder::Preserve,
+        );
+
+        // The kept cards go to the hand, not the battlefield.
+        let to_hand = refused_complement(
+            &format!(
+                "Reveal the top X cards of your library. You may put any number of permanent cards with mana value X or less from among them into your hand. {COMPLEMENT_TO_GRAVEYARD}"
+            ),
+            |effect| {
+                matches!(
+                    effect,
+                    Effect::Dig {
+                        destination: Some(Zone::Hand),
+                        ..
+                    }
+                )
+            },
+        );
+        assert!(
+            matches!(
+                &*to_hand.effect,
+                Effect::Dig {
+                    rest_destination: None,
+                    ..
+                }
+            ),
+            "the unbound pile is not routed, got {:?}",
+            to_hand.effect
+        );
+
+        // A second keep is another partition the complement would include
+        // (Wakanda Forever!'s text with its last sentence replaced).
+        refused_complement(
+            &format!(
+                "Reveal the top six cards of your library. You may put a permanent card from among them onto the battlefield with an indestructible counter on it. You may put a permanent card from among them into your hand. {COMPLEMENT_TO_GRAVEYARD}"
+            ),
+            |effect| {
+                matches!(
+                    effect,
+                    Effect::Dig {
+                        destination: Some(Zone::Battlefield),
+                        second_keep: Some(_),
+                        ..
+                    }
+                )
+            },
+        );
+    }
+
+    /// CR 608.2c + CR 701.20a: Genesis Storm's reveal paragraph lowers to ONE
+    /// reveal-until whose declined hit joins the randomized rest pile. A
+    /// reveal-until qualifies only as an optional battlefield put whose decline
+    /// zone is the rest zone; every other shape fails closed. The refused shapes
+    /// are synthetic (no printed card); nearest printed cards Genesis Storm and,
+    /// for the set disposition, Aurora Awakener.
+    #[test]
+    fn genesis_storm_reveal_paragraph_lowers_to_one_reveal_until() {
+        // Paired positive for every refusal below.
+        let storm = parse_effect_chain(GENESIS_STORM_REVEAL, AbilityKind::Spell);
+        assert!(
+            matches!(
+                &*storm.effect,
+                Effect::RevealUntil {
+                    kept_optional_to: Some(Zone::Battlefield),
+                    kept_destination: Zone::Library,
+                    rest_destination: Zone::Library,
+                    rest_order: DigRestOrder::Random,
+                    ..
+                }
+            ),
+            "got {:?}",
+            storm.effect
+        );
+        assert!(
+            storm.sub_ability.is_none(),
+            "no stray sibling instruction, got {:?}",
+            storm.sub_ability
+        );
+        assert!(!crate::parser::oracle::has_unimplemented(&storm));
+
+        let reveal =
+            "Reveal cards from the top of your library until you reveal a nonland permanent card.";
+        let not_routed_to_graveyard = |def: &AbilityDefinition| {
+            !matches!(
+                &*def.effect,
+                Effect::RevealUntil {
+                    rest_destination: Zone::Graveyard,
+                    ..
+                }
+            )
+        };
+
+        // A mandatory battlefield put.
+        let mandatory = refused_complement(
+            &format!("{reveal} Put that card onto the battlefield. {COMPLEMENT_TO_GRAVEYARD}"),
+            |effect| {
+                matches!(
+                    effect,
+                    Effect::RevealUntil {
+                        kept_optional_to: None,
+                        kept_destination: Zone::Battlefield,
+                        ..
+                    }
+                )
+            },
+        );
+        assert!(not_routed_to_graveyard(&mandatory), "got {mandatory:?}");
+
+        // An optional put whose decline zone (the library) is not the rest zone.
+        let decline_elsewhere = refused_complement(
+            &format!(
+                "{reveal} You may put that card onto the battlefield. {COMPLEMENT_TO_GRAVEYARD}"
+            ),
+            |effect| {
+                matches!(
+                    effect,
+                    Effect::RevealUntil {
+                        kept_optional_to: Some(Zone::Battlefield),
+                        kept_destination: Zone::Library,
+                        ..
+                    }
+                )
+            },
+        );
+        assert!(
+            not_routed_to_graveyard(&decline_elsewhere),
+            "got {decline_elsewhere:?}"
+        );
+
+        // A put into the hand.
+        refused_complement(
+            &format!("{reveal} Put that card into your hand. {COMPLEMENT_TO_GRAVEYARD}"),
+            |effect| {
+                matches!(
+                    effect,
+                    Effect::RevealUntil {
+                        kept_destination: Zone::Hand,
+                        ..
+                    }
+                )
+            },
+        );
+
+        // A chosen subset of several hits.
+        refused_complement(
+            &format!(
+                "Reveal cards from the top of your library until you reveal two permanent cards. Put any number of those permanent cards onto the battlefield. {COMPLEMENT_TO_RANDOM_BOTTOM}"
+            ),
+            |effect| {
+                matches!(
+                    effect,
+                    Effect::RevealUntil {
+                        matched_disposition: RevealUntilDisposition::ChooseAnyNumber,
+                        ..
+                    }
+                )
+            },
+        );
     }
 
     // --- "put N of them" DigFromAmong continuation ---
@@ -18397,7 +19117,7 @@ mod tests {
             Some((
                 PtValue::Quantity(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Demonstrative,
+                        scope: ObjectScope::Demonstrative, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 PtValue::Quantity(QuantityExpr::Ref {
@@ -18455,7 +19175,8 @@ mod tests {
             power,
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -18529,6 +19250,7 @@ mod tests {
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         );

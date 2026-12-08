@@ -119,7 +119,11 @@ export const MELD_FORGE_PHASES = {
   flipped: 0.8,
 } as const;
 
+export const PT_GLOW_MS = 700;
+export const PT_GLOW_STEP_MS = 150;
+
 export const EVENT_DURATIONS: Record<string, number> = {
+  PowerToughnessChanged: PT_GLOW_STEP_MS,
   ZoneChanged: 400,
   DamageDealt: COMBAT_ENGAGEMENT_DURATION_MS,
   LifeChanged: 300,

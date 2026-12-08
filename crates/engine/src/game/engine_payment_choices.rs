@@ -6,10 +6,11 @@ use crate::types::ability::{
 };
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
-    ActionResult, AutoMayChoice, CastPaymentMode, GameState, MayTriggerAutoChoiceScope,
-    MayTriggerAutoChoiceSelector, PendingContinuation, PendingCostMoveResume,
-    PendingPlayerScopeUnlessPayment, ResolutionOptionalPaymentOption, UnlessBlightPlacement,
-    UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor, WardSacrificePaymentResume,
+    ActionResult, AutoMayChoice, CastPaymentMode, GameState, ManaAbilityResume,
+    MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PendingContinuation,
+    PendingCostMoveResume, PendingPlayerScopeUnlessPayment, ResolutionOptionalPaymentOption,
+    UnlessBlightPlacement, UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
+    WardSacrificePaymentResume,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
@@ -17,7 +18,9 @@ use crate::types::mana::ManaCost;
 use crate::types::mana::ManaSourceSelection;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
-use crate::types::resolution::{OptionalEffectFrame, ParkedOpponentMayPoll};
+use crate::types::resolution::{
+    OptionalEffectFrame, OptionalEffectPromptOwner, ParkedOpponentMayPoll,
+};
 use crate::types::zones::Zone;
 use crate::types::ResolutionOptionalPaymentChoice;
 
@@ -165,6 +168,7 @@ fn handle_optional_effect_choice_inner(
                 trigger_event: pending_event,
                 trigger_events: pending_events,
                 trigger_match_count: pending_count,
+                damage_total: pending_damage_total,
                 return_result_occurrence,
                 replacement_action,
                 // A parked poll cursor owns no prompt, so it cannot be the frame
@@ -173,6 +177,11 @@ fn handle_optional_effect_choice_inner(
                 // parked cursor's gate is `AfterChild`. Bound rather than elided
                 // so a later field forces this re-audit.
                 parked_poll: _,
+                // CR 605.3a + CR 608.2d: a mana ability's ownership of the
+                // prompt ends when its root restores the offer, so a live offer
+                // being answered here is owned by the frame (the stack
+                // validator refuses a `ManaAbility` owner at this prompt).
+                prompt_owner: _,
             } = frame;
             let choice = if accept {
                 AutoMayChoice::Accept
@@ -197,6 +206,10 @@ fn handle_optional_effect_choice_inner(
             // resolution would have observed.
             let previous_trigger_match_count = state.current_trigger_match_count;
             state.current_trigger_match_count = pending_count;
+            let previous_damage_total = std::mem::replace(
+                &mut state.current_trigger_damage_total,
+                pending_damage_total,
+            );
             // CR 608.2c: this choice resumes the same resolving instruction,
             // including its named-result frame. A nested resolution may have
             // its own selector; restore that exact prior value afterwards.
@@ -217,6 +230,7 @@ fn handle_optional_effect_choice_inner(
             state.current_trigger_event = previous_trigger_event;
             state.current_trigger_events = previous_trigger_events;
             state.current_trigger_match_count = previous_trigger_match_count;
+            state.current_trigger_damage_total = previous_damage_total;
             result.map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
         } else if state.pending_trigger.as_ref().is_some_and(|t| {
             t.ability.optional
@@ -3314,6 +3328,361 @@ pub(super) fn handle_unless_payment_activate_ability(
         None,
         payment_mode,
     )
+}
+
+/// CR 605.3a + CR 608.2d: the single predicate for "this optional effect pays
+/// mana". A `WaitingFor::OptionalEffectChoice` prompt whose parked
+/// `OptionalEffectFrame` resolves a single `Effect::PayCost` that asks for mana
+/// (Extort's "you may pay {W/B}. If you do, ...", Mentor of the Meek, the
+/// Decree of Justice class) admits mana abilities at its offer; every other
+/// "you may X" prompt ("you may draw a card") asks for no mana and refuses
+/// them. Gates the action preflight (`mana_sources::preflight_tap_land_action`),
+/// the grouped board legal-action map (`ai_support::mana_action_player`), and
+/// the mana-ability dispatch arms below.
+///
+/// Scope note: only the single-cost `OptionalEffectFrame` shape is covered.
+/// Two sibling prompt shapes of the same "may pay {cost}" class are
+/// intentionally deferred — a `ResolutionOptionalPaymentChoice` root (an
+/// optional `PayCost { OneOf { .. } }` whose branches include a mana cost) and
+/// a `RepeatedOptionalPayment` frame (a repeated optional payment, CR 603.12a)
+/// park different frames and are not gated here; both still auto-select mana
+/// on accept. Extend this predicate and its three gated sites together when
+/// either sibling gains a mana window.
+pub(crate) fn optional_effect_pays_mana(state: &GameState) -> bool {
+    matches!(&state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+        && state.active_optional_effect_frame().is_some_and(|frame| {
+            matches!(
+                &frame.ability.effect,
+                Effect::PayCost { cost, .. } if costs::cost_asks_for_mana(cost)
+            )
+        })
+}
+
+/// CR 605.3a: refuse a mana action at an optional-effect prompt whose "may"
+/// does not pay mana ([`optional_effect_pays_mana`]).
+fn refuse_mana_outside_optional_effect_payment(state: &GameState) -> Result<(), EngineError> {
+    if matches!(&state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+        && !optional_effect_pays_mana(state)
+    {
+        return Err(EngineError::InvalidAction(
+            "CR 605.3a: this optional effect asks for no mana".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// CR 608.2d: the `ManaAbilityResume::OptionalEffectPayment` root a mana
+/// ability activated at the live optional-effect offer parks, with the offer's
+/// player. It carries the prompt's fields verbatim, so the completed ability
+/// returns to the exact offer through `mana_abilities::resume_waiting_for`,
+/// the single restoration authority. The resolution authority stays in the
+/// parked `OptionalEffectFrame` on the resolution stack.
+fn optional_effect_payment_resume(
+    waiting_for: WaitingFor,
+) -> Result<(PlayerId, crate::types::game_state::ManaAbilityResume), EngineError> {
+    let WaitingFor::OptionalEffectChoice {
+        player,
+        decision_subject_id,
+        source_id,
+        description,
+        may_trigger_key,
+        same_card_may_trigger_choice_available,
+    } = waiting_for
+    else {
+        return Err(EngineError::InvalidAction(
+            "Not waiting for an optional effect choice".to_string(),
+        ));
+    };
+    Ok((
+        player,
+        crate::types::game_state::ManaAbilityResume::OptionalEffectPayment {
+            player,
+            decision_subject_id,
+            source_id,
+            description,
+            may_trigger_key,
+            same_card_may_trigger_choice_available,
+        },
+    ))
+}
+
+/// CR 605.3a + CR 608.2d: a mana ability activated while an optional
+/// "you may pay {cost}" decision is pending. The tap builds the payer's pool;
+/// the prompt survives it and the payment is spent from that pool when the
+/// player answers.
+pub(super) fn handle_optional_effect_payment_tap_land_for_mana(
+    state: &mut GameState,
+    waiting_for: WaitingFor,
+    selection: &ManaSourceSelection,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    refuse_mana_outside_optional_effect_payment(state)?;
+    let (player, resume) = optional_effect_payment_resume(waiting_for)?;
+
+    let events_before = events.len();
+    let waiting_for = handle_tap_land_for_mana(state, player, selection, resume, events)?;
+    hand_offer_prompt_to_mana_ability_child(state, &waiting_for);
+    // CR 605.4a: Triggered mana abilities coupled to a semantic land tap
+    // resolve inline even while an optional-effect prompt owns the waiting
+    // state.
+    super::triggers::resolve_tap_mana_triggers_inline(state, events, events_before);
+    Ok(waiting_for)
+}
+
+/// CR 605.3b: Reverse a manual land tap made during an optional-effect
+/// payment window; the prompt survives the undo.
+pub(super) fn handle_optional_effect_payment_untap_land_for_mana(
+    state: &mut GameState,
+    waiting_for: WaitingFor,
+    object_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    refuse_mana_outside_optional_effect_payment(state)?;
+    let (player, resume) = optional_effect_payment_resume(waiting_for)?;
+
+    handle_untap_land_for_mana(state, player, object_id, events)?;
+    Ok(mana_abilities::resume_waiting_for(player, resume))
+}
+
+/// CR 605.3a + CR 608.2d: activate a mana ability while an optional
+/// "you may pay {cost}" decision is pending. Only mana abilities are
+/// accepted; the prompt survives the activation and the payment is spent
+/// from the built pool when the player answers.
+pub(super) fn handle_optional_effect_payment_activate_ability(
+    state: &mut GameState,
+    waiting_for: WaitingFor,
+    mana_source_id: ObjectId,
+    ability_index: usize,
+    payment_mode: CastPaymentMode,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    refuse_mana_outside_optional_effect_payment(state)?;
+    let (player, resume) = optional_effect_payment_resume(waiting_for)?;
+
+    let object = state
+        .objects
+        .get(&mana_source_id)
+        .ok_or_else(|| EngineError::InvalidAction("Object not found".to_string()))?;
+    if ability_index >= object.abilities.len()
+        || !mana_abilities::is_mana_ability(&object.abilities[ability_index])
+    {
+        return Err(EngineError::ActionNotAllowed(
+            "Only mana abilities can be activated during an optional effect choice".to_string(),
+        ));
+    }
+
+    let ability_def = object.abilities[ability_index].clone();
+    let waiting_for = mana_abilities::activate_mana_ability_with_payment_mode(
+        state,
+        mana_source_id,
+        player,
+        ability_index,
+        &ability_def,
+        events,
+        resume,
+        None,
+        payment_mode,
+    )?;
+    hand_offer_prompt_to_mana_ability_child(state, &waiting_for);
+    Ok(waiting_for)
+}
+
+/// CR 605.3a + CR 608.2d: after a mana ability activated at an optional
+/// "you may pay {cost}" offer returns, decide who owns the live prompt. An
+/// ability that completed synchronously has already restored the offer, so the
+/// frame keeps it. One that asks its own question (an any-color source's
+/// `ChooseManaColor`, its own `ManaAbilityManaPayment` window, a paused cost
+/// move) owns the prompt until its root completes or is cancelled; that root
+/// hands the offer back to the frame
+/// (`mana_abilities::restore_optional_effect_offer`). Set only after the
+/// activation succeeded, so a refused activation leaves the frame untouched.
+fn hand_offer_prompt_to_mana_ability_child(state: &mut GameState, waiting_for: &WaitingFor) {
+    let owner = match waiting_for {
+        WaitingFor::OptionalEffectChoice { .. } => OptionalEffectPromptOwner::Frame,
+        _ => OptionalEffectPromptOwner::ManaAbility,
+    };
+    state.set_optional_effect_prompt_owner(owner);
+}
+
+/// CR 800.4f + CR 605.3a + CR 608.2g: a payer who leaves the game while a mana
+/// ability they activated at a "you may pay {cost}" offer is asking its own
+/// question (an any-color source's `ChooseManaColor`, its own
+/// `ManaAbilityManaPayment` window, a cost selection) can neither finish that
+/// activation nor answer the offer, and "that cost is not paid". Retire the
+/// child activation and hand the live offer back to its frame
+/// (`mana_abilities::restore_optional_effect_offer`, the same restoration a
+/// completed or cancelled activation uses), so the departure reconcilers that
+/// answer a departed chooser's open offer as a decline
+/// (`elimination::settle_departed_optional_effect_choice_after_departure`,
+/// `engine_resolution_choices::settle_departed_seat_optional_offer_after_departure`)
+/// settle it exactly as they settle an offer the payer left at. Without it the
+/// generic dead-actor repoint gives priority over the stranded frame and the
+/// surviving controller's "if the player doesn't" rider never runs.
+///
+/// The activation is found wherever it is parked
+/// ([`optional_offer_activation_root`]): the live prompt itself, a triggered
+/// mana ability it raised (Kinnan, Bonder Prodigy's colour choice, CR 605.4a),
+/// or one of its cost payments paused at a replacement choice (CR 616.1).
+///
+/// A no-op unless the active offer's prompt is owned by a mana ability whose
+/// activation is rooted at this offer, and its payer has left. Runs after the
+/// departure sweep and before those reconcilers.
+pub(crate) fn return_departed_payer_to_optional_offer(state: &mut GameState) {
+    if !state
+        .active_optional_effect_frame()
+        .is_some_and(|frame| frame.prompt_owner == OptionalEffectPromptOwner::ManaAbility)
+    {
+        return;
+    }
+    let Some((carrier, root)) =
+        optional_offer_activation_root(state).map(|(carrier, root)| (carrier, root.clone()))
+    else {
+        return;
+    };
+    let ManaAbilityResume::OptionalEffectPayment { player, .. } = root else {
+        return;
+    };
+    if super::players::is_alive(state, player) {
+        return;
+    }
+    // CR 800.4f: retire the departed payer's unfinished activation and return
+    // the offer to its frame, so the departure handler answers it as a decline.
+    // What happens to the mana source itself is the departure sweep's call
+    // (CR 800.4a), since a source the payer controlled may have another owner.
+    match carrier {
+        OfferActivationCarrier::LivePrompt => {}
+        OfferActivationCarrier::TriggeredMana => {
+            super::triggers::retire_triggered_mana_carrier(state);
+        }
+        OfferActivationCarrier::TriggeredManaOverCostMove => {
+            super::triggers::retire_triggered_mana_carrier(state);
+            state.pending_cost_move_resume = None;
+        }
+        OfferActivationCarrier::CostMove => {
+            state.pending_cost_move_resume = None;
+            retire_paused_replacement_choice(state);
+        }
+        OfferActivationCarrier::DeferredLife => {
+            state.pending_deferred_life_cost_resume = None;
+            retire_paused_replacement_choice(state);
+        }
+    }
+    state.waiting_for = mana_abilities::restore_optional_effect_offer(state, player, root);
+}
+
+/// CR 616.1: the replacement choice a retired activation's cost payment was
+/// paused on has no event left to modify; a departure reconciler may already
+/// have torn it down.
+fn retire_paused_replacement_choice(state: &mut GameState) {
+    if matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }) {
+        state.pending_replacement = None;
+        state.replacement_may_cost_paused = false;
+    }
+}
+
+/// Where the mana ability activated at the active optional offer is parked
+/// while it is not finished ([`optional_offer_activation_root`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfferActivationCarrier {
+    /// CR 605.3a: the live prompt continues the activation itself — its colour
+    /// choice, its own mana payment window, a cost selection.
+    LivePrompt,
+    /// CR 605.4a: the activation completed and a triggered mana ability it
+    /// raised is paused on its own question
+    /// (`GameState::pending_triggered_mana_resume`).
+    TriggeredMana,
+    /// CR 605.4a + CR 605.3b: as [`Self::TriggeredMana`], raised by a nested
+    /// sub-cost whose enclosing activation is parked in
+    /// `GameState::pending_cost_move_resume`.
+    TriggeredManaOverCostMove,
+    /// CR 605.3b + CR 616.1: one of the activation's cost moves (a sacrifice,
+    /// a discard) is paused at a replacement choice.
+    CostMove,
+    /// CR 119.4 + CR 616.1: the activation's life payment is paused at a
+    /// replacement choice (`GameState::pending_deferred_life_cost_resume`).
+    DeferredLife,
+}
+
+/// CR 605.3a + CR 605.4a + CR 616.1: the outermost resume root of the
+/// unfinished mana ability the live state continues, with the carrier that
+/// holds it. Read in the order the carriers nest: a paused triggered mana
+/// ability owns the live prompt over the frame that raised it, then the live
+/// prompt's own activation, then a cost payment parked at a replacement choice.
+/// For a mana ability activated at an optional "you may pay {cost}" offer, the
+/// root is that offer's `ManaAbilityResume::OptionalEffectPayment`.
+fn optional_offer_activation_root(
+    state: &GameState,
+) -> Option<(OfferActivationCarrier, &ManaAbilityResume)> {
+    use crate::types::game_state::{
+        DeferredLifeCostResume, ManaChoiceContext, ManaTriggerFixedPointResume,
+    };
+    if let Some(carrier) = state.pending_triggered_mana_resume.as_deref() {
+        return match &carrier.outer_resume {
+            ManaTriggerFixedPointResume::Root { resume, .. } => Some((
+                OfferActivationCarrier::TriggeredMana,
+                outermost_mana_root(resume),
+            )),
+            ManaTriggerFixedPointResume::ColorChoice(choice) => match &choice.context {
+                ManaChoiceContext::ManaAbility(pending) => Some((
+                    OfferActivationCarrier::TriggeredMana,
+                    outermost_suspended_root(pending),
+                )),
+                ManaChoiceContext::ResolvingEffect(_) => None,
+            },
+            ManaTriggerFixedPointResume::Parent => parked_cost_move_mana_root(state)
+                .map(|root| (OfferActivationCarrier::TriggeredManaOverCostMove, root)),
+        };
+    }
+    if let Some(pending) = state.waiting_for.continued_mana_ability() {
+        return Some((
+            OfferActivationCarrier::LivePrompt,
+            outermost_suspended_root(pending),
+        ));
+    }
+    if let Some(root) = parked_cost_move_mana_root(state) {
+        return Some((OfferActivationCarrier::CostMove, root));
+    }
+    match state.pending_deferred_life_cost_resume.as_ref() {
+        Some(DeferredLifeCostResume::ManaRoot { resume, .. }) => Some((
+            OfferActivationCarrier::DeferredLife,
+            outermost_mana_root(resume),
+        )),
+        _ => None,
+    }
+}
+
+/// CR 605.3a: the root of a mana ability activated inside another mana
+/// ability's own payment window is the outer activation's root.
+fn outermost_mana_root(resume: &ManaAbilityResume) -> &ManaAbilityResume {
+    match resume {
+        ManaAbilityResume::ManaAbilityManaPayment {
+            pending_mana_ability,
+        } => outermost_suspended_root(pending_mana_ability),
+        resume => resume,
+    }
+}
+
+fn outermost_suspended_root(
+    pending: &crate::types::game_state::PendingManaAbility,
+) -> &ManaAbilityResume {
+    &pending.suspended_chain().last().unwrap_or(pending).resume
+}
+
+/// CR 605.3b + CR 616.1: the root of a mana ability whose cost move is parked
+/// — the outermost suspended parent's resume, which a pause promotes into
+/// place (`mana_abilities::promote_cost_move_resume_chain`).
+fn parked_cost_move_mana_root(state: &GameState) -> Option<&ManaAbilityResume> {
+    let Some(PendingCostMoveResume::ManaAbilityPayment { pending, cursor }) =
+        state.pending_cost_move_resume.as_ref()
+    else {
+        return None;
+    };
+    let (mut pending, mut cursor) = (pending.as_ref(), cursor);
+    while let Some(parent) = cursor.parent.as_deref() {
+        pending = parent.pending.as_ref();
+        cursor = &parent.cursor;
+    }
+    Some(outermost_suspended_root(pending))
 }
 
 pub(super) fn handle_ward_discard_choice(
@@ -6985,8 +7354,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OpponentMayChoice {
             player: PlayerId(0),
@@ -7393,8 +7764,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
@@ -7429,8 +7802,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
@@ -7471,8 +7846,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
@@ -7510,8 +7887,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
@@ -7547,8 +7926,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
@@ -7583,8 +7964,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
@@ -7619,8 +8002,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),

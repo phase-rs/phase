@@ -21,6 +21,8 @@
 //!   you lose the game.\nWhenever Phage deals combat damage to a creature, destroy that
 //!   creature. It can't be regenerated.\nWhenever Phage deals combat damage to a player,
 //!   that player loses the game." (a trigger-level intervening-if, CR 603.4)
+//! - Kathril, Aspect Warper: "When Kathril enters, put a flying counter on any creature
+//!   you control if a creature card in your graveyard has flying." (effect-level condition)
 //! - Josu Vess, Lich Knight: "Kicker {5}{B} (You may pay an additional {5}{B} as you
 //!   cast this spell.)\nMenace\nWhen Josu Vess enters, if he was kicked, create eight 2/2
 //!   black Zombie Knight creature tokens with menace."
@@ -42,12 +44,16 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::own_triggers_on_entry;
 use engine::types::ability::{
-    AbilityCondition, AbilityDefinition, ChosenAttribute, Effect, TriggerDefinition,
+    AbilityCondition, AbilityDefinition, AdditionalCostPaymentSource, ChosenAttribute, Effect,
+    TriggerCondition, TriggerDefinition,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastOfferKind, GameState, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastOfferKind, GameState, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::KeywordKind;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -56,6 +62,9 @@ use engine::types::zones::Zone;
 
 const ORACLE: &str = "Thassa's Oracle";
 const ELESH_NORN: &str = "Elesh Norn, Mother of Machines";
+const REFLECTION: &str = "Mystic Reflection";
+const BEARS: &str = "Grizzly Bears";
+const VISIONARY: &str = "Elvish Visionary";
 
 fn db() -> CardDatabase {
     CardDatabase::from_integration_fixture().expect("integration fixture should load")
@@ -382,10 +391,58 @@ fn e7_an_intervening_if_on_a_cast_fact_is_not_answered_from_the_scratch() {
 }
 
 #[test]
-fn e8_an_effect_level_kicker_gate_is_neither_excluded_nor_evaluated() {
-    // CR 702.33d: the kicker was paid. The parse places the "if he was kicked" gate on
-    // the effect, which is checked as the ability resolves, so the definition is
-    // returned with the gate unevaluated.
+fn e8_an_effect_level_condition_is_returned_unevaluated() {
+    // CR 603.4 + CR 608.2h: Kathril's enters ability triggers even with an
+    // empty graveyard. Its flying condition is checked when the effect applies.
+    let (runner, kathril) = own_spell_on_stack(
+        "Kathril, Aspect Warper",
+        &[
+            ManaType::White,
+            ManaType::Black,
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Green,
+        ],
+        false,
+    );
+    let state = runner.state();
+    assert!(
+        state.players[0].graveyard.is_empty(),
+        "reach: the flying condition is false"
+    );
+    let printed_execute = state.objects[&kathril]
+        .trigger_definitions
+        .iter_unchecked()
+        .next()
+        .and_then(|entry| entry.definition.execute.as_deref())
+        .expect("Kathril has an enters effect");
+    assert!(matches!(
+        printed_execute.condition,
+        Some(AbilityCondition::QuantityCheck { .. })
+    ));
+
+    let triggers = own_triggers_on_entry(state, kathril);
+    assert_eq!(triggers.len(), 1, "one enters trigger, got {triggers:?}");
+    assert!(triggers[0].condition.is_none());
+    let execute = triggers[0]
+        .execute
+        .as_deref()
+        .expect("flying counter effect");
+    assert!(matches!(
+        *execute.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Keyword(KeywordKind::Flying),
+            ..
+        }
+    ));
+    assert_eq!(execute.condition, printed_execute.condition);
+    assert_read_only(state, kathril, Zone::Stack, 1);
+}
+
+#[test]
+fn e8_sibling_a_paid_kicker_intervening_if_is_excluded_from_the_forecast() {
+    // CR 603.4 + CR 702.33d: Josu's condition belongs to the trigger. The
+    // live spell was kicked, but the forecast excludes intervening-if clauses.
     let (runner, josu) = own_spell_on_stack("Josu Vess, Lich Knight", &[ManaType::Black; 10], true);
     let state = runner.state();
     // A creature spell carries no spell ability, so its kicker is read from the
@@ -402,20 +459,25 @@ fn e8_an_effect_level_kicker_gate_is_neither_excluded_nor_evaluated() {
         state.players[0].mana_pool.is_empty(),
         "reach: P0 paid all ten mana"
     );
-    let triggers = own_triggers_on_entry(state, josu);
-    assert_eq!(triggers.len(), 1, "one enters trigger, got {triggers:?}");
-    let trigger = &triggers[0];
+    let trigger = &state.objects[&josu]
+        .trigger_definitions
+        .iter_unchecked()
+        .next()
+        .expect("Josu has an enters trigger")
+        .definition;
     assert!(
-        trigger.condition.is_none()
-            && trigger.execute.as_deref().is_some_and(|execute| {
-                matches!(*execute.effect, Effect::Token { .. })
-                    && matches!(
-                        execute.condition,
-                        Some(AbilityCondition::AdditionalCostPaid { .. })
-                    )
-            }),
-        "the token creation rides out with its kicker gate unevaluated, got {trigger:?}"
+        matches!(
+            trigger.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Kicker,
+                ..
+            })
+        ) && trigger.execute.as_deref().is_some_and(|execute| {
+            matches!(*execute.effect, Effect::Token { .. }) && execute.condition.is_none()
+        }),
+        "the printed kicker gates the trigger, got {trigger:?}"
     );
+    assert!(own_triggers_on_entry(state, josu).is_empty());
     assert_read_only(state, josu, Zone::Stack, 1);
 }
 
@@ -568,4 +630,215 @@ fn e10_a_spell_cast_transformed_is_read_back_face_up() {
             && state.stack_paid_facts[&siege] == paid_before,
         "the read leaves the Siege spell and its paid facts as they were"
     );
+}
+
+fn pass_to_resolve(runner: &mut GameRunner) {
+    for _ in 0..2 {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("each player passes priority");
+    }
+}
+
+/// P1 resolves a printed Mystic Reflection for each donor before P0 casts Oracle.
+fn reflected_oracle_on_stack(
+    donors: &[&str],
+    earlier_entrant: Option<&str>,
+) -> (GameRunner, ObjectId) {
+    let db = db();
+    let mut scenario = GameScenario::new_n_player(2, 0x5e11);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Forest"]);
+    let oracle = scenario.add_real_card(P0, ORACLE, Zone::Hand, &db);
+    let earlier = earlier_entrant.map(|name| scenario.add_real_card(P0, name, Zone::Hand, &db));
+    let reflections: Vec<_> = donors
+        .iter()
+        .map(|donor| {
+            (
+                scenario.add_real_card(P1, REFLECTION, Zone::Hand, &db),
+                scenario.add_real_card(P1, donor, Zone::Battlefield, &db),
+            )
+        })
+        .collect();
+    let mut p0_mana = mana(&[ManaType::Blue; 2]);
+    if earlier.is_some() {
+        p0_mana.extend(mana(&[ManaType::Green; 2]));
+    }
+    scenario.with_mana_pool(P0, p0_mana);
+    scenario.with_mana_pool(P1, mana(&vec![ManaType::Blue; 2 * reflections.len()]));
+    let mut runner = scenario.build();
+    for (reflection, donor) in reflections {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes priority to P1");
+        runner.cast(reflection).target_object(donor).commit();
+        pass_to_resolve(&mut runner);
+        let state = runner.state();
+        assert_eq!(state.objects[&reflection].zone, Zone::Graveyard);
+        assert!(state.stack.is_empty());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+    assert_eq!(
+        runner.state().pending_damage_replacements.len(),
+        donors.len(),
+        "each resolved Reflection left its one-shot replacement"
+    );
+    if let Some(earlier) = earlier {
+        runner.cast(earlier).commit();
+        pass_to_resolve(&mut runner);
+        let state = runner.state();
+        assert_eq!(state.objects[&earlier].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&earlier].name, BEARS);
+        assert!(state.stack.is_empty());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+    runner.cast(oracle).commit();
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, oracle);
+    assert!(
+        state.objects[&oracle]
+            .trigger_definitions
+            .iter_unchecked()
+            .any(|entry| chain_wins(&entry.definition)),
+        "reach: the spell still carries the Oracle's printed win trigger"
+    );
+    (runner, oracle)
+}
+
+fn assert_entrant_trigger(state: &GameState, entrant: ObjectId) {
+    assert_eq!(state.stack.len(), 1);
+    let trigger = &state.stack[0];
+    assert_eq!((trigger.source_id, trigger.controller), (entrant, P0));
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+}
+
+#[test]
+fn a_reflected_oracle_does_not_project_its_printed_win_trigger() {
+    // CR 614.12 + CR 707.5: Mystic Reflection makes Oracle enter as Bears.
+    for donors in [&[][..], &[BEARS][..]] {
+        let (mut runner, oracle) = reflected_oracle_on_stack(donors, None);
+        let had_reflection = !donors.is_empty();
+        let before = runner.state();
+        let replacements = before.pending_damage_replacements.clone();
+        let waiting = before.waiting_for.clone();
+        assert!(replacements.iter().all(|shield| !shield.is_consumed));
+        for _ in 0..2 {
+            let state = runner.state();
+            let triggers = own_triggers_on_entry(state, oracle);
+            assert_eq!(triggers.len(), usize::from(!had_reflection));
+            assert!(triggers.iter().all(chain_wins));
+            assert_eq!(state.pending_damage_replacements, replacements);
+            assert_eq!(state.waiting_for, waiting);
+            assert_read_only(state, oracle, Zone::Stack, 1);
+        }
+
+        pass_to_resolve(&mut runner);
+        let state = runner.state();
+        assert_eq!(state.objects[&oracle].zone, Zone::Battlefield);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        if had_reflection {
+            assert_eq!(state.objects[&oracle].name, BEARS);
+            assert!(state.stack.is_empty(), "Bears have no enters trigger");
+        } else {
+            assert_eq!(state.objects[&oracle].name, ORACLE);
+            assert_entrant_trigger(state, oracle);
+        }
+    }
+}
+
+#[test]
+fn a_reflected_oracle_projects_the_copied_trigger_from_its_own_entry() {
+    // CR 707.5 + CR 603.3a: the Visionary ability triggers from the entering copy.
+    let (mut runner, oracle) = reflected_oracle_on_stack(&[VISIONARY], None);
+    let state = runner.state();
+    let draw = *state
+        .library_of(P0)
+        .iter()
+        .next()
+        .expect("one draw remains");
+    let projected = own_triggers_on_entry(state, oracle);
+    assert!(matches!(
+        projected.as_slice(),
+        [def] if def.condition.is_none()
+            && def.execute.as_deref().is_some_and(|ability| matches!(*ability.effect, Effect::Draw { .. }))
+    ));
+    assert!(!projected.iter().any(chain_wins));
+
+    pass_to_resolve(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&oracle].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&oracle].name, VISIONARY);
+    assert_entrant_trigger(state, oracle);
+    pass_to_resolve(&mut runner);
+    let state = runner.state();
+    assert!(state.players[0].hand.contains(&draw));
+    assert!(state.library_of(P0).is_empty());
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
+#[test]
+fn replacement_order_with_two_reflections_leaves_no_guaranteed_trigger() {
+    // CR 616.1c + CR 616.1f: the controller orders the two copy replacements.
+    for (first, expected_name, expected_draws) in [(0, VISIONARY, 1), (1, BEARS, 0)] {
+        let (mut runner, oracle) = reflected_oracle_on_stack(&[BEARS, VISIONARY], None);
+        assert!(own_triggers_on_entry(runner.state(), oracle).is_empty());
+        pass_to_resolve(&mut runner);
+        let state = runner.state();
+        assert_eq!(state.objects[&oracle].zone, Zone::Stack);
+        assert!(matches!(
+            &state.waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0, kind: ReplacementChoiceKind::Order, candidates, ..
+            } if candidates.len() == 2
+        ));
+        let candidates = &state
+            .pending_replacement
+            .as_ref()
+            .expect("ordering prompt parks both candidates")
+            .candidates;
+        assert_eq!(candidates.len(), 2);
+        for index in [0, 1] {
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.source == ObjectId(0) && candidate.index == index));
+        }
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.index == first)
+            .expect("the selected floating replacement is offered");
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("P0 orders the two Reflections");
+        let state = runner.state();
+        assert_eq!(state.objects[&oracle].name, expected_name);
+        assert_eq!(state.objects[&oracle].zone, Zone::Battlefield);
+        if expected_draws == 1 {
+            assert_entrant_trigger(state, oracle);
+            pass_to_resolve(&mut runner);
+        }
+        let state = runner.state();
+        assert_eq!(state.players[0].hand.len(), expected_draws);
+        assert!(state.stack.is_empty());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+}
+
+#[test]
+fn a_spent_reflection_allows_the_next_oracle_to_project_its_win() {
+    // CR 614.3 + CR 614.5: the already-entered Llanowar Elves used the one-shot copy.
+    let (mut runner, oracle) = reflected_oracle_on_stack(&[BEARS], Some("Llanowar Elves"));
+    let projected = own_triggers_on_entry(runner.state(), oracle);
+    assert_eq!(projected.len(), 1);
+    assert!(chain_wins(&projected[0]));
+    pass_to_resolve(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&oracle].name, ORACLE);
+    assert_eq!(state.objects[&oracle].zone, Zone::Battlefield);
+    assert_entrant_trigger(state, oracle);
 }

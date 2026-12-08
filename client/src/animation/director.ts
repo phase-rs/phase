@@ -25,8 +25,7 @@ export interface Director {
   /**
    * Apply the one pace presentation runs at: speed preference × stack pressure.
    * The clock keeps the active beat's timer and uses this from the next arm.
-   * Calling it mid-step also makes a mounted overlay re-present that step, so
-   * `play()` calls it only before its first beat.
+   * Already-presented work retains its captured context; new steps use this pace.
    */
   setPace(pace: number): void;
   /**
@@ -146,11 +145,13 @@ function presented(step: AnimationStep): void {
 /** A hidden tab renders no frames and nobody hears it: settle the presentation at once. */
 function handleVisibilityChange(): void {
   if (!isDocumentHidden()) return;
-  // Only a presentation in progress is dropped: an idle store may still hold a
-  // flight veil, or a landed life total waiting on its commit. A flight in the
-  // air resumes when the tab returns, so its veil stays with it.
-  if (useAnimationStore.getState().activeStep) {
-    useAnimationStore.getState().clearQueue({ keepFlightVeils: true });
+  // Keep an idle store's flight veils and landed life totals: those have
+  // independent owners. Presentation tails can outlive the last queued step.
+  const state = useAnimationStore.getState();
+  if (state.activeStep) {
+    state.clearQueue({ keepFlightVeils: true });
+  } else {
+    state.cancelPresentation();
   }
 }
 
@@ -216,7 +217,10 @@ async function play(input: DirectorInput): Promise<void> {
 // be drawing flights; un-veiling here would show a card beside its own flight.
 function skip(scope: "block" | "all"): void {
   if (scope === "all") useAnimationStore.getState().clearQueue({ keepFlightVeils: true });
-  else useAnimationStore.getState().advanceStep();
+  else {
+    useAnimationStore.getState().cancelPresentation();
+    useAnimationStore.getState().advanceStep();
+  }
 }
 
 // An abandoned action never commits, so its flights must not wait for it.

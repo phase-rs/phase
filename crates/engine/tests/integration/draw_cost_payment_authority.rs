@@ -1305,6 +1305,84 @@ fn a_hand_reorder_between_recovery_and_completion_keeps_the_drawn_card() {
     );
 }
 
+/// Presentation identity, not a rules fact: a payment shadow that starts from a recovery
+/// checkpoint carries the checkpoint's older `priority_windows_opened` (serde-skipped,
+/// runtime-only). Completing the payment replaces the live state with that shadow, so the
+/// settlement must keep the live counter and the next published window must be strictly newer
+/// than every value published before it.
+///
+/// The counter is advanced on the live state with `state_mut` after the departure parked the
+/// recovered payment: the parked payment waits on the discard choice, so no ordinary boundary
+/// can publish a Priority window in between. The real completion (`SelectCards` ->
+/// `ReplayOutcome::Completed`) is driven through `apply`.
+///
+/// Revert probe: removing `shadow.priority_windows_opened = live.priority_windows_opened` from
+/// `hydrate_runtime_authorities` installs the checkpoint's counter, which repeats a published
+/// value.
+#[test]
+fn a_recovered_payment_completing_keeps_the_published_window_counter_monotonic() {
+    let (mut runner, source) = concession_board_with_hand();
+    let mut root = ResolvedAbility::new(
+        pay_cost(AbilityCost::Composite {
+            costs: vec![draw_cost(1), discard_cost()],
+        }),
+        vec![],
+        source,
+        P0,
+    );
+    root.sub_ability = None;
+    let state = runner.state_mut();
+    resolve_ability_chain(state, &root, &mut Vec::new(), 0).expect("the staged payment resolves");
+    apply(state, P0, GameAction::ChooseReplacement { index: 1 })
+        .expect("declining leg 1's Dredge accepts the draw");
+    apply(
+        state,
+        PlayerId(2),
+        GameAction::Concede {
+            player_id: PlayerId(2),
+        },
+    )
+    .expect("a player can concede at any time");
+    // Reach guard: the departure left a live recovery checkpoint and a parked discard choice.
+    assert!(
+        state
+            .payment_transaction
+            .as_ref()
+            .is_some_and(|transaction| transaction.recovered.is_some()),
+        "the departure kept a recovery checkpoint"
+    );
+    let WaitingFor::DiscardChoice { cards, .. } = &state.waiting_for else {
+        panic!("the discard leg owns the cursor: {:?}", state.waiting_for);
+    };
+    let discard = cards[0];
+    let checkpoint_counter = state
+        .payment_transaction
+        .as_ref()
+        .and_then(|transaction| transaction.recovered.as_ref())
+        .map(|checkpoint| checkpoint.state.priority_windows_opened)
+        .expect("the checkpoint is live");
+    state.priority_windows_opened = checkpoint_counter + 5;
+    let published_before = state.priority_windows_opened;
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SelectCards {
+            cards: vec![discard],
+        },
+    )
+    .expect("the discard completes the payment");
+
+    let state = runner.state();
+    assert!(state.payment_transaction.is_none(), "the payment completed");
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert!(
+        state.priority_windows_opened > published_before,
+        "the completion publishes a window newer than every earlier one          (checkpoint {checkpoint_counter}, published {published_before}, now {})",
+        state.priority_windows_opened
+    );
+}
+
 /// Abundance, verbatim Oracle text: an interactive draw substitute with a
 /// land/nonland choice and a bottom-ordering prompt.
 const ABUNDANCE_ORACLE: &str = "If you would draw a card, you may instead choose land or \
@@ -1846,8 +1924,7 @@ fn a_nonactive_composite_draw_cost_activation_resumes_its_retained_suffix() {
 
 /// A three-player board at P0's main phase with `stack` on the stack, P0 at
 /// `energy`, and P0 and P1 auto-passing until the stack is empty.
-fn auto_pass_board(energy: u32, stack: Vec<StackEntry>) -> GameRunner {
-    let mut scenario = GameScenario::new_n_player(3, 42);
+fn auto_pass_board(mut scenario: GameScenario, energy: u32, stack: Vec<StackEntry>) -> GameRunner {
     scenario.at_phase(Phase::PreCombatMain);
     let mut runner = scenario.build();
     let state = runner.state_mut();
@@ -1896,17 +1973,36 @@ fn ability_on_stack(id: u64, controller: PlayerId, effect: Effect) -> StackEntry
 /// it exactly.
 #[test]
 fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    // Elesh Norn, Grand Cenobite: "Vigilance\nOther creatures you control get +2/+2.\nCreatures your opponents control get -2/-2."
+    // Rumbling Baloth is a textless 4/4. The existing energy-overflow stack below is fault
+    // injection, not a printed ability. Nearest Fabrication Module:
+    // "Whenever you get one or more {E} (energy counters), put a +1/+1 counter on target creature you control.\n{4}, {T}: You get {E}."
+    let db = crate::support::shared_card_db().expect("required Norn/Baloth fixtures");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let norn = scenario.add_real_card(
+        PlayerId(2),
+        "Elesh Norn, Grand Cenobite",
+        Zone::Battlefield,
+        db,
+    );
+    let baloth = scenario.add_real_card(P1, "Rumbling Baloth", Zone::Battlefield, db);
     let gain = Effect::GainEnergy {
         amount: QuantityExpr::Fixed { value: 2 },
     };
     let mut runner = auto_pass_board(
+        scenario,
         u32::MAX - 1,
         vec![
             ability_on_stack(101, P0, gain),
             ability_on_stack(102, P0, Effect::NoOp),
         ],
     );
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(runner.state().objects[&baloth].power, Some(2));
+    let incarnation = runner.state().objects[&baloth].incarnation;
     let stack_before = runner.state().stack.clone();
+    let window_before = runner.state().priority_windows_opened;
 
     let published = apply(
         runner.state_mut(),
@@ -1931,7 +2027,37 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
     );
     assert_eq!(state.players[P0.0 as usize].energy, u32::MAX - 1);
     assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
+    // CR 104.3a: this is the committed departure published after its follow-up
+    // failed (`reject_or_publish_departure`), an applied boundary that ends at Priority: it
+    // opens exactly one new window.
+    assert_eq!(
+        state.priority_windows_opened,
+        window_before + 1,
+        "the published departure opens a new priority window"
+    );
 
+    let glows = |events: &[GameEvent]| {
+        events
+            .iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .filter(|e| e["data"]["kind"] == "BoundaryPresentation")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        glows(&published.events),
+        vec![serde_json::json!({"type":"PowerToughnessChanged","data":{
+            "object_id":baloth,"incarnation":incarnation,"kind":"BoundaryPresentation",
+            "power":4,"toughness":4,"power_delta":2,"toughness_delta":2
+        }})]
+    );
+    assert!(!runner.state().battlefield.contains(&norn));
+    assert_eq!(runner.state().objects[&baloth].power, Some(4));
+    let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+        runner.state(),
+        Some(P1),
+    ))
+    .unwrap();
+    assert_eq!(wire["state"]["objects"][baloth.0.to_string()]["power"], 4);
     // The next ordinary action carries no concession: its own failing tail
     // rejects it and restores the state exactly.
     let committed = runner.state().clone();
@@ -1944,6 +2070,33 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
     assert_eq!(runner.state().stack, committed.stack);
     assert_eq!(runner.state().players, committed.players);
     assert_eq!(runner.state().waiting_for, committed.waiting_for);
+    // Each seat owns its own request; cancelling P0 cannot revoke P1's pass.
+    for (player, other) in [(P0, P1), (P1, P0)] {
+        assert!(
+            runner.state().auto_pass.contains_key(&player),
+            "{player:?} still holds its own request before cancelling"
+        );
+        let cancelled = apply(runner.state_mut(), player, GameAction::CancelAutoPass).unwrap();
+        assert!(glows(&cancelled.events).is_empty());
+        assert!(!runner.state().auto_pass.contains_key(&player));
+        // The first cancel must leave the other seat's request in place; the second leaves none.
+        assert_eq!(
+            runner.state().auto_pass.contains_key(&other),
+            player == P0,
+            "cancelling {player:?} must not touch {other:?}'s request"
+        );
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P0
+    ));
+    let successful = apply(runner.state_mut(), P0, GameAction::PassPriority).unwrap();
+    assert!(glows(&successful.events).is_empty());
+    // The pass moved priority on to P1 rather than leaving it with P0.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
 }
 
 /// The concession board, P0 paying `Composite[draw, discard]`: leg 1's Dredge
@@ -2255,6 +2408,7 @@ fn second_concession_board(rider: Option<Effect>, stack: Vec<StackEntry>) -> Gam
 /// failed energy change skipped) was not kept.
 fn assert_second_departure_retires_the_checkpoint(runner: &mut GameRunner) {
     let hand_before = runner.state().players[P0.0 as usize].hand.clone();
+    let window_before = runner.state().priority_windows_opened;
     let published = apply(
         runner.state_mut(),
         PlayerId(2),
@@ -2272,6 +2426,20 @@ fn assert_second_departure_retires_the_checkpoint(runner: &mut GameRunner) {
     );
     let state = runner.state();
     assert!(state.players[2].is_eliminated);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "reach: the published departure ends at ordinary Priority"
+    );
+    // CR 104.3a: the departure is an applied boundary that ends at Priority, so
+    // it opens exactly one new window (through the ordinary boundary here; the committed
+    // departure's own publication is asserted in
+    // `a_concession_is_published_when_its_auto_pass_tail_overflows`). Read before
+    // `checked_round_trip`, which resets the serde-skipped counter.
+    assert_eq!(
+        state.priority_windows_opened,
+        window_before + 1,
+        "the published departure opens a new priority window"
+    );
     assert!(
         state.payment_transaction.is_none(),
         "a recovery that cannot include the departure is retired, not kept stale"

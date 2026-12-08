@@ -1301,9 +1301,23 @@ fn ulalek_bulk_copy_preserves_the_skaab_event_batch_through_staged_restore() {
             WaitingFor::Priority { .. } => {
                 act(&mut runner, GameAction::PassPriority);
             }
+            WaitingFor::OrderTriggers { ref triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                act(&mut runner, GameAction::OrderTriggers { order });
+            }
             ref waiting => panic!("unexpected combat prompt {waiting:?}"),
         }
     }
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|entry| entry.source_id == skaab)
+            .count(),
+        1,
+        "simultaneous damage to both opponents creates one Skaab trigger"
+    );
     let original = top(&runner);
     assert_eq!(runner.state().stack.last().unwrap().source_id, skaab);
     assert_eq!(

@@ -153,6 +153,7 @@ fn parse_where_x_is_self_stat(input: &str) -> OracleResult<'_, QuantityRef> {
         value(
             QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("'s power"),
         ),
@@ -2098,9 +2099,18 @@ pub(crate) fn parse_static_line_inner(
     // "Creatures" from falling through to the subtype path (A1 fix: 162+ cards).
     if let Some(rest_tp) = nom_tag_tp(&tp, "creatures you control ") {
         let after_prefix = rest_tp.original;
-        let (filter, predicate_text) = if let Some((owned_prop, rest)) =
-            strip_negated_ownership_qualifier(after_prefix)
+        let (filter, predicate_text) = if let Some((properties, predicate)) =
+            parse_attachment_static_boundary(&rest_tp).ok()?
         {
+            (
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(properties),
+                ),
+                predicate,
+            )
+        } else if let Some((owned_prop, rest)) = strip_negated_ownership_qualifier(after_prefix) {
             // CR 108.3 + CR 109.4: "Creatures you control but don't own …"
             // (Laughing Jasper Flint). Preserve the negated-ownership axis the
             // controller-prefix arm would otherwise drop.
@@ -2179,12 +2189,22 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "Other creatures you control [with counter condition] get/have ..." ---
-    // CR 613.7: "Other" excludes the source permanent itself via FilterProp::Another.
+    // CR 611.3a: "Other" excludes the source permanent itself via FilterProp::Another.
     if let Some(rest_tp) = nom_tag_tp(&tp, "other creatures you control ") {
         let after_prefix = rest_tp.original;
-        let (filter, predicate_text) = if let Some((mut props, rest)) =
-            strip_with_qualifier_prefix(after_prefix)
+        let (filter, predicate_text) = if let Some((mut properties, predicate)) =
+            parse_attachment_static_boundary(&rest_tp).ok()?
         {
+            properties.push(FilterProp::Another);
+            (
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(properties),
+                ),
+                predicate,
+            )
+        } else if let Some((mut props, rest)) = strip_with_qualifier_prefix(after_prefix) {
             props.push(FilterProp::Another);
             (
                 TargetFilter::Typed(

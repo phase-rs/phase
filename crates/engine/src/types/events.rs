@@ -30,6 +30,14 @@ use super::player::{PlayerCounterKind, PlayerId};
 use super::stickers::StickerKind;
 use super::zones::Zone;
 
+/// Provenance of an effective P/T report; only committed boundary reports animate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PowerToughnessChangeKind {
+    #[default]
+    LayerReevaluation,
+    BoundaryPresentation,
+}
+
 /// CR 121.1: Default `nth_in_step` for `CardDrawn` events deserialized from
 /// older serialized state that predates the field. `1` means "first draw" —
 /// the most permissive default for `ExceptFirstDrawInDrawStep` evaluators
@@ -954,6 +962,7 @@ impl EventObjectSnapshot {
             // follow-up (option a): snapshot prepared onto EventObjectSnapshot.
             | FilterProp::Prepared
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             // CR 108.2 + CR 108.2b: event snapshots retain token status but not whether
             // a nontoken object is a copy, so card representation cannot be reconstructed.
@@ -1800,9 +1809,11 @@ pub enum GameEvent {
         /// happened *to*, frozen at the instruction that caused it.
         ///
         /// `None` for ordinary completions, whose observers do not interrogate a subject.
-        /// `Some` for Connive (CR 701.50a), where the conniver may leave the battlefield —
-        /// or return as a new incarnation at the same `source_id` — before the completion
-        /// event's triggers are matched. Boxed to keep `GameEvent`'s size down.
+        /// `Some` for Connive (CR 701.50a), Attach, RevealUntil and GiveControl. For Connive
+        /// the conniver may leave the battlefield — or return as a new incarnation at the
+        /// same `source_id` — before the completion event's triggers are matched.
+        /// `targeting::extract_source_from_event` treats the subject as the event's named
+        /// object (CR 608.2k). Boxed to keep `GameEvent`'s size down.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<Box<EventObjectSnapshot>>,
     },
@@ -1844,6 +1855,11 @@ pub enum GameEvent {
     },
     BlockersDeclared {
         assignments: Vec<(ObjectId, ObjectId)>,
+        /// CR 400.7 + CR 509.3a: the exact blocker incarnation for each
+        /// assignment, parallel to `assignments`. Legacy and synthetic events
+        /// may leave this empty; those callers retain the bare-id fallback.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocker_incarnations: Vec<Option<u64>>,
     },
     /// CR 509.3c + CR 509.3e: An attacker-side becomes-blocked occurrence whose
     /// referent is the ATTACKER. Raw form: an effect or an entering blocker
@@ -2436,14 +2452,17 @@ pub enum GameEvent {
         source_id: ObjectId,
         tallies: Vec<(String, u32)>,
     },
-    /// Emitted when layer re-evaluation changes a creature's effective power/toughness.
-    /// Generic event — not tied to any specific card or effect.
+    /// Effective characteristic readings, not a replacement for rules observations.
     PowerToughnessChanged {
         object_id: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
+        #[serde(default)]
+        kind: PowerToughnessChangeKind,
         power: i32,
         toughness: i32,
-        power_delta: i32,
-        toughness_delta: i32,
+        power_delta: i64,
+        toughness_delta: i64,
     },
     /// CR 702.85a: Cascade exiled the entire library (or whatever remained
     /// after replacement effects) without finding a nonland card with
@@ -2475,6 +2494,25 @@ pub enum GameEvent {
 }
 
 impl GameEvent {
+    /// Widen operands before subtraction: every difference of i32 readings is exact.
+    pub(crate) fn power_toughness_change(
+        object_id: ObjectId,
+        incarnation: u64,
+        kind: PowerToughnessChangeKind,
+        before: (i32, i32),
+        after: (i32, i32),
+    ) -> Self {
+        Self::PowerToughnessChanged {
+            object_id,
+            incarnation: Some(incarnation),
+            kind,
+            power: after.0,
+            toughness: after.1,
+            power_delta: i64::from(after.0) - i64::from(before.0),
+            toughness_delta: i64::from(after.1) - i64::from(before.1),
+        }
+    }
+
     /// CR 601.2h + CR 601.2i: Capture the completed cast from its stack object.
     pub(crate) fn spell_cast(
         state: &super::game_state::GameState,
@@ -2913,6 +2951,33 @@ mod tests {
     }
 
     #[test]
+    fn ability_activated_fixed_count_exile_cost_round_trips() {
+        // A production-shaped activation event carrying a fixed-count exile
+        // cost (Psychatog's "Exile two cards from your graveyard") round-trips
+        // through serde_json. serde_json decodes the count via `visit_u64`; the
+        // WASM `visit_i64` arm is covered by phase-ast's
+        // `exile_cost_count_accepts_wasm_integer_dispatch`.
+        let original = GameEvent::AbilityActivated {
+            player_id: PlayerId(1),
+            source_id: ObjectId(9),
+            kind: ActivatedAbilityKind::Mana,
+            departed_source_lki: None,
+            trigger_state: ActivationTriggerState::Pending,
+            stack_entry: None,
+            activation_cost: BoundActivationCost::Cost(Box::new(AbilityCost::Exile {
+                count: 2,
+                zone: Some(Zone::Graveyard),
+                filter: None,
+            })),
+            loyalty_counters_removed: None,
+        };
+        let json = serde_json::to_value(&original).unwrap();
+        assert_eq!(json["data"]["activation_cost"]["Cost"]["count"], 2);
+        let back: GameEvent = serde_json::from_value(json).unwrap();
+        assert_eq!(back, original);
+    }
+
+    #[test]
     fn bound_activation_cost_of_definition_distinguishes_unknown_costless_and_cost() {
         // CR 602.1a: no binding is `Unknown`; a bound definition without a cost
         // is `Costless`, never confused with `Unknown`; otherwise its cost.
@@ -3021,6 +3086,8 @@ mod tests {
     fn power_toughness_changed_roundtrips() {
         let event = GameEvent::PowerToughnessChanged {
             object_id: ObjectId(7),
+            incarnation: Some(0),
+            kind: PowerToughnessChangeKind::LayerReevaluation,
             power: 5,
             toughness: 6,
             power_delta: 2,
@@ -3282,5 +3349,48 @@ mod attacked_referent_snapshot_tests {
             }),
             EventObjectFilterSupport::PermanentDomainFalse
         ));
+    }
+}
+
+#[cfg(test)]
+mod pt_wire_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn power_toughness_json_preserves_every_i32_difference() {
+        // Grizzly Bears (textless 2/2) identity; cached extremes are representation fixtures,
+        // not a claim of a living creature with negative toughness.
+        for (old, new) in [
+            (-1, i32::MAX),
+            (i32::MAX, -2),
+            (i32::MIN, i32::MAX),
+            (i32::MAX, i32::MIN),
+            (i32::MAX, -1),
+        ] {
+            let delta = i64::from(new) - i64::from(old);
+            for kind in ["LayerReevaluation", "BoundaryPresentation"] {
+                for stamp in [None, Some(0_u64), Some(7)] {
+                    let mut data = json!({"object_id": 7, "kind": kind,
+                        "power": new, "toughness": old, "power_delta": delta, "toughness_delta": -delta});
+                    if let Some(stamp) = stamp {
+                        data["incarnation"] = json!(stamp);
+                    }
+                    let wire = json!({"type": "PowerToughnessChanged", "data": data});
+                    let event: GameEvent =
+                        serde_json::from_value(wire.clone()).expect("exact i64 deltas decode");
+                    assert_eq!(serde_json::to_value(event).unwrap(), wire);
+                    assert_eq!(i64::from(new) - delta, i64::from(old));
+                }
+            }
+        }
+        let legacy: GameEvent = serde_json::from_value(json!({
+            "type":"PowerToughnessChanged",
+            "data":{"object_id":7,"power":5,"toughness":5,"power_delta":3,"toughness_delta":3}
+        }))
+        .unwrap();
+        let wire = serde_json::to_value(legacy).unwrap();
+        assert_eq!(wire["data"]["kind"], "LayerReevaluation");
+        assert!(wire["data"].get("incarnation").is_none());
     }
 }

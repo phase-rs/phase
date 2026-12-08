@@ -619,6 +619,7 @@ fn a_delayed_mass_zone_move_keeps_its_creation_event_referent() {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         delayed.sub_ability = None;
         delayed.else_ability = None;
@@ -817,6 +818,7 @@ fn a_delayed_mass_move_does_not_affect_a_blinked_and_returned_referent() {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         delayed.sub_ability = None;
         delayed.else_ability = None;

@@ -92,7 +92,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::parsed_clause;
 use super::oracle_ir::context::{
-    ChainPriorPublishers, ParseContext, ResolvedChainRoot, SpellAnaphorBinding,
+    ChainPriorPublishers, ParseContext, PrintedActivationBody, ResolvedChainRoot,
+    SpellAnaphorBinding,
 };
 use super::oracle_ir::diagnostic::ClauseGapKind;
 use super::oracle_ir::diagnostic::OracleDiagnostic;
@@ -2458,7 +2459,8 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. } => {
             target_filter_uses_filter_prop(filter, pred)
         }
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power { target_slot: crate::types::ability::PowerTargetSlot::Announces(filter), .. }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
             target_filter_uses_filter_prop(filter, pred)
         }
@@ -2653,6 +2655,7 @@ fn player_filter_uses_filter_prop(
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -6098,6 +6101,7 @@ fn ltb_return_of_exiled_by_source(effect: &Effect) -> Option<Effect> {
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     })
 }
 
@@ -10235,26 +10239,80 @@ fn parse_normalized_oracle_ir(
     finalize_document_relations(doc, types)
 }
 
-fn activation_zone_from_self_cost(cost: &AbilityCost) -> Option<Zone> {
+// Walk the required payments in order. Alternatives and multiplied payments
+// do not establish an unconditional single payment.
+fn find_mandatory_cost<'a, T>(
+    cost: &'a AbilityCost,
+    classify: impl Fn(&'a AbilityCost) -> Option<T> + Copy,
+) -> Option<T> {
     match cost {
+        AbilityCost::Composite { costs } => costs
+            .iter()
+            .find_map(|cost| find_mandatory_cost(cost, classify)),
+        AbilityCost::OneOf { .. } | AbilityCost::PerCounter { .. } => None,
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => classify(cost),
+    }
+}
+
+// The outer option identifies a self-exile payment. The inner option keeps
+// an implicit origin distinct from an explicitly named activation zone.
+fn mandatory_self_exile_zone(cost: &AbilityCost) -> Option<&Option<Zone>> {
+    if let AbilityCost::Exile {
+        filter: Some(TargetFilter::SelfRef),
+        zone,
+        count: 1,
+    } = cost
+    {
+        Some(zone)
+    } else {
+        None
+    }
+}
+
+fn activation_zone_from_self_cost(cost: &AbilityCost) -> Option<Zone> {
+    find_mandatory_cost(cost, |cost| match cost {
         AbilityCost::Discard {
             self_scope: crate::types::ability::DiscardSelfScope::SourceCard,
             ..
         } => Some(Zone::Hand),
-        AbilityCost::Exile {
-            filter: Some(TargetFilter::SelfRef),
-            zone: Some(zone),
-            ..
-        } => Some(*zone),
         AbilityCost::Sacrifice(sacrifice) if sacrifice.target == TargetFilter::SelfRef => {
             Some(Zone::Battlefield)
         }
         // CR 113.6j: an ability whose cost reveals its own card from hand
         // ("Reveal this card from your hand") functions from the hand.
         AbilityCost::Reveal { filter: None, .. } => Some(Zone::Hand),
-        AbilityCost::Composite { costs } => costs.iter().find_map(activation_zone_from_self_cost),
-        _ => None,
-    }
+        _ => mandatory_self_exile_zone(cost).copied().flatten(),
+    })
 }
 
 /// Effect-side companion to `activation_zone_from_self_cost`.
@@ -10338,7 +10396,7 @@ fn activation_zone_from_self_effect(def: &AbilityDefinition) -> Option<Zone> {
 /// (Scavenge), which is auto-paid and never back-referenced as a cost-paid
 /// object. Recurses into `Composite`.
 fn non_self_exile_cost_zone(cost: &AbilityCost) -> Option<Zone> {
-    match cost {
+    find_mandatory_cost(cost, |cost| match cost {
         AbilityCost::Exile {
             filter: Some(TargetFilter::SelfRef),
             ..
@@ -10347,9 +10405,8 @@ fn non_self_exile_cost_zone(cost: &AbilityCost) -> Option<Zone> {
             zone: Some(zone @ (Zone::Hand | Zone::Graveyard)),
             ..
         } => Some(*zone),
-        AbilityCost::Composite { costs } => costs.iter().find_map(non_self_exile_cost_zone),
         _ => None,
-    }
+    })
 }
 
 fn parse_activated_ability_ir(
@@ -10377,6 +10434,10 @@ fn parse_activated_ability_ir(
     // reference. Restored after the effect parse — no leak to sibling abilities.
     let prev_exile_zone = ctx.current_ability_exile_cost_zone.take();
     ctx.current_ability_exile_cost_zone = non_self_exile_cost_zone(&cost);
+    let activation_body = PrintedActivationBody {
+        self_exile_origin: find_mandatory_cost(&cost, mandatory_self_exile_zone)
+            .map(|zone| zone.unwrap_or(Zone::Battlefield)),
+    };
     // CR 608.2k: likewise expose the cost's payment components (the
     // `AbilityCost` classifier, one entry per component, no deduplication) so
     // "the discarded card" / "the sacrificed creature" name a cost-paid object
@@ -10394,7 +10455,9 @@ fn parse_activated_ability_ir(
 
     // Retry with `~` normalization if the first pass left an Unimplemented node
     // or emitted a target-fallback warning.
+    let previous_body = ctx.pending_printed_activation_body.replace(activation_body);
     let mut ir = parse_activated_ability_ir_with_self_ref_fallback(&effect_text, card_name, ctx);
+    ctx.pending_printed_activation_body = previous_body;
 
     ctx.current_ability_exile_cost_zone = prev_exile_zone;
     ctx.current_ability_cost_components = prev_cost_components;
@@ -13784,7 +13847,13 @@ fn parse_loyalty_ability_ir(
     };
     ctx.subject = None;
     ctx.actor = None;
+    let previous_body = ctx
+        .pending_printed_activation_body
+        .replace(PrintedActivationBody {
+            self_exile_origin: None,
+        });
     let mut ir = parse_ability_ir_with_context(effect_text, AbilityKind::Activated, ctx);
+    ctx.pending_printed_activation_body = previous_body;
     ir.shell.cost = Some(cost);
     ir.shell.description = Some(description.to_string());
     if has_supported_restrictions {
@@ -15247,6 +15316,7 @@ pub(super) fn parse_activated_ability_ir_with_self_ref_fallback(
     ctx: &mut ParseContext,
 ) -> AbilityIr {
     // Pre-diagnostics stay in ctx naturally — only manage trial-parse diagnostics.
+    let activation_body = ctx.pending_printed_activation_body;
     let pre_snapshot = ctx.diagnostics.len();
 
     ctx.subject = None;
@@ -15274,6 +15344,7 @@ pub(super) fn parse_activated_ability_ir_with_self_ref_fallback(
 
     ctx.subject = None;
     ctx.actor = None;
+    ctx.pending_printed_activation_body = activation_body;
     let alt = parse_activated_effect_ir(&normalized, ctx);
     let alt_has_target_fallback = ctx.diagnostics[pre_snapshot..]
         .iter()

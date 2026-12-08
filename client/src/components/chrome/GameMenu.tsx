@@ -1,7 +1,6 @@
 import {
   useEffect,
   useRef,
-  useState,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -15,6 +14,7 @@ import { VolumeControl } from "./VolumeControl.tsx";
 import { clearGame } from "../../stores/gameStore.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { displayedBuildHash } from "../../services/buildInfo.ts";
 import { useCardDataMeta } from "../../hooks/useCardDataMeta.ts";
 import { useConcedeHandler } from "../../hooks/useConcedeHandler.ts";
@@ -49,6 +49,12 @@ interface GameMenuProps {
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   onHelpClick: () => void;
   onConcede?: () => void;
+  /** The game has ended. The menu stays open for the log and the replay
+   *  export, but offers no way out of a live game: no Concede, since there is
+   *  nothing left to concede, and no draft exit, since a live draft exit
+   *  records a loss or leaves the pod. The results screen's own exits wait
+   *  until the real result has been recorded. */
+  gameOver?: boolean;
   /** GH #1507: ask every other human player to approve rolling the game
    * back to the state before this player's last action. Online-only. */
   onRequestTakeback?: () => void;
@@ -89,6 +95,7 @@ export function GameMenu({
   menuTriggerRef,
   onHelpClick,
   onConcede,
+  gameOver = false,
   onRequestTakeback,
   takebackAudience = "table",
   showSandboxTools,
@@ -103,7 +110,12 @@ export function GameMenu({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const [open, setOpen] = useState(false);
+  // In the UI store rather than local state so page chrome painted above the
+  // board (the game-over review banner) can step out of the dropdown's way.
+  const open = useUiStore((s) => s.gameMenuOpen);
+  const setOpen = useUiStore((s) => s.setGameMenuOpen);
+  // A menu left open must not outlive this game page.
+  useEffect(() => () => setOpen(false), [setOpen]);
   const menuRef = useRef<HTMLDivElement>(null);
   const ownedMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const resolvedMenuTriggerRef = menuTriggerRef ?? ownedMenuTriggerRef;
@@ -144,7 +156,7 @@ export function GameMenu({
     }
     document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
-  }, [open]);
+  }, [open, setOpen]);
 
   return (
     <div
@@ -334,55 +346,62 @@ export function GameMenu({
             />
           )}
           <div className="my-1 border-t border-gray-700" />
-          <MenuButton
-            label={t("gameMenu.concede")}
-            variant="danger"
-            onClick={() => {
-              // Online concedes route through the confirmation dialog
-              // (`onConcede` opens it). All other modes go straight through
-              // the unified concede hook, which dispatches `Concede` to the
-              // engine before clearing local state — see useConcedeHandler.
-              if (isOnlineMode && onConcede) {
-                openSurfaceFromMenu(onConcede);
-                return;
-              }
-              setOpen(false);
-              handleConcede();
-            }}
-          />
-          <MenuButton
-            label={isDraft || isDraftPodMatch ? t("gameMenu.backToDraft") : t("gameMenu.mainMenu")}
-            onClick={() => {
-              setOpen(false);
-              if (isDraft) {
-                useDraftStore.getState().recordMatchResult(gameId, "loss").then(() => {
-                  clearGame(gameId);
-                  navigate("/draft/quick?resume=1");
-                });
-              } else if (isDraftPodMatch) {
-                // One of THREE exits from a `draft-match` game — this menu
-                // entry, `GamePage`'s game-over button, and Concede — and all
-                // three ask the same question, so all three ask
-                // `endCommanderSession`. It owns the answer and the reasoning:
-                // a pairwise pod match is mid-tournament and must survive being
-                // left, a Commander launch is the pod's last act and must not.
-                // Do not re-inline the condition here; a second copy of that
-                // rationale is how the two drift apart.
-                //
-                // This entry is reachable for the WHOLE game, not just at game
-                // over, so it is the likeliest of the three routes.
-                //
-                // `finally`, not `then` — a teardown that rejects must not
-                // strand the player in a game they have left.
-                void useMultiplayerDraftStore
-                  .getState()
-                  .endCommanderSession()
-                  .finally(() => navigate("/draft-pod"));
-              } else {
-                navigate("/");
-              }
-            }}
-          />
+          {!gameOver && (
+            <MenuButton
+              label={t("gameMenu.concede")}
+              variant="danger"
+              onClick={() => {
+                // Online concedes route through the confirmation dialog
+                // (`onConcede` opens it). All other modes go straight through
+                // the unified concede hook, which dispatches `Concede` to the
+                // engine before clearing local state — see useConcedeHandler.
+                if (isOnlineMode && onConcede) {
+                  openSurfaceFromMenu(onConcede);
+                  return;
+                }
+                setOpen(false);
+                handleConcede();
+              }}
+            />
+          )}
+          {/* A finished draft game leaves through the results screen, whose
+              exit waits for the real result to be recorded. */}
+          {!(gameOver && (isDraft || isDraftPodMatch)) && (
+            <MenuButton
+              label={isDraft || isDraftPodMatch ? t("gameMenu.backToDraft") : t("gameMenu.mainMenu")}
+              onClick={() => {
+                setOpen(false);
+                if (isDraft) {
+                  useDraftStore.getState().recordMatchResult(gameId, "loss").then(() => {
+                    clearGame(gameId);
+                    navigate("/draft/quick?resume=1");
+                  });
+                } else if (isDraftPodMatch) {
+                  // One of THREE exits from a `draft-match` game — this menu
+                  // entry, `GamePage`'s game-over button, and Concede — and all
+                  // three ask the same question, so all three ask
+                  // `endCommanderSession`. It owns the answer and the reasoning:
+                  // a pairwise pod match is mid-tournament and must survive being
+                  // left, a Commander launch is the pod's last act and must not.
+                  // Do not re-inline the condition here; a second copy of that
+                  // rationale is how the two drift apart.
+                  //
+                  // This entry is reachable for the whole live game, so it is the
+                  // likeliest of the three routes. Once the game is over it is
+                  // hidden, and the game-over button is the way out.
+                  //
+                  // `finally`, not `then` — a teardown that rejects must not
+                  // strand the player in a game they have left.
+                  void useMultiplayerDraftStore
+                    .getState()
+                    .endCommanderSession()
+                    .finally(() => navigate("/draft-pod"));
+                } else {
+                  navigate("/");
+                }
+              }}
+            />
+          )}
           <div className="my-1 border-t border-gray-700" />
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-1.5 text-[10px] text-slate-500">
             <a

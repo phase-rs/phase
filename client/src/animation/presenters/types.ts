@@ -227,6 +227,7 @@ export interface CardVfxPresenter {
 }
 
 export interface ChoreographyContext {
+  readonly presentationLifetime?: AbortSignal;
   readonly stepEffects: readonly StepEffect[];
   readonly owningStepMs: number;
   /** Time since the effect was offered, when a presenter declined it late and

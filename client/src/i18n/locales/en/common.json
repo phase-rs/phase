@@ -148,6 +148,8 @@
     "startGame": "Start Game",
     "startNow": "Start Now",
     "fillWithAi": "Fill With AI",
+    "hordeNeedsAiSeat": "No AI seat is left for the Horde, so Start will fail. Replace a player with AI, or re-host with an extra seat kept as AI.",
+    "hordeSeat": "Horde",
     "joinLinkCopied": "Join link copied",
     "copyJoinLink": "Copy join link: {{joinShare}}"
   },

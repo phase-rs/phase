@@ -148,6 +148,8 @@
     "startGame": "Avvia partita",
     "startNow": "Avvia ora",
     "fillWithAi": "Riempi con IA",
+    "hordeNeedsAiSeat": "Non resta alcun posto IA per l'Orda, quindi Avvia fallirà. Sostituisci un giocatore con l'IA oppure ospita di nuovo con un posto extra per l'IA.",
+    "hordeSeat": "Orda",
     "joinLinkCopied": "Link di accesso copiato",
     "copyJoinLink": "Copia link di accesso: {{joinShare}}"
   },

@@ -564,6 +564,24 @@ export type DeckCopyLimit =
  *  `commander_damage_threshold`). */
 export const U8_MAX = 255;
 
+/**
+ * Horde Magic pregame seating, mirroring the engine's `HordeSeating`
+ * (`FormatConfig::horde_seating`). Engine-resolved: the lobby renders it and
+ * never re-derives the roster or the anchor rule.
+ */
+export interface HordeSeating {
+  /** Seats the Horde occupies: one per Horde library. */
+  roster_size: number;
+  /** Smallest table that seats the whole roster plus one survivor. */
+  min_players: number;
+  /** Seats a hosted lobby reserves as AI for the Horde. */
+  reserved_seats: PlayerId[];
+  /** Where the Horde anchors under the given AI layout; null when no AI run covers the roster. */
+  anchor: PlayerId | null;
+  /** Seats designated as the Horde under `anchor`; empty when `anchor` is null. */
+  designated_seats: PlayerId[];
+}
+
 export interface FormatConfig {
   format: GameFormat;
   starting_life: number;
@@ -996,7 +1014,7 @@ export interface PhaseStop {
 }
 
 /** Standing engine preference for ordinary priority recommendations. */
-export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "FullControl";
+export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "AutoPass" | "FullControl";
 
 /** CR 117.3d: which priority representatives a Resolve All request binds.
  *  `Own` is the player-facing button — it pre-commits only the requester and so
@@ -1441,11 +1459,30 @@ export interface CastingVariantChoiceOption {
    */
   authority?: CastAuthorityChoice | null;
   /**
+   * CR 601.2a + CR 601.2b: the top-of-library permission this option is
+   * announced under. Present only when two or more top-of-library permissions
+   * admit the card and the caster must announce one: their terms differ, or
+   * each is its own once-each-turn permission.
+   */
+  library_permission?: TopOfLibraryCastLatch | null;
+  /**
    * CR 113.2c + CR 601.2b: the keyword instance whose alternative cost this
    * option pays (Deep Analysis' printed flashback or Lier's granted one).
    * Engine-authored; absent for options with no instance to elect.
    */
   alternative_cost_keyword?: Keyword | null;
+}
+
+/** CR 601.2a + CR 609.4b: the terms of a top-of-library cast permission. */
+export interface TopOfLibraryCastLatch {
+  spell_id: ObjectId;
+  source: ObjectId;
+  frequency: CastFrequency;
+  alt_cost?: SerializedAbilityCost;
+  // Mirrors the engine `ManaSpendPermission` enum (fieldless variants,
+  // serialized as bare strings).
+  mana_spend_permission?: "AnyTypeOrColor" | "AnyColor";
+  enters_modifications?: PendingEntersModifications;
 }
 
 /** CR 601.2a: one graveyard-cast permission grant: its source and the grant on it. */
@@ -2787,8 +2824,9 @@ export interface TargetSelectionProgress {
 
 export type TargetSelectionConstraint =
   | { type: "DifferentTargetPlayers" }
-  // CR 115.1 + CR 601.2c: object targets must be controlled by different players.
-  | { type: "DifferentObjectControllers" }
+  // CR 115.1 + CR 601.2c: how the chosen object targets' controllers relate
+  // (different players, or all the same player).
+  | { type: "ObjectControllers"; relation: "DoesNotShare" | "Shares" }
   // CR 115.1 + CR 601.2c + CR 400.1: object targets must come from the same
   // player-owned zone of the given kind.
   | { type: "SameZoneOwner"; zone: Zone }
@@ -4206,7 +4244,8 @@ export type GameEvent =
   | { type: "PlayerCounterChanged"; data: { player: PlayerId; counter_kind: PlayerCounterKind; delta: number } }
   | { type: "SpeedChanged"; data: { player: PlayerId; old_speed: number | null; new_speed: number | null } }
   | { type: "CreatureExploited"; data: { exploiter: ObjectId; exploiter_incarnation?: number | null; sacrificed: ObjectId } }
-  | { type: "PowerToughnessChanged"; data: { object_id: ObjectId; power: number; toughness: number; power_delta: number; toughness_delta: number } }
+  // An absent incarnation means unknown; zero is a real epoch. An absent kind defaults to the nonvisual layer report.
+  | { type: "PowerToughnessChanged"; data: { object_id: ObjectId; incarnation?: number; kind?: "LayerReevaluation" | "BoundaryPresentation"; power: number; toughness: number; power_delta: number; toughness_delta: number } }
   | { type: "RoomEntered"; data: { player_id: PlayerId; dungeon: DungeonId; room_index: number; room_name: string } }
   | { type: "BecomesPlotted"; data: { object_id: ObjectId; player_id: PlayerId } }
   | { type: "DungeonCompleted"; data: { player_id: PlayerId; dungeon: DungeonId } }
@@ -4731,6 +4770,15 @@ export interface DecisionBinding {
   authorized_actor: PlayerId;
 }
 
+/** CR 117.4: what consecutive passes would do. Mirrors
+ *  `engine::game::derived_views::PassDestination`. `Unknown`: passing is legal
+ *  but a choice or cleanup settlement can intervene. */
+export type PassDestination =
+  | { type: "Resolve" }
+  | { type: "Step"; data: Phase }
+  | { type: "NextTurn" }
+  | { type: "Unknown" };
+
 /** One engine-published shared reading; clients never reconstruct membership. */
 export interface SharedLifeView {
   current: number;
@@ -4752,6 +4800,13 @@ export interface TurnView {
 }
 
 export interface DerivedViews {
+  /** Where the viewer's next pass leads. `null` is the engine withholding it
+   *  (an explicit null on the wire); absent means a writer that predates it. */
+  pass_destination?: PassDestination | null;
+  /** The engine's own pass, as the exact interaction submission. */
+  pass_submission?: InteractionSubmission;
+  /** A shortened-shortcut refusal for the eligible viewer, or a server frame without a decision. */
+  auto_pass_refusal?: "ShortenedShortcut" | "NoDecision";
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
@@ -4771,6 +4826,13 @@ export interface DerivedViews {
   scry_prompt_id?: InteractionId;
   /** Opaque engine-issued identity of this viewer's prompt, excluding display-only data. */
   waiting_for_identity?: string;
+  /**
+   * The engine's count of priority windows opened, the same for every viewer:
+   * it advances at every applied action boundary that opens a new ordinary
+   * priority window and stays through display-only actions. Absent outside an
+   * ordinary priority window. Compare only for equality.
+   */
+  priority_window_identity?: number;
   /** Authoritative transition count; compare only for equality, including decreases. */
   state_revision?: number;
   /** Viewer-visible object ids in each player's exile pile, keyed by PlayerId. */
@@ -4951,6 +5013,16 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::mana_ability_payment`.
    */
   mana_ability_payment?: ManaAbilityPaymentView;
+  /**
+   * CR 605.3b + CR 723.5: the recorded manual mana taps that the live prompt
+   * lets the viewing player undo (`UntapLandForMana`) — including a
+   * controlled player's taps when the viewer controls that player, and none
+   * of the viewer's own while someone else controls them. Each passes the reducer's own
+   * check, so a land whose mana was already spent is absent. The board's undo
+   * affordance renders from this list alone. Omitted when empty. Mirrors
+   * `engine::game::derived_views::DerivedViews::undoable_mana_taps`.
+   */
+  undoable_mana_taps?: ObjectId[];
   /** Engine-authored Planechase state and planar-die legality. */
   planechase?: PlanechaseView | null;
   /** Engine-authored Archenemy state. */
@@ -5291,6 +5363,8 @@ export interface GameState {
   auto_pass?: Record<number, AutoPassMode>;
   phase_stops?: Record<number, PhaseStop[]>;
   priority_passing_modes?: Record<number, PriorityPassingMode>;
+  /** Viewer-private interruption of standing AutoPass, retained across reconnects. */
+  priority_passing_interrupted?: PlayerId[];
   /** CR 117.3d: the viewer's standing priority-yield preferences. */
   priority_yields?: PriorityYield[];
   /** CR 603.5: the viewer's stored "don't ask again" auto-choices for optional ("may") triggers. */
@@ -5334,6 +5408,340 @@ export interface TrustedGameStateEnvelope {
 
 /** A legacy raw save or the trusted envelope emitted by the engine worker. */
 export type PersistedGameState = GameState | TrustedGameStateEnvelope;
+
+export type GameRestoreSource = "external";
+
+export interface LocalGamePosition {
+  installation: string;
+  position: string;
+  scope: string | null;
+  resumable: boolean;
+  gameNumber: number;
+  turnNumber: number;
+}
+
+export interface LocalCheckpoint {
+  state: PersistedGameState;
+  scope: string;
+}
+
+export type LocalCapture<T> =
+  | { kind: "captured"; context: LocalGamePosition } & T
+  | { kind: "stale" };
+
+export type LocalCaptureWire = LocalCapture<{ json: string }>;
+export type LocalCaptureResult = LocalCapture<{ state: PersistedGameState }>;
+
+export type LocalPersistenceResult<T> =
+  | { kind: "captured"; captured: T }
+  | { kind: "skipped" }
+  | { kind: "failed"; message: string };
+
+interface ClientGameStateEnvelope {
+  state: GameState;
+  derived?: GameState["derived"];
+}
+
+/**
+ * Flatten the WASM ClientGameState envelope for consumers of GameState.
+ * Older builds can return a plain GameState, which passes through unchanged.
+ * See crates/engine/src/game/derived_views.rs.
+ */
+export function unwrapClientGameState(raw: unknown): GameState {
+  if (raw != null && typeof raw === "object" && "state" in raw) {
+    const wrapped = raw as ClientGameStateEnvelope;
+    return { ...wrapped.state, derived: wrapped.derived ?? wrapped.state.derived };
+  }
+  return raw as GameState;
+}
+
+export type LocalSnapshotPair = Pick<EngineSnapshot, "legalResult" | "localPosition"> & {
+  state: GameState | ClientGameStateEnvelope;
+};
+
+/** One physical mutation of the browser-local engine. */
+export type LocalMutationCommand =
+  | { kind: "action"; actor: PlayerId; action: GameAction }
+  | { kind: "proposal"; proposal: AiActionProposal }
+  | { kind: "interaction"; actor: PlayerId; submission: InteractionSubmission }
+  | { kind: "contest"; nowMs: number; aiPlayers: PlayerId[]; awayPlayers: PlayerId[]; clicks: ContestClickInput[] };
+
+export interface LocalMutationRequest {
+  command: LocalMutationCommand;
+  installation: string;
+  expectedPosition?: string;
+  captureBefore: boolean;
+}
+
+type LocalMutationOutcome = AiProposalSubmission | { status: "contest"; result: ContestDriveResult };
+
+export type LocalMutationReceipt<S, C> =
+  | { kind: "notApplied"; disposition: "stale" | "lost"; before: LocalGamePosition | null }
+  | {
+    kind: "completed";
+    before: LocalGamePosition;
+    after: LocalGamePosition | null;
+    outcome: LocalMutationOutcome;
+    checkpoint?: C;
+    pair?: { kind: "read"; snapshot: S } | { kind: "failed"; message: string };
+  };
+
+export type LocalMutationWire = LocalMutationReceipt<LocalSnapshotPair, LocalCaptureWire>;
+export type LocalMutationResult = LocalMutationReceipt<EngineSnapshot, LocalCheckpoint>;
+
+export interface LocalMutationAdmission {
+  admit: LocalInstallAdmission;
+  posted(): void;
+  settled(receipt: LocalMutationResult): void;
+  failed(mayHaveApplied: boolean): void;
+}
+
+interface LocalMutationEngine {
+  position(): LocalGamePosition | null;
+  capture(position: string): LocalCaptureWire;
+  snapshot(position: LocalGamePosition): LocalSnapshotPair;
+  action(actor: PlayerId, action: GameAction): unknown;
+  interaction(actor: PlayerId, submission: InteractionSubmission): unknown;
+  proposal(proposal: AiActionProposal): AiProposalSubmission;
+  contest(command: Extract<LocalMutationCommand, { kind: "contest" }>): unknown;
+}
+
+function mutationMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function submittedLocalAction(outcome: unknown): AiProposalSubmission {
+  if (typeof outcome === "string") throw new Error(outcome);
+  if (!isActionOutcome(outcome)) throw new Error("Engine did not return an action outcome");
+  return outcome.status === "applied"
+    ? { status: "applied", result: appliedSubmitResult(outcome) }
+    : { status: "rejected", rejection: outcome.rejection };
+}
+
+/** Pair an actual before/result/after on the same engine queue turn. */
+export function runLocalMutationInline(
+  request: LocalMutationRequest,
+  engine: LocalMutationEngine,
+): LocalMutationWire {
+  let before: LocalGamePosition | null;
+  try {
+    before = engine.position();
+  } catch (error) {
+    if (!isStateLostMessage(mutationMessage(error))) throw error;
+    return { kind: "notApplied", disposition: "lost", before: null };
+  }
+  if (!before || before.installation !== request.installation
+    || (request.expectedPosition !== undefined && before.position !== request.expectedPosition)) {
+    return { kind: "notApplied", disposition: "stale", before };
+  }
+
+  let checkpoint: LocalCaptureWire | undefined;
+  if (request.captureBefore && before.scope) {
+    try {
+      const capture = engine.capture(before.position);
+      if (capture.kind === "captured" && capture.context.position === before.position
+        && capture.context.scope === before.scope
+        && persistedGameStateView(JSON.parse(capture.json) as PersistedGameState).stack.length === 0) {
+        checkpoint = capture;
+      }
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) throw error;
+    }
+  }
+
+  const command = request.command;
+  let outcome: LocalMutationOutcome;
+  switch (command.kind) {
+    case "action":
+      outcome = submittedLocalAction(engine.action(command.actor, command.action));
+      break;
+    case "interaction":
+      outcome = submittedLocalAction(engine.interaction(command.actor, command.submission));
+      break;
+    case "proposal":
+      outcome = engine.proposal(command.proposal);
+      break;
+    case "contest": {
+      const result = engine.contest(command);
+      if (typeof result === "string") throw new Error(result);
+      outcome = { status: "contest", result: result as ContestDriveResult };
+      break;
+    }
+  }
+
+  let after: LocalGamePosition | null = null;
+  let afterError: string | undefined;
+  try {
+    after = engine.position();
+  } catch (error) {
+    afterError = mutationMessage(error);
+  }
+  const needsPair = outcome.status === "applied"
+    || (outcome.status === "contest" && (outcome.result.step === "Updated" || outcome.result.step === "Settled"));
+  let pair: Extract<LocalMutationWire, { kind: "completed" }>["pair"];
+  if (needsPair) {
+    try {
+      if (!after) throw new Error(afterError ?? "Local engine did not publish its resulting position");
+      pair = { kind: "read", snapshot: engine.snapshot(after) };
+    } catch (error) {
+      pair = { kind: "failed", message: mutationMessage(error) };
+    }
+  }
+  return {
+    kind: "completed", before, after, outcome, pair,
+    checkpoint: outcome.status === "applied" ? checkpoint : undefined,
+  };
+}
+
+export interface LocalResumeResult<S, C> {
+  snapshot: S;
+  presentation: RestoredStackAutomationPresentation;
+  eligible: number[];
+  persistence: LocalPersistenceResult<C>;
+  positionUnchanged?: boolean;
+}
+
+export type LocalResumeWireResult = LocalResumeResult<LocalSnapshotPair, LocalCaptureWire>;
+export interface LocalRecoveryIntent {
+  installation: string;
+}
+
+export interface LocalResumePreferences {
+  priorityPassingMode: PriorityPassingMode;
+  phaseStops: readonly PhaseStop[];
+}
+
+export type LocalResumeWireReply = LocalResumeWireResult
+  | { kind: "current"; snapshot: LocalSnapshotPair }
+  | { kind: "superseded" }
+  | { kind: "failed" };
+
+export type LocalResumeInstall =
+  | { kind: "installed"; result: LocalResumeResult<EngineSnapshot, PersistedGameState> }
+  | { kind: "current"; snapshot: EngineSnapshot }
+  | { kind: "superseded" }
+  | { kind: "failed" };
+
+/** The physical result for one resume, independent of permission to publish it. */
+export type LocalResumeExecution =
+  | { kind: "unposted" | "occupied" | "unknown" }
+  | { kind: "installed"; clearIfCurrent: () => Promise<boolean> };
+
+export interface LocalResumeObserver {
+  admitted(): void;
+  settled(execution: LocalResumeExecution): void;
+}
+
+/** Check and clear the local installation within the caller's serialized backend turn. */
+export function clearLocalInstallationInline(
+  expectedInstallation: string,
+  position: () => LocalGamePosition | null,
+  clear: () => void,
+): boolean {
+  if (!expectedInstallation) return false;
+  try {
+    if (position()?.installation !== expectedInstallation) return false;
+  } catch (error) {
+    if (isStateLostMessage(mutationMessage(error))) return false;
+    throw error;
+  }
+  clear();
+  return true;
+}
+
+function installLocalResumePreferences(
+  snapshot: LocalSnapshotPair,
+  viewerId: PlayerId,
+  preferences: LocalResumePreferences,
+  submit: LocalMutationEngine["action"],
+): boolean {
+  if (!snapshot.localPosition) throw new Error("Local engine did not publish its restored position");
+  const installed = unwrapClientGameState(snapshot.state);
+  const mode = installed.priority_passing_modes?.[viewerId] ?? "Standard";
+  const stops = installed.phase_stops?.[viewerId] ?? [];
+  const modeMatches = mode === preferences.priorityPassingMode;
+  const stopsMatch = stops.length === preferences.phaseStops.length
+    && stops.every(({ phase, scope }, index) =>
+      phase === preferences.phaseStops[index].phase && scope === preferences.phaseStops[index].scope);
+  if (modeMatches && stopsMatch) return true;
+  if (snapshot.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) return false;
+
+  const apply = (action: GameAction) => {
+    const outcome = submittedLocalAction(submit(viewerId, action));
+    if (outcome.status === "rejected") {
+      console.warn("[preferences] could not install gameplay preferences before resuming", outcome.rejection);
+    }
+  };
+  if (!modeMatches) apply({ type: "SetPriorityPassingMode", data: { mode: preferences.priorityPassingMode } });
+  if (!stopsMatch) apply({ type: "SetPhaseStops", data: { stops: [...preferences.phaseStops] } });
+  return false;
+}
+
+/** Run a queued local resume without yielding between install, readback and capture. */
+export function resumeLocalGameInline(
+  restore: () => void,
+  resume: () => RestoredStackAutomationPresentation,
+  snapshotAfterResume: (position?: LocalGamePosition) => LocalSnapshotPair,
+  eligibleCheckpoints: () => number[],
+  capture: (expectedPosition: string) => LocalCaptureWire,
+  recovery?: {
+    intent: LocalRecoveryIntent;
+    hasTrustedState: boolean;
+    position: () => LocalGamePosition | null;
+  },
+  gameplay?: {
+    viewerId: PlayerId;
+    preferences: LocalResumePreferences;
+    action: LocalMutationEngine["action"];
+  },
+): LocalResumeWireReply {
+  if (recovery) {
+    let live;
+    try {
+      live = recovery.position();
+    } catch (error) {
+      if (!isStateLostMessage(mutationMessage(error))) throw error;
+    }
+    if (live === null || (live && live.installation !== recovery.intent.installation)) {
+      return { kind: "superseded" };
+    }
+    if (live) return { kind: "current", snapshot: snapshotAfterResume(live) };
+    if (!recovery.hasTrustedState) return { kind: "failed" };
+  }
+  restore();
+  const restored = recovery?.position();
+  const preferencesUnchanged = !gameplay || installLocalResumePreferences(
+    snapshotAfterResume(restored ?? undefined), gameplay.viewerId, gameplay.preferences, gameplay.action,
+  );
+  const presentation = resume();
+  const after = recovery?.position();
+  const snapshot = snapshotAfterResume(after ?? undefined);
+  const position = snapshot.localPosition;
+  if (!position) throw new Error("Local engine did not publish its installed position");
+  const eligible = eligibleCheckpoints();
+  const positionUnchanged = recovery
+    ? preferencesUnchanged && !!restored && !!after
+      && restored.installation === after.installation && restored.position === after.position
+    : undefined;
+  if (!position.resumable) return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "skipped" } };
+  try {
+    const captured = capture(position.position);
+    if (captured.kind !== "captured") throw new Error("Installed save capture has no matching position");
+    return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "captured", captured } };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isStateLostMessage(message) || error instanceof WebAssembly.RuntimeError) throw error;
+    return {
+      snapshot, presentation, eligible, positionUnchanged,
+      persistence: { kind: "failed", message },
+    };
+  }
+}
+
+export class LocalInstallationSuperseded extends Error {}
+
+export type LocalInstallAdmission = () => boolean;
+
 
 /** Extract the public game state without exposing trusted runtime internals. */
 export function persistedGameStateView(state: PersistedGameState): GameState {
@@ -5820,6 +6228,19 @@ export interface SubmitResult {
   log_entries?: GameLogEntry[];
   /** Present when the action ended a takeback vote (a browser-hosted concession). */
   takeback?: TakebackNotice;
+  /**
+   * `withheld`: the command was applied, but this client was handed no board for
+   * it (the state frame was too large to send, or a dropped older view answered
+   * it before a delivered board covered it). `no-op`: the command was
+   * acknowledged without a board for it (an accepted no-op, or a stale
+   * correlated completion the host answers with `action_noop`). Either way the events
+   * are empty and the adapter's snapshot is the one from before the command, so
+   * a caller must not take it as the board this command produced.
+   * `advanced`: the command was answered, but a newer board than its own is
+   * the one a caller reads (an AI follow-up the same host ran before returning,
+   * or a later frame that also acknowledged it), not the board this command produced.
+   */
+  delivery?: "withheld" | "no-op" | "advanced";
 }
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */
@@ -5944,6 +6365,7 @@ export interface RestoredStackAutomationPresentation {
  * the UI then renders affordances the engine rejects, and the game softlocks.
  */
 export interface EngineSnapshot {
+  localPosition?: LocalGamePosition;
   state: GameState;
   legalResult: LegalActionsResult;
   /**
@@ -6143,6 +6565,13 @@ export type AiProposalSubmission =
   | { status: "stale"; reason: string }
   | { status: "rejected"; rejection: ActionRejection };
 
+/**
+ * What an undo did to the engine's game. The engine will not rewind a game that
+ * has ended (CR 104.1). It reads the game it would replace in the same
+ * operation that replaces it, and a refusal changes nothing.
+ */
+export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
+
 export interface EngineAdapter {
   initialize(): Promise<void>;
   initializeGame(
@@ -6151,6 +6580,7 @@ export interface EngineAdapter {
     playerCount?: number,
     matchConfig?: MatchConfig,
     firstPlayer?: number,
+    admit?: LocalInstallAdmission,
   ): Promise<SubmitResult> | SubmitResult;
   /**
    * Submit a game action on behalf of `actor`. The engine enforces that
@@ -6262,8 +6692,22 @@ export interface EngineAdapter {
   ): Promise<AiLlmProposalResult | null>;
   /** The engine-owned LLM provider/model catalog for the settings UI. */
   llmProviderCatalog?(): Promise<unknown>;
-  /** Use the external source for user-imported files or text, including trusted-format envelopes. */
-  restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
+  /** External imports validate user-provided saves. */
+  restoreState(state: PersistedGameState, source?: GameRestoreSource, admit?: LocalInstallAdmission): void | Promise<void>;
+  captureLocalCheckpoint?(expectedPosition?: string): Promise<LocalCaptureResult>;
+  resumeLocalGame?(
+    saved: PersistedGameState | null,
+    checkpoints: readonly PersistedGameState[],
+    admit: LocalInstallAdmission,
+    recovery?: LocalRecoveryIntent,
+    readPreferences?: () => LocalResumePreferences,
+    observer?: LocalResumeObserver,
+  ): Promise<LocalResumeInstall>;
+  mutateLocal?(
+    request: LocalMutationRequest,
+    admission: LocalMutationAdmission,
+  ): Promise<LocalMutationResult>;
+  undoToCheckpoint?(checkpoint: LocalCheckpoint): Promise<UndoOutcome>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

@@ -18,7 +18,9 @@ engine = { path = "../engine", package = "phase-engine" }
 phase-ai = { path = "../phase-ai" }
 # LLM opponents (opt-in): prompt rendering, provider wire formats, response
 # parsing. The `draft` feature is intentionally off here — draft prompts belong
-# to `draft-wasm`, and enabling it would pull `draft-core` into this artifact.
+# to `draft-wasm`. `scripts/build-wasm.sh` builds both crates in one cargo call,
+# which unifies features and so compiles `draft` into this crate's `phase-llm`
+# as well; nothing here calls it, so the linker drops it from this artifact.
 phase-llm = { path = "../phase-llm" }
 seat-reducer = { path = "../seat-reducer" }
 state-codec = { path = "../state-codec" }

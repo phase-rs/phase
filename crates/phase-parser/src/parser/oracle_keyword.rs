@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till, take_until};
+use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
 use nom::character::complete::{alpha1, alphanumeric1, space0, space1};
 use nom::combinator::{all_consuming, eof, not, opt, peek, recognize, value};
 use nom::sequence::{preceded, terminated};
@@ -1662,11 +1662,35 @@ fn parse_replicate_keyword_line(text: &str) -> Option<(Keyword, &str)> {
     Some((Keyword::Replicate(cost), remainder))
 }
 
+pub(crate) fn affinity_payload(text: &str) -> Option<&str> {
+    terminated(
+        tag_no_case::<_, _, OracleError<'_>>("affinity for"),
+        alt((space1, eof)),
+    )
+    .parse(text)
+    .ok()
+    .map(|(payload, _)| payload)
+}
+
+/// Apply the strict Affinity grammar at Oracle sites that otherwise use FromStr.
+pub(crate) fn parse_oracle_keyword_from_str(text: &str) -> Option<Keyword> {
+    if affinity_payload(text).is_some() {
+        return parse_router_keyword_fragment(&text.to_lowercase());
+    }
+    text.parse().ok()
+}
+
 pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     use crate::types::keywords::PartnerType;
 
     if matches_keyword_prefix_at_word_boundary(text, "replicate") {
         return parse_replicate_keyword_line(text);
+    }
+
+    if let Some(payload) = affinity_payload(text) {
+        let (remainder, filter) =
+            crate::types::text_grammar::parse_affinity_payload(payload).ok()?;
+        return Some((Keyword::Affinity(filter), remainder));
     }
 
     if let Some(kw) = parse_disguise_keyword_line(text) {
@@ -2429,7 +2453,9 @@ fn parse_emerge_from_quality_keyword_line(text: &str) -> Option<(Keyword, &str)>
 /// swallow. Routers must use `parse_router_keyword_line`, which is mechanically
 /// enforced by `scripts/check-parser-combinators.sh`.
 pub fn parse_granted_keyword_fragment(text: &str) -> Option<Keyword> {
-    if matches_keyword_prefix_at_word_boundary(text, "replicate") {
+    if matches_keyword_prefix_at_word_boundary(text, "replicate")
+        || affinity_payload(text).is_some()
+    {
         return parse_router_keyword_fragment(text);
     }
     parse_keyword_line_core(text).map(|(keyword, _discarded_remainder)| keyword)
@@ -3490,6 +3516,126 @@ mod tests {
                 "must decline: {phrase}"
             );
         }
+    }
+
+    // SHAPE: CR 702.41a. Exercise both the Oracle-only and MTGJSON routes.
+    #[test]
+    fn affinity_for_qualities_build_exact_filters() {
+        use crate::types::ability::TypedFilter;
+        use crate::types::card_type::Supertype;
+
+        let outlaws = ["Assassin", "Mercenary", "Pirate", "Rogue", "Warlock"]
+            .map(|name| TypeFilter::Subtype(name.into()))
+            .to_vec();
+        for (line, filter) in [
+            (
+                "Affinity for tokens",
+                TypedFilter::permanent().properties(vec![FilterProp::Token]),
+            ),
+            (
+                "Affinity for historic permanents",
+                TypedFilter::permanent().properties(vec![FilterProp::Historic]),
+            ),
+            (
+                "Affinity for snow lands",
+                TypedFilter::land().properties(vec![FilterProp::HasSupertype {
+                    value: Supertype::Snow,
+                }]),
+            ),
+            (
+                "Affinity for outlaws",
+                TypedFilter::new(TypeFilter::AnyOf(outlaws)),
+            ),
+            (
+                "Affinity for Equipment",
+                TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".into()),
+            ),
+        ] {
+            let expected = Keyword::Affinity(filter);
+            for metadata in [&[][..], &["Affinity".to_string()][..]] {
+                let parsed = super::super::oracle::parse_oracle_text(
+                    line,
+                    "Fixture",
+                    metadata,
+                    &["Creature".into()],
+                    &[],
+                );
+                assert_eq!(parsed.extracted_keywords, vec![expected.clone()], "{line}");
+            }
+            assert_eq!(line.parse::<Keyword>().unwrap(), expected, "{line}");
+            let colon = line.replacen("Affinity for ", "affinity:", 1);
+            assert_eq!(colon.parse::<Keyword>().unwrap(), expected, "{colon}");
+        }
+    }
+
+    #[test]
+    fn affinity_with_an_unsupported_quality_preserves_sibling_abilities() {
+        let grant = "Spells you cast have affinity for artifact creatures that weren't originally artifact creatures.";
+        let activated =
+            "{1}{U}{U}: Target permanent becomes an artifact in addition to its other types.";
+        let memnarchitect = super::super::oracle::parse_oracle_text(
+            &format!("{grant}\n{activated}"),
+            "Memnarchitect",
+            &[],
+            &["Creature".into()],
+            &[],
+        );
+        assert!(memnarchitect.statics.is_empty());
+        assert!(
+            memnarchitect.abilities.iter().any(|ability| {
+                ability.description.as_deref() == Some(grant)
+                    && ability.effect.unimplemented_description().is_some()
+            }),
+            "{:#?}",
+            memnarchitect.abilities
+        );
+        let standalone = super::super::oracle::parse_oracle_text(
+            activated,
+            "Memnarchitect",
+            &[],
+            &["Creature".into()],
+            &[],
+        );
+        assert_eq!(standalone.abilities.len(), 1);
+        assert!(!matches!(
+            standalone.abilities[0].effect.as_ref(),
+            Effect::Unimplemented { .. }
+        ));
+        assert!(memnarchitect.abilities.iter().any(|ability| {
+            ability.kind == standalone.abilities[0].kind
+                && ability.cost == standalone.abilities[0].cost
+                && ability.effect == standalone.abilities[0].effect
+        }));
+
+        let quality = "Affinity for Affinity";
+        let cycling = "Affinitycycling {2}";
+        assert!(parse_router_keyword_line(quality).is_none());
+        let enforcermite = super::super::oracle::parse_oracle_text(
+            &format!("{quality}\n{cycling}"),
+            "Sojourner's Enforcermite",
+            &[
+                "Affinity".into(),
+                "Affinitycycling".into(),
+                "Cycling".into(),
+            ],
+            &["Artifact".into(), "Creature".into()],
+            &[],
+        );
+        assert!(
+            enforcermite.abilities.iter().any(|ability| {
+                ability.description.as_deref() == Some(quality)
+                    && ability.effect.unimplemented_description().is_some()
+            }),
+            "{:#?}",
+            enforcermite.abilities
+        );
+        assert_eq!(
+            enforcermite.extracted_keywords,
+            vec![Keyword::Typecycling {
+                cost: ManaCost::generic(2),
+                subtype: "Affinity".into(),
+            }]
+        );
     }
 
     #[test]
@@ -5449,7 +5595,8 @@ mod tests {
             &result[0],
             Keyword::Firebending(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    ..
                 }
             })
         ));
@@ -7502,14 +7649,8 @@ mod router_registry_tests {
         // Pinned as an EXACT set so the gate still bites: a NEW leaking family, or a
         // fixed one silently regressing, fails this test immediately. Removing an
         // entry here is the definition of done for the follow-up.
-        const KNOWN_NOUN_PARAM_LEAKS: [&str; 6] = [
-            "affinity",
-            "bloodthirst",
-            "champion",
-            "craft",
-            "partner",
-            "splice",
-        ];
+        const KNOWN_NOUN_PARAM_LEAKS: [&str; 5] =
+            ["bloodthirst", "champion", "craft", "partner", "splice"];
         let mut sorted = leaks.clone();
         sorted.sort_unstable();
         assert_eq!(

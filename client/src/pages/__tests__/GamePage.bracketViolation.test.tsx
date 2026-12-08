@@ -87,6 +87,7 @@ const { mockMultiplayerState, mockUseMultiplayerStore } = vi.hoisted(() => {
     playerAvatars: new Map<string, string>(),
     connectionStatus: "disconnected",
     isSpectator: false,
+    spectators: [] as string[],
     // Keyed Map, matching the real store — ConnectionToast reads `.size`.
     toasts: new Map<string, { message: string; expiresAt: number; showCountdown: boolean }>(),
     hostGameCode: null,
@@ -177,6 +178,8 @@ vi.mock("../../stores/gameStore", async () => {
     gameState: storeOverrides.gameState,
     gameMode: storeOverrides.gameMode,
     waitingFor: storeOverrides.waitingFor,
+    gameSessionGeneration: 0,
+    pendingUndoId: null,
     legalActions: [],
     endContinuousEffectOffers: [],
     autoPassRecommended: false,
@@ -196,7 +199,13 @@ vi.mock("../../stores/gameStore", async () => {
     useGameStore: Object.assign(
       vi.fn((selector: (s: Record<string, unknown>) => unknown) => selector(snapshot())),
       // The real `useKeyboardShortcuts` listener reads the store imperatively.
-      { getState: snapshot, setState: mockSetGameState },
+      {
+        getState: () => ({ ...snapshot(), gameSessionGeneration: 0 }),
+        setState: mockSetGameState,
+        // Snapshot-only fixture: no store publications, but subscriptions can be released.
+        // The shared priority clock observes store transitions.
+        subscribe: vi.fn(() => vi.fn()),
+      },
     ),
     clearGame: vi.fn(),
     // The real predicate, and `importActual` is what makes that claim true.
@@ -1488,6 +1497,39 @@ class FakeWebSocketAdapter extends WebSocketAdapter {
   }
 }
 
+describe("GamePage — the priority control mount", () => {
+  it("mounts the one priority control for a seated player", () => {
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    expect(screen.getByTestId("priority-control")).toBeInTheDocument();
+  });
+
+  it("withholds it from a spectator, who has no priority to pass", () => {
+    mockMultiplayerState.isSpectator = true;
+    try {
+      renderGamePage("/game/test-game-123?mode=spectate");
+
+      // Reach guard: the page itself rendered (the spectator branch of the
+      // action rail), so the missing control is the gate, not an empty page.
+      expect(capturedGameMenuProps).toBeDefined();
+      expect(screen.queryByTestId("priority-control")).toBeNull();
+
+      // The F shortcut is the control's other way in: a spectator pressing it
+      // must not replace the mode saved for the next game they join.
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "AutoPass" }));
+      const stored = localStorage.getItem("phase-preferences");
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" }));
+      });
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("AutoPass");
+      expect(localStorage.getItem("phase-preferences")).toBe(stored);
+    } finally {
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
+      mockMultiplayerState.isSpectator = false;
+    }
+  });
+});
+
 describe("GamePage — takeback is a transport capability", () => {
   it("offers takeback for a WebSocketAdapter in desktop-solo mode", () => {
     storeOverrides.adapter = new FakeWebSocketAdapter();
@@ -1526,6 +1568,35 @@ describe("GamePage — takeback is a transport capability", () => {
     // undefined prop can only come from the spectate half.
     expect(capturedGameMenuProps?.isOnlineMode).toBe(true);
     expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+  });
+
+  it("withholds takeback and Concede once the game has ended", () => {
+    // After the game the menu stays reachable (View Board on the results), so
+    // it must not offer what the engine refuses at GameOver: a takeback
+    // (`game/takeback.rs`) or a concession: the game has ended (CR 104.1), so
+    // there is no game left to concede (CR 104.3a).
+    storeOverrides.adapter = new FakeWebSocketAdapter();
+    const gameState = gameStateFactory.withPlayers(0, 1).gameOver(0).build();
+    storeOverrides.gameState = gameState;
+    storeOverrides.waitingFor = gameState.waiting_for;
+
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    // Reach guard: the same transport and mode offer takeback mid-game (the
+    // desktop-solo case above), so the undefined prop can only be the GameOver
+    // half of the gate.
+    expect(capturedGameMenuProps?.isOnlineMode).toBe(false);
+    expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+    expect(capturedGameMenuProps?.gameOver).toBe(true);
+  });
+
+  it("offers Concede while the game is unfinished", () => {
+    // Paired positive for the case above: `gameOver` is not "always on".
+    storeOverrides.adapter = new FakeWebSocketAdapter();
+
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    expect(capturedGameMenuProps?.gameOver).toBe(false);
   });
 
   it("keeps offering takeback to online play", () => {

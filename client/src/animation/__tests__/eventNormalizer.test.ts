@@ -977,3 +977,39 @@ describe("normalizeEvents", () => {
     expect(steps[0].duration).toBe(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS);
   });
 });
+
+describe("settled P/T publication", () => {
+  // Giant Growth: "Target creature gets +3/+3 until end of turn."
+  // Shield Wall: "Creatures you control get +0/+2 until end of turn."
+  // Infest: "All creatures get -2/-2 until end of turn."
+  const glow = (id: number, kind: unknown = "BoundaryPresentation", incarnation: unknown = 0): GameEvent =>
+    JSON.parse(JSON.stringify({ type: "PowerToughnessChanged", data: {
+      object_id: id, kind, incarnation, power: 5, toughness: 5, power_delta: 3, toughness_delta: 3,
+    } })) as GameEvent;
+
+  it("groups only consecutive stamped boundary readings, never adopting a departure", () => {
+    const steps = normalizeEvents([
+      glow(1), glow(2), glow(3),
+      { type: "ZoneChanged", data: { object_id: 4, from: "Battlefield", to: "Graveyard" } },
+      glow(5), glow(6),
+    ]);
+    expect(steps.map(step => step.effects.map(effect => effect.event.type))).toEqual([
+      ["PowerToughnessChanged", "PowerToughnessChanged", "PowerToughnessChanged"],
+      ["ZoneChanged"], ["PowerToughnessChanged", "PowerToughnessChanged"],
+    ]);
+    expect(steps[0].duration).toBe(150);
+  });
+
+  it("keeps legacy/layer/missing/unsafe stamps nonvisual beside a valid zero epoch", () => {
+    const legacy = JSON.parse(JSON.stringify(glow(1))) as GameEvent;
+    if (legacy.type !== "PowerToughnessChanged") throw new Error("P/T fixture");
+    Reflect.deleteProperty(legacy.data, "kind"); Reflect.deleteProperty(legacy.data, "incarnation");
+    const missing = JSON.parse(JSON.stringify(glow(2))) as GameEvent;
+    if (missing.type !== "PowerToughnessChanged") throw new Error("P/T fixture");
+    Reflect.deleteProperty(missing.data, "incarnation");
+    const steps = normalizeEvents([legacy, missing, glow(3, "LayerReevaluation"), glow(4, "BoundaryPresentation", -1),
+      glow(5, "BoundaryPresentation", Number.MAX_SAFE_INTEGER + 1), glow(6)]);
+    expect(steps.flatMap(step => step.effects.map(effect => effect.event))).toEqual([glow(6)]);
+    expect(steps[0].duration).toBe(150);
+  });
+});

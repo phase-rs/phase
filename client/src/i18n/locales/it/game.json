@@ -238,7 +238,7 @@
     "resolveAll": "Risolvi tutto",
     "resolveAllTooltip": "Continua a passare la priorità mentre la pila si risolve. Una scelta richiesta o uno stop possono interromperla.",
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
-    "pass": "Passa",
+    "pass": "Passa turno",
     "passToEndTooltip": "Passa automaticamente fino al passo finale a meno che una scelta, uno stop o il Controllo totale non interrompa. Scorciatoia: Invio.",
     "autoPassing": "Passaggio automatico fino al passo finale...",
     "resolvingStack": "Risoluzione della pila..."
@@ -457,16 +457,6 @@
     "targetTotal_many": "{{count}} attaccanti · {{damage}} danni",
     "targetTotal_one": "{{count}} attaccante · {{damage}} danni",
     "targetTotal_other": "{{count}} attaccanti · {{damage}} danni"
-  },
-  "fullControl": {
-    "label": "Controllo",
-    "on": "Controllo totale attivo",
-    "off": "Controllo totale disattivato",
-    "tooltip": "Mantieni le finestre di priorità invece di lasciare che i punti tranquilli passino automaticamente. Scorciatoia: F."
-  },
-  "passButton": {
-    "resolve": "Risolvi",
-    "done": "Fatto"
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
@@ -878,6 +868,8 @@
     "dockLeft": "Ancora la pila a sinistra",
     "dockRight": "Ancora la pila a destra",
     "casting": "Lancio…",
+    "hideAbilityText": "Nascondi il testo dell'abilità",
+    "showAbilityText": "Mostra il testo dell'abilità",
     "selectedModes": "Modalità selezionate",
     "next": "Successivo",
     "activated": "Attivata",
@@ -890,6 +882,7 @@
     "revealedCards": "Rivelata: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} colori",
     "paidKicked": "potenziata",
     "paidKickedTimes": "potenziata ×{{count}}",
@@ -1263,7 +1256,11 @@
       "backToDraft": "Torna al Draft",
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
-      "rematch": "Rivincita"
+      "rematch": "Rivincita",
+      "viewBoard": "Vedi il campo",
+      "showResults": "Mostra i risultati",
+      "reviewBanner": "Partita finita: revisione del campo",
+      "finalBoardUnavailable": "Campo finale non disponibile"
     },
     "abilityChoice": {
       "subtitleSneak": "Scegli quale attaccante restituire (costo di Sneak)",
@@ -1405,7 +1402,8 @@
     "toasts": {
       "connectionFailed": "Connessione fallita. Riprova o cambia server nelle Impostazioni.",
       "eliminatedSpectating": "Sei stato eliminato. Ora sei in modalità spettatore.",
-      "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale"
+      "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale",
+      "localSaveFailed": "Impossibile salvare la partita in corso."
     },
     "resumeReset": {
       "appUpdated": "L'app è stata aggiornata e la tua partita salvata è incompatibile con la nuova versione.",
@@ -2579,6 +2577,7 @@
     "cost": {
       "card": "carta",
       "cards": "carte",
+      "countAnyNumber": "un numero qualsiasi di",
       "filteredCard": "carta {{types}}",
       "filteredCards": "carte {{types}}",
       "nonType": "non {{type}}",
@@ -2757,7 +2756,7 @@
   "advance": {
     "resolve": "Risolvi",
     "passPriority": "Passa priorità",
-    "toPhase": "A {{phase}}"
+    "toNextTurn": "Turno successivo"
   },
   "outsideGame": {
     "fromExile": "Dall'esilio",
@@ -2891,6 +2890,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",
     "aiDecisionVisibility": "Mostra decisioni IA",
     "aiDecisionUnavailable": "La diagnostica delle decisioni IA non è disponibile per questa partita."
   },
@@ -3169,5 +3169,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} altri"
+  },
+  "priorityControl": {
+    "info": "Cosa fanno le modalità di priorità",
+    "label": "Controllo della priorità",
+    "FullControl": "Controllo totale",
+    "Standard": "Normale",
+    "SkipLowUseWindows": "Meno soste",
+    "AutoPass": "Passa in auto",
+    "description": {
+      "FullControl": "Si ferma ogni volta che ricevi la priorità.",
+      "Standard": "Si ferma quando puoi agire e alle soste che hai impostato.",
+      "SkipLowUseWindows": "Salta anche mantenimento, acquisizione e sottofase finale con la pila vuota, in ogni turno, anche con un istantaneo o un'abilità da usare. Le tue soste restano valide.",
+      "AutoPass": "Passa finché un avversario non mette una magia o abilità in pila, non devi fare una scelta o non disattivi questa modalità."
+    }
   }
 }

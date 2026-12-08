@@ -12,13 +12,17 @@
 //! the `ChooseOption` candidates the AI named "Demonic Consultation" — a
 //! guaranteed miss in this singleton fixture.
 
+use engine::ai_support::AiDecisionContract;
 use engine::database::card_db::CardDatabase;
 use engine::game::deck_loading::DeckEntry;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
-use engine::types::game_state::{GameState, PlayerDeckPool, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, PlayerDeckPool, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -27,9 +31,10 @@ use rand::rngs::SmallRng;
 use rand::SeedableRng;
 use std::sync::Arc;
 
-use crate::config::{create_config, AiDifficulty, Platform};
+use crate::config::{create_config, create_config_for_players, AiDifficulty, Platform};
 use crate::policies::PolicyVerdict;
-use crate::search::choose_action;
+use crate::search::{choose_action, choose_action_with_issued_contract};
+use crate::session::AiSession;
 
 const CONSULTATION: &str = "Demonic Consultation";
 const ORACLE: &str = "Thassa's Oracle";
@@ -880,6 +885,274 @@ fn thassas_oracle_line_wins_after_the_ai_names_its_card() {
         "the Thassa's Oracle + Demonic Consultation line must win for P0, ended at {:?}",
         runner.state().waiting_for
     );
+}
+
+const REFLECTION: &str = "Mystic Reflection";
+const BEARS: &str = "Grizzly Bears";
+
+fn pass_priority(runner: &mut GameRunner) {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the current player passes priority");
+}
+
+fn cast_from_priority(runner: &mut GameRunner, spell: ObjectId) {
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: runner.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the current player casts the spell");
+}
+
+/// Preserve the card order, candidate names and ordinary reducer actions of
+/// #11776's seed-93 tactical reproduction.
+fn consultation_against_reflection(with_reflection: bool) -> (GameRunner, ObjectId, ObjectId) {
+    let db = integration_card_db();
+    let mut scenario = GameScenario::new_n_player(2, 0x0c0_5017);
+    scenario.at_phase(Phase::PreCombatMain);
+    let oracle = scenario.add_real_card(P0, ORACLE, Zone::Hand, &db);
+    let consultation = scenario.add_real_card(P0, CONSULTATION, Zone::Hand, &db);
+    let bears = with_reflection.then(|| scenario.add_real_card(P1, BEARS, Zone::Battlefield, &db));
+    let reflection =
+        with_reflection.then(|| scenario.add_real_card(P1, REFLECTION, Zone::Hand, &db));
+    let mana = |colors: &[ManaType]| {
+        colors
+            .iter()
+            .map(|&color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect()
+    };
+    scenario.with_mana_pool(P0, mana(&[ManaType::Black, ManaType::Blue, ManaType::Blue]));
+    if with_reflection {
+        scenario.with_mana_pool(P1, mana(&[ManaType::Blue; 2]));
+    }
+    for player in [P0, P1] {
+        for name in LIBRARY.iter().rev() {
+            scenario.add_real_card(player, name, Zone::Library, &db);
+        }
+    }
+    let mut runner = scenario.build();
+    let card_names = || {
+        [ORACLE, CONSULTATION, "Island", "Swamp", BEARS, REFLECTION]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+    runner.state_mut().deck_pools.push(PlayerDeckPool {
+        player: P0,
+        current_main: Arc::new(
+            [(ORACLE, 1), (CONSULTATION, 1), ("Swamp", 6), ("Island", 6)]
+                .into_iter()
+                .map(|(name, count)| deck_entry(&db, name, count))
+                .collect(),
+        ),
+        ..Default::default()
+    });
+    runner.state_mut().all_card_names = card_names();
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    if let (Some(reflection), Some(bears)) = (reflection, bears) {
+        pass_priority(&mut runner);
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        );
+        cast_from_priority(&mut runner, reflection);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(bears)),
+                })
+                .expect("Reflection targets the Bears");
+        }
+        pass_priority(&mut runner);
+        pass_priority(&mut runner);
+        let state = runner.state();
+        assert_eq!(state.objects[&reflection].zone, Zone::Graveyard);
+        assert!(state.stack.is_empty());
+        assert_eq!(state.pending_damage_replacements.len(), 1);
+        assert!(!state.pending_damage_replacements[0].is_consumed);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+    cast_from_priority(&mut runner, oracle);
+    runner.state_mut().all_card_names = card_names();
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.state().objects[&oracle].zone, Zone::Stack);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].id, oracle);
+    assert_eq!(runner.state().objects[&consultation].zone, Zone::Hand);
+    (runner, oracle, consultation)
+}
+
+fn reach_reflection_line_name_prompt(
+    runner: &mut GameRunner,
+    oracle: ObjectId,
+    consultation: ObjectId,
+) {
+    pass_priority(runner);
+    pass_priority(runner);
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::NamedChoice { player: P0, .. }
+    ));
+    assert_eq!(state.objects[&consultation].zone, Zone::Stack);
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, oracle);
+    assert_eq!(state.library_of(P0).len(), LIBRARY.len());
+}
+
+fn assert_oracle_wins_after_consultation(runner: &mut GameRunner, oracle: ObjectId) {
+    assert!(runner.state().library_of(P0).is_empty());
+    pass_priority(runner);
+    pass_priority(runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&oracle].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&oracle].name, ORACLE);
+    assert_eq!(state.stack.len(), 1);
+    let trigger = &state.stack[0];
+    assert_eq!((trigger.source_id, trigger.controller), (oracle, P0));
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    pass_priority(runner);
+    pass_priority(runner);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+}
+
+fn assert_reflected_oracle_keeps_the_game_running(state: &GameState, oracle: ObjectId) {
+    assert_eq!(state.objects[&oracle].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&oracle].name, BEARS);
+    assert!(state.stack.is_empty());
+    assert!(!state.players[0].is_eliminated);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
+#[test]
+fn issued_tactical_consultation_holds_when_reflection_removes_the_payoff() {
+    let mut config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 2);
+    config.search.time_budget_ms = Some(0);
+    for with_reflection in [false, true] {
+        let (mut runner, oracle, consultation) = consultation_against_reflection(with_reflection);
+        let state = runner.state();
+        let contract = AiDecisionContract::issue(state, P0);
+        assert!(contract.candidates.iter().any(|candidate| {
+            matches!(candidate.action, GameAction::CastSpell { object_id, .. } if object_id == consultation)
+                && contract.permits(state, P0, &candidate.action)
+        }), "reach: the engine offers a legal Consultation cast in both arms");
+        let session = AiSession::arc_from_game(state);
+        let mut rng = SmallRng::seed_from_u64(93);
+        let action =
+            choose_action_with_issued_contract(state, &config, &mut rng, &session, &contract)
+                .expect("the tactical chooser returns an action");
+        assert!(contract.permits(state, P0, &action));
+        if with_reflection {
+            // CR 707.5 + CR 603.6a: the entrant has the Bears' text, so no Oracle trigger.
+            assert_eq!(action, GameAction::PassPriority);
+            runner.act(action).expect("P0 passes instead of casting");
+            pass_priority(&mut runner);
+            let state = runner.state();
+            assert_eq!(state.objects[&consultation].zone, Zone::Hand);
+            assert_eq!(state.library_of(P0).len(), LIBRARY.len());
+            assert_reflected_oracle_keeps_the_game_running(state, oracle);
+        } else {
+            assert!(matches!(
+                action, GameAction::CastSpell { object_id, .. } if object_id == consultation
+            ));
+            runner
+                .act(action)
+                .expect("P0 casts Consultation for the combo");
+            reach_reflection_line_name_prompt(&mut runner, oracle, consultation);
+            let state = runner.state();
+            let name = choose_action(state, P0, &config, &mut rng).expect("choose a card name");
+            assert!(matches!(
+                &name, GameAction::ChooseOption { choice } if !library_names(state).contains(choice)
+            ));
+            runner.act(name).expect("choose the absent card name");
+            assert_eq!(runner.state().objects[&consultation].zone, Zone::Graveyard);
+            assert_oracle_wins_after_consultation(&mut runner, oracle);
+        }
+    }
+}
+
+#[test]
+fn consultation_name_policy_prefers_a_real_hit_when_reflection_removes_the_payoff() {
+    const HIT: &str = "Island";
+    const MISS: &str = CONSULTATION;
+    for with_reflection in [false, true] {
+        let (mut runner, oracle, consultation) = consultation_against_reflection(with_reflection);
+        cast_from_priority(&mut runner, consultation);
+        reach_reflection_line_name_prompt(&mut runner, oracle, consultation);
+        let state = runner.state();
+        let hit = state
+            .library_of(P0)
+            .iter()
+            .skip(6)
+            .copied()
+            .find(|id| state.objects[id].name == HIT)
+            .expect("the named Island exists below the first six cards");
+        assert!(!library_names(state).iter().any(|name| name == MISS));
+
+        let contract = AiDecisionContract::issue(state, P0);
+        let named_actions: Vec<_> = contract
+            .candidates
+            .iter()
+            .filter_map(|candidate| {
+                let GameAction::ChooseOption { choice } = &candidate.action else {
+                    return None;
+                };
+                Some((choice.as_str(), &candidate.action))
+            })
+            .collect();
+        assert!([HIT, MISS]
+            .into_iter()
+            .all(|name| named_actions.iter().any(|(offered, _)| *offered == name)));
+        let (preferred, other) = if with_reflection {
+            (HIT, MISS)
+        } else {
+            (MISS, HIT)
+        };
+        let score = name_score(state, preferred);
+        assert!(
+            score > name_score(state, other),
+            "the named-card policy must prefer {preferred} over {other} (Reflection: {with_reflection})"
+        );
+        assert!(named_actions
+            .iter()
+            .all(|(name, _)| name_score(state, name) <= score));
+        let action = named_actions
+            .into_iter()
+            .find_map(|(name, action)| (name == preferred).then_some(action))
+            .expect("the ranked name is a legal action");
+        assert!(contract.permits(state, P0, action));
+        runner
+            .act(action.clone())
+            .expect("choose the policy-preferred name");
+        assert_eq!(runner.state().objects[&consultation].zone, Zone::Graveyard);
+        if with_reflection {
+            assert!(runner.state().players[0].hand.contains(&hit));
+            assert!(!runner.state().library_of(P0).is_empty());
+            pass_priority(&mut runner);
+            pass_priority(&mut runner);
+            assert_reflected_oracle_keeps_the_game_running(runner.state(), oracle);
+        } else {
+            assert_oracle_wins_after_consultation(&mut runner, oracle);
+        }
+    }
 }
 
 // ─── Re-review: payoffs the engine says won't trigger, and anything above ───

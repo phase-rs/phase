@@ -381,6 +381,7 @@ pub(crate) fn resolve_step(
                 event: None,
                 events: Vec::new(),
                 match_count: None,
+                damage_total: None,
                 die_result: None,
             }
         })),
@@ -2471,6 +2472,7 @@ mod preroll_tests {
             event: None,
             events: vec![],
             match_count: None,
+            damage_total: None,
             die_result: None,
         }
     }
@@ -2567,12 +2569,14 @@ mod preroll_tests {
             event: Some(departure.clone()),
             events: vec![departure],
             match_count: Some(3),
+            damage_total: None,
             die_result: None,
         };
         let ambient = ResolvingTriggerContext {
             event: Some(foreign.clone()),
             events: vec![foreign],
             match_count: Some(41),
+            damage_total: None,
             die_result: Some(79),
         };
         let mut carrier = ResolvedAbility::new(Effect::NoOp, vec![], source, P0);
@@ -2589,6 +2593,7 @@ mod preroll_tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -3158,6 +3163,7 @@ mod preroll_tests {
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
 

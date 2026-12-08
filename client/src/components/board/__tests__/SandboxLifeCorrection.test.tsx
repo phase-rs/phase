@@ -9,7 +9,7 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
-import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../../test/factories/engineAdapterFactory.ts";
 import {
   buildManaPaymentWaitingFor,
   buildFormatConfig,
@@ -706,8 +706,9 @@ describe("SandboxLifeCorrection", () => {
     const harness = makeHarness();
     // The undo's restore is how the shortcut is seen to run.
     const undo = vi.mocked(harness.adapter.restoreState);
-    const history = [{ state: harness.initialState, logSeq: 0 }];
-    act(() => useGameStore.setState({ stateHistory: history }));
+    const context = mockLocalPosition(harness.initialState);
+    const history = [{ state: harness.initialState, scope: context.scope!, logSeq: 0 }];
+    act(() => useGameStore.setState({ stateHistory: history, localPosition: context }));
     const user = userEvent.setup();
     render(
       <>

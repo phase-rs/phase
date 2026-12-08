@@ -400,6 +400,7 @@ fn issue_10130_detritivore_excludes_new_planet_token_from_graveyard_zone_move_tr
                 toughness: 2,
                 power_delta,
                 toughness_delta,
+                ..
             } if *object_id == detritivore && *power_delta > 0 && *toughness_delta > 0
         )),
         "positive control: a real nonbasic land card must emit the 2/2 increase"

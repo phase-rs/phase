@@ -456,15 +456,10 @@ pub(crate) fn retire_exhausted_counter_additions(state: &mut GameState) {
     }
 }
 
-/// CR 614.1a + CR 608.2c: when the active queue is the rest of a compound
-/// CreateToken event, parked over a copy batch's pause
-/// (`token::drive_token_event_delivery`), that batch has now finished: deliver
-/// the rest of the event. Returns `false` when that delivery paused.
-pub(crate) fn resume_parked_token_event_delivery(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-) -> bool {
-    let parked = state.active_counter_additions().is_some_and(|queue| {
+/// CR 614.1a + CR 608.2c: The active counter frame holds the rest of a
+/// compound CreateToken event behind one batch's pause.
+pub(crate) fn parked_token_event_delivery_is_ready(state: &GameState) -> bool {
+    state.active_counter_additions().is_some_and(|queue| {
         queue.remaining.is_empty()
             && queue.completion.as_ref().is_some_and(|completion| {
                 matches!(
@@ -472,8 +467,16 @@ pub(crate) fn resume_parked_token_event_delivery(
                     Some(PendingCounterPostAction::ContinueTokenEventDelivery { .. })
                 )
             })
-    });
-    if !parked {
+    })
+}
+
+/// CR 608.2c: Resume the queued creation after the paused batch's final entry
+/// has been handed off. Returns `false` when delivery paused again.
+pub(crate) fn resume_parked_token_event_delivery(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    if !parked_token_event_delivery_is_ready(state) {
         return true;
     }
     drain_pending_counter_additions(state, events);
@@ -691,6 +694,13 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
         .filter(|queue| ready_copy_entry_completion(queue).is_none())
         .cloned()
     {
+        // CR 614.12a + CR 608.2c: The active batch still owes its liminal
+        // entry. Its terminal resumes the compound event after that entry.
+        if parked_token_event_delivery_is_ready(state)
+            && crate::game::engine_replacement::liminal_token_entry_resume_is_pending(state)
+        {
+            return;
+        }
         let Some(next) = queue.remaining.first().cloned() else {
             state
                 .take_active_counter_additions()
@@ -7023,6 +7033,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target,

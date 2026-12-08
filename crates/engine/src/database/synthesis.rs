@@ -1361,6 +1361,14 @@ pub fn resolve_kicker_condition_variants(face: &mut CardFace) {
         resolve_ability_kicker_condition_variants(ability, additional_cost);
     }
     for trigger in &mut face.triggers {
+        if let Some(TriggerCondition::AdditionalCostPaid {
+            variant,
+            kicker_cost,
+            ..
+        }) = &mut trigger.condition
+        {
+            resolve_kicker_cost_metadata(variant, kicker_cost, additional_cost);
+        }
         if let Some(execute) = trigger.execute.as_mut() {
             resolve_ability_kicker_condition_variants(execute, additional_cost);
         }
@@ -2767,6 +2775,7 @@ pub(crate) fn scavenge_ability_for_keyword(keyword: &Keyword) -> Option<AbilityD
         count: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)),
@@ -5955,6 +5964,7 @@ fn build_enlist_trigger() -> TriggerDefinition {
                 inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Anaphoric,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 minimum: 0,
@@ -6485,7 +6495,7 @@ fn is_mentor_trigger(t: &TriggerDefinition) -> bool {
                             comparator: Comparator::LT,
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
-                                    scope: ObjectScope::Source
+                                    scope: ObjectScope::Source, ..
                                 }
                             },
                         }
@@ -6511,6 +6521,7 @@ fn build_mentor_trigger() -> TriggerDefinition {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         },
@@ -6594,6 +6605,7 @@ fn training_higher_power_coattacker_filter() -> TargetFilter {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }]),
@@ -6840,6 +6852,7 @@ fn increment_mana_spent_exceeds_self_pt_condition() -> TriggerCondition {
                         rhs: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Source,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                     },
@@ -7257,12 +7270,14 @@ fn build_evolve_trigger() -> TriggerDefinition {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 comparator: crate::types::ability::Comparator::GT,
                 rhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             },
@@ -11366,6 +11381,39 @@ mod kicker_synthesis_tests {
     }
 
     #[test]
+    fn intervening_kicker_etb_unmatched_cost_keeps_its_qualifier() {
+        let printed = ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Blue],
+        };
+        let condition = TriggerCondition::AdditionalCostPaid {
+            source: crate::types::ability::AdditionalCostPaymentSource::Kicker,
+            origin: None,
+            origin_ordinal: None,
+            variant: None,
+            kicker_cost: Some(printed),
+            min_count: 1,
+        };
+        let mut face = CardFace {
+            additional_cost: Some(AdditionalCost::Kicker {
+                costs: vec![AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        generic: 1,
+                        shards: vec![ManaCostShard::Blue],
+                    },
+                }],
+                repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
+            }),
+            triggers: vec![
+                TriggerDefinition::new(TriggerMode::ChangesZone).condition(condition.clone())
+            ],
+            ..CardFace::default()
+        };
+        resolve_kicker_condition_variants(&mut face);
+        assert_eq!(face.triggers[0].condition.as_ref(), Some(&condition));
+    }
+
+    #[test]
     fn resolves_specific_kicker_replacement_condition_to_position() {
         let mut face = CardFace {
             additional_cost: Some(AdditionalCost::Kicker {
@@ -15161,7 +15209,8 @@ mod provoke_synthesis_tests {
             PtValue::Quantity(QuantityExpr::ClampMin {
                 inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Anaphoric
+                        scope: ObjectScope::Anaphoric,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }),
                 minimum: 0,
@@ -15450,7 +15499,8 @@ mod mentor_synthesis_tests {
                     comparator: Comparator::LT,
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Source
+                            scope: ObjectScope::Source,
+                            ..
                         }
                     },
                 }
@@ -18287,7 +18337,8 @@ mod scavenge_synthesis_tests {
                     count,
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Source
+                            scope: crate::types::ability::ObjectScope::Source,
+                            ..
                         }
                     }
                 ));
@@ -26251,6 +26302,7 @@ mod afflict_training_poisonous_synthesis_tests {
             &mut state,
             &[GameEvent::BlockersDeclared {
                 assignments: vec![(blocker_id, attacker_id)],
+                blocker_incarnations: Vec::new(),
             }],
         );
 
@@ -26353,6 +26405,7 @@ mod afflict_training_poisonous_synthesis_tests {
             &mut state,
             &[GameEvent::BlockersDeclared {
                 assignments: vec![(blocker_id, attacker_id)],
+                blocker_incarnations: Vec::new(),
             }],
         );
 
@@ -26427,7 +26480,8 @@ mod afflict_training_poisonous_synthesis_tests {
                     comparator: Comparator::GT,
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Source
+                            scope: ObjectScope::Source,
+                            ..
                         }
                     },
                     ..

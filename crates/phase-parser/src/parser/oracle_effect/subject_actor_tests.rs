@@ -524,6 +524,7 @@ fn change_zone_all(destination: Zone) -> Effect {
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     }
 }
 

@@ -734,6 +734,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
             library_position: _,
             library_shuffle: _,
             random_order: _,
+            host_restriction: _,
         } => (*destination != Zone::Battlefield
             && matches!(origin, None | Some(Zone::Battlefield)))
         .then_some(target),
@@ -2430,9 +2431,9 @@ pub struct SpellContext {
     /// The damage instruction that owns this suspended result or delivery node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
-    /// CR 701.20e + CR 608.2c: Exact parent-produced cards forwarded to one
-    /// immediate "for each" child. The child uses this snapshot as its
-    /// iteration universe instead of an unqualified battlefield census.
+    /// CR 701.20e + CR 608.2g: The result of the parent look or cast
+    /// instruction, owned by its immediate member-driven child. The child
+    /// iterates this snapshot, including an explicitly empty result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_target_iteration_members: Option<Vec<ObjectId>>,
     /// CR 608.2c: Result of the immediately preceding effect. Ordinary

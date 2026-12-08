@@ -246,6 +246,7 @@ pub(super) fn handle_trigger_target_selection_select_targets(
         state.pending_trigger_event_batch.clone()
     };
     let pending_match_count = pending.subject_match_count;
+    let damage_total = pending.damage_total;
     // CR 601.2c + CR 603.2c: A variable target count ("up to X target creatures,
     // where X is the number milled this way") is fixed when the ability is put on
     // the stack and does not change. Re-stamp the full firing event context into
@@ -260,6 +261,7 @@ pub(super) fn handle_trigger_target_selection_select_targets(
         pending_trigger_event.as_ref(),
         &pending_trigger_events,
         pending_match_count,
+        damage_total,
     );
     // The pristine check can depend on the die result too. Keep the restamp
     // inside the snapshot until the submission has passed all checks.
@@ -369,11 +371,13 @@ pub(super) fn complete_trigger_target_selection_inner(
         state.pending_trigger_event_batch.clone()
     };
     let pending_match_count = pending.subject_match_count;
+    let damage_total = pending.damage_total;
     let context_snapshot = super::triggers::push_trigger_event_context(
         state,
         pending_trigger_event.as_ref(),
         &pending_trigger_events,
         pending_match_count,
+        damage_total,
     );
     // CR 601.2c + CR 603.3d + CR 115.6: an empty declaration is legal only if
     // every link can be assigned without a target.
@@ -457,6 +461,7 @@ pub(super) fn handle_trigger_target_selection_choose_target(
         state.pending_trigger_event_batch.clone()
     };
     let pending_match_count = pending_trigger.subject_match_count;
+    let damage_total = pending_trigger.damage_total;
 
     // CR 601.2c + CR 603.2c: Re-stamp the firing batch's subject count into
     // resolution scope for the ENTIRE step-by-step walk, not only final assignment.
@@ -475,6 +480,7 @@ pub(super) fn handle_trigger_target_selection_choose_target(
         pending_trigger_event.as_ref(),
         &pending_trigger_events,
         pending_match_count,
+        damage_total,
     );
     let advance = choose_target_for_ability(
         state,

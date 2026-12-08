@@ -45,6 +45,8 @@ type UseCardImageOptions = LegacyOptions & {
   /** Object-owned Oracle and face; never changes the legacy lookup request. */
   ownerPrintedRef?: PrintedRef | null;
   showOwnerPrintings?: boolean;
+  /** Printing of an opened copy on a Draft or Sealed surface. */
+  openedPrinting?: CardPrinting;
 };
 
 interface OwnerInput {
@@ -324,24 +326,32 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
 
 /**
  * Normal rendering runs unchanged, including while owner art is pending or displayed.
- * A usable exact image takes precedence. When automatic exact art is pending or
- * exhausted, the normal result stays visible. Admitted owner art retains its exact
- * overlay through exhaustion. Admission uses the carrier's identity
+ * A usable exact image takes precedence. Automatic art and opened printings
+ * can show the normal result while exact art is pending or exhausted. Other
+ * admitted owner art retains its exact overlay
+ * through exhaustion. Admission uses the carrier's identity
  * (`ownerPrintedRef`, or the caller's `oracleId`).
  */
 export function useCardImage(cardName: string, options?: UseCardImageOptions): CardImageResult {
   let legacyOptions: Parameters<typeof useLegacyCardImage>[1] = options;
-  if (options && ("ownerPrinting" in options || "ownerPrintedRef" in options || "showOwnerPrintings" in options)) {
-    const { ownerPrinting: _owner, ownerPrintedRef: _ref, showOwnerPrintings: _show, ...ordinary } = options;
+  if (options && ("ownerPrinting" in options || "ownerPrintedRef" in options
+    || "showOwnerPrintings" in options || "openedPrinting" in options)) {
+    const {
+      ownerPrinting: _owner, ownerPrintedRef: _ref, showOwnerPrintings: _show,
+      openedPrinting: _opened, ...ordinary
+    } = options;
     legacyOptions = ordinary;
   }
   const normal = useLegacyCardImage(cardName, legacyOptions);
-  const owner = options?.ownerPrinting;
+  const opened = options?.openedPrinting;
+  const owner = opened ?? options?.ownerPrinting;
   const catalogVersion = automaticArtCatalogVersion(owner);
+  const useOrdinaryFallback = catalogVersion !== null || opened !== undefined;
+  const lookupSingleton = opened !== undefined || owner?.finish !== undefined;
   const eligible = typeof owner?.set_code === "string" && owner.set_code.length > 0
     && typeof owner.collector_number === "string" && owner.collector_number.length > 0;
   const enabled = usePreferencesStore((state) =>
-    eligible ? options?.showOwnerPrintings ?? state.showOwnerPrintings : false);
+    eligible && (opened !== undefined || (options?.showOwnerPrintings ?? state.showOwnerPrintings)));
   const offline = useEffectiveOffline();
   const language = usePreferencesStore((state) => eligible && enabled ? state.language : "en");
   const oracleId = options?.ownerPrintedRef?.oracle_id ?? options?.oracleId;
@@ -365,7 +375,7 @@ export function useCardImage(cardName: string, options?: UseCardImageOptions): C
         setCode,
         collectorNumber,
         catalogVersion,
-        owner.finish !== undefined,
+        lookupSingleton,
         size,
         language,
         offline,
@@ -373,11 +383,11 @@ export function useCardImage(cardName: string, options?: UseCardImageOptions): C
       ]),
       cardName, oracleId, faceName,
       faceIndex, setCode, collectorNumber, size, language, offline,
-      finishedPrinting: owner.finish === undefined ? undefined : { setCode, collectorNumber },
+      finishedPrinting: lookupSingleton ? { setCode, collectorNumber } : undefined,
     };
   }
   const overlay = useOwnerCardImageOverlay(input, ownerArt.reload);
-  const failedOrdinarySrc = catalogVersion !== null && overlay
+  const failedOrdinarySrc = useOrdinaryFallback && overlay
     && !overlay.image.src && !overlay.image.isLoading
     && normal.src && overlay.failedSources.has(normal.src)
     ? normal.src
@@ -391,7 +401,7 @@ export function useCardImage(cardName: string, options?: UseCardImageOptions): C
 
   // Whether some surface of the card failed is the card's, read under the owner
   // art's own oracle id, and another surface's failure is worth a reload too.
-  const result = overlay && (catalogVersion === null || overlay.image.src)
+  const result = overlay && (!useOrdinaryFallback || overlay.image.src)
     ? {
         ...overlay.image,
         cardArtFailed: ownerArt.failed,

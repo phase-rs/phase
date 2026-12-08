@@ -223,17 +223,49 @@ fn resolve_all(mut state: GameState) -> Drive {
 fn without_priority_passes(events: &[GameEvent]) -> Vec<&GameEvent> {
     events
         .iter()
-        .filter(|event| !matches!(event, GameEvent::PriorityPassed { .. }))
+        .filter(|event| {
+            !matches!(event, GameEvent::PriorityPassed { .. })
+                && serde_json::to_value(event).unwrap()["data"]["kind"] != "BoundaryPresentation"
+        })
         .collect()
 }
 
-/// C5.5: the whole serialized state and the event sequence without
-/// `PriorityPassed` (priority-window bookkeeping) equal the sequential run.
+type PresentedReadings = BTreeMap<(ObjectId, u64), Vec<(i32, i32, i64, i64)>>;
+
+fn presented_readings(events: &[GameEvent]) -> PresentedReadings {
+    let mut readings = BTreeMap::new();
+    for event in events {
+        let value = serde_json::to_value(event).unwrap();
+        let data = &value["data"];
+        if value["type"] == "PowerToughnessChanged" && data["kind"] == "BoundaryPresentation" {
+            readings
+                .entry((
+                    ObjectId(data["object_id"].as_u64().unwrap()),
+                    data["incarnation"].as_u64().unwrap(),
+                ))
+                .or_insert_with(Vec::new)
+                .push((
+                    data["power"].as_i64().unwrap() as i32,
+                    data["toughness"].as_i64().unwrap() as i32,
+                    data["power_delta"].as_i64().unwrap(),
+                    data["toughness_delta"].as_i64().unwrap(),
+                ));
+        }
+    }
+    readings
+}
+
+/// Whole rules-state and noncosmetic event parity; endpoint readings keep order and multiplicity.
 fn assert_equals_sequential(row: &str, bulk: &Drive, reference: &Drive) {
     assert_eq!(
         without_priority_passes(&bulk.events),
         without_priority_passes(&reference.events),
         "{row}: events differ from the sequential reference"
+    );
+    assert_eq!(
+        presented_readings(&bulk.events),
+        presented_readings(&reference.events),
+        "{row}: ordered occurrence readings differ"
     );
     let bulk_state = crate::support::state_modulo_journal_ordinals(&bulk.state);
     let reference_state = crate::support::state_modulo_journal_ordinals(&reference.state);
@@ -509,6 +541,7 @@ fn distinct_source_token_specs_refuse_the_run() {
             let source_power = PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             });
             *power = source_power.clone();
@@ -1054,6 +1087,11 @@ fn run_beside_a_completed_targeted_trigger() {
         else {
             panic!("Bristly Bill's trigger pauses for its target");
         };
+        let target = target_slots[0].legal_targets[0].clone();
+        let TargetRef::Object(target_id) = target else {
+            panic!("Bill targets a creature")
+        };
+        let before = runner.state().objects[&target_id].clone();
         runner
             .act(GameAction::ChooseTarget {
                 target: Some(target_slots[0].legal_targets[0].clone()),
@@ -1065,6 +1103,31 @@ fn run_beside_a_completed_targeted_trigger() {
         let (bulk, reference) = parity("A9", s0);
         assert_eq!(tokens_named(&reference.state, "Insect"), RUN);
         assert_eq!(bulk.counters.bulk_entries, RUN as u64);
+        // Bristly Bill's printed landfall puts exactly one +1/+1 counter on this target.
+        let expected = BTreeMap::from([(
+            (target_id, before.incarnation),
+            vec![(
+                before.power.unwrap() + 1,
+                before.toughness.unwrap() + 1,
+                1,
+                1,
+            )],
+        )]);
+        assert_eq!(presented_readings(&bulk.events), expected);
+        assert_eq!(presented_readings(&reference.events), expected);
+        assert_eq!(
+            bulk.state.objects[&target_id]
+                .counters
+                .get(&engine::types::counter::CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            before
+                .counters
+                .get(&engine::types::counter::CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0)
+                + 1,
+        );
     }
 }
 

@@ -115,7 +115,9 @@ pub(crate) fn check_state_based_actions_reporting_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> (DepartureResume, usize) {
-    run_state_based_actions(state, events, &[], DepartureTriggers::ScannedByCaller)
+    let (resume, queued, _) =
+        run_state_based_actions(state, events, &[], DepartureTriggers::ScannedByCaller);
+    (resume, queued)
 }
 
 /// CR 704.3 + CR 117.5: [`check_state_based_actions`] inside a post-action pass, which places
@@ -128,6 +130,17 @@ pub(crate) fn check_state_based_actions_in_pass(
     events: &mut Vec<GameEvent>,
 ) -> usize {
     run_state_based_actions(state, events, &[], DepartureTriggers::PlacedByPass).1
+}
+
+/// CR 514.3a: even an eventless state-based action opens cleanup priority.
+/// Also retain the departure-queued tail count for the caller's trigger-batch ownership.
+pub(super) fn perform_cleanup_sbas(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> (usize, bool) {
+    let (_, queued, performed) =
+        run_state_based_actions(state, events, &[], DepartureTriggers::PlacedByPass);
+    (queued, performed)
 }
 
 /// CR 704.3 + CR 704.5v + CR 510.3a: run state-based actions in a fixpoint loop
@@ -149,7 +162,7 @@ fn run_state_based_actions(
     events: &mut Vec<GameEvent>,
     waiting: &[crate::game::triggers::PendingTriggerContext],
     departures: DepartureTriggers,
-) -> (DepartureResume, usize) {
+) -> (DepartureResume, usize, bool) {
     // CR 104.1 + CR 704.3: a game that has already ended is terminal, and no
     // player will receive priority again — so no state-based actions are
     // performed. Without this guard the player-loss collectors below would run
@@ -169,12 +182,12 @@ fn run_state_based_actions(
         || state.match_phase != MatchPhase::InGame
         || matches!(state.waiting_for, WaitingFor::GameOver { .. })
     {
-        return (DepartureResume::Settled, 0);
+        return (DepartureResume::Settled, 0, false);
     }
     let mut departed = Vec::new();
     let mut iteration_starts = Vec::new();
     let mut held_by_earlier_checks = Vec::new();
-    let resume = run_state_based_action_iterations(
+    let (resume, performed) = run_state_based_action_iterations(
         state,
         events,
         waiting,
@@ -207,7 +220,7 @@ fn run_state_based_actions(
             departure.collect(state, events, batch_end)
         })
         .sum();
-    (resume, queued + queued_by_earlier_iterations)
+    (resume, queued + queued_by_earlier_iterations, performed)
 }
 
 fn run_state_based_action_iterations(
@@ -218,7 +231,7 @@ fn run_state_based_action_iterations(
     departed: &mut Vec<LookedBackDeparture>,
     iteration_starts: &mut Vec<usize>,
     held_by_earlier_checks: &mut Vec<crate::game::triggers::PendingTriggerContext>,
-) -> DepartureResume {
+) -> (DepartureResume, bool) {
     // CR 604.2: Re-evaluate layers so computed P/T reflects current static abilities.
     if state.layers_dirty.is_dirty() {
         // Snapshot P/T before layer re-evaluation for delta logging.
@@ -238,13 +251,13 @@ fn run_state_based_action_iterations(
             if let Some(obj) = state.objects.get(id) {
                 if let (Some(new_p), Some(new_t)) = (obj.power, obj.toughness) {
                     if new_p != *old_p || new_t != *old_t {
-                        events.push(GameEvent::PowerToughnessChanged {
-                            object_id: *id,
-                            power: new_p,
-                            toughness: new_t,
-                            power_delta: new_p - old_p,
-                            toughness_delta: new_t - old_t,
-                        });
+                        events.push(GameEvent::power_toughness_change(
+                            *id,
+                            obj.incarnation,
+                            crate::types::events::PowerToughnessChangeKind::LayerReevaluation,
+                            (*old_p, *old_t),
+                            (new_p, new_t),
+                        ));
                     }
                 }
                 // If P/T became None (lost creature type), skip — not meaningful for log.
@@ -261,6 +274,7 @@ fn run_state_based_action_iterations(
         layers::publish_layer_control_changes(state, events);
     }
 
+    let mut performed = false;
     for _ in 0..MAX_SBA_ITERATIONS {
         let mut any_performed = false;
         let iteration_events_start = events.len();
@@ -307,13 +321,13 @@ fn run_state_based_action_iterations(
 
             // If the game ended (a sole winner or a CR 104.4a draw), stop now.
             if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, true);
             }
             // CR 704.4 + CR 117.2e: the departure canceled the current pause of a
             // resolution that is still under way. Its remaining state-based
             // actions wait for that resolution to finish; the caller resumes it.
             if resume == DepartureResume::ResolutionTail {
-                return resume;
+                return (resume, true);
             }
         }
 
@@ -336,7 +350,7 @@ fn run_state_based_action_iterations(
         // `pending_replacement` guard (after lethal-damage) still handles
         // regeneration replacements created *within* this loop.
         if mid_resolution_entry_pauses_sba(state) {
-            return DepartureResume::Settled;
+            return (DepartureResume::Settled, performed || any_performed);
         }
 
         // CR 903.9a: A commander in graveyard or exile (since last SBA check) may
@@ -344,7 +358,7 @@ fn run_state_based_action_iterations(
         // ask the player, similar to the legend rule.
         check_commander_zone_return(state);
         if matches!(state.waiting_for, WaitingFor::CommanderZoneChoice { .. }) {
-            return DepartureResume::Settled;
+            return (DepartureResume::Settled, performed || any_performed);
         }
 
         let battlefield_snapshot = state.battlefield_phased_in_ids();
@@ -362,7 +376,7 @@ fn run_state_based_action_iterations(
 
         // CR 614.3 / CR 701.19b: If a regeneration replacement choice is pending, pause SBA evaluation.
         if mid_resolution_entry_pauses_sba(state) {
-            return DepartureResume::Settled;
+            return (DepartureResume::Settled, performed || any_performed);
         }
 
         if has_battlefield_sbas {
@@ -379,14 +393,14 @@ fn run_state_based_action_iterations(
             if check_legend_rule(state, events, &mut any_performed, &battlefield_snapshot)
                 == SbaPassControl::Stop
             {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5m: If an Aura is attached to an illegal object or player, it is put into
             // its owner's graveyard.
             check_unattached_auras(state, events, &mut any_performed, &battlefield_snapshot);
             if mid_resolution_entry_pauses_sba(state) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5n: If an Equipment or Fortification is attached to an illegal
@@ -399,7 +413,7 @@ fn run_state_based_action_iterations(
             // gone — only attached Roles compete for the per-(host, controller) slot.
             check_role_uniqueness(state, events, &mut any_performed, &battlefield_snapshot);
             if mid_resolution_entry_pauses_sba(state) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5k: If two or more permanents have the world supertype, all but the one
@@ -408,13 +422,13 @@ fn run_state_based_action_iterations(
             // choiceless — modeled on check_role_uniqueness.
             check_world_rule(state, events, &mut any_performed, &battlefield_snapshot);
             if mid_resolution_entry_pauses_sba(state) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5i + CR 306.9: If a planeswalker has loyalty 0, it is put into its owner's graveyard.
             check_zero_loyalty(state, events, &mut any_performed, &battlefield_snapshot);
             if mid_resolution_entry_pauses_sba(state) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5v + CR 310.7: a Siege with defense 0 that isn't the source of an
@@ -429,7 +443,7 @@ fn run_state_based_action_iterations(
                 waiting,
             );
             if mid_resolution_entry_pauses_sba(state) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5p: If a battle or creature is attached to an object or player — or
@@ -448,7 +462,7 @@ fn run_state_based_action_iterations(
             // controller chooses an appropriate protector; graveyard if none can be chosen.
             check_battle_protector(state, events, &mut any_performed, &battlefield_snapshot);
             if mid_resolution_entry_pauses_sba(state) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5s + CR 714.4: If a Saga has lore counters >= its final chapter number,
@@ -461,7 +475,7 @@ fn run_state_based_action_iterations(
                 waiting,
             );
             if mid_resolution_entry_pauses_sba(state) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5q: +1/+1 and -1/-1 counters on the same permanent cancel in pairs.
@@ -481,7 +495,7 @@ fn run_state_based_action_iterations(
                 &battlefield_snapshot,
             );
             if mid_resolution_entry_pauses_sba(state) {
-                return DepartureResume::Settled;
+                return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 702.179a + CR 702.131b + CR 702.195a: a speed, once set, and both designations
@@ -527,7 +541,7 @@ fn run_state_based_action_iterations(
                 Some(crate::game::planechase::PlaneswalkResolution::Deferred)
             )
         {
-            return DepartureResume::Settled;
+            return (DepartureResume::Settled, performed || any_performed);
         }
 
         // CR 904.10 / CR 314.6: A face-up non-ongoing scheme with no scheme
@@ -560,8 +574,9 @@ fn run_state_based_action_iterations(
         if !any_performed {
             break;
         }
+        performed = true;
     }
-    DepartureResume::Settled
+    (DepartureResume::Settled, performed)
 }
 
 /// CR 704.5aa + CR 702.179a: If a player controls a permanent with start your engines!
@@ -1069,7 +1084,11 @@ fn check_creature_deaths(
         .iter()
         .filter(|id| !lethal.contains(id))
     {
-        if state.objects.contains_key(id) {
+        if state
+            .objects
+            .get(id)
+            .is_some_and(|obj| obj.dealt_deathtouch_damage)
+        {
             crate::game::object_state::resolve_and_apply_object_edit(
                 state,
                 *id,
@@ -3178,8 +3197,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         let paused_prompt = WaitingFor::OptionalEffectChoice {
             player: PlayerId(2),
@@ -5806,6 +5827,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -8460,5 +8482,107 @@ mod designation_walk_tests {
         assert_eq!(speeds(&state), vec![Some(1), Some(1)]);
         assert_eq!(state.city_blessing.len(), 2);
         assert_eq!(state.enduring_story.len(), 2);
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod pt_report_arithmetic_tests {
+    #[test]
+    fn sba_deathtouch_record_clear_preserves_sharing() {
+        use crate::game::{
+            scenario::{GameScenario, P0},
+            scenario_db::GameScenarioDbExt,
+        };
+        use crate::types::zones::Zone;
+        // Darksteel Myr: "Indestructible (Damage and effects that say \"destroy\" don't destroy this creature. If its toughness is 0 or less, it still dies.)"
+        // Grizzly Bears is textless. The deathtouch-damage record is staged by hand on the Myr (no deathtouch
+        // source is on the board), which isolates the SBA checkpoint; the assertions read the post-SBA state.
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        let myr = scenario.add_real_card(P0, "Darksteel Myr", Zone::Battlefield, &db);
+        let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let mut state = scenario.build().state().clone();
+        crate::game::layers::flush_layers(&mut state);
+        let mut events = Vec::new();
+        let false_records = state.clone();
+        super::check_state_based_actions(&mut state, &mut events);
+        assert!(state.objects.ptr_eq(&false_records.objects));
+        assert!(state
+            .objects
+            .unshared_ids(&false_records.objects)
+            .is_empty());
+        assert!(state
+            .objects
+            .shares_object_with(&false_records.objects, myr));
+        assert!(state
+            .objects
+            .shares_object_with(&false_records.objects, bear));
+
+        let object = state.objects.get_mut(&myr).unwrap();
+        object.damage_marked = 1;
+        object.dealt_deathtouch_damage = true;
+        let true_record = state.clone();
+        // CR 702.12b: indestructibility excludes Myr from destruction despite the damage record.
+        assert!(
+            super::lethal_damage_candidates(&state, &state.battlefield_phased_in_ids()).is_empty()
+        );
+        assert!(true_record.objects[&myr].dealt_deathtouch_damage);
+        // CR 704.5h: the next check consumes damage-since-last-check, even when Myr survives.
+        super::check_state_based_actions(&mut state, &mut events);
+        assert!(!state.objects[&myr].dealt_deathtouch_damage);
+        assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&myr].damage_marked, 1);
+        assert_eq!(
+            state.objects.unshared_ids(&true_record.objects),
+            std::collections::BTreeSet::from([myr])
+        );
+        assert!(!state.objects.shares_object_with(&true_record.objects, myr));
+        assert!(state.objects.shares_object_with(&true_record.objects, bear));
+        let consumed = state.clone();
+        super::check_state_based_actions(&mut state, &mut events);
+        assert!(state.objects.ptr_eq(&consumed.objects));
+    }
+
+    #[test]
+    fn power_toughness_layer_reports_widen_before_subtracting() {
+        use crate::game::{
+            scenario::{GameScenario, P0},
+            scenario_db::GameScenarioDbExt,
+        };
+        use crate::types::zones::Zone;
+        // Grizzly Bears is textless. Extreme cached power/base readings test representation,
+        // not a claim that its printed characteristics contain these numbers.
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        for (old, new) in [
+            (-1, i32::MAX),
+            (i32::MAX, -2),
+            (i32::MIN, i32::MAX),
+            (i32::MAX, i32::MIN),
+            (i32::MAX, -1),
+        ] {
+            let mut s = GameScenario::new();
+            let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+            let mut state = s.build().state().clone();
+            crate::game::layers::flush_layers(&mut state);
+            let object = state.objects.get_mut(&bear).unwrap();
+            object.power = Some(old);
+            object.base_power = Some(new);
+            state.layers_dirty.mark_full();
+            let mut events = Vec::new();
+            super::check_state_based_actions(&mut state, &mut events);
+            let report = events
+                .iter()
+                .map(|event| serde_json::to_value(event).unwrap())
+                .find(|event| event["type"] == "PowerToughnessChanged")
+                .expect("the real layer producer reports its change");
+            let delta = i64::from(new) - i64::from(old);
+            assert_eq!(report["data"]["power"], new);
+            assert_eq!(report["data"]["power_delta"], delta);
+            assert_eq!(report["data"]["toughness_delta"], 0);
+            assert_eq!(report["data"]["toughness"], 2);
+            assert_eq!(state.objects[&bear].power, Some(new));
+            assert_eq!(state.objects[&bear].toughness, Some(2));
+            assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
+        }
     }
 }

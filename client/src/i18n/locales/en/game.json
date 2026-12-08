@@ -238,7 +238,7 @@
     "resolveAll": "Resolve All",
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
-    "pass": "Pass",
+    "pass": "Pass turn",
     "passToEndTooltip": "Auto-pass until the end step unless a choice, stop, or Full Control interrupts. Shortcut: Enter.",
     "autoPassing": "Auto-Passing to End Step...",
     "resolvingStack": "Resolving Stack..."
@@ -493,16 +493,6 @@
     "targetTotal_many": "{{count}} attackers · {{damage}} damage",
     "targetTotal_one": "{{count}} attacker · {{damage}} damage",
     "targetTotal_other": "{{count}} attackers · {{damage}} damage"
-  },
-  "fullControl": {
-    "label": "Control",
-    "on": "Full Control On",
-    "off": "Full Control Off",
-    "tooltip": "Hold priority windows instead of letting quiet spots auto-pass. Shortcut: F."
-  },
-  "passButton": {
-    "resolve": "Resolve",
-    "done": "Done"
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
@@ -914,6 +904,8 @@
     "dockLeft": "Dock stack on the left",
     "dockRight": "Dock stack on the right",
     "casting": "Casting…",
+    "hideAbilityText": "Hide ability text",
+    "showAbilityText": "Show ability text",
     "next": "Next",
     "activated": "Activated",
     "triggered": "Triggered",
@@ -926,6 +918,7 @@
     "revealedCards": "Revealed: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} colors",
     "paidKicked": "kicked",
     "paidKickedTimes": "kicked ×{{count}}",
@@ -1299,7 +1292,11 @@
       "backToDraft": "Back to Draft",
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
-      "rematch": "Rematch"
+      "rematch": "Rematch",
+      "viewBoard": "View Board",
+      "showResults": "Show Results",
+      "reviewBanner": "Game over: reviewing the board",
+      "finalBoardUnavailable": "Final board unavailable"
     },
     "abilityChoice": {
       "subtitleSneak": "Choose which attacker to return (Sneak cost)",
@@ -1446,7 +1443,8 @@
     "toasts": {
       "connectionFailed": "Connection failed. Retry or change server in Settings.",
       "eliminatedSpectating": "You have been eliminated. Now spectating.",
-      "retainedTerminalUnreadable": "Retained terminal delivery could not be read"
+      "retainedTerminalUnreadable": "Retained terminal delivery could not be read",
+      "localSaveFailed": "Could not save the current game."
     },
     "resumeReset": {
       "appUpdated": "The app was updated and your saved game is incompatible with the new version.",
@@ -2620,6 +2618,7 @@
     "cost": {
       "card": "card",
       "cards": "cards",
+      "countAnyNumber": "any number",
       "filteredCard": "{{types}} card",
       "filteredCards": "{{types}} cards",
       "nonType": "non{{type}}",
@@ -2798,7 +2797,7 @@
   "advance": {
     "resolve": "Resolve",
     "passPriority": "Pass Priority",
-    "toPhase": "To {{phase}}"
+    "toNextTurn": "Next Turn"
   },
   "outsideGame": {
     "fromExile": "From exile",
@@ -2891,6 +2890,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "This checkpoint is outside the active game",
     "aiDecisionVisibility": "Show AI decisions",
     "aiDecisionUnavailable": "AI decision diagnostics are unavailable for this game."
   },
@@ -3169,5 +3169,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} more"
+  },
+  "priorityControl": {
+    "info": "What the priority modes do",
+    "label": "Priority control",
+    "FullControl": "Full control",
+    "Standard": "Normal",
+    "SkipLowUseWindows": "Fewer stops",
+    "AutoPass": "Auto-pass",
+    "description": {
+      "FullControl": "Stops every time you receive priority.",
+      "Standard": "Stops when you can act and at your phase stops.",
+      "SkipLowUseWindows": "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
+      "AutoPass": "Passes until an opponent adds a spell or ability to the stack, you have a choice to make, or you switch it off."
+    }
   }
 }

@@ -454,6 +454,23 @@ fn run_post_action_pipeline_from_with_policy(
 ) -> Result<WaitingFor, EngineError> {
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_post_action_pipeline_pass();
+    // CR 514.1 + CR 514.2: finish staged delivery before cleanup SBAs or expiry.
+    let cleanup = matches!(default_wf, WaitingFor::Priority { .. })
+        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.pending_replacement.is_none()
+        && state
+            .pending_cleanup_discards
+            .as_ref()
+            .is_some_and(|batch| batch.choices.is_empty());
+    if cleanup {
+        let batch = state
+            .pending_cleanup_discards
+            .take()
+            .expect("paused cleanup delivery");
+        if super::turns::deliver_cleanup_discards(state, *batch, event_start, events) {
+            return Ok(state.waiting_for.clone());
+        }
+    }
     super::announcement_triggers::stage_announcement_trigger_events(state, events, event_start);
     let settled = run_post_action_pipeline_core(
         state,
@@ -471,7 +488,14 @@ fn run_post_action_pipeline_from_with_policy(
     // The pass scanned the buffer through its end; later announcement staging
     // in this action starts after it.
     state.announcement_event_scope = state.announcement_event_scope.advanced_to(events.len());
-    settled
+    if cleanup {
+        super::engine_resolution_choices::advance_after_cleanup_settlement(
+            state, events, &settled?,
+        );
+        Ok(state.waiting_for.clone())
+    } else {
+        settled
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

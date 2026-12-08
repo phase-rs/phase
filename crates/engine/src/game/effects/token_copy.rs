@@ -3,8 +3,12 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{
     BackFaceData, DisplayIdentity, DisplaySource, GameObject, MergeKind,
 };
-use crate::game::layers::{compute_current_copiable_values, remove_core_type, remove_subtype_set};
+use crate::game::layers::{
+    compute_current_copiable_values, remove_core_type, remove_subtype_set,
+    subtype_matches_core_types,
+};
 use crate::game::quantity::resolve_quantity;
+use crate::game::targeting::HostProvenance;
 use crate::game::{targeting, zones};
 use crate::types::ability::{
     ChosenAttribute, ContinuousModification, CopiableValues, Duration, Effect, EffectError,
@@ -12,23 +16,27 @@ use crate::types::ability::{
     TriggerCondition, TriggerDefinition,
 };
 use crate::types::card::{LayoutKind, PrintedLoyalty};
+use crate::types::card_type::CardType;
 #[cfg(test)]
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CopyTokenEntryTail, GameState, LiminalEntry, OfferedBatchCustody, PendingCopyTokenBatch,
-    PendingCopyTokenResolution, PendingCounterPostAction, PendingLiminalEntryResume, WaitingFor,
+    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
+    CopyTokenEntryTail, DepartedCopySource, GameState, LiminalEntry, OfferedBatchCustody,
+    PendingCopyTokenBatch, PendingCopyTokenResolution, PendingCounterPostAction,
+    PendingLiminalEntryResume, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
-    CopiedDoubleFaces, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent, TokenAttackRequest,
-    TokenCharacteristics, TokenSpec,
+    CopiedDoubleFaces, CopiedFaceUp, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent,
+    TokenAttackRequest, TokenCharacteristics, TokenSpec,
 };
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::{
-    ResolvedCopyBodyModifications, ResolvedTokenBody, ResolvedTokenCreationCommand,
+    ResolvedContinuousEffectEdit, ResolvedCopyBodyModifications, ResolvedRulesCommand,
+    ResolvedTokenBody, ResolvedTokenCreationCommand,
 };
 use crate::types::zones::Zone;
 use std::collections::{HashSet, VecDeque};
@@ -174,10 +182,30 @@ pub(crate) fn resolve_copy_token_specs(
     let reads_own_source = copies_own_source(&ability.effect)
         || (source_filter.is_none()
             && targeting::infers_own_source(state, resolution_ability, target_filter));
+    let attached_sources = if copies_attachment_host(&ability.effect) {
+        // CR 400.7 + CR 608.2h: name the host of the captured source incarnation.
+        match targeting::source_attachment_host_provenance(state, ability) {
+            HostProvenance::Live(host) => Some(
+                CopySource::live(state, host.object_id)
+                    .into_iter()
+                    .collect(),
+            ),
+            HostProvenance::Departed { host, record } => Some(
+                CopySource::departed_attachment_host(state, host, record)
+                    .into_iter()
+                    .collect(),
+            ),
+            HostProvenance::Unknown => Some(Vec::new()),
+        }
+    } else {
+        None
+    };
     let copy_sources: Vec<CopySource> = if reads_own_source {
         copy_source(state, ability, CopySourceReferent::OwnSource)
             .into_iter()
             .collect()
+    } else if let Some(sources) = attached_sources {
+        sources
     } else {
         let copy_source_ids: Vec<ObjectId> = if let Some(source_filter) = source_filter {
             let zones = {
@@ -444,6 +472,212 @@ pub(crate) enum CopySourceReferent {
     Object(ObjectId),
 }
 
+fn copies_attachment_host(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::AttachedTo,
+            source_filter: None,
+            ..
+        }
+    )
+}
+
+fn departed_attachment_host_record(
+    state: &GameState,
+    host: ObjectId,
+    index: usize,
+) -> Option<(&ZoneChangeRecord, &TriggerSourceContext)> {
+    let record = state
+        .zone_changes_this_turn
+        .get(index)
+        .filter(|record| record.object_id == host)?;
+    let BattlefieldDepartureSourceContext::Present(context) =
+        battlefield_departure_source_context_from_record(record)
+    else {
+        return None;
+    };
+    Some((record, context))
+}
+
+/// CR 400.7: relate the exact departure to the physical card's immediate arrival.
+/// Its new incarnation cannot supply the departing permanent's copiable values.
+fn immediate_printed_arrival<'a>(
+    state: &'a GameState,
+    record: &ZoneChangeRecord,
+    context: &TriggerSourceContext,
+    index: usize,
+) -> Option<&'a GameObject> {
+    let departed = context.identity.reference;
+    let printing = context
+        .printed_ref
+        .as_ref()
+        .filter(|printing| !printing.oracle_id.is_empty() && !printing.face_name.is_empty())?;
+    if record.recorded_turn_number != state.turn_number
+        || !record.departure.is_moved()
+        || context.is_token
+        || state
+            .zone_changes_this_turn
+            .iter()
+            .skip(index + 1)
+            .any(|row| row.object_id == departed.object_id)
+    {
+        return None;
+    }
+
+    state.objects.get(&departed.object_id).filter(|card| {
+        card.id == departed.object_id
+            && card.zone == record.to_zone
+            && departed.incarnation.checked_add(1) == Some(card.incarnation)
+            && card.owner == record.arrival.owner
+            && card.card_id == context.card_id
+            && card.printed_ref.as_ref() == Some(printing)
+            && !card.is_token
+    })
+}
+
+fn last_known_copiable_values(
+    state: &GameState,
+    incarnation: ObjectIncarnationRef,
+) -> Option<&CopiableValues> {
+    state
+        .lki_copiable_values_by_incarnation
+        .get(&incarnation.object_id)?
+        .get(&incarnation.incarnation)
+}
+
+/// CR 400.7 + CR 608.2h: prove the journal covers the departing incarnation's
+/// battlefield lifetime. CR 707.8a + CR 613.2: an install for that lifetime
+/// can change the other face even when the retained front matches print.
+fn has_copy_free_graveyard_history(
+    state: &GameState,
+    departure: &ZoneChangeRecord,
+    index: usize,
+    donor: ObjectIncarnationRef,
+    arrival: &GameObject,
+) -> bool {
+    let journal = &state.resolved_rules_journal;
+    if departure.turn_zone_change_index != index
+        || !state.incarnation_entry_record(donor).is_some_and(|entry| {
+            entry.recorded_turn_number == state.turn_number && entry.turn_zone_change_index < index
+        })
+        || journal.entries().len() as u64 != journal.next_command_ordinal().0
+    {
+        return false;
+    }
+
+    // A default empty journal has no missing ordinals. Require the exact
+    // ordinary move as positive evidence that the departure was recorded.
+    let recorded_departure = journal.entries().iter().any(|entry| {
+        matches!(entry.command.as_ref(), Some(ResolvedRulesCommand::ZoneChange(command))
+            if command.object == donor
+                && command.from == Zone::Battlefield
+                && command.to == Zone::Graveyard
+                && command.turn_zone_change_index == index
+                && command.zone_change_record.recorded_turn_number == departure.recorded_turn_number
+                && command.zone_change_record.turn_zone_change_index == index
+                && command.resulting_incarnation == arrival.incarnation
+                && command.owner == arrival.owner)
+    });
+    recorded_departure
+        && !journal.entries().iter().any(|entry| {
+            let Some(ResolvedRulesCommand::ContinuousEffect(edit)) = entry.command.as_ref() else {
+                return false;
+            };
+            let ResolvedContinuousEffectEdit::Install(install) = edit.as_ref() else {
+                return false;
+            };
+            let effect = &install.effect;
+            let can_affect_donor = match effect.affected_recipient {
+                Some(recipient) => recipient == donor,
+                None => match &effect.affected {
+                    TargetFilter::SpecificObject { id } => *id == donor.object_id,
+                    _ => true,
+                },
+            };
+            can_affect_donor
+                && effect.modifications.iter().any(|modification| {
+                    matches!(modification, ContinuousModification::CopyValues { .. })
+                })
+        })
+}
+
+/// The verified printed arrival can supply the display identity. An other
+/// face also needs evidence that the donor's copy layer left it as printed.
+fn can_supplement_graveyard_front(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    index: usize,
+    context: &TriggerSourceContext,
+    card: &GameObject,
+    values: &CopiableValues,
+) -> bool {
+    !context.face_down
+        && !context.transformed
+        && !context.transformed_permanent
+        && state.graveyard_of(card.owner).contains(&card.id)
+        && card.name == context.lki.name
+        && card.layer1_copy_effect.is_none()
+        && crate::game::transform::face_up(card) == CopiedFaceUp::Front
+        && &crate::game::printed_cards::intrinsic_copiable_values(card) == values
+        && (stored_copyable_other_face(card).is_none()
+            || has_copy_free_graveyard_history(
+                state,
+                record,
+                index,
+                context.identity.reference,
+                card,
+            ))
+}
+
+/// CR 608.2h + CR 707.8a: a pending copy needs both faces of its exact donor.
+/// An older save can lack that observation in either orientation.
+pub(crate) fn lacks_departed_attachment_copy_observation(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    if !copies_attachment_host(&ability.effect) {
+        return false;
+    }
+    let HostProvenance::Departed {
+        host,
+        record: index,
+    } = targeting::source_attachment_host_provenance(state, ability)
+    else {
+        return false;
+    };
+    let Some((record, context)) = departed_attachment_host_record(state, host, index) else {
+        return false;
+    };
+    if record.departure_copy.is_some() || context.face_down {
+        return false;
+    }
+    if context.transformed_permanent {
+        return true;
+    }
+
+    // Outside the public graveyard the arrival proves shape only. A stash
+    // or an overridden body cannot distinguish a single face from missing data.
+    let Some(card) = immediate_printed_arrival(state, record, context, index).filter(|card| {
+        crate::game::transform::face_up(card) == CopiedFaceUp::Front
+            && !card.is_face_down_component()
+            && !card.flipped
+            && card.specialized_color.is_none()
+            && card.merge_kind.is_none()
+            && card.merged_components.is_empty()
+            && card.layer1_copy_effect.is_none()
+    }) else {
+        return true;
+    };
+    if stored_copyable_other_face(card).is_none() {
+        return false;
+    }
+    record.to_zone != Zone::Graveyard
+        || !last_known_copiable_values(state, context.identity.reference).is_some_and(|values| {
+            can_supplement_graveyard_front(state, record, index, context, card, values)
+        })
+}
+
 /// CR 707.2: one copy source as a copy effect reads it: the incarnation it
 /// was read from, its copiable values, and the display identity the copy
 /// records with them (not copiable).
@@ -451,6 +685,7 @@ pub(crate) struct CopySource {
     pub(crate) incarnation: ObjectIncarnationRef,
     pub(crate) values: CopiableValues,
     pub(crate) display: DisplayIdentity,
+    departure_faces: Option<CopiedDoubleFaces>,
 }
 
 impl CopySource {
@@ -463,6 +698,7 @@ impl CopySource {
             incarnation: ObjectIncarnationRef::from_object(source),
             values,
             display: source.display_identity(),
+            departure_faces: None,
         })
     }
 
@@ -471,11 +707,7 @@ impl CopySource {
     /// display routing is derived as the departed-source reader in
     /// `replacement::create_entry_copy_spec_for_replacement` derives it.
     fn last_known(state: &GameState, incarnation: ObjectIncarnationRef) -> Option<Self> {
-        let values = state
-            .lki_copiable_values_by_incarnation
-            .get(&incarnation.object_id)?
-            .get(&incarnation.incarnation)?
-            .clone();
+        let values = last_known_copiable_values(state, incarnation)?.clone();
         let token_image_ref = state
             .lki_by_incarnation
             .get(&incarnation.object_id)
@@ -484,6 +716,7 @@ impl CopySource {
         Some(Self {
             incarnation,
             values,
+            departure_faces: None,
             display: DisplayIdentity {
                 display_source: if token_image_ref.is_some() {
                     DisplaySource::Token
@@ -496,6 +729,57 @@ impl CopySource {
             },
         })
     }
+
+    fn departed_attachment_host(state: &GameState, host: ObjectId, index: usize) -> Option<Self> {
+        let (record, context) = departed_attachment_host_record(state, host, index)?;
+        let incarnation = context.identity.reference;
+        if let Some(observation) = &record.departure_copy {
+            let donor = observation.source.as_deref()?;
+            return Some(Self {
+                incarnation,
+                values: donor.values.clone(),
+                display: donor.display.clone(),
+                departure_faces: donor.double_faces.clone(),
+            });
+        }
+
+        let mut donor = Self::last_known(state, incarnation)?;
+        // Old saves only captured copiable values of the face that was up.
+        // A verified, immediate public graveyard arrival can supplement a
+        // front-up donor whose historical other face is established.
+        if record.to_zone == Zone::Graveyard {
+            if let Some(card) =
+                immediate_printed_arrival(state, record, context, index).filter(|card| {
+                    can_supplement_graveyard_front(
+                        state,
+                        record,
+                        index,
+                        context,
+                        card,
+                        &donor.values,
+                    )
+                })
+            {
+                donor.departure_faces = double_faces_of(card, &donor.values);
+                donor.display = card.display_identity();
+            }
+        }
+        Some(donor)
+    }
+}
+
+/// CR 608.2h + CR 707.8a: observe both faces before moving the copy donor.
+pub(crate) fn capture_departed_copy_source(
+    state: &GameState,
+    object: &GameObject,
+) -> Option<DepartedCopySource> {
+    let source = CopySource::live(state, object.id)?;
+    let double_faces = double_faces_of(object, &source.values);
+    Some(DepartedCopySource {
+        values: source.values,
+        display: source.display,
+        double_faces,
+    })
 }
 
 /// CR 608.2h + CR 707.2 + CR 400.7: the single authority for what a copy
@@ -527,8 +811,8 @@ pub(crate) fn copy_source(
 /// CR 707.8a: the faces a token copy of `source` gets. `None` unless the copy
 /// source is a live double-faced permanent or double-faced card whose faces the
 /// token can carry; the token is then single-faced, with the copiable values of
-/// the face that's up (CR 707.8). A departed donor read through last-known
-/// information also gives `None`, a known gap rather than the CR 707.8a answer.
+/// the face that's up (CR 707.8). A departed attachment donor carries the faces
+/// from its exact departure observation.
 ///
 /// [`transform::stored_double_face`](crate::game::transform::stored_double_face)
 /// answers whether the donor is double-faced. The checks here are the copy's own:
@@ -539,17 +823,19 @@ pub(crate) fn copied_double_faces(
     state: &GameState,
     source: &CopySource,
 ) -> Option<CopiedDoubleFaces> {
-    // CR 400.7: the faces are read only from the object the copy read its values
-    // from, never from a later object under the same id. A departed donor read
-    // through last-known information therefore gives none, and its token is
-    // single-faced. That is a known gap, not the CR 707.8a answer, which would
-    // make that token double-faced too. Examples: Blade of Selves ("Equipped
-    // creature has myriad.") after the attacker has left; Saw in Half.
-    // Last-known information records no other face. The gap predates this change.
+    // CR 400.7: read the live faces only from the bound incarnation. An
+    // own-source copy without departure face data still has only its LKI values.
+    if let Some(faces) = &source.departure_faces {
+        return Some(faces.clone());
+    }
     let obj = state
         .objects
         .get(&source.incarnation.object_id)
         .filter(|obj| ObjectIncarnationRef::from_object(obj) == source.incarnation)?;
+    double_faces_of(obj, &source.values)
+}
+
+fn stored_copyable_other_face(obj: &GameObject) -> Option<&BackFaceData> {
     // CR 712.1 + CR 111.10i: only a double-faced card or double-faced token has an
     // other face. `stored_double_face` refuses a face-down stash (CR 708.2), a
     // merged permanent (CR 730.2i), a Room and every single-faced alternative.
@@ -561,9 +847,11 @@ pub(crate) fn copied_double_faces(
         Some(MergeKind::Meld) => return None,
         Some(MergeKind::Mutate | MergeKind::Augment) | None => {}
     }
-    if stored.layout_kind == Some(LayoutKind::Meld) {
-        return None;
-    }
+    (stored.layout_kind != Some(LayoutKind::Meld)).then_some(stored)
+}
+
+fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDoubleFaces> {
+    let stored = stored_copyable_other_face(obj)?;
     // CR 712.8d/e/f: the token is up on the face its source showed.
     let up = crate::game::transform::face_up(obj);
     let hidden = if obj.layer1_copy_effect.is_some() {
@@ -571,7 +859,7 @@ pub(crate) fn copied_double_faces(
         // by any other copy effects that apply to that object", so under a Layer-1
         // copy effect the other face takes the copied values, as the face up does.
         let mut scratch = scratch_face_object();
-        crate::game::printed_cards::install_copiable_values_as_base(&mut scratch, &source.values);
+        crate::game::printed_cards::install_copiable_values_as_base(&mut scratch, values);
         let mut face = crate::game::printed_cards::snapshot_object_base_face(&scratch);
         face.layout_kind = stored.layout_kind;
         face.is_swap_snapshot = stored.is_swap_snapshot;
@@ -614,10 +902,14 @@ pub(crate) fn fold_copy_exceptions_into_face(
     crate::game::printed_cards::apply_back_face_to_object(&mut scratch, face.clone());
     let pruned = super::copy_exception::prune_copy_exception_overridden_cdas(
         &scratch.base_static_definitions,
+        &mut scratch.base_keywords,
         cda_overriding,
     );
+    pruned.restore_mana_cost_colors(&mut scratch.base_color, &scratch.base_mana_cost);
+    scratch.color = scratch.base_color.clone();
     scratch.base_static_definitions = Arc::new(pruned.definitions.clone());
     scratch.static_definitions = Arc::new(pruned.definitions).into();
+    scratch.replace_keywords(scratch.base_keywords.clone());
     super::token::grant_copy_extra_keywords(&mut scratch, extra_keywords);
     apply_immediate_copy_token_modifications_to_object(&mut scratch, stamped, all_creature_types);
     let mut folded = crate::game::printed_cards::snapshot_object_base_face(&scratch);
@@ -713,31 +1005,36 @@ pub(crate) fn collect_own_copy_sources(
     }
 }
 
-/// CR 707.2 + CR 614.1a: Route a queue of `PendingCopyTokenBatch`es through the
-/// `CreateToken` replacement pipeline and apply path. Single authority shared by
-/// `CopyTokenOf` (battlefield-sourced copies) and `CreateTokenCopyFromPool`
-/// (format-pool-sourced copies) so the replacement + apply path is never
-/// duplicated. The drain can pause and resume when a CR 616.1 replacement choice
-/// is required.
+/// CR 608.2f + CR 614.1a: propose all the copy batches of a new instruction
+/// as one CreateToken event, before any of its entrants are on the battlefield.
+/// The event keeps the batches through replacement choices and delivery pauses.
 pub(crate) fn drive_copy_token_batches(
     state: &mut GameState,
-    remaining: VecDeque<PendingCopyTokenBatch>,
+    batches: VecDeque<PendingCopyTokenBatch>,
     effect_kind: EffectKind,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) {
-    drain_copy_token_resolution(
-        state,
-        PendingCopyTokenResolution {
-            created_ids: Vec::new(),
-            remaining,
-            effect_kind,
-            source_id,
-            referent_set: None,
-            offered_batch: OfferedBatchCustody::Settled,
-        },
-        events,
-    );
+    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
+        let views = batches
+            .into_iter()
+            .filter(|batch| batch.count != 0)
+            .map(|batch| propose_copy_batch(state, batch))
+            .collect();
+        drain_copy_token_resolution(
+            state,
+            PendingCopyTokenResolution {
+                created_ids: Vec::new(),
+                remaining: VecDeque::new(),
+                effect_kind,
+                source_id,
+                referent_set: None,
+                offered_batch: OfferedBatchCustody::Settled,
+            },
+            ProposedEvent::from_token_batch_views(views),
+            events,
+        );
+    });
 }
 
 pub(crate) fn drain_pending_copy_token_resolution(
@@ -774,7 +1071,9 @@ pub(crate) fn drain_pending_copy_token_resolution(
     else {
         return;
     };
-    drain_copy_token_resolution(state, pending, events);
+    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
+        drain_copy_token_resolution(state, pending, None, events);
+    });
     // CR 608.2c + CR 117.3b: a continuation left directly beneath the consumed
     // owner resumes now, before any player receives priority.
     if matches!(
@@ -788,17 +1087,8 @@ pub(crate) fn drain_pending_copy_token_resolution(
 
 fn drain_copy_token_resolution(
     state: &mut GameState,
-    pending: PendingCopyTokenResolution,
-    events: &mut Vec<GameEvent>,
-) {
-    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
-        drain_copy_token_resolution_on_board(state, pending, events);
-    });
-}
-
-fn drain_copy_token_resolution_on_board(
-    state: &mut GameState,
     mut pending: PendingCopyTokenResolution,
+    mut initial_proposal: Option<ProposedEvent>,
     events: &mut Vec<GameEvent>,
 ) {
     // CR 614.6 + CR 608.2c: the batch this owner offered was answered, and no delivery handed
@@ -813,54 +1103,16 @@ fn drain_copy_token_resolution_on_board(
             .created_ids
             .extend(state.last_created_token_ids.clone());
     }
-    while let Some(mut batch) = pending.remaining.pop_front() {
-        if batch.count == 0 {
-            continue;
-        }
-        // CR 707.9b + CR 608.2h: settle donor-dependent exceptions up front for
-        // the liminal entry consult. Keep a copied roll with a dynamic exception
-        // on the placed-token route: that route records the unsupported roll
-        // and still applies the donor-dependent values.
-        if let Some(donor) = batch.copy.donor.filter(|_| {
-            !batch.copy.additional_modifications.is_empty()
-                && !crate::game::replacement::copy_entrant_has_own_entry_roll(&batch.copy.values)
-        }) {
-            for modification in &mut batch.copy.additional_modifications {
-                if matches!(
-                    modification,
-                    ContinuousModification::SetPowerDynamic { .. }
-                        | ContinuousModification::SetToughnessDynamic { .. }
-                ) {
-                    *modification = resolve_copy_token_modification(
-                        state,
-                        modification,
-                        batch.owner,
-                        donor.object_id,
-                    );
-                }
-            }
-        }
+    // Saved resolutions may contain batches from a formerly serial drain.
+    // Resume those at their original event boundaries.
+    pending.remaining.retain(|batch| batch.count != 0);
+    while let Some(proposed) = initial_proposal.take().or_else(|| {
+        pending
+            .remaining
+            .pop_front()
+            .map(|batch| propose_copy_batch(state, batch))
+    }) {
         let stack_depth_before_batch = state.resolution_stack.capture_child_boundary();
-        let mut spec = copy_entry_probe_spec(&batch.copy, &state.all_creature_types);
-        spec.tapped = batch.copy.tapped;
-        spec.enters_attacking = batch.copy.enters_attacking;
-        spec.set_blocking_attacker_ref(batch.copy.blocking_attacker);
-        let enter_tapped = EtbTapState::from_seeded_tapped(batch.copy.tapped);
-        let proposed = ProposedEvent::CreateToken {
-            redirected_to: None,
-            owner: batch.owner,
-            spec: Box::new(spec),
-            copy: Some(batch.copy),
-            enter_tapped,
-            count: batch.count,
-            // CR 614.6 + CR 616.1: a copy-token batch proposes with an empty
-            // applied set. A token substitute's copies (Moonlit Meditation,
-            // Esix) are rewritten into the event they modify, so they never
-            // re-enter their own replacement here.
-            appended: Vec::new(),
-            applied: HashSet::new(),
-        };
-
         // CR 614.6 + CR 608.2c: this offered batch owns only its creation's
         // ledger. Its earlier batches are already in `pending.created_ids`.
         // Reset before replacements run so prevention publishes nothing, while
@@ -973,6 +1225,51 @@ fn drain_copy_token_resolution_on_board(
         source_id: pending.source_id,
         subject: None,
     });
+}
+
+fn propose_copy_batch(state: &mut GameState, mut batch: PendingCopyTokenBatch) -> ProposedEvent {
+    // CR 707.9b + CR 608.2h: settle donor-dependent exceptions up front for
+    // the liminal entry consult. Keep a copied roll with a dynamic exception
+    // on the placed-token route: that route records the unsupported roll
+    // and still applies the donor-dependent values.
+    if let Some(donor) = batch.copy.donor.filter(|_| {
+        !batch.copy.additional_modifications.is_empty()
+            && !crate::game::replacement::copy_entrant_has_own_entry_roll(&batch.copy.values)
+    }) {
+        for modification in &mut batch.copy.additional_modifications {
+            if matches!(
+                modification,
+                ContinuousModification::SetPowerDynamic { .. }
+                    | ContinuousModification::SetToughnessDynamic { .. }
+            ) {
+                *modification = resolve_copy_token_modification(
+                    state,
+                    modification,
+                    batch.owner,
+                    donor.object_id,
+                );
+            }
+        }
+    }
+    let mut spec = copy_entry_probe_spec(&batch.copy, &state.all_creature_types);
+    spec.tapped = batch.copy.tapped;
+    spec.enters_attacking = batch.copy.enters_attacking;
+    spec.set_blocking_attacker_ref(batch.copy.blocking_attacker);
+    let enter_tapped = EtbTapState::from_seeded_tapped(batch.copy.tapped);
+    ProposedEvent::CreateToken {
+        redirected_to: None,
+        owner: batch.owner,
+        spec: Box::new(spec),
+        copy: Some(batch.copy),
+        enter_tapped,
+        count: batch.count,
+        // CR 614.6 + CR 616.1: a copy-token batch proposes with an empty
+        // applied set. A token substitute's copies (Moonlit Meditation,
+        // Esix) are rewritten into the event they modify, so they never
+        // re-enter their own replacement here.
+        appended: Vec::new(),
+        applied: HashSet::new(),
+    }
 }
 
 /// What one copy batch's CreateToken event did inside its publication window; the owner is
@@ -1875,10 +2172,15 @@ fn apply_copy_token_batch_on_board(
         // It reads `entrant_body`, built above, which predates an inline
         // determined-0 payment latch; that latch writes only a
         // `ChosenAttribute::Number`, which host legality doesn't read.
+        // CR 303.4f + CR 614.12: the tokens entering in the same event are never
+        // hosts.
         let hosts = match entrant_body.as_ref() {
-            Some(entrant) => {
-                crate::game::zone_pipeline::entering_aura_hosts_projected(state, token_id, entrant)
-            }
+            Some(entrant) => crate::game::zone_pipeline::entering_aura_hosts_projected(
+                state,
+                token_id,
+                entrant,
+                &copy_token_co_entrants(state, token_id, &created_ids),
+            ),
             None => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
         };
         if matches!(
@@ -2353,10 +2655,15 @@ pub(crate) fn continue_copy_token_after_entry_payment(
             );
             projection
         });
+        // CR 303.4f + CR 614.12: the batch ledger the payment pause wrote holds
+        // the tokens entering in the same event, which are never hosts.
         let hosts = match entrant_projection.as_ref() {
-            Some(entrant) => {
-                crate::game::zone_pipeline::entering_aura_hosts_projected(state, token_id, entrant)
-            }
+            Some(entrant) => crate::game::zone_pipeline::entering_aura_hosts_projected(
+                state,
+                token_id,
+                entrant,
+                &copy_token_co_entrants(state, token_id, &state.last_created_token_ids),
+            ),
             None => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
         };
         if matches!(
@@ -2798,12 +3105,9 @@ fn apply_token_modifications(
             }
             ContinuousModification::AddSubtype { subtype } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    if !token.card_types.subtypes.iter().any(|s| s == subtype) {
-                        token.card_types.subtypes.push(subtype.clone());
-                    }
-                    if !token.base_card_types.subtypes.iter().any(|s| s == subtype) {
-                        token.base_card_types.subtypes.push(subtype.clone());
-                    }
+                    let remaining = &modifications[index + 1..];
+                    add_copy_subtype(&mut token.card_types, subtype, remaining);
+                    add_copy_subtype(&mut token.base_card_types, subtype, remaining);
                 }
             }
             ContinuousModification::RemoveSubtype { subtype } => {
@@ -3117,6 +3421,92 @@ fn copy_entry_probe_spec(copy: &CopyTokenSpec, all_creature_types: &[String]) ->
     spec
 }
 
+/// CR 205.3d + CR 707.9b: a subtype needs a corresponding card type.
+/// An explicit type in the same copy exception can follow the subtype in the
+/// modifier list, as in Mishra's "Construct artifact creature" description.
+fn add_copy_subtype(
+    card_types: &mut CardType,
+    subtype: &str,
+    remaining_modifications: &[ContinuousModification],
+) {
+    use ContinuousModification::*;
+
+    let has_matching_type = subtype_matches_core_types(subtype, &card_types.core_types)
+        || remaining_modifications
+            .iter()
+            .any(|modification| match modification {
+                AddType { core_type } => {
+                    subtype_matches_core_types(subtype, std::slice::from_ref(core_type))
+                }
+                SetCardTypes { core_types } => subtype_matches_core_types(subtype, core_types),
+                CopyValues { .. }
+                | CopyChosen
+                | SetName { .. }
+                | SetTextName { .. }
+                | SubstituteTextWord { .. }
+                | AddPower { .. }
+                | AddToughness { .. }
+                | SetPower { .. }
+                | SetToughness { .. }
+                | AddKeyword { .. }
+                | RemoveKeyword { .. }
+                | GrantAbility { .. }
+                | GrantAllActivatedAbilitiesOf { .. }
+                | GrantAllTriggeredAbilitiesOf { .. }
+                | GrantTrigger { .. }
+                | GrantReplacement { .. }
+                | RemoveAllAbilities
+                | RemoveType { .. }
+                | AddSubtype { .. }
+                | RemoveSubtype { .. }
+                | RemoveAllSubtypes { .. }
+                | SetDynamicPower { .. }
+                | SetDynamicToughness { .. }
+                | SetPowerDynamic { .. }
+                | SetToughnessDynamic { .. }
+                | AddDynamicPower { .. }
+                | AddDynamicToughness { .. }
+                | AddDynamicKeyword { .. }
+                | AddKeywordWithDerivedCost { .. }
+                | AddAllCreatureTypes
+                | AddAllBasicLandTypes
+                | AddAllLandTypes
+                | AddChosenSubtype { .. }
+                | AddChosenColor { .. }
+                | RemoveChosenKeyword
+                | AddChosenKeyword
+                | SetColor { .. }
+                | AddColor { .. }
+                | AddStaticMode { .. }
+                | GrantStaticAbility { .. }
+                | SwitchPowerToughness
+                | AssignDamageFromToughness
+                | AssignDamageAsThoughUnblocked
+                | AssignNoCombatDamage
+                | ChangeController
+                | ChangeControllerToDesignation { .. }
+                | SetBasicLandType { .. }
+                | SetChosenBasicLandType
+                | SetChosenName
+                | RetainPrintedTriggerFromSource { .. }
+                | RetainPrintedAbilityFromSource { .. }
+                | RetainAllOtherAbilitiesFromSource
+                | AddSupertype { .. }
+                | RemoveSupertype { .. }
+                | AddCounterOnEnter { .. }
+                | SetStartingLoyalty { .. }
+                | RemoveManaCost => false,
+            });
+    if has_matching_type
+        && !card_types
+            .subtypes
+            .iter()
+            .any(|existing| existing == subtype)
+    {
+        card_types.subtypes.push(subtype.to_owned());
+    }
+}
+
 /// CR 707.2 + CR 707.9: apply immediate copy exceptions to a liminal token's
 /// copiable values so self as-enters replacements consult the final shape.
 pub(crate) fn apply_immediate_copy_token_modifications_to_object(
@@ -3127,7 +3517,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
     // CR 707.2 + CR 707.9: apply immediate "except" copy modifications to the
     // not-yet-committed token's copiable characteristics so self as-enters
     // replacements consult the final copied shape.
-    for modification in modifications {
+    for (index, modification) in modifications.iter().enumerate() {
         match modification {
             ContinuousModification::RemoveSupertype { supertype } => {
                 token.card_types.supertypes.retain(|s| s != supertype);
@@ -3159,12 +3549,9 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 remove_core_type(&mut token.base_card_types, *core_type);
             }
             ContinuousModification::AddSubtype { subtype } => {
-                if !token.card_types.subtypes.iter().any(|s| s == subtype) {
-                    token.card_types.subtypes.push(subtype.clone());
-                }
-                if !token.base_card_types.subtypes.iter().any(|s| s == subtype) {
-                    token.base_card_types.subtypes.push(subtype.clone());
-                }
+                let remaining = &modifications[index + 1..];
+                add_copy_subtype(&mut token.card_types, subtype, remaining);
+                add_copy_subtype(&mut token.base_card_types, subtype, remaining);
             }
             ContinuousModification::RemoveSubtype { subtype } => {
                 token.card_types.subtypes.retain(|s| s != subtype);
@@ -7149,6 +7536,7 @@ mod tests {
                             inner: Box::new(QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: ObjectScope::Source,
+                                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                                 },
                             }),
                             divisor: 2,
@@ -7502,6 +7890,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -7576,6 +7965,7 @@ mod tests {
     fn live_source(state: &GameState, id: ObjectId) -> CopySource {
         let obj = &state.objects[&id];
         CopySource {
+            departure_faces: None,
             incarnation: ObjectIncarnationRef::from_object(obj),
             values: crate::game::printed_cards::intrinsic_copiable_values(obj),
             display: obj.display_identity(),

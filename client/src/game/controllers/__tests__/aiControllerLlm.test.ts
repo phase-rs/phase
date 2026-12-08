@@ -81,6 +81,7 @@ let storeState: {
   logHistory: unknown[];
   gameSessionGeneration: number;
   pendingUndoId: number | null;
+  engineRecoverySession: number | null;
 };
 
 vi.mock("../../../stores/gameStore", () => ({
@@ -152,6 +153,7 @@ beforeEach(() => {
     logHistory: [],
     gameSessionGeneration: 1,
     pendingUndoId: null,
+    engineRecoverySession: null,
   };
 });
 
@@ -215,6 +217,36 @@ describe("LLM-driven AI seats", () => {
       controller.dispose();
     },
   );
+
+  it("sends no provider request for a decision that engine recovery began replacing during the wait", async () => {
+    bindSeatToProvider();
+    let resolveCatalog!: (rows: LlmProviderCatalogEntry[]) => void;
+    catalogMock.loadProviderCatalog.mockReturnValue(new Promise<LlmProviderCatalogEntry[]>((resolve) => {
+      resolveCatalog = resolve;
+    }));
+    const buildLlmDecisionRequest = vi.fn(async () => ({
+      fingerprint: "fp", optionCount: 2, request: HTTP_SPEC,
+    }));
+    storeState.adapter = {
+      getAiActionProposal: vi.fn(async () => proposal(PASS, "heuristic")),
+      buildLlmDecisionRequest,
+      getAiActionProposalFromLlmResponse: vi.fn(),
+    };
+    const controller = createAIController({
+      seats: [{ playerId: 1, difficulty: "Medium", llmSeatIndex: 0 }],
+    });
+    controller.start();
+    await Promise.resolve();
+    // Recovery starts under the same session while the catalog is loading.
+    storeState.engineRecoverySession = storeState.gameSessionGeneration;
+    resolveCatalog(CATALOG);
+    await runOnce();
+
+    expect(buildLlmDecisionRequest).not.toHaveBeenCalled();
+    expect(llmMocks.executeLlmRequest).not.toHaveBeenCalled();
+    expect(dispatchMocks.dispatchAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
 
   it("uses the live seat binding after a catalog wait", async () => {
     bindSeatToProvider();

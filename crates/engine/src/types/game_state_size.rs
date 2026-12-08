@@ -256,6 +256,11 @@
 //! measured 16,912 B. Boxing the exile duration carried by a paused replacement
 //! brought `PendingReplacement` from 784 to 608 B and `GameState` to 16,736 B.
 //!
+//! #11855 measured 16,912 B on x86_64-unknown-linux-gnu (`nightly-2026-04-19`,
+//! merged with `main` at `e4aa894c7b`), over the ceiling. Boxing
+//! `settled_discards_this_way` (populated only within one resolution) brought it
+//! to 16,896 B.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

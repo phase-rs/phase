@@ -1,4 +1,5 @@
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
+import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { motion, useReducedMotion, type Easing } from "framer-motion";
 import type React from "react";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -459,6 +460,9 @@ export const PermanentCard = memo(function PermanentCard({
     : [];
 
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
+  // The open chooser's ring replaces the "you can act on this" glow, which is
+  // the same cyan and would hide the ring's own colour behind it.
+  const choosing = useAbilityChoiceRing(objectId, coveredIds);
   const setAttachmentFanHost = useUiStore((s) => s.setAttachmentFanHost);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -533,6 +537,11 @@ export const PermanentCard = memo(function PermanentCard({
   const attachmentView = useMemo(
     () => viewerInteraction?.attachmentViews[objectId] ?? null,
     [objectId, viewerInteraction],
+  );
+  // The fan closes before it opens a chooser, so the attachment the chooser
+  // names must be on the board for its ring to show.
+  const choosingAttachment = useUiStore(
+    (s) => attachmentView?.cards.some((card) => card.objectId === s.pendingAbilityChoice?.objectId) ?? false,
   );
 
   const showAttachmentFan = useCallback(() => {
@@ -710,7 +719,11 @@ export const PermanentCard = memo(function PermanentCard({
         || validTargetObjectIds.has(card.objectId),
     ) ?? false;
   const attachmentsExpanded =
-    obj.attachments.length <= 1 || isSelected || attachmentsActionable || attachmentsChoosable;
+    obj.attachments.length <= 1
+    || isSelected
+    || attachmentsActionable
+    || attachmentsChoosable
+    || choosingAttachment;
   const visibleAttachmentIds = attachmentsExpanded ? obj.attachments : obj.attachments.slice(0, 1);
   const attachmentPathIds = new Set([...attachmentRenderPath, objectId]);
   const renderableAttachmentIds = visibleAttachmentIds.filter((id) => !attachmentPathIds.has(id));
@@ -991,9 +1004,14 @@ export const PermanentCard = memo(function PermanentCard({
       ref={cardRef}
       data-object-id={objectId}
       data-permanent-card={objectId}
+      data-object-incarnation={obj.incarnation ?? 0}
       data-tap-angle={isRotatedFull ? tapAngle : undefined}
       {...(touchableRef ? { [UN_TOUCH_ATTRIBUTE]: objectId, [UN_TOUCH_INCARNATION_ATTRIBUTE]: touchableRef.incarnation } : {})}
       data-grouped-ids={coveredIds && coveredIds.length > 1 ? coveredIds.join(" ") : undefined}
+      data-grouped-occurrences={coveredIds?.map((id) => {
+        const member = gameObjects?.[id];
+        return member ? `${id}:${member.incarnation ?? 0}` : null;
+      }).filter((token) => token !== null).join(" ") || undefined}
       data-card-hover
       layoutId={`permanent-${objectId}`}
       className="relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none"
@@ -1288,7 +1306,9 @@ export const PermanentCard = memo(function PermanentCard({
         </div>
       )}
 
-      {glowClass && (
+      <AbilityChoiceRing objectId={objectId} coveredIds={coveredIds} radiusClass={highlightRadiusClass} />
+
+      {glowClass && !choosing && (
         <div
           aria-hidden
           data-card-affordance-highlight="true"

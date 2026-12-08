@@ -14,7 +14,7 @@ use super::engine::{
     resume_stack_resolution_session_runner, take_and_restore_stack_resolution_session, EngineError,
     PublicFinalizeMode,
 };
-use super::public_state::{bump_state_revision, finalize_display_state};
+use super::public_state::{advance_priority_window, bump_state_revision, finalize_display_state};
 use super::{interaction, stack, topology, turn_control};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -343,6 +343,7 @@ fn resolve_all_ready_prefix_with_inner(
         events.extend(boundary.events);
         log_entries.extend(boundary.log_entries);
         recorded_actions.append(&mut actions);
+        super::engine::emit_power_toughness_presentation(state, &proof, &mut events);
         *state = proof;
     }
 
@@ -351,6 +352,10 @@ fn resolve_all_ready_prefix_with_inner(
     // requested cap: it only rejects collapsing this sequence, not the
     // requester's durable intent to avoid manual priority passes.
     turn_control::invalidate_resolve_all_consent(state);
+    // Whether the auto-pass remainder's own drive advanced the game. Each proven item already
+    // opened its window through the ordinary writer (`materialize_one_consented_resolution`
+    // runs the action boundary on the proof clone), so only the remainder's drive owes one.
+    let mut resumed_advanced = false;
     if continuation == ResolveAllContinuation::AutoPassRemainder {
         if proof_stopped
             && !state
@@ -374,7 +379,7 @@ fn resolve_all_ready_prefix_with_inner(
             total,
             recorded_actions,
         };
-        super::engine::resume_auto_pass_after_resolve_all(state, &mut resumed)?;
+        resumed_advanced = super::engine::resume_auto_pass_after_resolve_all(state, &mut resumed)?;
         events = resumed.events;
         log_entries = resumed.log_entries;
         items_resolved = resumed.items_resolved;
@@ -382,6 +387,12 @@ fn resolve_all_ready_prefix_with_inner(
     }
     finalize_display_state(state);
     interaction::ensure_interaction_authority(state);
+    // CR 117.3d / CR 117.4 + CR 117.3b: the remainder's drive advanced (a pass handed priority
+    // to the next player, a further object resolved, or the step ended), so a settled ordinary
+    // Priority is a new decision. A refused prefix or a latch repair publishes none.
+    if resumed_advanced {
+        advance_priority_window(state);
+    }
 
     Ok(ResolveAllFastForwardResult {
         events,
@@ -793,7 +804,7 @@ fn materialize_one_consented_resolution(
         actor,
         player,
         GameAction::PassPriority,
-        PublicFinalizeMode::DeferredDisplay,
+        PublicFinalizeMode::RulesOnly,
         Some(1),
     ) {
         Ok(boundary) => boundary,

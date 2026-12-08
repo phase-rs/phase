@@ -1160,6 +1160,11 @@ pub struct GameObject {
     pub trigger_definitions: Definitions<TriggerEntry>,
     pub replacement_definitions: Definitions<ReplacementDefinition>,
     pub static_definitions: Definitions<StaticDefinition>,
+    /// CR 613.7a: timestamps of live grants, indexed by the installed static.
+    /// Derived during layer application, never persisted: the live granting
+    /// effects already carry the authoritative timestamps.
+    #[serde(skip)]
+    pub static_grant_timestamps: smallvec::SmallVec<[(usize, u64); 1]>,
     /// CR 702.148a-b + CR 612: When this object is a cleave spell, the alternate
     /// ability set produced by removing every square-bracketed span from its
     /// rules text. Projected from `CardFace::cleave_variant`. The casting flow
@@ -1415,6 +1420,17 @@ pub struct GameObject {
     /// a re-entering permanent is a new object with no memory of how it arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entered_via_ability_source: Option<ObjectId>,
+
+    /// CR 613.7m: the simultaneous battlefield entry this permanent took part in, named by the
+    /// lowest timestamp among the permanents that entered together. Written only when the
+    /// entry's logical zone-change group completes with two or more entrants
+    /// (`triggers::stamp_entry_groups`); `None` for a permanent that did not enter with others. Two permanents with the same
+    /// `Some` value entered at one moment, whose relative timestamp order the engine invented
+    /// rather than the controller chose (it does not yet offer that choice). Read by the
+    /// hand-size composition (`turns::entered_together`), on any later turn too. Cleared on
+    /// battlefield entry and exit per CR 400.7: a re-entering permanent is a new object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_group: Option<u64>,
 
     /// CR 601.3b + CR 702.8a: Which cast-timing permission was used to cast
     /// the spell that became this permanent, and on which turn. Used by trigger
@@ -2178,6 +2194,8 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         trigger_definitions: _,
         replacement_definitions: _,
         static_definitions: _,
+        // Derived from the same layer inputs as static_definitions.
+        static_grant_timestamps: _,
         cleave_variant: _,
         color: _,
         printed_ref: _,
@@ -2237,6 +2255,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         cast_variant_paid: _,
         cast_cost_paid_object: _,
         entered_via_ability_source: _,
+        entry_group: _,
         cast_timing_permission: _,
         cost_x_paid: _,
         fused_split_spell: _,
@@ -3310,6 +3329,7 @@ impl GameObject {
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),
             trigger_definitions: self.trigger_definitions.iter_all().cloned().collect(),
+            departure_copy: None,
             trigger_source_context: Some(TriggerSourceContext {
                 identity: ObjectIdentityBinding::new(
                     ObjectIncarnationRef::from_object(self),
@@ -3320,6 +3340,7 @@ impl GameObject {
                 printed_ref: self.printed_ref.clone(),
                 printing: self.printing.clone(),
                 is_token: self.is_token,
+                created_outside_game: self.created_outside_game,
                 face_down: self.face_down,
                 mana_cost: self.mana_cost.clone(),
                 transformed: self.transformed,
@@ -3587,6 +3608,7 @@ impl GameObject {
             trigger_definitions: Definitions::default(),
             replacement_definitions: Definitions::default(),
             static_definitions: Definitions::default(),
+            static_grant_timestamps: smallvec::SmallVec::new(),
             color: Vec::new(),
             printed_ref: None,
             printing: DisplayOnly::default(),
@@ -3629,6 +3651,7 @@ impl GameObject {
             cast_variant_paid: None,
             cast_cost_paid_object: None,
             entered_via_ability_source: None,
+            entry_group: None,
             cast_timing_permission: None,
             cost_x_paid: None,
             fused_split_spell: false,
@@ -3844,6 +3867,7 @@ impl GameObject {
         self.pair_controller = context.pair_controller;
         // Object status and as-cast / as-entered facts.
         self.is_token = context.is_token;
+        self.created_outside_game = context.created_outside_game;
         self.face_down = context.face_down;
         self.mana_cost = context.mana_cost.clone();
         self.transformed = context.transformed;
@@ -3987,6 +4011,7 @@ impl GameObject {
         // it here so the set-block in `deliver_replaced_zone_change` repopulates
         // it only for ability-effect-driven entries (Kodama anti-recursion guard).
         self.entered_via_ability_source = None;
+        self.entry_group = None;
         self.cast_timing_permission = None;
         // CR 400.7d + CR 702.33d: cast provenance and kicker payments are
         // bound to the casting event that produced this object. A re-entering
@@ -4063,6 +4088,7 @@ impl GameObject {
         self.materialize_base_trigger_definitions();
         self.base_static_definitions = text.statics;
         self.static_definitions = Arc::clone(&self.base_static_definitions).into();
+        self.static_grant_timestamps.clear();
     }
 
     /// CR 613.1a + CR 607.5: the copiable-value set that supplies this object's
@@ -4265,6 +4291,7 @@ impl GameObject {
         self.materialize_base_trigger_definitions();
         self.replacement_definitions = Arc::clone(&self.base_replacement_definitions).into();
         self.static_definitions = Arc::clone(&self.base_static_definitions).into();
+        self.static_grant_timestamps.clear();
         self.color = self.base_color.clone();
         self.printed_ref = self.base_printed_ref.clone();
         self.controller = self.base_controller.unwrap_or(self.owner);
@@ -4275,6 +4302,62 @@ impl GameObject {
         // so a departed copy never carries its source's descriptor with no
         // marker flagging the overwrite.
         self.restore_token_art_baseline();
+    }
+
+    /// CR 613.7a: retain the grant's live timestamp when materializing a static.
+    /// A structurally deduplicated slot represents every identical grant, so
+    /// its latest contributor determines its timestamp. Ungranted definitions
+    /// continue to use the object's timestamp.
+    pub(crate) fn install_granted_static_definition(
+        &mut self,
+        definition: StaticDefinition,
+        timestamp: u64,
+    ) {
+        let existing = self
+            .static_definitions
+            .iter_all()
+            .position(|current| current == &definition);
+        let index = existing.unwrap_or_else(|| {
+            let index = self.static_definitions.len();
+            self.static_definitions.push(definition);
+            index
+        });
+        if let Some((_, current)) = self
+            .static_grant_timestamps
+            .iter_mut()
+            .find(|(slot, _)| *slot == index)
+        {
+            *current = (*current).max(timestamp);
+        } else {
+            self.static_grant_timestamps.push((index, timestamp));
+        }
+    }
+
+    /// CR 613.7a: a granted static uses the later recipient/grant timestamp.
+    pub(crate) fn static_definition_timestamp(&self, index: usize) -> u64 {
+        self.static_grant_timestamps
+            .iter()
+            .find(|(slot, _)| *slot == index)
+            .map_or(self.timestamp, |(_, grant)| self.timestamp.max(*grant))
+    }
+
+    /// Keep the timestamp slots aligned when ability removal compacts statics.
+    pub(crate) fn retain_resolution_static_definitions(&mut self) {
+        let definitions = &self.static_definitions;
+        self.static_grant_timestamps.retain_mut(|(index, _)| {
+            let old_index = *index;
+            if !definitions[old_index].is_resolution_installed() {
+                return false;
+            }
+            *index = definitions
+                .iter_all()
+                .take(old_index)
+                .filter(|definition| definition.is_resolution_installed())
+                .count();
+            true
+        });
+        self.static_definitions
+            .retain(|definition| definition.is_resolution_installed());
     }
 
     /// Derive this token's intrinsic art body from its printed (`base_*`)
@@ -4407,6 +4490,7 @@ impl GameObject {
         // scoped — a permanent that leaves the battlefield is a new object on any
         // re-entry. Clear conservatively on exit, mirroring `cast_from_zone`.
         self.entered_via_ability_source = None;
+        self.entry_group = None;
         // CR 305.1 + CR 603.4: Land-play provenance is likewise battlefield-
         // entry scoped and must not survive a later zone change.
         self.played_from_zone = None;
@@ -7024,7 +7108,7 @@ mod tests {
     /// is classified, so a serde reconstruction cannot drop it silently.
     #[test]
     fn decoder_skipped_object_fields_are_carried_or_derived() {
-        const DERIVED: [&str; 10] = [
+        const DERIVED: [&str; 11] = [
             "unimplemented_mechanics",
             "has_summoning_sickness",
             "devotion",
@@ -7037,6 +7121,8 @@ mod tests {
             "protection_provenance",
             // CR 702.16p: rebuilt by every layer flush.
             "protection_start_grants",
+            // CR 613.7a: rebuilt from live granting effects by every layer flush.
+            "static_grant_timestamps",
         ];
         let source = crate::source_census::code_lines(include_str!("game_object.rs"));
         let body = source

@@ -238,7 +238,7 @@
     "resolveAll": "Rozpatrz wszystko",
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
-    "pass": "Przekaż",
+    "pass": "Przekaż turę",
     "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
     "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
     "resolvingStack": "Rozpatrywanie stosu..."
@@ -457,16 +457,6 @@
     "targetTotal_many": "{{count}} atakujących · obrażenia: {{damage}}",
     "targetTotal_one": "{{count}} atakujący · obrażenia: {{damage}}",
     "targetTotal_other": "{{count}} atakujących · obrażenia: {{damage}}"
-  },
-  "fullControl": {
-    "label": "Kontrola",
-    "on": "Pełna kontrola włączona",
-    "off": "Pełna kontrola wyłączona",
-    "tooltip": "Zatrzymuj okna priorytetu zamiast pozwalać na automatyczne przekazywanie w spokojnych momentach. Skrót: F."
-  },
-  "passButton": {
-    "resolve": "Rozpatrz",
-    "done": "Gotowe"
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
@@ -878,6 +868,8 @@
     "dockLeft": "Zadokuj stos po lewej",
     "dockRight": "Zadokuj stos po prawej",
     "casting": "Rzucanie…",
+    "hideAbilityText": "Ukryj tekst zdolności",
+    "showAbilityText": "Pokaż tekst zdolności",
     "selectedModes": "Wybrane tryby",
     "next": "Dalej",
     "activated": "Aktywowana",
@@ -890,6 +882,7 @@
     "revealedCards": "Odkryta: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} many",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} kolorów",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",
@@ -1263,7 +1256,11 @@
       "backToDraft": "Powrót do draftu",
       "continueRun": "Kontynuuj rozgrywkę",
       "backToLobby": "Powrót do lobby",
-      "rematch": "Rewanż"
+      "rematch": "Rewanż",
+      "viewBoard": "Zobacz pole bitwy",
+      "showResults": "Pokaż wyniki",
+      "reviewBanner": "Koniec gry: przegląd pola bitwy",
+      "finalBoardUnavailable": "Końcowe pole bitwy jest niedostępne"
     },
     "abilityChoice": {
       "subtitleSneak": "Wybierz, którego atakującego zwrócić (koszt Sneak)",
@@ -1405,7 +1402,8 @@
     "toasts": {
       "connectionFailed": "Połączenie nie powiodło się. Spróbuj ponownie lub zmień serwer w Ustawieniach.",
       "eliminatedSpectating": "Zostałeś wyeliminowany. Teraz obserwujesz.",
-      "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego"
+      "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego",
+      "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
       "appUpdated": "Aplikacja została zaktualizowana, a zapisana gra jest niezgodna z nową wersją.",
@@ -2579,6 +2577,7 @@
     "cost": {
       "card": "kartę",
       "cards": "karty",
+      "countAnyNumber": "dowolne",
       "filteredCard": "kartę {{types}}",
       "filteredCards": "karty {{types}}",
       "nonType": "nie-{{type}}",
@@ -2757,7 +2756,7 @@
   "advance": {
     "resolve": "Rozpatrz",
     "passPriority": "Przekaż priorytet",
-    "toPhase": "Do {{phase}}"
+    "toNextTurn": "Następna tura"
   },
   "outsideGame": {
     "fromExile": "Z wygnania",
@@ -2891,6 +2890,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Ten punkt przywracania nie należy do bieżącej gry.",
     "aiDecisionVisibility": "Pokaż decyzje SI",
     "aiDecisionUnavailable": "Diagnostyka decyzji SI jest niedostępna w tej grze."
   },
@@ -3169,5 +3169,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} więcej"
+  },
+  "priorityControl": {
+    "info": "Co robią tryby priorytetu",
+    "label": "Przekazywanie priorytetu",
+    "FullControl": "Pełna kontrola",
+    "Standard": "Normalnie",
+    "SkipLowUseWindows": "Mniej zatrzymań",
+    "AutoPass": "Automatycznie",
+    "description": {
+      "FullControl": "Zatrzymuje grę za każdym razem, gdy otrzymujesz priorytet.",
+      "Standard": "Zatrzymuje grę, gdy możesz coś zrobić, oraz w wybranych przez ciebie krokach.",
+      "SkipLowUseWindows": "Dodatkowo pomija przy pustym stosie krok utrzymania, dobierania i końcowy w każdej turze, nawet gdy masz natychmiastowy czar lub zdolność do użycia. Twoje zatrzymania nadal działają.",
+      "AutoPass": "Przekazuje priorytet, dopóki przeciwnik nie umieści czaru lub zdolności na stosie, nie staniesz przed wyborem albo nie wyłączysz tego trybu."
+    }
   }
 }

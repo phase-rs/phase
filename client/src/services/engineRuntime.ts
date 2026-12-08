@@ -3,6 +3,7 @@ import type {
   DeckCopyLimit,
   FormatConfig,
   GameFormat,
+  HordeSeating,
   MatchType,
   SideboardPolicy,
   TokenCharacteristics,
@@ -281,6 +282,18 @@ export async function sideboardPolicyForFormat(
   formatConfig: FormatConfig,
 ): Promise<SideboardPolicy> {
   return (await engine().query("sideboardPolicyForFormat", formatConfig)) as SideboardPolicy;
+}
+
+/**
+ * Horde Magic pregame seating for `formatConfig` under the AI-seat layout
+ * `isAi` (entry i is true iff seat i is AI-piloted); null for non-Horde
+ * formats. The engine owns the roster and anchor rule.
+ */
+export async function hordeSeatingForFormat(
+  formatConfig: FormatConfig,
+  isAi: readonly boolean[],
+): Promise<HordeSeating | null> {
+  return (await engine().query("hordeSeatingForFormat", formatConfig, isAi)) as HordeSeating | null;
 }
 
 /**

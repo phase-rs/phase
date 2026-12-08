@@ -820,6 +820,20 @@ describe("ZoneViewer", () => {
       expect(targetDispatch).toHaveBeenCalledWith(delveTap);
     });
 
+    it("rings the graveyard card while its delve chooser is open (Flame Jab)", () => {
+      seatOneDelving({ withAction: true });
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      const ring = () => document.querySelector('[data-ability-choice-ring="true"]');
+      expect(ring()).toBeNull();
+
+      act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 7, actions: [delveTap] }));
+      expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+      expect(document.querySelector('[data-object-id="7"]')).toContainElement(ring() as HTMLElement);
+
+      act(() => useUiStore.getState().setPendingAbilityChoice(null));
+      expect(ring()).toBeNull();
+    });
+
     it("offers nothing for a card the engine reports no delve action for", () => {
       seatOneDelving({ withAction: false });
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);

@@ -1107,6 +1107,13 @@ pub(crate) fn eliminate_players(
     // with the optional-effect frame still parked.
     // CR 104.1: nothing is settled once the game has ended.
     if !matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+        // CR 800.4f + CR 605.3a + CR 605.4a: an offer whose payer left while a
+        // mana ability they activated at it was unfinished (its own question,
+        // a triggered mana ability it raised, a cost paused at a replacement
+        // choice) returns to that payer first, so it is settled here (or by
+        // the departed-seat settlement below) like any offer a departed payer
+        // left open.
+        super::engine_payment_choices::return_departed_payer_to_optional_offer(state);
         settle_departed_optional_effect_choice_after_departure(state, events);
     }
 
@@ -1292,9 +1299,15 @@ pub(crate) fn eliminate_players(
         // discards a card") is reconciled the same way: a departed player chooses
         // and moves nothing, a collected pick that left its zone is not moved,
         // and the walk goes on or the collected batch is delivered.
+        let had_cleanup_collection = state
+            .pending_cleanup_discards
+            .as_ref()
+            .is_some_and(|batch| !batch.choices.is_empty());
         let player_scope_choice =
             match super::engine_resolution_choices::settle_player_scope_choice_after_departure(
-                state, events,
+                state,
+                events,
+                departure_triggers,
             ) {
                 Ok(settlement) => settlement,
                 Err(error) => {
@@ -1306,6 +1319,11 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
+        // CR 704.3 + CR 514.3a: completing cleanup inside a caller-owned
+        // departure does not authorize an elimination-local trigger drain.
+        let caller_owns_completed_cleanup = had_cleanup_collection
+            && state.pending_cleanup_discards.is_none()
+            && departure_triggers != DepartureTriggers::CollectedByDeparture;
 
         // CR 800.4a + CR 800.4f + CR 101.4: an open choose-all-then-act unless poll is
         // reconciled with the players still in the game. A delivered poll leaves its
@@ -1346,6 +1364,21 @@ pub(crate) fn eliminate_players(
                     debug_assert!(
                         false,
                         "resolution object choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+
+        let entry_attack_choice =
+            match super::engine_resolution_choices::settle_entry_attack_choice_after_departure(
+                state, events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "entry attack choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "entry attack choice was not reconciled after a departure: {error}"
                     );
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
@@ -1769,6 +1802,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    entry_attack_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     resolution_player_choice,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1842,6 +1879,7 @@ pub(crate) fn eliminate_players(
                 player_scope_sacrifice,
                 player_scope_choice,
                 resolution_object_choice,
+                entry_attack_choice,
                 resolution_player_choice,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
@@ -1882,7 +1920,7 @@ pub(crate) fn eliminate_players(
         // CR 603.3b + CR 117.5: dispatch a non-convergence-owned queue once,
         // after late reconciliation; a resumed resolution's caller first owes
         // its final part and state-based actions, then places the whole queue.
-        if resume == DepartureResume::Settled {
+        if resume == DepartureResume::Settled && !caller_owns_completed_cleanup {
             drain_or_clear_deferred_triggers_after_elimination(state, departure_triggers, events);
             // CR 603.3b + CR 117.3c + CR 117.5: a construction prompt this drain
             // surfaced is the same settled batch continuing — its deferred
@@ -3115,6 +3153,23 @@ fn move_owned_object_leaving_game(
     owner: PlayerId,
     events: &mut Vec<GameEvent>,
 ) {
+    // CR 508.4 + CR 603.6c + CR 800.4a: a token awaiting its attack
+    // destination has yet to enter. Discard its provisional battlefield object
+    // when its owner leaves, without publishing an entry or departure.
+    if matches!(
+        state.waiting_for,
+        WaitingFor::EntryAttackTargetChoice {
+            object_id: entrant,
+            purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+            ..
+        } if entrant == object_id
+    ) && super::triggers::battlefield_entrant_unrecorded(state, object_id)
+        && state.objects[&object_id].is_token
+    {
+        super::zones::cease_object(state, object_id, Zone::Battlefield, owner);
+        super::layers::mark_layers_full(state);
+        return;
+    }
     // CR 603.6c + CR 702.26k: a phased-in permanent leaving the game with its
     // owner triggers leaves-the-battlefield abilities; a phased-out one doesn't
     // cause zone-change abilities to trigger.
@@ -3919,6 +3974,7 @@ fn do_eliminate(
     }
 
     state.auto_pass.remove(&player);
+    state.priority_passing_interrupted.remove(&player);
     // CR 805.4a + CR 805.9: the active team's turn keeps an active player while one of its
     // players remains.
     if state.active_player == player {
@@ -4020,6 +4076,7 @@ fn do_eliminate(
                     description: Some("Take the initiative — venture into Undercity".to_string()),
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -4197,6 +4254,23 @@ fn abandon_source_bound_resolution_prompt(
     let abandon = selecting_resolution_sacrifice
         || parked_resolution_sacrifice
         || match &state.waiting_for {
+            // CR 514.1 + CR 805.6 + CR 800.4a: a discard team-order prompt
+            // belongs to its collection or staged batch, not to an ability of
+            // the departing chooser. Those owners prune and reoffer surviving
+            // choices after the departure sweep; terminal retirement owns a
+            // finished game's frames.
+            WaitingFor::NamedChoice {
+                choice_type: crate::types::ability::ChoiceType::Player { .. },
+                source: None,
+                ..
+            } if state
+                .pending_cleanup_discards
+                .as_ref()
+                .is_some_and(|batch| !batch.choices.is_empty())
+                || super::zone_pipeline::staged_discard_replacement_order_pending(state) =>
+            {
+                false
+            }
             // CR 614.12a: a pre-entry as-enters choice answers the parked
             // battlefield entry, not a resolution prompt; it is torn down with
             // `pending_replacement`, like the CR 616.1 replacement prompts.
@@ -4374,7 +4448,8 @@ fn abandon_change_zone_family_for_controller(
     });
 }
 
-/// CR 104.2a: A player wins if all opponents have left. CR 104.3g: A team loses if all members have lost.
+/// CR 104.2a: A player wins if all opponents have left. CR 104.2c: a team wins if all other teams
+/// have left. CR 104.3g: A team loses if all members have lost.
 ///
 /// Check if the game should end. Game ends when 1 or fewer living players/teams remain.
 fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
@@ -4434,6 +4509,8 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         let winner = if archenemy_alive && living_heroes.is_empty() {
             Some(archenemy)
         } else if !archenemy_alive && !living_heroes.is_empty() {
+            // CR 104.2c + CR 904.2b: the heroes' team wins; the record names its first living
+            // hero and `game_winners` names every hero (Horde survivors by analogy).
             living_heroes.first().copied()
         } else if !archenemy_alive && living_heroes.is_empty() {
             None
@@ -4454,14 +4531,10 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         }
 
         if living_teams.len() <= 1 {
-            let winner = if living.len() == 1 {
-                Some(living[0])
-            } else if living.len() > 1 {
-                // Multiple living players on one team — pick the first
-                Some(living[0])
-            } else {
-                None // draw
-            };
+            // CR 104.2c + CR 810.8a: the remaining team wins (none remaining is a draw,
+            // CR 104.4d). The record names its first living member; `game_winners`
+            // names the whole team.
+            let winner = living.first().copied();
             end_game(state, winner, events);
         }
     } else {
@@ -4473,7 +4546,9 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
     }
 }
 
-/// CR 104.1: end the game, with `winner: None` for a draw (CR 104.4). The single writer of
+/// CR 104.1: end the game, with `winner: None` for a draw (CR 104.4); `winner` is the deciding
+/// winner — in a game between teams one member of the winning team, whose whole team
+/// [`game_winners`] reports. The single writer of
 /// the terminal result: it records it on [`GameState::game_end`], emits the one
 /// `GameEvent::GameOver`, parks the game on `WaitingFor::GameOver`, and ends every CR 723
 /// player-control effect. The record is what lets [`ensure_game_over_if_terminal`] restore
@@ -4491,6 +4566,7 @@ pub(super) fn end_game(
     super::conspiracy::reveal_face_down_conspiracies_at_game_end(state, events);
     events.push(GameEvent::GameOver { winner });
     state.set_waiting_for(WaitingFor::GameOver { winner });
+    state.pending_cleanup_discards = None;
 
     // CR 104.1: this is the game-layer instant at which the game ends, so player
     // control ends here too. CR 800.4a's leave-game teardown covers only the
@@ -4500,6 +4576,23 @@ pub(super) fn end_game(
     // CR 104.4b mandatory-loop draw, never reaches that teardown in the first
     // place and would otherwise hand the between-games prompts to the controller.
     super::turn_control::end_all_player_control(state);
+}
+
+/// CR 104.1 + CR 104.2c + CR 810.8a: the players who won the ended game. The
+/// terminal record names one deciding winner (see `end_game`); in a game between
+/// teams every player on that winner's team wins with them, including members who
+/// left earlier. Empty while the game is in progress, on a draw (CR 104.4a /
+/// CR 104.4d), and once a match transition has moved the state off the terminal
+/// wait. Reads `waiting_for`, the record every delivery boundary carries;
+/// `game_end` is consumed within the apply that wrote it.
+pub fn game_winners(state: &GameState) -> Vec<PlayerId> {
+    let WaitingFor::GameOver {
+        winner: Some(winner),
+    } = state.waiting_for
+    else {
+        return Vec::new();
+    };
+    super::topology::winning_side(state, winner)
 }
 
 /// Re-establish the CR 104 terminal-state invariant if an outer action path
@@ -4636,6 +4729,13 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
         && !(state.match_phase == MatchPhase::Completed && state.match_forfeit_result.is_some())
     {
         return;
+    }
+    // CR 104.1: cleanup is turn-based work, not necessarily a resolving spell.
+    // Retire its collection/settlement authority even without a resolution frame.
+    // The admitted match-forfeit policy abandons that same work without delivery.
+    if state.pending_cleanup_discards.take().is_some() {
+        state.pending_replacement = None;
+        state.replacement_may_cost_paused = false;
     }
     // A resolving spell may already have completed its final part. Its queued
     // triggers still belong to the ended game even after that carrier is gone.
@@ -4826,6 +4926,7 @@ mod tests {
                     description: Some("receipt-eligible optional sacrifice".to_string()),
                     source_name: "Receipt source".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -4849,8 +4950,10 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::PayCost {
             player: payer,
@@ -4966,6 +5069,7 @@ mod tests {
     ) -> crate::types::game_state::PendingBatchZoneMoveRequest {
         crate::types::game_state::PendingBatchZoneMoveRequest {
             with_entry_effect: None,
+            host_restriction: None,
             object_id,
             destination: Zone::Graveyard,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
@@ -5025,6 +5129,7 @@ mod tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -5100,6 +5205,7 @@ mod tests {
                     performed_by: None,
                     ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
                     with_entry_effect: None,
+                    host_restriction: None,
                     library_placement: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                     exile_duration: None,
@@ -5123,6 +5229,7 @@ mod tests {
                     performed_by: None,
                     ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
                     with_entry_effect: None,
+                    host_restriction: None,
                     library_placement: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                     exile_duration: None,
@@ -7113,6 +7220,7 @@ mod tests {
                     player_id: PlayerId(2),
                     object_id: discarded,
                     source_id: None,
+                    source_controller: None,
                     caused_by_effect: false,
                     discard_frame: None,
                     applied: HashSet::new(),
@@ -9007,6 +9115,7 @@ mod r4b_staged_elimination_tests {
                 performed_by: None,
                 ownership_actor: Default::default(),
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: Some(LibraryPosition::Bottom),
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 exile_duration: None,

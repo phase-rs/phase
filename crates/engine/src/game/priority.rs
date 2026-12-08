@@ -181,12 +181,7 @@ pub(crate) fn handle_priority_pass_with_limit(
             // damage, violating CR 510.4). `regular_damage_done` is set true before
             // the regular sub-step's own trigger processing, so the gate fires at
             // most once and then advances normally — no infinite loop.
-            let combat_damage_incomplete = state.phase == crate::types::phase::Phase::CombatDamage
-                && state
-                    .combat
-                    .as_ref()
-                    .is_some_and(|c| !c.regular_damage_done);
-            if combat_damage_incomplete {
+            if turns::regular_damage_pending(state) {
                 step_end_outcome(state, events)
             } else if state.phase == crate::types::phase::Phase::Cleanup {
                 // CR 514.3a: Triggered abilities that triggered during the
@@ -199,9 +194,8 @@ pub(crate) fn handle_priority_pass_with_limit(
                 // returns `None` and advances normally (the until-EOT control
                 // TCE is already pruned, so no new loss event re-fires — the
                 // one-shot trigger is gone, guaranteeing termination).
-                // CR 514.3a: "another cleanup step begins", re-running the cleanup arm
-                // directly rather than through the turn machine's step entry.
-                turns::record_step_begin(state, crate::types::phase::Phase::Cleanup);
+                // CR 514.3a + CR 500.5: begin a new step, including mana settlement.
+                turns::begin_repeated_cleanup(state, events);
                 step_end_outcome(state, events)
             } else {
                 // CR 117.4: Empty stack — advance to next phase. CR 500.1 +
@@ -357,6 +351,15 @@ pub fn pass_priority_legality(state: &GameState, player: PlayerId) -> Result<(),
     Ok(())
 }
 
+/// CR 117.4 + CR 732.2c: whether the engine may offer `owner` a pass in the live
+/// window: the seat has not passed and its own legality check accepts one (a
+/// shortened shortcut requires a different meaningful action first). The pass
+/// destination and the pass submission are published only where this holds, so
+/// no control advertises a pass the reducer would reject.
+pub(crate) fn pass_offered(state: &GameState, owner: PlayerId) -> bool {
+    !state.priority_passes.contains(&owner) && pass_priority_legality(state, owner).is_ok()
+}
+
 /// `true` iff a bare `PassPriority` by `player` is legal **and** the pass
 /// boundary is decidable without simulating it.
 ///
@@ -418,6 +421,90 @@ pub fn pass_priority_structurally_legal(state: &GameState, player: PlayerId) -> 
 pub(crate) fn holds_full_control(state: &GameState, player: PlayerId) -> bool {
     state.priority_passing_mode(turn_control::authorized_submitter_for_player(state, player))
         == PriorityPassingMode::FullControl
+}
+
+/// CR 117.3d + CR 723.5: whether `player`'s window is answered by a standing
+/// `AutoPass` preference. Ownership follows the authorized submitter, exactly
+/// as for Full Control, so a controlled seat answers with its controller's mode
+/// and no other seat's consent is ever read.
+pub(crate) fn holds_auto_pass(state: &GameState, player: PlayerId) -> bool {
+    state.priority_passing_mode(turn_control::authorized_submitter_for_player(state, player))
+        == PriorityPassingMode::AutoPass
+}
+
+/// CR 117.3d: whether `player`'s `AutoPass` window is interrupted by new
+/// opposing stack activity (the latch set by [`latch_auto_pass_interruptions`]).
+pub(crate) fn auto_pass_interrupted(state: &GameState, player: PlayerId) -> bool {
+    state.priority_passing_interrupted(turn_control::authorized_submitter_for_player(state, player))
+}
+
+/// CR 117.3d + CR 405.1 + CR 707.10: record that an object controlled by
+/// `controller` was just put onto, or copied onto, the stack. Every actor
+/// holding `AutoPass` for whom that is *new opposing* activity is interrupted:
+/// the controller must be an opponent (CR 102.3, by team) of a seat the
+/// actor submits for, and not itself one of those seats, so the actor's own
+/// objects (including those of a seat they control, CR 723.5), their
+/// teammates' and objects already on the stack never interrupt. This is driven
+/// by the push itself, never inferred from stack depth or object ids. The
+/// returned actors are journaled with the push so a replay never recomputes
+/// them from later preferences.
+pub(crate) fn latch_auto_pass_interruptions(
+    state: &mut GameState,
+    controller: PlayerId,
+) -> Vec<PlayerId> {
+    let mut added = Vec::new();
+    if !state
+        .priority_passing_modes
+        .values()
+        .any(|&mode| mode == PriorityPassingMode::AutoPass)
+    {
+        return added;
+    }
+    // The controller's own submitter: an actor equal to it submits for the
+    // controller's seat, so that object is the actor's own.
+    let controller_submitter = turn_control::authorized_submitter_for_player(state, controller);
+    for index in 0..state.players.len() {
+        let seat = &state.players[index];
+        if seat.is_eliminated {
+            continue;
+        }
+        let seat = seat.id;
+        let actor = turn_control::authorized_submitter_for_player(state, seat);
+        let interrupts = actor != controller_submitter
+            && state.priority_passing_mode(actor) == PriorityPassingMode::AutoPass
+            && super::topology::is_opponent(state, seat, controller);
+        if interrupts && state.priority_passing_interrupted.insert(actor) {
+            added.push(actor);
+        }
+    }
+    added
+}
+
+/// The standing `AutoPass` answer for one priority window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StandingAutoPass {
+    /// CR 117.3d: the player's preference passes this window.
+    Passes,
+    /// The window is the player's to answer.
+    Holds,
+}
+
+/// CR 117.3d: AutoPass yields ordinary priority, even with playable cards. Only
+/// new opposing stack activity (or a precast copy shortcut) interrupts it;
+/// required choices are separate prompts, never priority passes. `None` leaves
+/// the window to its owner's normal recommendation or bounded session.
+pub(crate) fn auto_pass_standing(state: &GameState, player: PlayerId) -> Option<StandingAutoPass> {
+    if !holds_auto_pass(state, player) {
+        return None;
+    }
+    Some(
+        if auto_pass_interrupted(state, player) || precast_copy_shortcut::blocks_pass(state, player)
+        {
+            StandingAutoPass::Holds
+        } else {
+            StandingAutoPass::Passes
+        },
+    )
 }
 
 /// The Standard ladder's standing answer for `player`'s priority window while
@@ -837,6 +924,16 @@ pub(crate) fn clear_priority_passes(state: &mut GameState) {
     state.priority_pass_count = 0;
 }
 
+/// A probe asks what a seat could do, or replays its recorded actions. Neither
+/// may execute a live shortcut as an implicit second action on the scratch state.
+pub(crate) fn clear_pass_automation_for_probe(state: &mut GameState) {
+    state.auto_pass.clear();
+    state.priority_passing_modes.clear();
+    state.priority_passing_interrupted.clear();
+    state.stack_resolution_session = None;
+    state.resolve_all_consent_run = None;
+}
+
 /// Reset priority bookkeeping and grant priority to the active player.
 /// Callers own the concrete rule that grants priority for their flow.
 pub fn reset_priority(state: &mut GameState) {
@@ -933,6 +1030,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1473,6 +1571,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1525,6 +1624,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1644,6 +1744,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -2160,6 +2261,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
             );

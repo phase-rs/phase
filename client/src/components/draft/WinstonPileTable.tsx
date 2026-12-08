@@ -135,6 +135,7 @@ import {
   DRAFT_WORKSPACE_PILE_SCALE_STEP,
   repairDraftWorkspacePileScale,
 } from "./workspace/workspacePreferences";
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
 import { useDraftCardFace } from "./DraftCardFace.tsx";
 
 /**
@@ -287,7 +288,9 @@ function RevealedCard({
   onLiftChange: (next: boolean) => void;
 }) {
   const sourcePrinting = { setCode: card.set_code, collectorNumber: card.collector_number };
-  const { src, isLoading, displayName } = useDraftCardFace(card.name, sourcePrinting);
+  const { src, isLoading, displayName, ownerFace, advanceFailedSource } = useDraftCardFace(
+    card.name, sourcePrinting, card.printing,
+  );
   // A covered card shows one strip of itself, so hovering over that strip or
   // tabbing to the card has to raise it out of the stack. A `z-index` lift and
   // not a transform, because off desktop `[data-winston-pile-list]` takes
@@ -471,7 +474,15 @@ function RevealedCard({
           {card.name}
         </span>
       ) : (
-        <img src={src} alt={displayName} draggable={false} className="h-full w-full object-contain" />
+        <CardFoilImage
+          key={src}
+          src={src}
+          ownerFace={ownerFace}
+          alt={displayName}
+          draggable={false}
+          onError={() => advanceFailedSource?.(src)}
+          className="h-full w-full object-contain"
+        />
       )}
     </div>
   );

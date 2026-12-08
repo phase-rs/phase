@@ -11,7 +11,7 @@ use super::definitions::ReplacementIdentity;
 
 use super::ability::{
     ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration, FaceDownProfile,
-    LibraryPosition, TargetRef,
+    LibraryPosition, TargetFilter, TargetRef,
 };
 use super::events::EventObjectSnapshot;
 use super::identifiers::{ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt};
@@ -788,6 +788,11 @@ pub enum ProposedEvent {
         /// CR 616.1 pause. Boxed like `face_down_profile`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         with_entry_effect: Option<Box<WithEntryEffect>>,
+        /// CR 303.4f: the instruction's restriction on this Aura entrant's host
+        /// ([`EntryHostRestriction`]), carried through every replacement pass and
+        /// CR 616.1 pause to the host choice. Boxed like `with_entry_effect`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_restriction: Option<Box<EntryHostRestriction>>,
         /// CR 614.4 + CR 614.12: the other members of this battlefield entry's event
         /// ([`CoEntrants`]), carried through every replacement pass and CR 616.1 pause.
         /// `None` when there are none; built only by [`CoEntrants::for_entrant`], so `Some` is
@@ -1105,6 +1110,9 @@ pub enum ProposedEvent {
         object_id: ObjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_id: Option<ObjectId>,
+        /// CR 603.3a: The resolving ability's controller can differ from its source's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_controller: Option<PlayerId>,
         /// CR 614.1a + CR 701.9a: `true` when the discard is caused by resolving
         /// a spell or ability effect; `false` for cost payment or turn-based
         /// actions (cleanup hand-size discard).
@@ -1283,6 +1291,20 @@ pub struct WithEntryEffect {
     pub source_id: ObjectId,
     pub controller: PlayerId,
     pub modifications: Vec<ContinuousModification>,
+}
+
+/// CR 303.4f + CR 109.2: an instruction's restriction on what an Aura it puts onto the
+/// battlefield may be attached to (Retether's "Only creatures can be enchanted this way."):
+/// only battlefield permanents matching `filter`, evaluated for the instruction's `source_id`
+/// and `controller` (a controller-relative term is the instruction's, not the entering Aura
+/// controller's). Carried with each member of that instruction until the CR 303.4f host
+/// choice reads it; it does not persist after the entry. A restriction on that choice, not
+/// the CR 611.2e continuous effect [`WithEntryEffect`] describes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryHostRestriction {
+    pub filter: TargetFilter,
+    pub source_id: ObjectId,
+    pub controller: PlayerId,
 }
 
 /// CR 611.2e + CR 613.1f + CR 614.12: whether a battlefield entrant has its own
@@ -1465,6 +1487,7 @@ impl ProposedEvent {
             discard_frame: None,
             performed_by: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
