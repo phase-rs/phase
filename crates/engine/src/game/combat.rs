@@ -3693,8 +3693,13 @@ impl BlockDeclarationConstraints {
         start: usize,
         remaining_blockers: usize,
         chosen: &mut Vec<(ObjectId, ObjectId)>,
+        budget: &mut usize,
         accept: &mut impl FnMut(&[(ObjectId, ObjectId)]) -> bool,
     ) -> bool {
+        let Some(left) = budget.checked_sub(1) else {
+            return false;
+        };
+        *budget = left;
         if accept(chosen) {
             return true;
         }
@@ -3705,7 +3710,8 @@ impl BlockDeclarationConstraints {
             for choice in choices.iter().filter(|choice| !choice.is_empty()) {
                 let len = chosen.len();
                 chosen.extend_from_slice(choice);
-                if self.find_declaration(index + 1, remaining_blockers - 1, chosen, accept) {
+                if self.find_declaration(index + 1, remaining_blockers - 1, chosen, budget, accept)
+                {
                     return true;
                 }
                 chosen.truncate(len);
@@ -3943,9 +3949,14 @@ pub fn complete_blocker_proposal(
     crate::types::actions::GameAction::DeclareBlockers { assignments }
 }
 
+/// Upper bound on candidate declarations `find_blocker_proposal` examines, so a
+/// wide board with no preferred declaration stays bounded.
+pub const MAX_PREFERRED_BLOCKER_PROPOSALS: usize = 1024;
+
 /// CR 509.1b + CR 509.1c: the first legal declaration within the distinct-blocker
 /// allowance (in choice order) that satisfies the caller's preference and the
-/// same acceptance check as `complete_blocker_proposal`.
+/// same acceptance check as `complete_blocker_proposal`. Examines at most
+/// `MAX_PREFERRED_BLOCKER_PROPOSALS` candidates.
 pub fn find_blocker_proposal(
     state: &GameState,
     player: PlayerId,
@@ -3955,10 +3966,12 @@ pub fn find_blocker_proposal(
     let constraints = BlockDeclarationConstraints::build(state, player);
     let required = constraints.max_free_score(state);
     let mut assignments = Vec::new();
+    let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
     let found = constraints.find_declaration(
         0,
         constraints.max_new_blockers,
         &mut assignments,
+        &mut budget,
         &mut |proposed| {
             prefer(proposed)
                 && blocker_proposal_is_accepted(state, &constraints, required, proposed, posture)

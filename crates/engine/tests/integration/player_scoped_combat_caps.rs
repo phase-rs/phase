@@ -1,6 +1,9 @@
 use crate::support::shared_card_db;
 
-use engine::game::combat::{complete_blocker_proposal, AttackTarget, CombatTaxPosture};
+use engine::game::combat::{
+    complete_blocker_proposal, find_blocker_proposal, AttackTarget, CombatTaxPosture,
+    MAX_PREFERRED_BLOCKER_PROPOSALS,
+};
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
 use engine::game::perf_counters;
@@ -322,6 +325,31 @@ fn mirri_prunes_ochran_assassin_blocker_search() {
     // CR 509.1b + CR 509.1c: Exactly one block is legal and obeys a requirement.
     assert_eq!(assignments, [(blockers[0], assassin)]);
     block(&mut runner, &assignments);
+}
+
+#[test]
+fn preferred_blocker_proposal_search_is_bounded_on_a_wide_board() {
+    let mut scenario = table(2);
+    printed(&mut scenario, P1, "Caverns of Despair", Zone::Battlefield);
+    let attackers = [bear(&mut scenario, P0), bear(&mut scenario, P0)];
+    let blockers: [_; 30] = std::array::from_fn(|_| bear(&mut scenario, P1));
+    let mut runner = scenario.build();
+
+    attack(
+        &mut runner,
+        &attackers.map(|attacker| (attacker, AttackTarget::Player(P1))),
+    );
+    reach_blockers(&mut runner, P1, &blockers);
+
+    // CR 509.1b: Caverns of Despair allows two blockers, so the unbounded search
+    // would visit 1 + 30 * 2 + C(30, 2) * 2^2 = 1,801 declarations.
+    let mut examined = 0;
+    let found = find_blocker_proposal(runner.state(), P1, CombatTaxPosture::Refuse, |_| {
+        examined += 1;
+        false
+    });
+    assert_eq!(found, None);
+    assert_eq!(examined, MAX_PREFERRED_BLOCKER_PROPOSALS);
 }
 
 #[test]
