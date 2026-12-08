@@ -133,7 +133,8 @@ describe("BattlefieldRow tilt room", () => {
   });
 
   it("keeps room for every face of an expanded tapped pile", () => {
-    expect(rowCardHeight([...singles(), ...elves(3)], 900, "Llanowar Elves")).toBeCloseTo(solved(900, 6, 5, 3), 1);
+    // An expanded group spaces its own cards, so its row keeps all five 8px gaps.
+    expect(rowCardHeight([...singles(), ...elves(3)], 900, "Llanowar Elves")).toBeCloseTo((900 - 5 * 8 - 2 * 3) / (6 * (4 / 3) + 2 * 3 * 0.0631), 1);
   });
 
   it("charges no tilt room to an untapped melded card beside a tapped one", () => {

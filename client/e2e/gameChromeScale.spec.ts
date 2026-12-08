@@ -2277,8 +2277,8 @@ for (const seats of [2, 4] as const) {
         // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
         // 20% step is required.
         const step = seats === 4 && viewport.width === 1920 && cardSize === "large" ? 1.1 : 1.2;
-        // One reading of both faces and their row, taken in one frame; settled means two readings 1s apart agree. The row
-        // measures again 900ms after its cards settle, so a shorter wait could accept the width from before that.
+        // One reading of both faces and their row, taken in one frame; settled means two readings 600ms apart agree. The row
+        // measures again within a few frames of its cards settling, so a shorter wait could accept the width from before that.
         const read = () => area.evaluate((element) => {
           const box = (selector: string) => { const r = element.querySelector(selector)!.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
           const row = element.querySelector('[data-debug-label="Middle Row"]')!.parentElement!.parentElement!.getBoundingClientRect();
@@ -2286,7 +2286,7 @@ for (const seats of [2, 4] as const) {
         });
         let settled = await read();
         await expect.poll(async () => {
-          await page.waitForTimeout(1000);
+          await page.waitForTimeout(600);
           const now = await read();
           const same = JSON.stringify(now) === JSON.stringify(settled);
           settled = now;

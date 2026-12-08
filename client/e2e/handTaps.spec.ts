@@ -187,7 +187,9 @@ const sizes = [
   { name: "desktop", width: 1920, height: 1080, hand: 7, touch: false },
 ];
 
-for (const size of sizes) {
+// Every size runs with PHASE_E2E_FULL=1; the browser job has time for one iPad each way and the desktop.
+const defaultSweeps = new Set(["768x1024 2", "1180x820 2", "1920x1080 2"]);
+for (const size of sizes.filter((entry) => process.env.PHASE_E2E_FULL || defaultSweeps.has(`${entry.width}x${entry.height} ${entry.seats ?? 2}`))) {
   test.describe(`${size.name} ${size.width}x${size.height}`, () => {
     test.use({ viewport: { width: size.width, height: size.height }, hasTouch: size.touch, isMobile: size.touch });
 

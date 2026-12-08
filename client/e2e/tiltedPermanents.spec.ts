@@ -157,7 +157,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     }
   }
   const attackers = attackingSeat === undefined ? [] : objects.filter((object) => object.controller === attackingSeat && object.card_types.core_types.includes("Creature")).slice(0, 3);
-  for (const attacker of attackers) attacker.tapped = attacker.name !== "Serra Angel";
+  for (const attacker of attackers) Object.assign(attacker, { tapped: attacker.name !== "Serra Angel" });
   // Isamaru as every seat's commander, in the command zone.
   const commanders = extras.commander ? Array.from({ length: seats }, (_, seat) => boardObject("isamaru", nextId++, seat, { zone: "Command", is_commander: true })) : [];
   const stackObjects = extras.stack ? [boardObject("serra angel", nextId++, 0, { zone: "Stack" }), boardObject("grizzly bears", nextId++, 0, { zone: "Stack" })] : [];
@@ -620,11 +620,7 @@ const sampled = <T,>(all: T[], label: (entry: T) => string, picks: string[]) => 
 const boardPicks = [
   "desktop 2 seats focused, art_crop, 8 creatures, all tapped",
   "ipad 3 seats focused, full_card, 8 creatures, alternate tapped",
-  "wide 4 seats split, art_crop, 4 creatures, all tapped",
-  "desktop 2 seats, art_crop, classic taps, 6 creatures",
-  "desktop 2 seats focused with a melded card, art_crop, all tapped",
   "ipad 2 seats focused with an expanded group, full_card, all tapped",
-  "desktop 2HG focused, art_crop, all tapped",
 ];
 
 for (const scenario of sampled(cases, (entry) => entry.name, boardPicks)) {
@@ -656,8 +652,8 @@ const creatureGaps = (page: Page) => page.evaluate(() => Array.from(document.que
   return cards.slice(1).map((rect, index) => Math.round((rect.left - cards[index].right) * 10) / 10);
 }));
 for (const [name, viewport, seats, layout] of sampled([
-  ["desktop 2 seats", sizes.desktop, 2, "focused"], ["ipad 3 seats", sizes.ipad, 3, "focused"], ["wide 2 seats", sizes.wide, 2, "focused"],
-] as const, (entry) => entry[0], ["desktop 2 seats"])) {
+  ["desktop 2 seats", sizes.desktop, 2, "focused"], ["ipad 3 seats", sizes.ipad, 3, "focused"], ["wide 2 seats", sizes.wide, 2, "focused"], ["4k 2 seats", { width: 3840, height: 2160 }, 2, "focused"],
+] as const, (entry) => entry[0], ["desktop 2 seats", "4k 2 seats"])) {
   test(`${name}: a roomy row leaves tap room between cards, and a tap moves no card`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const places = () => page.evaluate(() => Object.fromEntries(Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => {
@@ -687,7 +683,7 @@ for (const [name, viewport, seats, layout] of sampled([
 // One tapped card, or an opponent's attack, must never shrink a board: every seat draws its cards at the size it draws them untapped.
 const shrinkCases = [[3, 1440, 900], [4, 1440, 900], [4, 2560, 1440], [8, 1440, 900], [8, 2560, 1440], [3, 2560, 1440]] as const;
 const changes: [string, Partial<Setup>][] = [["one tapped creature", { tappedCreatures: [2] }], ["an attacking opponent", { attackingSeat: 1 }]];
-for (const [seats, width, height] of shrinkCases) for (const [what, change] of changes) {
+for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.join(" "), ["4 2560 1440"])) for (const [what, change] of changes) {
   test(`${seats} seats split ${width}x${height}: ${what} shrinks no seat`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const drawn = () => page.evaluate(() => Array.from(document.querySelectorAll('[data-testid^="player-area-"]'), (area) => {
@@ -845,7 +841,7 @@ for (const [name, viewport] of sampled([["desktop", sizes.desktop], ["ipad", siz
 // overlap a neighbour or leave its row, window or seat, at either end of the sweep, with MTGA 8-degree and classic 90-degree taps.
 const liveTaps = ([["desktop", sizes.desktop], ["ipad", sizes.ipad]] as const).flatMap(([name, viewport]) => (["mtga", "classic"] as const).flatMap((tapRotation) => [6, 13].map((creatures) => ({ name, viewport, tapRotation, creatures, display: "art_crop" as "art_crop" | "full_card" }))))
   .concat([{ name: "ipad", viewport: sizes.ipad, tapRotation: "classic", creatures: 13, display: "full_card" }]);
-for (const { name, viewport, tapRotation, creatures, display } of sampled(liveTaps, (entry) => `${entry.name} ${entry.tapRotation} ${entry.creatures} ${entry.display}`, ["desktop mtga 13 art_crop", "ipad classic 6 art_crop", "ipad classic 13 full_card"])) {
+for (const { name, viewport, tapRotation, creatures, display } of sampled(liveTaps, (entry) => `${entry.name} ${entry.tapRotation} ${entry.creatures} ${entry.display}`, ["desktop mtga 13 art_crop", "ipad classic 13 full_card"])) {
   test(`${name}: live tap and untap of neighbours, ${tapRotation} taps, ${creatures} creatures, ${display}: no frame overlaps or leaves its row`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const setup: Setup = { seats: 2, layout: "focused", display, tapRotation, creatures, tappedCreatures: [], motion: true };
@@ -961,7 +957,7 @@ const cardSizes = (page: Page) => page.evaluate(() => Array.from(document.queryS
 })));
 const tableViewports: Record<string, { width: number; height: number }> = { p390: { width: 390, height: 844 }, p768: { width: 768, height: 1024 }, p1440: { width: 1440, height: 900 }, p2560: { width: 2560, height: 1440 } };
 const mainSizes = JSON.parse(readFileSync(new URL("./mainCardSizes.json", import.meta.url), "utf8")) as Record<string, { seat: string; cards: [string, number, number][] }[]>;
-for (const [name, expected] of sampled(Object.entries(mainSizes), (entry) => entry[0], ["p1440-2p-art_crop-8c-none", "p768-4p-full_card-4c-none", "p1440-4p-art_crop-4c-none-split"])) {
+for (const [name, expected] of sampled(Object.entries(mainSizes), (entry) => entry[0], ["p1440-2p-art_crop-8c-none", "p1440-4p-art_crop-4c-none-split"])) {
   test(`${name}: a board main already fits keeps cards at least main's size`, async ({ page }) => {
     const [viewportName, seats, display, creatures, tapped, layout = "focused"] = name.split("-");
     await page.setViewportSize(tableViewports[viewportName]);
