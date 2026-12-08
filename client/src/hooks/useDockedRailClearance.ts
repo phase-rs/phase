@@ -3,9 +3,11 @@ import { useLayoutEffect, type RefObject } from "react";
 const TABLET_OR_LARGER = "(min-width: 700px) and (min-height: 700px)";
 const SPLIT_PORTRAIT = "(width < 64rem) and (orientation: portrait)";
 const GAP_PX = 8;
-// The right dock can spend at most 42% of the board on clearance. Keep the
-// majority for the unscaled lands, support and command tracks (also at 2×).
+// The right dock always may spend 42% of the board. On wider boards it may
+// spend more, while the lands, support and command tracks keep this much, so a
+// rail the player scaled up is only shrunk where it cannot fit beside them.
 const RIGHT_DOCK_SHARE = 0.42;
+const MIN_ROWS_PX = 600;
 
 /** Reserve horizontal room in the local lower rows for the docked controls
  * that reach up to them. Measure against the area's bottom, not the cards:
@@ -44,7 +46,7 @@ export function useDockedRailClearance(layoutRef: RefObject<HTMLDivElement | nul
         const split = portrait.matches;
         const requestedScale = matrix?.a ?? 1;
         const railBounds = rail.getBoundingClientRect();
-        const rightLimit = Math.floor(bounds.width * RIGHT_DOCK_SHARE);
+        const rightLimit = Math.floor(Math.max(bounds.width * RIGHT_DOCK_SHARE, bounds.width - MIN_ROWS_PX));
 
         if (split) {
           // This rail already fills the board. Scaling from its center would
