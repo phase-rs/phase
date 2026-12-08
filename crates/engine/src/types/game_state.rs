@@ -4760,6 +4760,13 @@ pub struct PendingRepeatIteration {
     /// Older saves without base counts only carry the adjusted iterations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
+    /// CR 608.2c + CR 603.7c: `Some` while a counted repetition of a token
+    /// instruction whose following instruction reads the created referent
+    /// ("the tokens") is paused: the tokens its completed repetitions created,
+    /// pinned (CR 400.7). The repetition publishes them as the instruction's
+    /// referent, and performs the following instruction once, when it completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_tokens: Option<Vec<ObjectIncarnationRef>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15985,8 +15992,10 @@ pub enum ManaAbilityResume {
     },
     /// CR 601.2h + CR 602.2b + CR 605.3b + CR 616.1: An automatic cast or
     /// mana-leg activation paused while an auto-tapped source paid a cost.
-    /// The live `PendingCast` is the authoritative root; retry its shared
-    /// finalizer rather than returning to priority or opening a manual window.
+    /// The live `PendingCast` is the authoritative root; retry that cast's
+    /// payment as its payment mode decides (the shared finalizer, or for an
+    /// `AutoExceptSacrificialMana` spell cast that mode's own leg) rather
+    /// than returning to priority or opening a manual window.
     FinalizePendingManaPayment {
         player: PlayerId,
     },
@@ -16009,6 +16018,8 @@ pub enum ManaAbilityResume {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -16413,6 +16424,18 @@ pub enum ProductionOverride {
     /// The caller picked one complete mana sequence; the ability produces
     /// exactly these mana types in order.
     Combination(Vec<ManaType>),
+}
+
+/// CR 605.4a + CR 608.2d: one occurrence of a triggered mana ability set off
+/// by tapping a source for mana: the trigger definition (Overabundance's
+/// "Whenever a player taps a land for mana") and the source whose tap set it
+/// off. The key of `GameState::pending_taps_for_mana_overrides`, so a
+/// selection made for one land's tap is never read for another land's tap of
+/// the same definition.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TapsForManaOccurrence {
+    pub definition: TriggerDefinitionRef,
+    pub tapped_source: ObjectId,
 }
 
 /// CR 608.2d + CR 605.3b: The shape of the prompt surfaced via
@@ -17801,10 +17824,10 @@ pub(crate) enum TriggeredManaStage {
 pub(crate) struct TriggeredManaResume {
     /// The complete accepted work item currently executing.
     pub current: Box<crate::game::triggers::PendingTriggerContext>,
-    /// The occurrence-local production override captured by the auto-tap
-    /// planner for this exact `TapsForMana` occurrence, if any. The transient
-    /// override map is cleared before an interactive trigger can resume, so it
-    /// must travel with the occurrence.
+    /// The production selected for this exact `TapsForMana` occurrence (by the
+    /// auto-tap planner or the offered `TapLandForMana` row), if any. The
+    /// transient selection map is released with its tap's event range when the
+    /// occurrence pauses, so the selection must travel with the occurrence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_override: Option<ProductionOverride>,
     /// CR 605.4a: The one `RulesExecutionNodeKind::TriggeredMana` node for this
@@ -27711,6 +27734,12 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        /// Engine-provided display name of the ability's source. A triggered
+        /// ability exists independently of its source (CR 113.7a). The prompt
+        /// can use the recorded name when the live object changes.
+        /// Display-only. Rules equality and AI keys ignore it.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         /// Human-readable description of the effect (e.g. "draw a card").
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -27769,6 +27798,10 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        /// Engine-provided display name of the ability's source, as
+        /// `OptionalEffectChoice` carries it.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         /// Human-readable description of the effect.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -31247,7 +31280,9 @@ pub enum AutoPassMode {
     /// through opponents' turns, dies only when the owner's next turn begins).
     /// Interrupted per-window by opponent stack activity (unless priority-
     /// yielded, CR 117.3d) or a scope-applicable `phase_stops` entry (see
-    /// `GameState::phase_stop_hit`).
+    /// `GameState::phase_stop_hit`). A player on a standing
+    /// `PriorityPassingMode::AutoPass` is passed over opponent stack activity;
+    /// of these two interrupts only the phase stop applies to that player.
     ///
     /// `#[serde(alias = "UntilEndOfTurn")]` + `#[serde(default)]` on `until`
     /// migrate legacy persisted `{"type":"UntilEndOfTurn"}` payloads (IndexedDB/
@@ -31281,13 +31316,19 @@ pub enum AutoPassMode {
 ///   Full Control rung.
 ///
 /// `Standard` is the meaningful-action-aware ladder. `SkipLowUseWindows` adds a
-/// narrow fast path for the active player's empty-stack Upkeep, Draw, and End
-/// windows. `FullControl` never auto-passes at all.
+/// narrow fast path for empty-stack Upkeep, Draw, and End windows on any
+/// turn (the seat's own team turn and an opponent's). `FullControl` never
+/// auto-passes at all.
 ///
-/// `AutoPass` passes every window the player receives until a *new* opposing
-/// stack object or a required choice interrupts it; the interruption is the
-/// per-actor latch `GameState::priority_passing_interrupted`, and the mode
-/// itself stays selected throughout.
+/// `AutoPass` passes every priority window the player receives, including a
+/// window where an opponent just put a spell or ability onto the stack. Only a
+/// decision the game requires of the player (a target, mode, cost, ordering,
+/// mulligan: a `WaitingFor` other than `Priority`) or a pass that is not legal
+/// (CR 732.2c) hands the window back; the mode itself stays selected throughout.
+/// A live stack-resolution session or a bounded Pass turn request does not hold a
+/// window this mode passes; the standing pass outranks both.
+/// The legacy per-actor latch `GameState::priority_passing_interrupted` is no
+/// longer set by stack activity; it is only restored from older records.
 ///
 /// `FullControl` is deliberately NOT expressible as a `phase_stops` entry on
 /// every phase: `GameState::phase_stop_hit` is consulted only for empty-stack
@@ -31299,7 +31340,7 @@ pub enum PriorityPassingMode {
     Standard,
     SkipLowUseWindows,
     /// CR 117.3d + CR 117.4: standing pre-commitment to pass priority in every
-    /// window except one interrupted by new opposing stack activity. Passes are
+    /// window, including responses to opposing spells and abilities. Passes are
     /// ordinary `PassPriority` passes; nothing is resolved directly.
     AutoPass,
     /// CR 117.1: hold every priority window this player receives. Outranks any
@@ -34107,12 +34148,12 @@ declare_game_state! {
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub priority_passing_modes: HashMap<PlayerId, PriorityPassingMode>,
 
-    /// Actors whose [`PriorityPassingMode::AutoPass`] window is interrupted: a
-    /// new object controlled by an opponent was put onto (or copied onto) the
-    /// stack while they held the mode. The mode itself is untouched, so it stays
-    /// the single persisted preference. Cleared when the actor answers priority,
-    /// explicitly authorizes passes, or changes mode. A required pre-priority
-    /// choice or unchanged preference sync does not acknowledge that activity.
+    /// Legacy latch: actors whose [`PriorityPassingMode::AutoPass`] window was
+    /// interrupted by a new opposing stack object under the previous reading.
+    /// Nothing sets it any more; it is restored only from a saved game or a
+    /// journaled record written under that reading, so old records replay
+    /// unchanged. Cleared when the actor answers priority, explicitly authorizes
+    /// passes, or changes mode.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub priority_passing_interrupted: BTreeSet<PlayerId>,
 
@@ -36153,16 +36194,20 @@ declare_game_state! {
     #[serde(skip)]
     pub cost_payment_failed_flag: bool,
 
-    /// Transient auto-tap aura overrides. Before `resolve_tap_mana_triggers_inline`,
-    /// `auto_tap_mana_sources_inner` inserts one entry per aura whose `TapsForMana`
-    /// trigger is about to fire. Keyed by its exact `TriggerDefinitionRef`; value is the
-    /// color that the auto-tap planner chose for that live trigger occurrence. Consumed by
-    /// `resolve_triggered_mana_ability_inline`; cleared immediately after inline
-    /// trigger resolution. Never serialized — it is only valid within the synchronous
-    /// auto-tap call and must always be empty in any persisted snapshot.
+    /// Transient selections for triggered mana abilities set off by one tap
+    /// (CR 608.2d): the production the auto-tap planner or the offered
+    /// `TapLandForMana` row chose for each occurrence, keyed by the trigger
+    /// definition and the tapped source. An entry is written for one tap (by
+    /// the intrinsic-land writers or `settle_selected_tap_mana_triggers`) and
+    /// lives until the owner that settles that tap's event range in the same
+    /// synchronous frame consumes it (the inline pass or the fixed point
+    /// takes the occurrence's entry) or releases it with the range
+    /// (`triggers::release_tap_selections`). So the map is empty at every
+    /// public boundary; a paused occurrence carries its own entry in
+    /// `TriggeredManaResume::current_override`. Never serialized.
     #[serde(skip)]
     pub pending_taps_for_mana_overrides:
-        std::collections::HashMap<TriggerDefinitionRef, ProductionOverride>,
+        std::collections::HashMap<TapsForManaOccurrence, ProductionOverride>,
 
     /// Transient color override forwarded to the currently resolving triggered mana
     /// ability (via `resolve_triggered_mana_ability_inline`). Set from
@@ -45459,7 +45504,8 @@ impl GameState {
             .unwrap_or_default()
     }
 
-    /// New opposing activity has not yet been acknowledged by this actor.
+    /// Whether this actor carries a legacy interruption latch (see
+    /// `priority_passing_interrupted`); never set by new stack activity.
     pub fn priority_passing_interrupted(&self, player: PlayerId) -> bool {
         self.priority_passing_interrupted.contains(&player)
     }
@@ -80124,6 +80170,7 @@ mod restored_exact_attack_authority_tests {
                     state.waiting_for = WaitingFor::OptionalEffectChoice {
                         player: P0,
                         source_id: entry.source_id,
+                        source_display_name: Default::default(),
                         decision_subject_id: None,
                         description: None,
                         may_trigger_key: None,
@@ -80395,6 +80442,7 @@ mod restored_exact_attack_authority_tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
             source_id,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: Some("test".to_string()),
             may_trigger_key: None,
@@ -80476,6 +80524,7 @@ mod restored_exact_attack_authority_tests {
             state.waiting_for = WaitingFor::OptionalEffectChoice {
                 player: P0,
                 source_id: attacker,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -80492,6 +80541,7 @@ mod restored_exact_attack_authority_tests {
                     staged_copies: None,
                     spell_copy_sources: Default::default(),
                     spell_copy_base_counts: None,
+                    created_tokens: None,
                 }),
                 1 => ResolutionFrame::RepeatUntil(PendingRepeatUntil {
                     ability: node.clone(),
@@ -82434,6 +82484,7 @@ mod announcement_in_flight_recipient_tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: None,
                 same_card_may_trigger_choice_available: false,
@@ -82442,6 +82493,7 @@ mod announcement_in_flight_recipient_tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 description: None,
                 remaining: Vec::new(),
             },
@@ -82478,6 +82530,7 @@ mod announcement_in_flight_recipient_tests {
             player: P1,
             decision_subject_id: None,
             source_id: ObjectId(1),
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -82522,6 +82575,7 @@ mod announcement_in_flight_recipient_tests {
             player: P1,
             decision_subject_id: None,
             source_id: ObjectId(1),
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,

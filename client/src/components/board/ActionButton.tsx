@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { usePlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
+import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -90,12 +91,20 @@ export function ActionButton() {
   );
 
   // CR 117.4: the engine names where this pass leads; the client only formats
-  // it. Absent or `Unknown` reads as a plain pass, and an explicit null (the
-  // engine withholding the pass) disables the control.
+  // it. A step reads as its own name, the button's own text naming what the
+  // pass does. Absent or `Unknown` reads as a plain pass. A pass the engine does
+  // not offer disables the pass control. The secondary's `SetAutoPass` has its
+  // own engine-published refusal.
   const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
+  // CR 117.1 + CR 117.4: the engine publishes when the viewer's own Resolve
+  // All run waits on their explicit pass at this window. It only decides that
+  // Resolve is shown; `passWithheld` still decides whether it can be pressed.
+  const stackRunPause = useGameStore((s) => s.gameState?.derived?.stack_run_pause);
+  const passWithheld = useGameStore(isPassWithheld);
+  const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refusal != null);
   const passLabel =
     destination?.type === "Step"
-      ? t("advance.toPhase", { phase: t(`phaseName.${destination.data}`) })
+      ? t(`phaseName.${destination.data}`)
       : destination?.type === "NextTurn"
         ? t("advance.toNextTurn")
         : t("advance.passPriority");
@@ -285,6 +294,11 @@ export function ActionButton() {
   // reads as no auto-pass.
   const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
   const isResolvingStack = stateDisplay.autoPass === "stackResolving";
+  // A stack window offers Resolve, and, during the viewer's own run, only when
+  // the engine says that run waits on the viewer's pass; the run's cancel
+  // stays beside it.
+  const showsStackResolve =
+    (mode === "priority-stack" && !isResolvingStack) || stackRunPause != null;
   const canActDuringAutoPass =
     mode === "combat-attackers" || mode === "combat-blockers";
 
@@ -375,9 +389,9 @@ export function ActionButton() {
           </>
         )}
 
-        {mode === "priority-stack" && !isResolvingStack && (
+        {showsStackResolve && (
           <>
-            {canCompanionToHand && (
+            {!isResolvingStack && canCompanionToHand && (
               <button
                 disabled={actionBlocked}
                 onClick={() => dispatchAction({ type: "CompanionToHand" })}
@@ -389,7 +403,7 @@ export function ActionButton() {
             {/* CR 116.2c: pay a continuous effect's printed termination cost.
                 No timing gate — the engine offers this at any priority window
                 for as long as the effect lives and the cost is payable. */}
-            {endContinuousEffectOffers.map((offer) => (
+            {!isResolvingStack && endContinuousEffectOffers.map((offer) => (
               <button
                 key={offer.data.group}
                 disabled={actionBlocked}
@@ -411,29 +425,31 @@ export function ActionButton() {
                 engine offer as the empty-stack button: a withheld offer
                 (`pass_destination: null`) leaves nothing to send. */}
             <button
-              disabled={actionBlocked || destination === null}
+              disabled={actionBlocked || passWithheld}
               onClick={() => dispatchAction({ type: "PassPriority" })}
               aria-describedby={resolveTooltipId}
-              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} group relative ${attentionClass}` })}
+              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || passWithheld, className: `${primaryButtonClass} group relative ${attentionClass}` })}
             >
               {t("actionButton.resolve")}
               <GameplayTooltip id={resolveTooltipId}>
                 {t("actionButton.resolveTooltip")}
               </GameplayTooltip>
             </button>
-            <button
-              disabled={actionBlocked}
-              onClick={() => {
-                void dispatchResolveAll(playerId);
-              }}
-              aria-describedby={resolveAllTooltipId}
-              className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} group relative` })}
-            >
-              {t("actionButton.resolveAll")}
-              <GameplayTooltip id={resolveAllTooltipId}>
-                {t("actionButton.resolveAllTooltip")}
-              </GameplayTooltip>
-            </button>
+            {!isResolvingStack && (
+              <button
+                disabled={actionBlocked}
+                onClick={() => {
+                  void dispatchResolveAll(playerId);
+                }}
+                aria-describedby={resolveAllTooltipId}
+                className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} group relative` })}
+              >
+                {t("actionButton.resolveAll")}
+                <GameplayTooltip id={resolveAllTooltipId}>
+                  {t("actionButton.resolveAllTooltip")}
+                </GameplayTooltip>
+              </button>
+            )}
           </>
         )}
 
@@ -479,13 +495,13 @@ export function ActionButton() {
                 when the local player actually has the priority window. */}
             {!idle && (
               <button
-                disabled={blocked || destination === null}
+                disabled={blocked || passWithheld}
                 onClick={() => dispatchAction({ type: "PassPriority" })}
                 aria-describedby={priorityTooltipId}
                 className={gameButtonClass({
                   tone: "emerald",
                   size: "md",
-                  disabled: blocked || destination === null,
+                  disabled: blocked || passWithheld,
                   className: `${primaryButtonClass} group relative ${attentionClass}`,
                 })}
               >
@@ -496,7 +512,7 @@ export function ActionButton() {
               </button>
             )}
             <button
-              disabled={blocked}
+              disabled={blocked || autoPassRefused}
               onClick={() =>
                 dispatchAction({
                   type: "SetAutoPass",
@@ -504,7 +520,7 @@ export function ActionButton() {
                 })
               }
               aria-describedby={passToEndTooltipId}
-              className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked, className: secondaryButtonClass })}`}
+              className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked || autoPassRefused, className: secondaryButtonClass })}`}
             >
               <span className="flex items-center gap-1">
                 {t("actionButton.pass")}

@@ -237,7 +237,7 @@
     "resolveAll": "Tout résoudre",
     "resolveAllTooltip": "Continuez de passer la priorité pendant que la pile se résout. Un choix requis ou un arrêt peut l'interrompre.",
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
-    "pass": "Passer",
+    "pass": "Passer le tour",
     "passToEndTooltip": "Passage automatique jusqu'à l'étape de fin sauf si un choix, un arrêt ou le Contrôle total interrompt. Raccourci : Entrée.",
     "autoPassing": "Passage automatique jusqu'à l'étape de fin...",
     "resolvingStack": "Résolution de la pile..."
@@ -2768,8 +2768,7 @@
   "advance": {
     "resolve": "Résoudre",
     "passPriority": "Passer la priorité",
-    "toPhase": "Vers {{phase}}",
-    "toNextTurn": "Vers le tour suivant"
+    "toNextTurn": "Tour suivant"
   },
   "outsideGame": {
     "fromExile": "Depuis l'exil",
@@ -3193,8 +3192,8 @@
     "description": {
       "FullControl": "S’arrête chaque fois que vous recevez la priorité.",
       "Standard": "S’arrête quand vous pouvez agir et aux étapes que vous avez choisies.",
-      "SkipLowUseWindows": "Passe aussi l’entretien, la pioche et l’étape de fin de votre tour si la pile est vide. Vos arrêts restent actifs.",
-      "AutoPass": "Passe jusqu’à ce qu’un adversaire ajoute un sort ou une capacité à la pile, que vous deviez choisir ou que vous désactiviez ce mode."
+      "SkipLowUseWindows": "Passe aussi l'entretien, la pioche et la fin de tour avec une pile vide, à chaque tour, même avec un éphémère ou une capacité à utiliser. Vos arrêts s'appliquent toujours.",
+      "AutoPass": "Passe dans toutes les fenêtres de priorité, y compris en réponse aux sorts et capacités de vos adversaires. Ne s’arrête que pour les décisions que le jeu exige de vous, ou jusqu’à ce que vous désactiviez ce mode."
     }
   }
 }

@@ -24824,6 +24824,107 @@ fn opponent_draws_trigger_deals_damage_to_them_binds_triggering_player() {
     }
 }
 
+/// CR 608.2c: inside a triggered ability, a clause-final "the player" damage
+/// recipient names the player the trigger names, exactly as "that player"
+/// would (Overabundance). It must not fall back to the object anaphor
+/// `ParentTarget`: the parent `Mana` link declares no target, so that
+/// recipient resolves to no one (issue #11653).
+#[test]
+fn the_player_damage_recipient_binds_triggering_player_in_trigger() {
+    let def = parse_trigger_line(
+        "Whenever a player taps a land for mana, that player adds one mana of any type that land produced, and this enchantment deals 1 damage to the player.",
+        "Overabundance",
+    );
+    let execute = def.execute.as_deref().expect("Overabundance has an effect");
+    assert_no_unimplemented(execute);
+    match &*execute.effect {
+        Effect::Mana {
+            target: Some(recipient),
+            ..
+        } => assert_eq!(
+            *recipient,
+            crate::types::ability::ManaTargetRole::Recipient {
+                recipient: TargetFilter::TriggeringPlayer
+            }
+        ),
+        other => panic!("expected Mana with an explicit recipient, got {other:?}"),
+    }
+    match execute.sub_ability.as_deref().map(|sub| &*sub.effect) {
+        Some(Effect::DealDamage { target, amount, .. }) => {
+            assert_eq!(target, &TargetFilter::TriggeringPlayer);
+            assert_eq!(amount, &QuantityExpr::Fixed { value: 1 });
+        }
+        other => panic!("expected DealDamage to TriggeringPlayer, got {other:?}"),
+    }
+}
+
+/// CR 603.2b + CR 608.2c: Monsoon's "the player" in an "each player's end
+/// step" trigger takes the same scoped-player remap as "that player" / "them"
+/// (Roiling Vortex), naming the active player of that end step.
+#[test]
+fn the_player_damage_recipient_takes_each_player_phase_scope() {
+    let def = parse_trigger_line(
+        "At the beginning of each player's end step, tap all untapped Islands that player controls and this enchantment deals X damage to the player, where X is the number of Islands tapped this way.",
+        "Monsoon",
+    );
+    let execute = def.execute.as_ref().expect("Monsoon has an effect");
+    match execute.sub_ability.as_deref().map(|sub| &*sub.effect) {
+        Some(Effect::DealDamage { target, .. }) => {
+            assert_eq!(target, &TargetFilter::ScopedPlayer);
+        }
+        other => panic!("expected DealDamage to ScopedPlayer, got {other:?}"),
+    }
+}
+
+/// CR 508.1b: "the player or planeswalker it's attacking" is a longer noun
+/// phrase than the clause-final "the player" recipient, so the attacked
+/// player-or-planeswalker parse is kept (Hellrider, Raid Bombardment).
+#[test]
+fn the_player_damage_recipient_leaves_attacked_player_or_planeswalker() {
+    for (line, name) in [
+        (
+            "Whenever a creature you control attacks, this creature deals 1 damage to the player or planeswalker it's attacking.",
+            "Hellrider",
+        ),
+        (
+            "Whenever a creature you control with power 2 or less attacks, this enchantment deals 1 damage to the player or planeswalker that creature is attacking.",
+            "Raid Bombardment",
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        match def.execute.as_ref().map(|ability| &*ability.effect) {
+            Some(Effect::DealDamage { target, .. }) => {
+                assert_eq!(target, &TargetFilter::AttackedPlayerOrPlaneswalker, "{name}");
+            }
+            other => panic!("{name}: expected DealDamage, got {other:?}"),
+        }
+    }
+}
+
+/// CR 608.2c: the "the player" recipient reading is gated on a triggered
+/// ability. Delirium is an instant, so its "the player" is not rebound to
+/// `TriggeringPlayer`, which has no binding in a spell.
+#[test]
+fn the_player_damage_recipient_is_not_rebound_outside_a_trigger() {
+    let parsed = parse_oracle_text(
+        "Cast this spell only during an opponent's turn.\nTap target creature that player controls. That creature deals damage equal to its power to the player. Prevent all combat damage that would be dealt to and dealt by the creature this turn.",
+        "Delirium",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let target = parsed
+        .abilities
+        .iter()
+        .flat_map(collect_definitions)
+        .find_map(|def| match &*def.effect {
+            Effect::DealDamage { target, .. } => Some(target),
+            _ => None,
+        })
+        .expect("Delirium must parse a DealDamage link");
+    assert_ne!(target, &TargetFilter::TriggeringPlayer);
+}
+
 /// CR 608.2c: God-Pharaoh's Gift — "create a token that's a copy
 /// of that card … It gains haste." The "It gains haste" grant, nested as the
 /// token creator's own sub-ability, must apply to the newly created token
