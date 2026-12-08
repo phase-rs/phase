@@ -636,6 +636,88 @@ describe("encodeWireMessage / decodeWireMessage", () => {
       .toThrow(/Invalid message type/);
   });
 
+  it("validates saying_result delivery values and rejects unknown ones", () => {
+    for (const delivery of [undefined, "withheld", "no-op", "advanced"] as const) {
+      const msg = {
+        type: "saying_result",
+        payment: 1,
+        seq: 1,
+        accepted: true,
+        ...(delivery !== undefined ? { delivery } : {}),
+      };
+      expect(validateMessage(msg)).toEqual(msg);
+    }
+    expect(() => validateMessage({
+      type: "saying_result",
+      payment: 1,
+      seq: 1,
+      accepted: true,
+      delivery: "applied",
+    })).toThrow(/saying_result delivery/);
+  });
+
+  it("validates completedSayings on state_update / state_withheld and ackedSayings on state_ack", () => {
+    const validUpdate = {
+      type: "state_update",
+      revision: 2,
+      state: {},
+      events: [],
+      completedSayings: [
+        { payment: 7, seq: 1 },
+        { payment: 7, seq: 2, delivery: "advanced" },
+      ],
+    };
+    expect(validateMessage(validUpdate)).toEqual(validUpdate);
+
+    const validWithheld = {
+      type: "state_withheld",
+      revision: 2,
+      completedSayings: [{ payment: 7, seq: 0, delivery: "withheld" }],
+    };
+    expect(validateMessage(validWithheld)).toEqual(validWithheld);
+
+    const validAck = {
+      type: "state_ack",
+      revision: 2,
+      ackedSayings: [{ payment: 7, seq: 1 }],
+    };
+    expect(validateMessage(validAck)).toEqual(validAck);
+
+    expect(() => validateMessage({
+      type: "state_update",
+      revision: 2,
+      state: {},
+      events: [],
+      completedSayings: "bad",
+    })).toThrow(/completedSayings must be an array/);
+
+    expect(() => validateMessage({
+      type: "state_update",
+      revision: 2,
+      state: {},
+      events: [],
+      completedSayings: [{ payment: -1, seq: 1 }],
+    })).toThrow(/completedSayings payment and seq/);
+
+    expect(() => validateMessage({
+      type: "state_withheld",
+      revision: 2,
+      completedSayings: [{ payment: 1, seq: 1, delivery: "no-op" }],
+    })).toThrow(/completedSayings delivery/);
+
+    expect(() => validateMessage({
+      type: "state_ack",
+      revision: 2,
+      ackedSayings: "bad",
+    })).toThrow(/ackedSayings must be an array/);
+
+    expect(() => validateMessage({
+      type: "state_ack",
+      revision: 2,
+      ackedSayings: [{ payment: 1, seq: 1.5 }],
+    })).toThrow(/ackedSayings payment and seq/);
+  });
+
   it("accepts the durable terminal receipt tag and rejects a near miss", () => {
     const result = {
       key: "session-key",

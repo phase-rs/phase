@@ -189,8 +189,10 @@ pub(crate) fn begin(
 
 /// CR 118.12a + CR 608.2c: `seat`'s own unless prompt, built by the same
 /// authority the per-seat route uses (a choice among costs first, CR 118.12a).
+/// Takes `&mut GameState` because the prompt authority arms the spoken-payment
+/// instance when the prompt surfaces.
 fn seat_prompt(
-    state: &GameState,
+    state: &mut GameState,
     poll: &PendingPlayerScopeUnlessPunishment,
     seat: PlayerId,
 ) -> WaitingFor {

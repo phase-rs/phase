@@ -1578,6 +1578,9 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        // Un-card (no CR entry): a host-stamped observation of a spoken
+        // unless-payment names no library, so it opens no look boundary.
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }

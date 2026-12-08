@@ -13,6 +13,7 @@ import type {
   GameLogEntry,
   GameState,
   HordeSeating,
+  SayPhraseExpiryTarget,
   LegalActionsResult,
   MatchConfig,
   ObjectId,
@@ -54,12 +55,13 @@ import {
   type NativeAiSeat,
   type NativeSessionAttachment,
 } from "./ws-adapter";
+import { sayPhraseHostClockMs, stampSayPhraseAtHost } from "../game/sayPhraseClock";
 import { dialPeer, RECONNECT_DIAL_TIMEOUT_MS } from "../network/connection";
 import { ContestClickBuffer, isContestSequence } from "../network/contestClickBuffer";
 import { createPeerSession, type PeerSession } from "../network/peer";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import { SubmissionSlot, type PendingSubmission } from "./submissionSlot";
-import type { P2PMessage } from "../network/protocol";
+import type { P2PMessage, SayingCompletion, SayingCompletionAck } from "../network/protocol";
 import {
   WIRE_PROTOCOL_VERSION,
   legalActionsFromWire,
@@ -117,6 +119,11 @@ import { NativeEngineSocket } from "../services/nativeEngineSocket";
 import { minimumDeckSizeOf } from "../services/draftFormatConfig";
 import { isArchenemyFamilyFormat } from "../data/formatRegistry";
 import i18n from "i18next";
+
+/** Correlates a spoken observation's dedicated reply with the attempt that sent it. */
+function sayingKey(payment: number, seq: number): string {
+  return `${payment}:${seq}`;
+}
 
 /**
  * Adapter-level events emitted to the UI. Wire-protocol messages are
@@ -267,6 +274,32 @@ interface SettlementIngress {
 
 interface SettlementEcho extends SettlementIngress {
   readonly revision: number;
+  recovery?: boolean;
+}
+
+/** Whether an authority's reply settles a spoken payment (a saying). The
+ *  adapters mark it; an older reply without the marker is recognised by the
+ *  engine's `PhraseSaid` event. */
+function isSayingResult(result: SubmitResult): boolean {
+  return result.is_saying ?? result.events.some((e) => e.type === "PhraseSaid");
+}
+
+/** How a native loopback command settled relative to its seat's revision stream. */
+export type NativeCommandSettlement =
+  | { kind: "publish"; revision: number }
+  | { kind: "recovery"; revision: number };
+
+interface SayingIngress {
+  readonly pid: PlayerId;
+  readonly payment: number;
+  readonly seq: number;
+  readonly session: PeerSession;
+  browserGeneration?: number;
+}
+
+interface SayingEcho extends SayingIngress {
+  readonly revision: number;
+  overtaken: boolean;
 }
 
 /** How long a reattached native seat may take to receive its first view. */
@@ -286,15 +319,17 @@ function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => Error)
  * loopback socket for every human P2P seat; the server authenticates each
  * action from that socket while PeerJS remains the guest-facing transport.
  */
-class NativeP2PBridge {
+export class NativeP2PBridge {
   private readonly clients = new Map<PlayerId, WebSocketAdapter>();
   private readonly playerTokens = new Map<PlayerId, string>();
   private readonly latestViews = new Map<PlayerId, NativeViewerUpdate>();
   private readonly terminalDeliveries = new Map<PlayerId, FullTerminalDelivery>();
   private readonly pendingViews = new Map<number, Map<PlayerId, NativeSeatReport>>();
+  private readonly sayingRevisions = new Set<number>();
   /** Each seat's latest withheld notice; `latestViews` cannot reach its revision. */
   private readonly withheldNotices = new Map<PlayerId, StateWithheldNotice>();
-  private readonly settledCommandRevisions = new Map<PlayerId, number>();
+  private readonly settledCommandSettlements = new Map<PlayerId, NativeCommandSettlement>();
+  private readonly settledSayingSettlements = new WeakMap<SubmitResult, NativeCommandSettlement>();
   private readonly startWaiters: Array<(update: NativeViewerUpdate) => void> = [];
   /** Suspended seats being reattached, each waiting for its first view of the game. */
   private readonly resumeWaiters = new Map<
@@ -330,7 +365,11 @@ class NativeP2PBridge {
     private readonly formatConfig: FormatConfig | undefined,
     private readonly matchConfig: MatchConfig | undefined,
     private readonly options: NativeP2PHostOptions,
-    private readonly onRevision: (revision: number, reports: Map<PlayerId, NativeSeatReport>) => Promise<void>,
+    private readonly onRevision: (
+      revision: number,
+      reports: Map<PlayerId, NativeSeatReport>,
+      saying?: boolean,
+    ) => Promise<void>,
     private readonly onFault: (fault: { id: number; revision: number; message: string }) => Promise<void>,
     private readonly onHostTerminalDelivery: (revision: number) => Promise<void>,
     private readonly onSeatNotice: (playerId: PlayerId, event: TakebackEvent) => Promise<void>,
@@ -338,6 +377,7 @@ class NativeP2PBridge {
     private readonly seatSession: (playerId: PlayerId) => object | undefined,
     private readonly onCommandSettled: (playerId: PlayerId, revision: number) => void,
     private readonly resumeSession?: NativeP2PServerSession,
+    private readonly onSayingSettled?: (playerId: PlayerId, revision: number) => void,
   ) {}
 
   async initializeHost(aiSeats: NativeAiSeat[]): Promise<NativeSessionAttachment> {
@@ -469,38 +509,88 @@ class NativeP2PBridge {
   async submitAction(action: GameAction, playerId: PlayerId): Promise<SubmitResult> {
     await this.ensureAttached(playerId);
     const client = this.clientFor(playerId);
-    this.settledCommandRevisions.delete(playerId);
+    if (action.type !== "SayPhrase") {
+      this.settledCommandSettlements.delete(playerId);
+    }
     const result = await client.submitAction(action, playerId);
-    this.rememberSettledRevision(playerId, client);
+    // Direct sayings settle on the WebSocket adapter's dedicated saying lane
+    // and never update `client.lastSettledRevision`; track each saying's own
+    // answering revision by result identity so overlapping sayings stay distinct.
+    if (action.type === "SayPhrase") {
+      this.rememberSettledSaying(playerId, client, result);
+    } else {
+      this.rememberSettledRevision(playerId, client, result);
+    }
     return result;
   }
 
   async submitInteraction(
     submission: InteractionSubmission,
     playerId: PlayerId,
+    atMs?: number,
   ): Promise<SubmitResult> {
     await this.ensureAttached(playerId);
     const client = this.clientFor(playerId);
-    this.settledCommandRevisions.delete(playerId);
-    const result = await client.submitInteraction(submission, playerId);
-    this.rememberSettledRevision(playerId, client);
+    this.settledCommandSettlements.delete(playerId);
+    const result = await client.submitInteraction(submission, playerId, atMs);
+    this.rememberSettledRevision(playerId, client, result);
     return result;
   }
 
-  private rememberSettledRevision(playerId: PlayerId, client: WebSocketAdapter): void {
-    const revision = client.lastSettledRevision;
-    // A stale correlated reply settles the loopback command without emitting a
-    // seat report. Do not wait for an echo on a revision that cannot fan out:
-    // leave it absent so the host sends the submitting session an action_noop.
-    if (revision !== null && revision >= this.seatRevision(playerId)) {
-      this.settledCommandRevisions.set(playerId, revision);
+  private rememberSettledSaying(
+    playerId: PlayerId,
+    client: WebSocketAdapter,
+    result: SubmitResult,
+  ): void {
+    const revision = client.settledSayingRevision(result);
+    if (revision === undefined) return;
+    const seatRev = this.seatRevision(playerId);
+    if (result.delivery === "advanced" || revision < seatRev) {
+      this.settledSayingSettlements.set(result, {
+        kind: "recovery",
+        revision: Math.max(revision + 1, seatRev),
+      });
+    } else {
+      this.settledSayingSettlements.set(result, { kind: "publish", revision });
     }
   }
 
-  takeSettledCommandRevision(playerId: PlayerId): number | undefined {
-    const revision = this.settledCommandRevisions.get(playerId);
-    this.settledCommandRevisions.delete(playerId);
-    return revision;
+  private rememberSettledRevision(
+    playerId: PlayerId,
+    client: WebSocketAdapter,
+    result: SubmitResult,
+  ): void {
+    const revision = client.lastSettledRevision;
+    const seatRev = this.seatRevision(playerId);
+    if (
+      isSayingResult(result)
+      && (result.delivery === "advanced" || (revision !== null && revision < seatRev))
+    ) {
+      // A stale or microtask-overtaken saying interaction settles the loopback
+      // command without a fresh revision to publish for itself. Bind completion
+      // to the overtaking revision as a recovery receipt (`completedRequestId`
+      // -> `delivery: "advanced"`) instead of translating it into `action_noop`.
+      // Ordinary commands keep `main`'s contract below: a reply that cannot
+      // fan out stays absent, so the host answers it with `action_noop`.
+      const targetRevision = revision !== null ? Math.max(revision + 1, seatRev) : seatRev;
+      if (targetRevision >= 0) {
+        this.settledCommandSettlements.set(playerId, { kind: "recovery", revision: targetRevision });
+      }
+      return;
+    }
+    if (revision !== null && revision >= seatRev) {
+      this.settledCommandSettlements.set(playerId, { kind: "publish", revision });
+    }
+  }
+
+  takeSettledCommandSettlement(playerId: PlayerId): NativeCommandSettlement | undefined {
+    const settlement = this.settledCommandSettlements.get(playerId);
+    this.settledCommandSettlements.delete(playerId);
+    return settlement;
+  }
+
+  settledSayingSettlement(result: SubmitResult): NativeCommandSettlement | undefined {
+    return this.settledSayingSettlements.get(result);
   }
 
   /** A suspended seat that must act (the host conceding for it, say) reattaches first:
@@ -532,6 +622,17 @@ class NativeP2PBridge {
     playerId: PlayerId,
   ): Promise<InteractionPreview> {
     return this.clientFor(playerId).previewInteraction(request, playerId);
+  }
+
+  /**
+   * Un-card (no CR entry): the host seat's bounded expiry authority for a live
+   * timed spoken payment ([`WebSocketAdapter.sayPhraseExpiry`]). It travels on
+   * the host's own socket whatever the payer's presence: a suspended payer is
+   * never reattached to have its payment lapse, and the read does not depend
+   * on any seat's (possibly withheld) projected view.
+   */
+  async sayPhraseExpiry(lapse?: number): Promise<SayPhraseExpiryTarget | null> {
+    return this.clientFor(0).sayPhraseExpiry(lapse);
   }
 
   async getState(): Promise<GameState> {
@@ -694,7 +795,7 @@ class NativeP2PBridge {
     this.playerTokens.delete(playerId);
     this.latestViews.delete(playerId);
     this.withheldNotices.delete(playerId);
-    this.settledCommandRevisions.delete(playerId);
+    this.settledCommandSettlements.delete(playerId);
   }
 
   dispose(): void {
@@ -705,8 +806,9 @@ class NativeP2PBridge {
     this.playerTokens.clear();
     this.latestViews.clear();
     this.withheldNotices.clear();
-    this.settledCommandRevisions.clear();
+    this.settledCommandSettlements.clear();
     this.pendingViews.clear();
+    this.sayingRevisions.clear();
     this.resumeWaiters.clear();
     this.pendingSeatNotices = [];
   }
@@ -769,8 +871,14 @@ class NativeP2PBridge {
         // The clear arrives as the seat's next delivered view, which already crosses the barrier.
         const playerId = client.playerId;
         if (!event.withheld || playerId === null || event.withheld.revision <= this.deliveredRevision) return;
+        // The submitting seat alone learns its reply was a saying; mark the
+        // revision before any seat can complete it, so the fan-out carries it.
+        if (event.saying) this.sayingRevisions.add(event.withheld.revision);
         if (client.lastSettledRevision === event.withheld.revision) {
           this.onCommandSettled(playerId, event.withheld.revision);
+        }
+        if (client.lastSettledSayingRevision === event.withheld.revision) {
+          this.onSayingSettled?.(playerId, event.withheld.revision);
         }
         this.withheldNotices.set(playerId, event.withheld);
         this.recordSeatReport(playerId, event.withheld.revision, { kind: "withheld", notice: event.withheld });
@@ -780,7 +888,11 @@ class NativeP2PBridge {
       const revision = event.serverRevision;
       const playerId = client.playerId;
       if (playerId === null) return;
+      if (event.saying) {
+        this.sayingRevisions.add(revision);
+      }
       if (client.lastSettledRevision === revision) this.onCommandSettled(playerId, revision);
+      if (client.lastSettledSayingRevision === revision) this.onSayingSettled?.(playerId, revision);
       const update: NativeViewerUpdate = {
         snapshot: event.snapshot,
         events: event.events,
@@ -824,9 +936,10 @@ class NativeP2PBridge {
       .sort(([a], [b]) => a - b);
     for (const [revision, reports] of complete) {
       this.pendingViews.delete(revision);
+      const isSaying = this.sayingRevisions.has(revision);
       this.revisionQueue = this.revisionQueue
         .then(async () => {
-          await this.onRevision(revision, reports);
+          await this.onRevision(revision, reports, isSaying);
           this.deliveredRevision = Math.max(this.deliveredRevision, revision);
           await this.releaseFaultsThroughDeliveredRevision();
           await this.releaseSeatNoticesThroughDeliveredRevision();
@@ -1348,6 +1461,8 @@ const RECONNECT_STEADY_STATE_MS = 60_000;
  * for failures that have no redelivery and for a superseded host lease.
  */
 const SUBMISSION_TIMEOUT_MS = 30_000;
+/** Pause before the authority repeats an expiry report it was refused. */
+const SAY_EXPIRY_RETRY_MS = 250;
 // A stale proposal leaves the prompt unchanged, so cap retries to prevent a
 // persistent authority race from becoming a tight host-loop spin.
 const MAX_AI_PROPOSAL_STALE_RETRIES = 3;
@@ -1659,6 +1774,14 @@ export class P2PHostAdapter implements EngineAdapter {
   /** A settled contest's AI follow-up is owed once its resolution has been published. */
   private aiFollowUpOwedAfterPublication = false;
   /**
+   * Whether the owed AI follow-up's driving action was a spoken-payment
+   * transaction (`is_saying`), so the resume-driven `runAiLoop` broadcasts the
+   * AI's follow-up with the same saying marker the original action carried.
+   * Without it, an AI turn resumed after a pause (e.g. a lapse committed while
+   * the game was paused-disconnect) would broadcast as an ordinary action.
+   */
+  private aiFollowUpSaying = false;
+  /**
    * The terminal statement of a game whose retained transitions could not be published
    * when it closed. The host's `terminalResult` emit unmounts the board, so it waits
    * until the host's store has seen every accepted transition.
@@ -1672,6 +1795,21 @@ export class P2PHostAdapter implements EngineAdapter {
   private hostSettlement: Promise<boolean> | null = null;
   /** Owned by the adapter, not by any overlay: armed whenever a publication fails. */
   private hostPublicationTimer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * The authority's own expiry timer for the live timed spoken payment. A
+   * guest's clock schedules only its UI; the host stamps the lapse it observes
+   * on its own clock, exactly as it stamps each received saying.
+   */
+  private sayExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private sayExpiryPayment: number | null = null;
+  private sayExpiryDeadline: number | null = null;
+  /** Generation fences a stale async state read from re-arming an old payment. */
+  private sayExpiryGeneration = 0;
+  private sayExpiryReadInFlight = false;
+  private sayExpiryReadPending = false;
+  private sayExpiryReadPromise: Promise<SayPhraseExpiryTarget | null> | null = null;
+  /** Generation guards the active timer against an older callback resuming after rekey. */
+  private sayExpiryTimerGeneration = 0;
   private sessionLatencies = new WeakMap<PeerSession, number | null>();
   /**
    * A reconnecting transport has proved its token but is not a game session
@@ -1734,10 +1872,10 @@ export class P2PHostAdapter implements EngineAdapter {
   private pendingBrowserTerminalTransition: BrowserTransition | null = null;
   /** Latest browser views bound to their published revision. Terminal delivery
    * and recovery must not reread preferences accepted during persistence. */
-  private browserPublishedViews = new Map<PlayerId, { revision: number; snapshot: EngineSnapshot }>();
+  private browserPublishedViews = new Map<PlayerId, { revision: number; snapshot: EngineSnapshot; generation?: number }>();
   /** Missing final handoffs posted before worker release, independent of the
    * delivery FIFO. Drain paths may await these reads, never start engine work. */
-  private browserTerminalHandoffs = new Map<PlayerId, Promise<{ revision: number; snapshot: EngineSnapshot }>>();
+  private browserTerminalHandoffs = new Map<PlayerId, Promise<{ revision: number; snapshot: EngineSnapshot; generation?: number }>>();
   /**
    * How far along each guest seat is, on two different signals — because the
    * two failure directions are not symmetric:
@@ -1764,11 +1902,17 @@ export class P2PHostAdapter implements EngineAdapter {
    * substitute for the setup handshake.
    */
   private guestAckedRevisions = new Map<PlayerId, number>();
+  private readonly sayingRevisions = new Set<number>();
   /** Registered before submitting: native reports can arrive before the await returns. */
   private settlementIngress = new Map<PlayerId, SettlementIngress>();
   /** Retained until the submitting session acknowledges the completion id.
    * State acknowledgement alone does not prove receipt of that completion. */
   private settlementEchoes = new Map<PlayerId, SettlementEcho>();
+  /** Registered before submitting a direct saying: native reports can arrive before the await returns. */
+  private sayingIngress = new Map<PlayerId, SayingIngress>();
+  /** Direct-saying completions per seat, retired only when the submitting
+   *  session acknowledges a board or withheld notice covering the revision. */
+  private sayingEchoes = new Map<PlayerId, Map<string, SayingEcho>>();
   /** Exact recipient statements issued so a receipt can be checked even if it
    * arrives while the host's send promise is still settling. */
   private issuedTerminalResults = new Map<PlayerId, P2PTerminalResult>();
@@ -1953,8 +2097,8 @@ export class P2PHostAdapter implements EngineAdapter {
         formatConfig,
         matchConfig,
         native,
-        (revision, reports) => this.enqueueDelivery(
-          () => this.handleNativeRevision(revision, reports),
+        (revision, reports, isSaying) => this.enqueueDelivery(
+          () => this.handleNativeRevision(revision, reports, isSaying),
         ),
         (fault) => this.enqueueDelivery(() => this.handleNativeAiDriverFault(fault)),
         (revision) => this.enqueueDelivery(() => this.commitWithheldHostTerminal(revision)),
@@ -1963,6 +2107,7 @@ export class P2PHostAdapter implements EngineAdapter {
         (pid) => this.guestSessions.get(pid) ?? this.pendingReconnectSessions.get(pid),
         (pid, revision) => this.claimSettlementEchoFromReport(pid, revision),
         nativeResume,
+        (pid, revision) => this.claimSayingEchoFromReport(pid, revision),
       );
     }
     this.attachAuthorityDiagnostics();
@@ -2569,7 +2714,7 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   /** Resolves whether the loop applied and published at least one AI action. */
-  private async runAiLoop(): Promise<boolean> {
+  private async runAiLoop(saying?: boolean): Promise<boolean> {
     let advanced = false;
     if (!this.ownsAuthority()) return advanced;
     if (this.nativeBridge) return advanced;
@@ -2630,7 +2775,11 @@ export class P2PHostAdapter implements EngineAdapter {
       staleRetries = 0;
       const transition = this.stampBrowserMutation(outcome.result);
       await this.publishHostSnapshot(transition.result);
-      await this.broadcastStateUpdate(transition);
+      // Carry the originating action's saying classification into AI follow-ups,
+      // or mark saying if the AI itself performed a phrase saying (e.g. Toy Boat upkeep).
+      const aiAction = proposal.action;
+      const isSaying = Boolean(saying || aiAction.type === "SayPhrase");
+      await this.broadcastStateUpdate(transition, undefined, isSaying);
       advanced = true;
       void this.persistAuthoritativeState();
     }
@@ -2853,6 +3002,10 @@ export class P2PHostAdapter implements EngineAdapter {
       // (the fresh-start emitter) never runs on resume. Re-announce the seat
       // names here so the host's own UI labels its guests again.
       this.emit({ type: "playerIdentity", playerId: 0, playerNames: this.playerNamesForSeats() });
+      // A resumed game may hold a timed spoken payment mid-window. Its lapse
+      // is observed on this authority's clock, so it is armed now rather than
+      // waiting for the payer (who may never return) to act.
+      this.scheduleSayPhraseExpiry();
     }
     traceAdapter("Host", "initialize-complete", {});
     this.initialized = true;
@@ -3125,7 +3278,9 @@ export class P2PHostAdapter implements EngineAdapter {
       await this.refreshPregameSeatView();
       this.saveSession();
 
-      session.onMessage((msg) => this.handleGuestMessage(session, msg));
+      session.onMessage((msg, receivedAtMs) =>
+        this.handleGuestMessage(session, msg, receivedAtMs),
+      );
 
       this.broadcastSeatSnapshot();
       this.syncLobbyMetadata(reservationToken ? [reservationToken] : []);
@@ -3567,7 +3722,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // shown: when the host's store is still behind, hold the follow-up for the
     // adapter's retry. Recorded in the same turn as the failure, so that retry cannot
     // see the transition delivered without also seeing the follow-up it owes.
-    if (result.step === "Settled" && !hostPublished) this.aiFollowUpOwedAfterPublication = true;
+    if (result.step === "Settled" && !hostPublished) this.oweAiFollowUp(false);
     await this.broadcastStateUpdate(transition);
     if (result.step === "Settled" && hostPublished) {
       await this.runAiLoop();
@@ -3600,12 +3755,56 @@ export class P2PHostAdapter implements EngineAdapter {
     }
     const transition = await this.applyBrowserAction(action, actor);
     if (isZeroCountDebugCreate(action)) return transition.result;
-    await this.broadcastStateUpdate(transition);
-    const advanced = await this.runAiLoop();
+    const isSaying = action.type === "SayPhrase";
+    this.scheduleSayPhraseExpiry();
+    await this.broadcastStateUpdate(transition, undefined, isSaying);
+    const advanced = await this.runAiLoop(isSaying);
     void this.persistAuthoritativeState();
-    // The AI's own boards are published to this host's screen as they happen, so the
-    // snapshot the caller reads after this returns is the follow-up's, not this one's.
-    return advanced ? { ...transition.result, delivery: "advanced" } : transition.result;
+    return this.hostSubmissionResult(transition, isSaying, advanced);
+  }
+
+  /**
+   * The result of the host's own submission. The AI's own boards are published
+   * to this host's screen as they happen, so after an AI follow-up the snapshot
+   * the caller reads next is the follow-up's, not this one's (`advanced`).
+   *
+   * A saying is classified against every later board: in a browser-hosted game a
+   * concurrent human mutation (another seat's phase stops, say) can also overtake
+   * it. Ordinary commands keep the AI-only contract above, so the saying lane
+   * never changes how an ordinary command settles.
+   */
+  private hostSubmissionResult(
+    transition: BrowserTransition,
+    isSaying: boolean,
+    aiAdvanced: boolean,
+  ): SubmitResult {
+    if (this.nativeBridge && isSaying) {
+      return this.nativeSayingSubmitResult(transition.result);
+    }
+    const overtaken =
+      aiAdvanced
+      || (isSaying
+        && this.nativeBridge === null
+        && transition.generation !== undefined
+        && this.browserMutationGeneration !== transition.generation);
+    return overtaken ? { ...transition.result, delivery: "advanced" } : transition.result;
+  }
+
+  /**
+   * The sidecar's correlated reply to a saying also releases the host seat's
+   * view through the native revision barrier (`handleNativeRevision`), which
+   * presents its events and log to the host and fans the revision out to the
+   * guests. That barrier is the saying's one presenter: returning the same
+   * events here would commit them to the host's history twice, while carrying
+   * the sidecar's delivery disposition tells dispatch whether the board was
+   * delivered, withheld, overtaken, or a no-op.
+   */
+  private nativeSayingSubmitResult(result: SubmitResult): SubmitResult {
+    return {
+      events: [],
+      log_entries: [],
+      ...(result.delivery !== undefined ? { delivery: result.delivery } : {}),
+    };
   }
 
   async submitInteraction(
@@ -3629,12 +3828,12 @@ export class P2PHostAdapter implements EngineAdapter {
     const transition = await this.applyBrowserMutation(() => this.nativeBridge
       ? this.nativeBridge.submitInteraction(submission, actor)
       : this.wasm.submitInteraction(submission, actor));
-    await this.broadcastStateUpdate(transition);
-    const advanced = await this.runAiLoop();
+    const isSaying = isSayingResult(transition.result);
+    this.scheduleSayPhraseExpiry();
+    await this.broadcastStateUpdate(transition, undefined, isSaying);
+    const advanced = await this.runAiLoop(isSaying);
     void this.persistAuthoritativeState();
-    // The AI's own boards are published to this host's screen as they happen, so the
-    // snapshot the caller reads after this returns is the follow-up's, not this one's.
-    return advanced ? { ...transition.result, delivery: "advanced" } : transition.result;
+    return this.hostSubmissionResult(transition, isSaying, advanced);
   }
 
   async previewManaPayment(action: GameAction, actor: PlayerId): Promise<ObjectId[]> {
@@ -3679,6 +3878,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private async handleNativeRevision(
     revision: number,
     reports: Map<PlayerId, NativeSeatReport>,
+    sayingOrReason?: boolean | string,
     terminalReason?: string,
   ): Promise<void> {
     if (!this.ownsAuthority()) return;
@@ -3686,15 +3886,49 @@ export class P2PHostAdapter implements EngineAdapter {
     if (!hostReport) return;
     if (revision < this.authoritativeRevision) return;
     this.authoritativeRevision = revision;
+    const isSaying = typeof sayingOrReason === "boolean" ? sayingOrReason : false;
+    if (isSaying) {
+      this.sayingRevisions.add(revision);
+    }
+    const saying = isSaying || this.sayingRevisions.has(revision);
+    // Full publishes its own revisions — a rollback or resume among them can
+    // rekey or restore a timed spoken payment. Re-arm the lapse from it.
+    this.scheduleSayPhraseExpiry();
     const allNames = this.playerNamesForSeats();
     const sends: Array<Promise<boolean>> = [];
+    const sentSeats: Array<{ pid: PlayerId; session: PeerSession; kind: "view" | "withheld" }> = [];
+    const echoedBeforeSend = new Map<PlayerId, number>();
+    const sayingEchoedBeforeSend = new Map<PlayerId, Set<string>>();
     for (const [pid, session] of this.guestSessions) {
       const report = reports.get(pid);
       if (!report || this.disconnectedSeats.has(pid)) continue;
+      const pendingEcho = this.settlementEchoes.get(pid);
+      if (pendingEcho && pendingEcho.session === session && pendingEcho.revision <= revision) {
+        echoedBeforeSend.set(pid, pendingEcho.requestId);
+      }
+      const seatSayings = this.sayingEchoes?.get(pid);
+      if (seatSayings && seatSayings.size > 0) {
+        const keys = new Set<string>();
+        for (const [key, sayingEcho] of seatSayings) {
+          if (sayingEcho.session === session && sayingEcho.revision <= revision) {
+            keys.add(key);
+          }
+        }
+        if (keys.size > 0) sayingEchoedBeforeSend.set(pid, keys);
+      }
       if (report.kind === "withheld") {
         // A seat client without a snapshot fails a withheld GameStarted instead of reporting it.
         if (this.nativeInitialSetupPending) continue;
-        sends.push(this.sendStatePublication(pid, session, { type: "state_withheld", revision }));
+        sends.push(
+          this.sendStatePublication(pid, session, {
+            type: "state_withheld",
+            revision,
+            ...(saying ? { saying: true } : {}),
+          }).then((accepted) => {
+            if (accepted) sentSeats.push({ pid, session, kind: "withheld" });
+            return accepted;
+          }),
+        );
         continue;
       }
       const { update } = report;
@@ -3712,18 +3946,27 @@ export class P2PHostAdapter implements EngineAdapter {
           playerNames: allNames,
           ...legalActionsToWire(update.snapshot.legalResult),
         }).then((accepted) => {
-          if (accepted) this.seedGuestEntry(pid, revision);
+          if (accepted) {
+            this.seedGuestEntry(pid, revision);
+            sentSeats.push({ pid, session, kind: "view" });
+          }
           return accepted;
         }));
       } else {
-        sends.push(this.sendStatePublication(pid, session, {
-          type: "state_update",
-          revision,
-          state: update.snapshot.state,
-          events: update.events,
-          logEntries: update.logEntries,
-          ...legalActionsToWire(update.snapshot.legalResult),
-        }));
+        sends.push(
+          this.sendStatePublication(pid, session, {
+            type: "state_update",
+            revision,
+            state: update.snapshot.state,
+            events: update.events,
+            logEntries: update.logEntries,
+            ...(saying ? { saying: true } : {}),
+            ...legalActionsToWire(update.snapshot.legalResult),
+          }).then((accepted) => {
+            if (accepted) sentSeats.push({ pid, session, kind: "view" });
+            return accepted;
+          }),
+        );
       }
     }
     await Promise.all(sends);
@@ -3731,6 +3974,36 @@ export class P2PHostAdapter implements EngineAdapter {
     const hostWasWithheld = this.nativeWithheldSeats.has(0);
     for (const [playerId, report] of reports) {
       this.recordNativeSeatOutcome(playerId, revision, report);
+    }
+    for (const sent of sentSeats) {
+      const lateEcho = this.settlementEchoes.get(sent.pid);
+      const needsOrdinaryRedelivery = Boolean(
+        lateEcho
+        && lateEcho.recovery === true
+        && lateEcho.session === sent.session
+        && lateEcho.revision <= revision
+        && echoedBeforeSend.get(sent.pid) !== lateEcho.requestId,
+      );
+      const sentSayingKeys = sayingEchoedBeforeSend.get(sent.pid);
+      const seatSayings = this.sayingEchoes?.get(sent.pid);
+      let needsSayingRedelivery = false;
+      if (seatSayings) {
+        for (const [key, sayingEcho] of seatSayings) {
+          if (
+            sayingEcho.session === sent.session
+            && sayingEcho.revision <= revision
+            && !sentSayingKeys?.has(key)
+          ) {
+            needsSayingRedelivery = true;
+            break;
+          }
+        }
+      }
+      if (needsOrdinaryRedelivery || needsSayingRedelivery) {
+        // Already inside `deliveryQueue` (`onRevision` runs via `enqueueDelivery`):
+        // call directly to avoid re-entrant deadlock on the FIFO queue.
+        await this.redeliverGuestState(sent.pid);
+      }
     }
     if (hostReport.kind === "withheld") {
       // `commitWithheldHostTerminal` commits a terminal from the host's Full delivery.
@@ -3929,6 +4202,7 @@ export class P2PHostAdapter implements EngineAdapter {
             revision,
             state: terminalState,
             events: [],
+            ...(this.sayingRevisions.has(revision) ? { saying: true } : {}),
             ...legalActionsToWire(EMPTY_LEGAL_ACTIONS),
           });
           if (!delivered) return;
@@ -4072,6 +4346,8 @@ export class P2PHostAdapter implements EngineAdapter {
     if (!this.nativeBridge && (
       this.settlementIngress.get(recipient)?.session === session
       || this.settlementEchoes.get(recipient)?.session === session
+      || this.sayingIngress?.get(recipient)?.session === session
+      || this.hasPendingSayingEcho(recipient, session)
     )) return false;
     this.terminalReceiptSessions.set(session, recipient);
     const accepted = await this.send(session, { type: "terminal_result", result });
@@ -4092,6 +4368,8 @@ export class P2PHostAdapter implements EngineAdapter {
       || this.guestSessions.get(pid) !== session
       || this.settlementIngress.get(pid)?.session === session
       || this.settlementEchoes.get(pid)?.session === session
+      || this.sayingIngress?.get(pid)?.session === session
+      || this.hasPendingSayingEcho(pid, session)
     ) return;
     void this.enqueueDelivery(async () => {
       // An ACK can race the initial fan-out before its terminal check. If that
@@ -4168,11 +4446,114 @@ export class P2PHostAdapter implements EngineAdapter {
     this.claimSettlementEcho(ingress, revision);
   }
 
-  private claimSettlementEcho(ingress: SettlementIngress | null, revision: number): void {
+  private claimSettlementEcho(
+    ingress: SettlementIngress | null,
+    revision: number,
+    recovery = false,
+  ): void {
     if (!ingress || this.settlementIngress.get(ingress.pid) !== ingress) return;
     this.settlementIngress.delete(ingress.pid);
     if (this.guestSessions.get(ingress.pid) !== ingress.session) return;
-    this.settlementEchoes.set(ingress.pid, { ...ingress, revision });
+    this.settlementEchoes.set(ingress.pid, {
+      ...ingress,
+      revision,
+      ...(recovery ? { recovery: true } : {}),
+    });
+  }
+
+  private beginSayingEcho(
+    pid: PlayerId,
+    payment: number,
+    seq: number,
+    session: PeerSession,
+  ): SayingIngress {
+    const ingress: SayingIngress = { pid, payment, seq, session };
+    this.sayingIngress ??= new Map();
+    this.sayingIngress.set(pid, ingress);
+    return ingress;
+  }
+
+  private abandonSayingEcho(ingress: SayingIngress | null): void {
+    if (ingress && this.sayingIngress?.get(ingress.pid) === ingress) {
+      this.sayingIngress.delete(ingress.pid);
+      this.scheduleTerminalDelivery(ingress.pid, ingress.session);
+    }
+  }
+
+  private claimSayingEchoFromReport(pid: PlayerId, revision: number): void {
+    const ingress = this.sayingIngress?.get(pid);
+    if (!ingress) return;
+    this.claimSayingEcho(ingress, revision, false);
+  }
+
+  private claimSayingEcho(
+    ingress: SayingIngress | null,
+    revision: number,
+    overtaken = false,
+  ): boolean {
+    if (!ingress || this.sayingIngress?.get(ingress.pid) !== ingress) return false;
+    this.sayingIngress.delete(ingress.pid);
+    if (this.guestSessions.get(ingress.pid) !== ingress.session) return false;
+    this.sayingEchoes ??= new Map();
+    let seatSayings = this.sayingEchoes.get(ingress.pid);
+    if (!seatSayings) {
+      seatSayings = new Map();
+      this.sayingEchoes.set(ingress.pid, seatSayings);
+    }
+    seatSayings.set(sayingKey(ingress.payment, ingress.seq), {
+      ...ingress,
+      revision,
+      overtaken,
+    });
+    return true;
+  }
+
+  private hasPendingSayingEcho(
+    pid: PlayerId,
+    session: PeerSession | undefined = this.guestSessions.get(pid),
+  ): boolean {
+    if (!session) return false;
+    const seatSayings = this.sayingEchoes?.get(pid);
+    if (!seatSayings || seatSayings.size === 0) return false;
+    for (const echo of seatSayings.values()) {
+      if (echo.session === session) return true;
+    }
+    return false;
+  }
+
+  private completedSayingsForPublication(
+    pid: PlayerId,
+    session: PeerSession,
+    frameType: "state_update" | "state_withheld",
+    revision: number,
+    projectedGeneration?: number,
+  ): SayingCompletion[] {
+    const seatSayings = this.sayingEchoes?.get(pid);
+    if (!seatSayings || seatSayings.size === 0) return [];
+    const completions: SayingCompletion[] = [];
+    for (const echo of seatSayings.values()) {
+      if (echo.session !== session || revision < echo.revision) continue;
+      let delivery: SayingCompletion["delivery"];
+      if (frameType === "state_withheld") {
+        delivery = "withheld";
+      } else if (
+        echo.overtaken
+        || revision > echo.revision
+        || (
+          echo.browserGeneration !== undefined
+          && projectedGeneration !== undefined
+          && projectedGeneration !== echo.browserGeneration
+        )
+      ) {
+        delivery = "advanced";
+      }
+      completions.push({
+        payment: echo.payment,
+        seq: echo.seq,
+        ...(delivery !== undefined ? { delivery } : {}),
+      });
+    }
+    return completions;
   }
 
   /** Keep completion receipt atomic with the state ACK that can retire it.
@@ -4181,16 +4562,29 @@ export class P2PHostAdapter implements EngineAdapter {
     pid: PlayerId,
     session: PeerSession,
     message: Extract<P2PMessage, { type: "state_update" | "state_withheld" }> & { revision: number },
+    forceRecovery = false,
+    projectedGeneration?: number,
   ): Promise<boolean> {
     const echo = this.settlementEchoes.get(pid);
-    if (!echo || echo.session !== session || message.revision < echo.revision) {
+    const ordinaryReceipt = echo && echo.session === session && message.revision >= echo.revision
+      ? (forceRecovery || echo.recovery === true || message.revision !== echo.revision
+        ? { completedRequestId: echo.requestId }
+        : { requestId: echo.requestId })
+      : {};
+    const completedSayings = this.completedSayingsForPublication(
+      pid,
+      session,
+      message.type,
+      message.revision,
+      projectedGeneration,
+    );
+    if (Object.keys(ordinaryReceipt).length === 0 && completedSayings.length === 0) {
       return this.send(session, message);
     }
     return this.send(session, {
       ...message,
-      ...(message.revision === echo.revision
-        ? { requestId: echo.requestId }
-        : { completedRequestId: echo.requestId }),
+      ...ordinaryReceipt,
+      ...(completedSayings.length > 0 ? { completedSayings } : {}),
     });
   }
   /**
@@ -4213,15 +4607,25 @@ export class P2PHostAdapter implements EngineAdapter {
   private async broadcastStateUpdate(
     transition: BrowserTransition,
     terminalReason?: string,
+    saying?: boolean,
     answered: SettlementIngress | null = null,
+    answeredSaying: SayingIngress | null = null,
   ): Promise<void> {
-    return this.enqueueDelivery(() => this.broadcastStateUpdateInner(transition, terminalReason, answered));
+    await this.enqueueDelivery(() => this.broadcastStateUpdateInner(
+      transition,
+      terminalReason,
+      saying,
+      answered,
+      answeredSaying,
+    ));
   }
 
   private async broadcastStateUpdateInner(
     transition: BrowserTransition,
     terminalReason?: string,
+    saying?: boolean,
     answered: SettlementIngress | null = null,
+    answeredSaying: SayingIngress | null = null,
   ): Promise<void> {
     if (!this.ownsAuthority()) return;
     if (this.nativeBridge) return;
@@ -4237,6 +4641,10 @@ export class P2PHostAdapter implements EngineAdapter {
         this.claimSettlementEcho(answered, this.terminalResult.revision);
         await this.redeliverGuestState(answered.pid);
       }
+      if (answeredSaying && this.guestSessions.get(answeredSaying.pid) === answeredSaying.session) {
+        this.claimSayingEcho(answeredSaying, this.terminalResult.revision, true);
+        await this.redeliverGuestState(answeredSaying.pid);
+      }
       return;
     }
     const finishing = this.pendingBrowserTerminalTransition === transition;
@@ -4247,7 +4655,11 @@ export class P2PHostAdapter implements EngineAdapter {
     const terminalGeneration = finishing ? this.browserMutationGeneration : transition.generation;
     if (finishing) this.pendingBrowserTerminalTransition = null;
     const revision = ++this.authoritativeRevision;
+    if (saying) {
+      this.sayingRevisions.add(revision);
+    }
     this.claimSettlementEcho(answered, revision);
+    this.claimSayingEcho(answeredSaying, revision);
     const sends: Array<Promise<boolean>> = [];
     for (const [pid, session] of this.guestSessions) {
       if (this.disconnectedSeats.has(pid)) continue;
@@ -4257,8 +4669,31 @@ export class P2PHostAdapter implements EngineAdapter {
           transition.result.events,
           transition.generation,
         );
+        // Another browser mutation overtook this saying's projection: the guest
+        // receives a newer replacement snapshot, not the saying's own board, so
+        // its correlated receipt travels as recovery (`completedRequestId` or
+        // `completedSayings` with `delivery: "advanced"`).
+        // An ordinary command keeps `main`'s contract: its answer frame carries
+        // `requestId` even when the snapshot is a replacement.
+        const overtakenSaying = saying === true && !projected.fresh;
+        if (overtakenSaying) {
+          const echo = this.settlementEchoes.get(pid);
+          if (echo && echo.session === session && echo.revision === revision) {
+            echo.recovery = true;
+          }
+          const seatSayings = this.sayingEchoes?.get(pid);
+          if (seatSayings) {
+            for (const sayingEcho of seatSayings.values()) {
+              if (sayingEcho.session === session && sayingEcho.revision === revision) {
+                sayingEcho.overtaken = true;
+              }
+            }
+          }
+        }
+        const snapshotGeneration = projected.fresh ? transition.generation : this.browserMutationGeneration;
         this.browserPublishedViews.set(pid, {
           revision,
+          generation: snapshotGeneration,
           snapshot: {
             state: projected.snapshot.state,
             legalResult: projected.snapshot,
@@ -4271,8 +4706,9 @@ export class P2PHostAdapter implements EngineAdapter {
           state: projected.snapshot.state,
           events: projected.events,
           logEntries: projected.fresh ? transition.result.log_entries : undefined,
+          ...(saying ? { saying: true } : {}),
           ...legalActionsToWire(projected.snapshot),
-        }));
+        }, overtakenSaying, snapshotGeneration));
       } catch (err) {
         console.error(`[P2PHost] viewer snapshot for seat ${pid} failed; the redelivery sweep resyncs it:`, err);
       }
@@ -4374,7 +4810,12 @@ export class P2PHostAdapter implements EngineAdapter {
    * an incarnation, and `Math.min` can only LOWER a recorded ack — costing at
    * most an extra redelivery, never a suppressed one.
    */
-  private recordGuestAck(pid: PlayerId, revision: number, completedRequestId?: number): void {
+  private recordGuestAck(
+    pid: PlayerId,
+    revision: number,
+    completedRequestId?: number,
+    ackedSayings?: SayingCompletionAck[],
+  ): void {
     if (!Number.isInteger(revision)) return;
     const capped = Math.min(revision, this.authoritativeRevision);
     const prior = this.guestAckedRevisions.get(pid);
@@ -4382,15 +4823,36 @@ export class P2PHostAdapter implements EngineAdapter {
     if (capped > prior) {
       this.guestAckedRevisions.set(pid, capped);
     }
+    const session = this.guestSessions.get(pid);
+    let retired = false;
     const echo = this.settlementEchoes.get(pid);
     if (
       echo
-      && echo.session === this.guestSessions.get(pid)
+      && echo.session === session
       && capped >= echo.revision
       && completedRequestId === echo.requestId
     ) {
       this.settlementEchoes.delete(pid);
-      this.scheduleTerminalDelivery(pid, echo.session);
+      retired = true;
+    }
+    if (ackedSayings && ackedSayings.length > 0 && session) {
+      const seatSayings = this.sayingEchoes?.get(pid);
+      if (seatSayings) {
+        for (const ack of ackedSayings) {
+          const key = sayingKey(ack.payment, ack.seq);
+          const sayingEcho = seatSayings.get(key);
+          if (sayingEcho && sayingEcho.session === session && capped >= sayingEcho.revision) {
+            seatSayings.delete(key);
+            retired = true;
+          }
+        }
+        if (seatSayings.size === 0) {
+          this.sayingEchoes.delete(pid);
+        }
+      }
+    }
+    if (retired && session) {
+      this.scheduleTerminalDelivery(pid, session);
     }
   }
 
@@ -4473,8 +4935,10 @@ export class P2PHostAdapter implements EngineAdapter {
   private shouldRedeliver(pid: PlayerId): boolean {
     const acked = this.guestAckedRevisions.get(pid);
     if (acked === undefined) return false;
+    const session = this.guestSessions.get(pid);
     const echo = this.settlementEchoes.get(pid);
-    if (echo && echo.session === this.guestSessions.get(pid)) return true;
+    if (echo && echo.session === session) return true;
+    if (this.hasPendingSayingEcho(pid, session)) return true;
     if (acked < this.authoritativeRevision) return true;
     return this.terminalResult !== null && !this.terminalResultReceipts.has(pid);
   }
@@ -4563,20 +5027,24 @@ export class P2PHostAdapter implements EngineAdapter {
       const withheld = this.nativeWithheldSeats.get(pid);
       if (withheld) {
         // A lost notice heals into the notice, never into the seat's older board.
+        const isSaying = this.sayingRevisions.has(withheld.revision);
         await this.sendStatePublication(pid, session, {
           type: "state_withheld",
           revision: withheld.revision,
+          ...(isSaying ? { saying: true } : {}),
         });
         return;
       }
       const handoff = await this.reconnectHandoff(pid);
+      const isSaying = this.sayingRevisions.has(handoff.revision);
       const accepted = await this.sendStatePublication(pid, session, {
         type: "state_update",
         revision: handoff.revision,
         state: handoff.snapshot.state,
         events: [],
+        ...(isSaying ? { saying: true } : {}),
         ...legalActionsToWire(handoff.snapshot.legalResult),
-      });
+      }, false, handoff.generation);
       if (!accepted) return;
       if (this.terminalResult !== null) {
         // Recipient-bound, like the reconnect path: `terminalResultForRecipient`
@@ -4641,10 +5109,377 @@ export class P2PHostAdapter implements EngineAdapter {
    * No-op under `nativeBridge`, which publishes its own revisions.
    */
   private publishHostSnapshot(result: SubmitResult): Promise<boolean> {
+    // Every accepted host transition can surface or advance a timed spoken
+    // payment. Re-arm the authority's expiry observation on its own clock.
+    this.scheduleSayPhraseExpiry();
     if (this.nativeBridge) return Promise.resolve(true);
     const published = this.hostPublicationQueue.then(() => this.publishHostSnapshotInner(result));
     this.hostPublicationQueue = published.then(() => undefined);
     return published;
+  }
+
+  /**
+   * Re-arm the authority's lapse observation from the live published payment.
+   * Overlapping requests are coalesced to at most one in-flight read plus a
+   * pending refresh, so multiple publications do not flood socket ingress.
+   * The deadline and the instants compared against it are the host's own clock;
+   * a guest's skewed clock only schedules its redundant UI fallback.
+   */
+  private scheduleSayPhraseExpiry(): void {
+    const generation = ++this.sayExpiryGeneration;
+    void this.refreshSayPhraseExpiry(generation);
+  }
+
+  private async drainSayPhraseExpiryReads(): Promise<void> {
+    if (this.disposed || !this.ownsAuthority()) return;
+    this.sayExpiryReadInFlight = true;
+    try {
+      while (!this.disposed && this.ownsAuthority()) {
+        this.sayExpiryReadPending = false;
+        const generation = this.sayExpiryGeneration;
+        let target: SayPhraseExpiryTarget | null = null;
+        let readFailed = false;
+        try {
+          target = await this.readSayPhraseExpiry();
+        } catch {
+          readFailed = true;
+        }
+        if (this.disposed || !this.ownsAuthority()) return;
+        if (readFailed) {
+          // A newer publication arrived while this read was in flight: its
+          // read is still owed, so service it rather than letting the stale
+          // failure end the drain with nobody timing the payment.
+          if (this.sayExpiryReadPending) continue;
+          if (generation === this.sayExpiryGeneration) {
+            this.sayExpiryPayment = null;
+            this.sayExpiryDeadline = null;
+            this.retrySayPhraseExpiry(this.sayExpiryTimerGeneration);
+          }
+          break;
+        }
+        if (this.sayExpiryReadPending) {
+          continue;
+        }
+        if (generation === this.sayExpiryGeneration) {
+          this.armSayPhraseExpiry(target);
+        }
+        break;
+      }
+    } finally {
+      this.sayExpiryReadInFlight = false;
+    }
+  }
+
+  private async refreshSayPhraseExpiry(generation: number): Promise<void> {
+    this.sayExpiryGeneration = generation;
+    if (this.sayExpiryReadInFlight) {
+      this.sayExpiryReadPending = true;
+      return;
+    }
+    await this.drainSayPhraseExpiryReads();
+  }
+
+  /**
+   * The live timed spoken payment the authority must time. A native host asks
+   * the sidecar's bounded expiry authority, which answers from the engine's
+   * own state rather than the host seat's projected (possibly withheld or
+   * oversized) view, so a read issued later always reflects a later state.
+   * The browser host reads its own trusted WASM state.
+   */
+  private async readSayPhraseExpiry(): Promise<SayPhraseExpiryTarget | null> {
+    if (this.sayExpiryReadPromise) {
+      return this.sayExpiryReadPromise;
+    }
+    const read = (async () => {
+      if (this.nativeBridge) return this.nativeBridge.sayPhraseExpiry();
+      const state = await this.wasm.getState();
+      const payment = state.say_payment;
+      if (payment?.deadline_ms === undefined || state.waiting_for.type !== "UnlessPayment") {
+        return null;
+      }
+      const payer = state.waiting_for.data.player;
+      const submitter = state.derived?.unique_authorized_submitter ?? payer;
+      return { payer, submitter, payment: payment.id, deadline_ms: payment.deadline_ms };
+    })();
+    this.sayExpiryReadPromise = read;
+    try {
+      return await read;
+    } finally {
+      if (this.sayExpiryReadPromise === read) {
+        this.sayExpiryReadPromise = null;
+      }
+    }
+  }
+
+  /** Time `target` on the host's clock, or disarm when nothing is timed. */
+  private armSayPhraseExpiry(target: SayPhraseExpiryTarget | null): void {
+    if (!target) {
+      this.disarmSayPhraseExpiry();
+      return;
+    }
+    // Already timed (or its report is in flight): one owner per deadline.
+    if (
+      this.sayExpiryPayment === target.payment
+      && this.sayExpiryDeadline === target.deadline_ms
+    ) {
+      return;
+    }
+    this.clearSayExpiryTimer();
+    const timerGen = ++this.sayExpiryTimerGeneration;
+    this.sayExpiryPayment = target.payment;
+    this.sayExpiryDeadline = target.deadline_ms;
+    const delay = Math.max(0, target.deadline_ms - sayPhraseHostClockMs() + 1);
+    this.sayExpiryTimer = setTimeout(() => {
+      this.sayExpiryTimer = null;
+      void this.expireSayPhrase(target.payment, timerGen);
+    }, delay);
+  }
+
+  private clearSayExpiryTimer(): void {
+    if (this.sayExpiryTimer !== null) clearTimeout(this.sayExpiryTimer);
+    this.sayExpiryTimer = null;
+  }
+
+  private disarmSayPhraseExpiry(ownerGen?: number): void {
+    if (ownerGen !== undefined && ownerGen !== this.sayExpiryTimerGeneration) return;
+    this.sayExpiryGeneration += 1;
+    this.sayExpiryTimerGeneration += 1;
+    if (ownerGen === undefined) {
+      this.sayExpiryReadPending = false;
+      this.sayExpiryReadPromise = null;
+    }
+    this.clearSayExpiryTimer();
+    this.sayExpiryPayment = null;
+    this.sayExpiryDeadline = null;
+  }
+
+  /** Whether the expiry timer of generation `timerGen` still owns the lapse. */
+  private ownsSayExpiry(timerGen: number): boolean {
+    return !this.disposed && this.ownsAuthority() && timerGen === this.sayExpiryTimerGeneration;
+  }
+
+  /** The payment stays live after a refused or premature report: try again after a pause. */
+  private retrySayPhraseExpiry(timerGen: number): void {
+    if (timerGen !== this.sayExpiryTimerGeneration) return;
+    this.sayExpiryPayment = null;
+    this.sayExpiryDeadline = null;
+    this.clearSayExpiryTimer();
+    this.sayExpiryTimer = setTimeout(() => {
+      this.sayExpiryTimer = null;
+      this.scheduleSayPhraseExpiry();
+    }, SAY_EXPIRY_RETRY_MS);
+  }
+
+  /** Re-read the live payment after this timer's report settled. */
+  private rearmSayPhraseExpiry(timerGen: number): void {
+    if (timerGen !== this.sayExpiryTimerGeneration) return;
+    this.sayExpiryPayment = null;
+    this.sayExpiryDeadline = null;
+    this.scheduleSayPhraseExpiry();
+  }
+
+  /**
+   * Whether a say-phrase lapse must defer right now. A manual pause owns the
+   * table: the lapse retries after resume. A disconnect pause does NOT — the
+   * host's clock keeps running while the payer is away, so an overdue payment
+   * must still be submitted (and its AI continuation, if any, is owed on
+   * resume). Retrying through a disconnect pause would freeze a timed cost for
+   * as long as the payer stayed disconnected. A terminal state has no payer
+   * left to answer, so its expiry report is equally pointless to send.
+   */
+  private sayExpiryDeferredByPause(): boolean {
+    return this.gameRunState === "paused-manual" || this.gameRunState === "terminal";
+  }
+
+  /**
+   * The host reports that its own clock passed the payment's deadline. The
+   * report never counts as a saying; the engine turns it into the unpaid
+   * unless-branch (CR 118.12a).
+   */
+  private async expireSayPhrase(paymentId: number, timerGen = this.sayExpiryTimerGeneration): Promise<void> {
+    if (!this.ownsSayExpiry(timerGen)) return;
+    // A manual pause owns the table: defer the lapse and retry after resume.
+    // A disconnect pause does NOT — the host's clock keeps running while the
+    // payer is away, so an overdue payment must still be submitted (and its
+    // AI continuation, if any, is owed on resume). Retrying through a
+    // disconnect pause would freeze a timed cost for as long as the payer
+    // stayed disconnected.
+    if (this.sayExpiryDeferredByPause()) {
+      this.retrySayPhraseExpiry(timerGen);
+      return;
+    }
+    if (this.nativeBridge) {
+      await this.expireNativeSayPhrase(this.nativeBridge, paymentId, timerGen);
+      return;
+    }
+    let target: SayPhraseExpiryTarget | null;
+    try {
+      target = await this.readSayPhraseExpiry();
+    } catch {
+      // The payment may still be live: this timer stays its owner and reads
+      // again after a pause rather than leaving it untimed.
+      if (this.ownsSayExpiry(timerGen)) this.retrySayPhraseExpiry(timerGen);
+      return;
+    }
+    if (!this.ownsSayExpiry(timerGen)) return;
+    if (!target || target.payment !== paymentId) {
+      this.disarmSayPhraseExpiry(timerGen);
+      this.armSayPhraseExpiry(target);
+      return;
+    }
+    // Order received sayings before expiry: drain any in-flight frames from the authorized submitter's session
+    // so a timely saying waiting behind an earlier delivery is delivered and applied first.
+    // If authority changes after a drain, drain the new submitter's seat.
+    const drainedSeats = new Set<PlayerId>();
+    while (target && target.payment === paymentId && target.submitter !== 0 && !drainedSeats.has(target.submitter)) {
+      const submitterSession = this.guestSessions.get(target.submitter);
+      if (!submitterSession) break;
+      drainedSeats.add(target.submitter);
+      await submitterSession.drain();
+      if (!this.ownsSayExpiry(timerGen)) return;
+      try {
+        target = await this.readSayPhraseExpiry();
+      } catch {
+        if (this.ownsSayExpiry(timerGen)) this.retrySayPhraseExpiry(timerGen);
+        return;
+      }
+      if (!this.ownsSayExpiry(timerGen)) return;
+      if (!target || target.payment !== paymentId) {
+        this.disarmSayPhraseExpiry(timerGen);
+        this.armSayPhraseExpiry(target);
+        return;
+      }
+    }
+    const now = sayPhraseHostClockMs();
+    if (now <= target.deadline_ms) {
+      // A saying landed while this timer was in flight; re-arm against the
+      // deadline the engine retained (the engine clock never runs backwards).
+      this.rearmSayPhraseExpiry(timerGen);
+      return;
+    }
+    const action: GameAction = {
+      type: "SayPhrase",
+      data: { payment: paymentId, seq: 0, at_ms: now, report: "Expiry" },
+    };
+    // The reads and drains above awaited: a manual pause may have started
+    // since the entry guard. Recheck immediately before mutating so a paused
+    // table never takes the lapse mid-pause.
+    if (this.sayExpiryDeferredByPause()) {
+      this.retrySayPhraseExpiry(timerGen);
+      return;
+    }
+    try {
+      const transition = await this.applyBrowserMutation(() => this.wasm.submitAction(action, target.submitter));
+      await this.publishHostSnapshot(transition.result);
+      await this.broadcastStateUpdate(transition, undefined, true);
+      if (this.gameRunState === "running") {
+        await this.runAiLoop(true);
+      } else {
+        // The lapse committed while the game was paused (a disconnect
+        // expiry). The AI continuation it may have created is owed: resume
+        // drives it through the shared owed-publication settlement, with the
+        // saying marker so its follow-up broadcasts as a spoken transaction.
+        this.oweAiFollowUp(true);
+      }
+      void this.persistAuthoritativeState();
+    } catch (err) {
+      // Refused — e.g. while a takeback vote is pending. The payment stays
+      // live, so report again after a pause instead of spinning on it.
+      console.warn("[P2PHost] authority expiry report failed:", err);
+      this.retrySayPhraseExpiry(timerGen);
+      return;
+    }
+    this.rearmSayPhraseExpiry(timerGen);
+  }
+
+  /**
+   * A native host's lapse report. The sidecar's engine owns the payment, so
+   * the host neither reads a seat's projected view nor submits on the payer's
+   * socket: it orders the submitter's WebRTC ingress ahead of the report, then
+   * asks the sidecar's host-only expiry authority to lapse the payment under
+   * the payer's own authority. A suspended payer therefore stays absent; the
+   * sidecar publishes the result through the ordinary native revision barrier.
+   */
+  private async expireNativeSayPhrase(
+    bridge: NativeP2PBridge,
+    paymentId: number,
+    timerGen: number,
+  ): Promise<void> {
+    if (!this.ownsSayExpiry(timerGen)) return;
+    // A manual pause owns the table: defer the lapse and retry after resume.
+    // A disconnect pause does NOT — the host's clock keeps running while the
+    // payer is away, so an overdue payment must still be reported to the
+    // sidecar (which publishes through the ordinary revision barrier and
+    // owes any AI continuation to resume).
+    if (this.sayExpiryDeferredByPause()) {
+      this.retrySayPhraseExpiry(timerGen);
+      return;
+    }
+    let target: SayPhraseExpiryTarget | null;
+    try {
+      target = await this.readSayPhraseExpiry();
+      if (!this.ownsSayExpiry(timerGen)) return;
+      if (!target || target.payment !== paymentId) {
+        this.disarmSayPhraseExpiry(timerGen);
+        this.armSayPhraseExpiry(target);
+        return;
+      }
+      if (sayPhraseHostClockMs() <= target.deadline_ms) {
+        // A saying moved the deadline while this timer was in flight.
+        this.sayExpiryPayment = null;
+        this.sayExpiryDeadline = null;
+        this.armSayPhraseExpiry(target);
+        return;
+      }
+      // A timely saying still crossing the submitter's WebRTC channel reaches the
+      // sidecar first; the sidecar drains the submitter's own loopback ingress.
+      // If authority changes after a drain, drain the new submitter's seat.
+      const drainedSeats = new Set<PlayerId>();
+      while (target && target.payment === paymentId && target.submitter !== 0 && !drainedSeats.has(target.submitter)) {
+        const submitterSession = this.guestSessions.get(target.submitter);
+        if (!submitterSession) break;
+        drainedSeats.add(target.submitter);
+        await submitterSession.drain();
+        if (!this.ownsSayExpiry(timerGen)) return;
+        target = await this.readSayPhraseExpiry();
+        if (!this.ownsSayExpiry(timerGen)) return;
+        if (!target || target.payment !== paymentId) {
+          this.disarmSayPhraseExpiry(timerGen);
+          this.armSayPhraseExpiry(target);
+          return;
+        }
+        if (sayPhraseHostClockMs() <= target.deadline_ms) {
+          this.sayExpiryPayment = null;
+          this.sayExpiryDeadline = null;
+          this.armSayPhraseExpiry(target);
+          return;
+        }
+      }
+      // The reads and drains above awaited: a manual pause may have started
+      // since the entry guard. Recheck immediately before asking the sidecar
+      // to lapse so a paused table never takes the lapse mid-pause.
+      if (this.sayExpiryDeferredByPause()) {
+        this.retrySayPhraseExpiry(timerGen);
+        return;
+      }
+      target = await bridge.sayPhraseExpiry(paymentId);
+    } catch (err) {
+      console.warn("[P2PHost] native authority expiry report failed:", err);
+      if (this.ownsSayExpiry(timerGen)) this.retrySayPhraseExpiry(timerGen);
+      return;
+    }
+    if (!this.ownsSayExpiry(timerGen)) return;
+    if (target?.payment === paymentId && target.deadline_ms < sayPhraseHostClockMs()) {
+      // Still live past its deadline: the sidecar refused the report (a
+      // pending takeback vote) or its clock had not yet passed the deadline.
+      // Report again after a pause.
+      this.retrySayPhraseExpiry(timerGen);
+      return;
+    }
+    // Lapsed, or a saying moved the deadline: time whatever is live now.
+    this.sayExpiryPayment = null;
+    this.sayExpiryDeadline = null;
+    this.armSayPhraseExpiry(target);
   }
 
   private async publishHostSnapshotInner(result: SubmitResult): Promise<boolean> {
@@ -4674,6 +5509,19 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
+  /**
+   * Owe the AI a turn the loop could not run now (a paused table, or a host
+   * screen still behind). Several commits can pile up before resume settles
+   * it, and the AI's follow-up continues every one of them, so the saying
+   * marker is sticky: once a spoken payment has left the turn owed, a later
+   * ordinary command cannot clear it before `settleOwedHostPublicationInner`
+   * consumes both together.
+   */
+  private oweAiFollowUp(saying: boolean): void {
+    this.aiFollowUpOwedAfterPublication = true;
+    if (saying) this.aiFollowUpSaying = true;
+  }
+
   /** Whether the host's store or the AI is still owed something from a failed publication. */
   private hostPublicationOwed(): boolean {
     return this.unpublishedHostTransitions.length > 0
@@ -4700,6 +5548,7 @@ export class P2PHostAdapter implements EngineAdapter {
       // A superseded or torn-down host has no screen left to catch up.
       this.unpublishedHostTransitions = [];
       this.aiFollowUpOwedAfterPublication = false;
+      this.aiFollowUpSaying = false;
       this.pendingHostTerminalEmit = null;
       this.disarmHostPublicationRetry();
       return;
@@ -4733,12 +5582,17 @@ export class P2PHostAdapter implements EngineAdapter {
       this.emit({ type: "terminalResult", result: terminal });
     }
     // A finished game has no AI turn left to give.
-    if (this.terminalResult !== null) this.aiFollowUpOwedAfterPublication = false;
+    if (this.terminalResult !== null) {
+      this.aiFollowUpOwedAfterPublication = false;
+      this.aiFollowUpSaying = false;
+    }
     // A paused game keeps its follow-up: the engine must not be driven from here, and
     // nothing else knows the AI is owed a turn.
     if (this.aiFollowUpOwedAfterPublication && this.gameRunState === "running") {
       this.aiFollowUpOwedAfterPublication = false;
-      await this.runAiLoop();
+      const saying = this.aiFollowUpSaying;
+      this.aiFollowUpSaying = false;
+      await this.runAiLoop(saying);
       void this.persistAuthoritativeState();
     }
     if (!this.hostPublicationOwed()) this.disarmHostPublicationRetry();
@@ -4937,6 +5791,9 @@ export class P2PHostAdapter implements EngineAdapter {
           void this.persistAuthoritativeState();
         } else {
           await this.enqueueDelivery(async () => this.announceTakeback(resolvedTakebackEvent(notice)));
+          // The pending vote may have refused a timed payment's expiry report;
+          // the payment is still live, so its lapse is re-armed.
+          this.scheduleSayPhraseExpiry();
         }
         // The AI loop stops while a vote is open; every resolution restarts it.
         await this.runAiLoop();
@@ -4999,11 +5856,13 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.terminalDisposal !== null) return;
     // Fence public engine calls immediately, including during the receipt drain.
     this.disposed = true;
+    this.disarmSayPhraseExpiry();
     this.unsubscribeHostConnections();
     this.listeners = [];
     this.disarmHostPublicationRetry();
     if (!this.nativeBridge && this.terminalResult !== null && this.ownsAuthority()) {
       const revision = this.terminalResult.revision;
+      const generation = this.browserMutationGeneration;
       // Cover attached, disconnected and pending-reconnect recipients, not just
       // the seat currently holding the delivery FIFO. Each call posts its read
       // synchronously, ahead of releaseHostSession's flag-clear/reset posts.
@@ -5013,6 +5872,7 @@ export class P2PHostAdapter implements EngineAdapter {
         if (pid === 0 || this.browserPublishedViews.get(pid)?.revision === revision) continue;
         const handoff = this.wasm.getViewerSnapshot(pid).then((viewer) => ({
           revision,
+          generation,
           snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() },
         }));
         this.browserTerminalHandoffs.set(pid, handoff);
@@ -5096,6 +5956,8 @@ export class P2PHostAdapter implements EngineAdapter {
     this.guestAckedRevisions.clear();
     this.settlementIngress.clear();
     this.settlementEchoes.clear();
+    this.sayingIngress.clear();
+    this.sayingEchoes.clear();
     this.pendingBrowserTerminalTransition = null;
     this.browserPublishedViews.clear();
     this.browserTerminalHandoffs.clear();
@@ -5110,6 +5972,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.disarmHostPublicationRetry();
     this.unpublishedHostTransitions = [];
     this.aiFollowUpOwedAfterPublication = false;
+    this.aiFollowUpSaying = false;
     this.pendingHostTerminalEmit = null;
     try {
       this.hostPeer.destroy();
@@ -5236,12 +6099,119 @@ export class P2PHostAdapter implements EngineAdapter {
   private handleGuestStateAck(sourceSession: PeerSession, msg: Extract<P2PMessage, { type: "state_ack" }>): void {
     if (this.handlePendingTerminalReconnectFrame(sourceSession, msg)) return;
     const pid = this.authenticatedGuestPlayerId(sourceSession, msg);
-    if (pid !== null) this.recordGuestAck(pid, msg.revision, msg.completedRequestId);
+    if (pid !== null) this.recordGuestAck(pid, msg.revision, msg.completedRequestId, msg.ackedSayings);
+  }
+
+  /**
+   * Answer a spoken observation on its own lane. An ordinary command keeps the
+   * generic `action_failed` path, so a saying can never settle a Stay Quiet
+   * answer that was parked at the same time.
+   */
+  private sendSayingFailure(
+    session: PeerSession,
+    action: GameAction,
+    error: unknown,
+    requestId?: number,
+  ): void {
+    if (action.type === "SayPhrase") {
+      // Mirror the ordinary lane's split: a structured engine rejection is
+      // definitive (nothing was applied, the authoritative state the guest
+      // already holds describes the prompt), while every other fault is
+      // operational and may clear on retry. The guest keeps a speculative
+      // deadline only for the ambiguous kind.
+      const rejection = error instanceof AdapterError && isActionRejection(error.rejection)
+        ? error.rejection
+        : undefined;
+      void this.send(session, {
+        type: "saying_result",
+        payment: action.data.payment,
+        seq: action.data.seq,
+        accepted: false,
+        ...(rejection ? { rejection } : {}),
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    // An ordinary refusal must carry the command's own request id: the guest's
+    // parked submission only accepts a reply addressed to it, so an id-less
+    // refusal strands the command until its timeout.
+    void this.send(
+      session,
+      typeof error === "string"
+        ? { type: "action_failed", message: error, requestId }
+        : actionFailureFrame(error, requestId),
+    );
+  }
+
+  private async completeNativeGuestSaying(
+    pid: PlayerId,
+    session: PeerSession,
+    sayingIngress: SayingIngress | null,
+    payment: number,
+    seq: number,
+    result: SubmitResult,
+  ): Promise<void> {
+    const settlement = this.nativeBridge?.settledSayingSettlement?.(result);
+    if (!settlement) {
+      // No native revision corresponds to this reply (e.g. ActionNoOp): answer immediately.
+      this.abandonSayingEcho(sayingIngress);
+      await this.send(session, {
+        type: "saying_result",
+        payment,
+        seq,
+        accepted: true,
+        ...(result.delivery !== undefined ? { delivery: result.delivery } : {}),
+      });
+      return;
+    }
+    const overtaken = settlement.kind === "recovery" || result.delivery === "advanced";
+    const claimed = this.claimSayingEcho(sayingIngress, settlement.revision, overtaken);
+    if (claimed && this.nativePublishedRevision(pid) >= settlement.revision) {
+      await this.enqueueDelivery(() => this.redeliverGuestState(pid));
+    }
+  }
+
+  private nativePublishedRevision(pid: PlayerId): number {
+    return Math.max(
+      this.nativeDeliveredViews?.get(pid)?.revision ?? -1,
+      this.nativeWithheldSeats?.get(pid)?.revision ?? -1,
+    );
+  }
+
+  private async settleNativeGuestSubmission(
+    pid: PlayerId,
+    session: PeerSession,
+    ingress: SettlementIngress | null,
+    result: SubmitResult,
+    requestId: number | undefined,
+  ): Promise<void> {
+    const settlement = this.nativeBridge?.takeSettledCommandSettlement?.(pid);
+    if (settlement?.kind === "publish") {
+      this.claimSettlementEcho(ingress, settlement.revision);
+      return;
+    }
+    // Only a saying interaction is answered as recovery when its own board was
+    // overtaken; the bridge records no recovery settlement for an ordinary
+    // command, which keeps `main`'s `action_noop` for a reply that cannot fan out.
+    if (
+      settlement?.kind === "recovery"
+      || (isSayingResult(result) && result.delivery === "advanced")
+    ) {
+      const targetRevision = settlement?.revision ?? Math.max(this.authoritativeRevision, 1);
+      this.claimSettlementEcho(ingress, targetRevision, true);
+      if (this.nativePublishedRevision(pid) >= targetRevision) {
+        await this.enqueueDelivery(() => this.redeliverGuestState(pid));
+      }
+      return;
+    }
+    await this.send(session, { type: "action_noop", requestId });
+    this.abandonSettlementEcho(ingress);
   }
 
   private async handleGuestMessage(
     sourceSession: PeerSession,
     msg: P2PMessage,
+    receivedAtMs: number,
   ): Promise<void> {
     if (this.handlePendingTerminalReconnectFrame(sourceSession, msg)) return;
     if (msg.type === "terminal_result_receipt") {
@@ -5263,18 +6233,30 @@ export class P2PHostAdapter implements EngineAdapter {
     const session = sourceSession;
     const requestId = msg.type === "action" || msg.type === "interaction" ? msg.requestId : undefined;
     if (this.concedingSeats.has(pid) && (msg.type === "action" || msg.type === "interaction")) {
-      void this.send(session, { type: "action_failed", message: "Player departure is in progress", requestId });
+      if (msg.type === "action") {
+        this.sendSayingFailure(sourceSession, msg.action, "Player departure is in progress", requestId);
+      } else {
+        void this.send(sourceSession, {
+          type: "action_failed",
+          message: "Player departure is in progress",
+          requestId,
+        });
+      }
       return;
     }
     switch (msg.type) {
       case "action": {
         // Verify sender identity to prevent guest 2 spoofing as guest 3.
         if (msg.senderPlayerId !== pid) {
-          void this.send(session, {
-            type: "action_failed",
-            message: `senderPlayerId mismatch (declared ${msg.senderPlayerId}, session owns ${pid})`,
-            requestId,
-          });
+          const session = this.guestSessions.get(pid);
+          if (session) {
+            this.sendSayingFailure(
+              session,
+              msg.action,
+              `senderPlayerId mismatch (declared ${msg.senderPlayerId}, session owns ${pid})`,
+              requestId,
+            );
+          }
           console.warn(
             `[P2PHost] rejected action from seat ${pid} with declared sender ${msg.senderPlayerId}`,
           );
@@ -5284,23 +6266,35 @@ export class P2PHostAdapter implements EngineAdapter {
         // actions in the engine. Reject at the adapter so the wire log is
         // clear and the WASM round-trip is skipped.
         if (this.eliminatedSeats.has(pid)) {
-          void this.send(session, {
-            type: "action_failed",
-            message: "Player has conceded and can no longer act",
-            requestId,
-          });
+          const session = this.guestSessions.get(pid);
+          if (session) {
+            this.sendSayingFailure(
+              session,
+              msg.action,
+              "Player has conceded and can no longer act",
+              requestId,
+            );
+          }
           return;
         }
         if (this.gameRunState !== "running") {
-          void this.send(session, {
-            type: "action_failed",
-            message: `Game ${this.gameRunState}`,
-            requestId,
-          });
+          const session = this.guestSessions.get(pid);
+          if (session) {
+            this.sendSayingFailure(session, msg.action, `Game ${this.gameRunState}`, requestId);
+          }
           return;
         }
         let transition: BrowserTransition;
-        const ingress = this.beginSettlementEcho(pid, requestId, session);
+        let appliedAction: GameAction | null = null;
+        // A spoken-payment action settles through its own saying echo carried
+        // on `state_update` / `state_withheld`, never through the single
+        // ordinary `settlementEchoes` slot (which may hold a Stay Quiet answer).
+        const ingress = msg.action.type === "SayPhrase"
+          ? null
+          : this.beginSettlementEcho(pid, requestId, session);
+        const sayingIngress = msg.action.type === "SayPhrase"
+          ? this.beginSayingEcho(pid, msg.action.data.payment, msg.action.data.seq, session)
+          : null;
         try {
           // CRITICAL: pass `pid` (the session-bound PlayerId), NEVER
           // `msg.senderPlayerId`. The envelope check above already guarantees
@@ -5308,24 +6302,39 @@ export class P2PHostAdapter implements EngineAdapter {
           // tag with the authenticated session identity — the wire payload
           // is untrusted. This is the defense-in-depth that makes the engine
           // guard meaningful for P2P.
-          transition = await this.applyBrowserAction(msg.action, pid);
+          const action = stampSayPhraseAtHost(msg.action, receivedAtMs);
+          appliedAction = action;
+          transition = await this.applyBrowserAction(action, pid);
         } catch (err) {
           // The engine refused the action: nothing applied, so this — and only
-          // this — is an action failure the guest must hear about.
-          // Reply to the submitting session even if the seat has reconnected.
-          await this.send(session, actionFailureFrame(err, requestId));
+          // this — is an action failure the guest must hear about. Reply to the
+          // submitting session even if the seat has reconnected: a deferred
+          // refusal must never be routed to a replacement session reusing the
+          // id (a closed session drops it, which is the point).
+          this.sendSayingFailure(session, msg.action, err, requestId);
           this.abandonSettlementEcho(ingress);
+          this.abandonSayingEcho(sayingIngress);
           break;
         }
         if (this.nativeBridge) {
-          const revision = this.nativeBridge.takeSettledCommandRevision(pid);
-          if (revision !== undefined) {
-            this.claimSettlementEcho(ingress, revision);
-          } else {
-            await this.send(session, { type: "action_noop", requestId });
+          if (msg.action.type === "SayPhrase") {
+            // Bind the guest's direct saying completion to its accepted native
+            // board or withheld notice via `sayingEchoes` + `state_ack`, so
+            // dropped frames stay pending until redelivery heals the guest.
             this.abandonSettlementEcho(ingress);
+            await this.completeNativeGuestSaying(
+              pid,
+              session,
+              sayingIngress,
+              msg.action.data.payment,
+              msg.action.data.seq,
+              transition.result,
+            );
             break;
           }
+          this.abandonSayingEcho(sayingIngress);
+          await this.settleNativeGuestSubmission(pid, session, ingress, transition.result, requestId);
+          break;
         }
         // Past here the action HAS applied. Everything left is delivery and
         // bookkeeping, so a throw must not reach the guest as an action
@@ -5335,15 +6344,28 @@ export class P2PHostAdapter implements EngineAdapter {
           if (isZeroCountDebugCreate(msg.action)) {
             await this.send(session, { type: "action_noop", requestId });
             this.abandonSettlementEcho(ingress);
+            this.abandonSayingEcho(sayingIngress);
             break;
           }
           // Host screen first, then the guests (see `publishHostSnapshot`).
+          const isSaying = appliedAction?.type === "SayPhrase";
+          if (sayingIngress) {
+            sayingIngress.browserGeneration = transition.generation;
+          }
           await this.publishHostSnapshot(transition.result);
-          await this.broadcastStateUpdate(transition, undefined, ingress);
+          await this.broadcastStateUpdate(transition, undefined, isSaying, ingress, sayingIngress);
           // Wake the AI loop. After a guest's action lands, priority may have
           // shifted to an AI seat — without this, the AI never gets a turn
           // and the game stalls (same pattern as concedePlayer/host submit).
-          await this.runAiLoop();
+          if (this.gameRunState === "running") {
+            await this.runAiLoop(isSaying);
+          } else {
+            // The action committed while the game was paused, so the loop
+            // could not run: the AI continuation it may have created is owed.
+            // Resume drives it through the shared owed-publication
+            // settlement, carrying this action's own saying marker.
+            this.oweAiFollowUp(isSaying);
+          }
           void this.persistAuthoritativeState();
         } catch (err) {
           console.error("[P2PHost] delivery after an applied guest action failed:", err);
@@ -5369,28 +6391,41 @@ export class P2PHostAdapter implements EngineAdapter {
         const ingress = this.beginSettlementEcho(pid, requestId, session);
         try {
           transition = await this.applyBrowserMutation(() => this.nativeBridge
-            ? this.nativeBridge.submitInteraction(msg.submission, pid)
-            : this.wasm.submitInteraction(msg.submission, pid));
+            ? this.nativeBridge.submitInteraction(msg.submission, pid, receivedAtMs)
+            : this.wasm.submitInteraction(msg.submission, pid, receivedAtMs));
         } catch (err) {
           await this.send(session, actionFailureFrame(err, requestId));
           this.abandonSettlementEcho(ingress);
           break;
         }
+        // Applied — classify at authoritative materialization via the bridge's
+        // is_saying flag (WASM) or server saying marker (native). The
+        // expired-opaque-choice path sacrifices Toy Boat without emitting
+        // PhraseSaid (CR 702.24a), so event-based classification fails for
+        // lapses. The bridge returns the authoritative classification from the
+        // engine's action type.
+        const isSaying = isSayingResult(transition.result);
         if (this.nativeBridge) {
-          const revision = this.nativeBridge.takeSettledCommandRevision(pid);
-          if (revision !== undefined) {
-            this.claimSettlementEcho(ingress, revision);
-          } else {
-            await this.send(session, { type: "action_noop", requestId });
-            this.abandonSettlementEcho(ingress);
-            break;
-          }
+          await this.settleNativeGuestSubmission(pid, session, ingress, transition.result, requestId);
+          break;
         }
         // Applied — same delivery contract as the "action" case above (#7924).
+        // A saying interaction settles through its own correlated state
+        // publication (`requestId` on its own revision, or `completedRequestId`
+        // if overtaken by a later revision), preserving its actual delivery
+        // status while leaving every other guest's parked submission untouched.
         try {
           await this.publishHostSnapshot(transition.result);
-          await this.broadcastStateUpdate(transition, undefined, ingress);
-          await this.runAiLoop();
+          await this.broadcastStateUpdate(transition, undefined, isSaying, ingress);
+          if (this.gameRunState === "running") {
+            await this.runAiLoop(isSaying);
+          } else {
+            // Same owed follow-up as the "action" case: a spoken payment (or
+            // any applied interaction) that committed while the game was
+            // paused leaves its AI continuation to resume, with the same
+            // saying marker the fan-out carried.
+            this.oweAiFollowUp(isSaying);
+          }
           void this.persistAuthoritativeState();
         } catch (err) {
           console.error("[P2PHost] delivery after an applied guest interaction failed:", err);
@@ -5544,6 +6579,8 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.disconnectedSeats.has(pid)) return;
     this.settlementIngress.delete(pid);
     this.settlementEchoes.delete(pid);
+    this.sayingIngress.delete(pid);
+    this.sayingEchoes.delete(pid);
 
     this.guestSessions.delete(pid);
     this.publishPlayerLatencies();
@@ -5744,7 +6781,9 @@ export class P2PHostAdapter implements EngineAdapter {
         });
         // Keep the original pending-session consumer; this additional handler
         // admits only the matching final-state ACK until terminal completion.
-        session.onMessage((msg) => this.handleGuestMessage(session, msg));
+        session.onMessage((msg, receivedAtMs) =>
+        this.handleGuestMessage(session, msg, receivedAtMs),
+      );
       }
 
       const acknowledged = await this.send(session, {
@@ -5809,7 +6848,9 @@ export class P2PHostAdapter implements EngineAdapter {
       this.pendingReconnectSessions.delete(pid);
       this.disconnectedSeats.delete(pid);
       this.guestSessions.set(pid, session);
-      session.onMessage((msg) => this.handleGuestMessage(session, msg));
+      session.onMessage((msg, receivedAtMs) =>
+        this.handleGuestMessage(session, msg, receivedAtMs),
+      );
       this.publishPlayerLatencies();
 
       await this.tryAcknowledgeNativeTerminal();
@@ -5831,7 +6872,7 @@ export class P2PHostAdapter implements EngineAdapter {
   /** Capture state, legal actions, and their authority revision as one handoff.
    * WASM has no server revision, so retry if an action fan-out advances the
    * local revision while its viewer snapshot is resolving. */
-  private async reconnectHandoff(pid: PlayerId): Promise<{ revision: number; snapshot: EngineSnapshot }> {
+  private async reconnectHandoff(pid: PlayerId): Promise<{ revision: number; snapshot: EngineSnapshot; generation?: number }> {
     if (this.nativeBridge) {
       // A returning seat reattaches to the engine authority first (it was suspended when
       // its channel dropped), and its handoff is the view that reattachment returned.
@@ -5857,9 +6898,14 @@ export class P2PHostAdapter implements EngineAdapter {
     }
     while (this.ownsAuthority()) {
       const revision = this.authoritativeRevision;
+      const generation = this.browserMutationGeneration;
       const viewer = await this.wasm.getViewerSnapshot(pid);
-      if (revision === this.authoritativeRevision) {
-        const handoff = { revision, snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() } };
+      if (revision === this.authoritativeRevision && generation === this.browserMutationGeneration) {
+        const handoff = {
+          revision,
+          generation,
+          snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() },
+        };
         // A seat whose final projection failed (or which was disconnected) has
         // no published view to bind. Capture its first terminal handoff once.
         if (this.terminalResult !== null) this.browserPublishedViews.set(pid, handoff);
@@ -5913,6 +6959,22 @@ export class P2PHostAdapter implements EngineAdapter {
       void this.send(session, { type: "game_resumed" });
     }
     this.emit({ type: "gameResumed" });
+    this.wakeOwedWorkAfterResume();
+  }
+
+  /**
+   * Re-drive what a pause deferred, in resume order: the expiry observation a
+   * parked read or drain left untimed, then an AI continuation a committed
+   * lapse (or any applied action) owed while the loop could not run. Without
+   * this a payment lapsed during a disconnect pause — or an action applied
+   * just before a manual pause — strands the next engine decision forever.
+   */
+  private wakeOwedWorkAfterResume(): void {
+    if (!this.ownsAuthority()) return;
+    this.scheduleSayPhraseExpiry();
+    if (this.aiFollowUpOwedAfterPublication) {
+      void this.settleOwedHostPublication();
+    }
   }
 
   /**
@@ -6244,6 +7306,7 @@ export class P2PHostAdapter implements EngineAdapter {
         void this.send(s, { type: "game_resumed" });
       }
       this.emit({ type: "gameResumed" });
+      this.wakeOwedWorkAfterResume();
     }
   }
 }
@@ -6255,7 +7318,14 @@ export class P2PHostAdapter implements EngineAdapter {
  */
 type PendingSubmissionOutcome =
   | { kind: "resolve"; result: SubmitResult }
-  | { kind: "reject"; error: Error };
+  | { kind: "reject"; error: Error }
+  /** The session the submission was sent on is gone. */
+  | { kind: "sessionLost" };
+
+const actionNotSentError = () =>
+  new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, "Failed to send action", true);
+const actionInDoubtError = () =>
+  new AdapterError("P2P_ERROR", "Host disconnected while submitting an action", true);
 
 /**
  * Guest-side P2P adapter. Maintains the `Peer` reference for auto-reconnect,
@@ -6277,6 +7347,25 @@ export class P2PGuestAdapter implements EngineAdapter {
   /** Armed with the slot in `parkPendingSubmission`, cleared only by
    *  `settlePendingSubmission` — see `SUBMISSION_TIMEOUT_MS`. */
   private pendingSubmissionTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The transport's answer for the parked submission's frame; `null` when no
+   *  frame was handed to a transport. Until it settles the frame sits in the
+   *  session's FIFO and may still be encoded and sent after a session swap. */
+  private pendingSubmissionSend: Promise<boolean> | null = null;
+  /**
+   * Spoken observations whose host reply is still in flight, keyed by payment
+   * and sequence. They settle through `saying_result` only, never through an
+   * ordinary command's reply slot (which Stay Quiet may already occupy).
+   */
+  private pendingSayings = new Map<
+    string,
+    {
+      resolve: (result: SubmitResult) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+      /** The transport's answer for this saying's frame. */
+      send: Promise<boolean> | null;
+    }
+  >();
   private nextManaPaymentPreviewRequestId = 1;
   private pendingManaPaymentPreviews = new Map<
     number,
@@ -6438,8 +7527,9 @@ export class P2PGuestAdapter implements EngineAdapter {
         this.emit({ type: "reconnectFailed", reason });
       },
     });
-    this.rejectPendingSubmission(
-      new AdapterError("P2P_ERROR", "Host disconnected while submitting an action", true),
+    this.settlePendingSubmission({ kind: "sessionLost" });
+    this.rejectAllPendingSayings(
+      new AdapterError("P2P_ERROR", "Host disconnected while submitting a saying", true),
     );
     this.rejectPendingManaPaymentPreviews(
       new AdapterError("P2P_ERROR", "Host disconnected during mana-payment preview", true),
@@ -6474,15 +7564,142 @@ export class P2PGuestAdapter implements EngineAdapter {
     // another identity, the host would detect the mismatch and drop the
     // action before touching the engine.
     this.requireAuthenticatedSession();
+    if (action.type === "SayPhrase") {
+      return this.submitSaying(action);
+    }
+    return this.submitParked({
+      type: "action",
+      senderPlayerId: this.assignedPlayerId!,
+      action,
+    });
+  }
+
+  /**
+   * Park the single submission slot and send its frame. The send is tracked
+   * as queued until the transport answers: only a transport that reports it
+   * could not send the frame proves a no-send, so only that settles the slot
+   * as `ACTION_NOT_SENT`. A session swap while the frame is still queued is
+   * ambiguous — the old peer's FIFO may still deliver it.
+   */
+  private submitParked(
+    message: Extract<P2PMessage, { type: "action" | "interaction" }>,
+  ): Promise<SubmitResult> {
     return new Promise<SubmitResult>((resolve, reject) => {
       const pending = this.parkPendingSubmission(resolve, reject);
-      this.send({
-        type: "action",
-        senderPlayerId: this.assignedPlayerId!,
-        action,
-        requestId: pending.commandId ?? undefined,
+      const send = this.send({ ...message, requestId: pending.commandId ?? undefined });
+      this.pendingSubmissionSend = send;
+      void send.then((sent) => {
+        if (!sent && this.submissions.owns(pending)) {
+          this.settlePendingSubmission({ kind: "reject", error: actionNotSentError() }, pending.commandId);
+        }
       });
     });
+  }
+
+  /**
+   * Submit one host-stamped spoken observation. The guest does not wait for
+   * ordinary command completion: sayings are independent in time, and their
+   * replies are correlated by payment+sequence on `saying_result`. A definite
+   * send failure rejects immediately so the panel can retry the same saying
+   * instead of counting bytes that never left this host.
+   */
+  private async submitSaying(
+    action: Extract<GameAction, { type: "SayPhrase" }>,
+  ): Promise<SubmitResult> {
+    const key = sayingKey(action.data.payment, action.data.seq);
+    const reply = new Promise<SubmitResult>((resolve, reject) => {
+      const previous = this.pendingSayings.get(key);
+      if (previous) {
+        clearTimeout(previous.timer);
+        previous.reject(
+          new AdapterError(
+            "P2P_ERROR",
+            "Superseded by a later saying with the same sequence",
+            true,
+          ),
+        );
+      }
+      const timer = setTimeout(() => {
+        if (!this.pendingSayings.delete(key)) return;
+        reject(
+          new AdapterError(
+            "P2P_ERROR",
+            "The host did not answer this saying in time",
+            true,
+          ),
+        );
+      }, SUBMISSION_TIMEOUT_MS);
+      this.pendingSayings.set(key, { resolve, reject, timer, send: null });
+    });
+    const send = this.send({
+      type: "action",
+      senderPlayerId: this.assignedPlayerId!,
+      action,
+    });
+    const pending = this.pendingSayings.get(key);
+    if (pending) pending.send = send;
+    const sent = await send;
+    if (!sent) {
+      this.rejectSaying(
+        key,
+        new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, "Failed to send saying", true),
+      );
+    }
+    return reply;
+  }
+
+  private rejectSaying(key: string, error: Error): void {
+    const pending = this.pendingSayings.get(key);
+    if (!pending) return;
+    this.pendingSayings.delete(key);
+    clearTimeout(pending.timer);
+    pending.reject(error);
+  }
+
+  private settleSaying(
+    result: Extract<P2PMessage, { type: "saying_result" }>,
+  ): void {
+    const key = sayingKey(result.payment, result.seq);
+    const pending = this.pendingSayings.get(key);
+    if (!pending) return;
+    if (!result.accepted) {
+      // A structured engine rejection is definitive: the saying was refused,
+      // nothing was applied, and the prompt the guest already holds is the
+      // authority — so a speculative deadline may be retired and the saying
+      // retried. Without one the fault is operational (game paused, departure
+      // in progress); the saying stays counted until its fate is known.
+      const error = result.rejection && isActionRejection(result.rejection)
+        ? actionRejectionError(result.rejection)
+        : new AdapterError("P2P_ERROR", result.message ?? "The host rejected this saying", true);
+      this.rejectSaying(key, error);
+      return;
+    }
+    this.pendingSayings.delete(key);
+    clearTimeout(pending.timer);
+    pending.resolve({
+      events: [],
+      log_entries: [],
+      ...(result.delivery !== undefined ? { delivery: result.delivery } : {}),
+    });
+  }
+
+  /** A lost session leaves each in-flight saying in doubt unless its
+   *  transport reports the frame was never sent: a frame still queued in the
+   *  old session's FIFO may yet reach the host. */
+  private rejectAllPendingSayings(error: Error): void {
+    for (const [key, pending] of [...this.pendingSayings]) {
+      this.pendingSayings.delete(key);
+      clearTimeout(pending.timer);
+      const notSent = new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, "Failed to send saying", true);
+      if (pending.send === null) {
+        pending.reject(notSent);
+      } else {
+        void pending.send.then(
+          (sent) => pending.reject(sent ? error : notSent),
+          () => pending.reject(error),
+        );
+      }
+    }
   }
 
   async submitInteraction(
@@ -6490,14 +7707,10 @@ export class P2PGuestAdapter implements EngineAdapter {
     _actor: PlayerId,
   ): Promise<SubmitResult> {
     this.requireAuthenticatedSession();
-    return new Promise<SubmitResult>((resolve, reject) => {
-      const pending = this.parkPendingSubmission(resolve, reject);
-      this.send({
-        type: "interaction",
-        senderPlayerId: this.assignedPlayerId!,
-        submission,
-        requestId: pending.commandId ?? undefined,
-      });
+    return this.submitParked({
+      type: "interaction",
+      senderPlayerId: this.assignedPlayerId!,
+      submission,
     });
   }
 
@@ -6598,24 +7811,63 @@ export class P2PGuestAdapter implements EngineAdapter {
    *  — conditionally, but the host stamps every outbound frame — so this is
    *  not believed reachable.
    */
-  private sendStateAck(completedRequestId?: number): void {
+  private sendStateAck(completedRequestId?: number, ackedSayings?: SayingCompletionAck[]): void {
     if (this.cachedRevision === null) return;
     this.send({
       type: "state_ack",
       revision: this.cachedRevision,
       ...(completedRequestId !== undefined ? { completedRequestId } : {}),
+      ...(ackedSayings && ackedSayings.length > 0 ? { ackedSayings } : {}),
     });
+  }
+
+  /** Settle any pending direct sayings carried on an accepted or duplicate state
+   *  publication frame. Events and logs remain on the state publication path. */
+  private settleCompletedSayings(
+    completedSayings: SayingCompletion[] | undefined,
+    frameRevision: number | undefined,
+    dropped: boolean,
+    frameType: "state_update" | "state_withheld",
+  ): void {
+    if (!completedSayings || completedSayings.length === 0) return;
+    for (const entry of completedSayings) {
+      const key = sayingKey(entry.payment, entry.seq);
+      const pending = this.pendingSayings.get(key);
+      if (!pending) continue;
+      this.pendingSayings.delete(key);
+      clearTimeout(pending.timer);
+      let result: SubmitResult;
+      if (dropped && frameRevision !== undefined) {
+        result = this.droppedViewResult(frameRevision, entry.delivery === "advanced");
+      } else if (frameType === "state_withheld") {
+        result = { events: [], log_entries: [], delivery: "withheld" };
+      } else {
+        result = {
+          events: [],
+          log_entries: [],
+          ...(entry.delivery !== undefined ? { delivery: entry.delivery } : {}),
+        };
+      }
+      pending.resolve(result);
+    }
   }
 
   /**
    * The answer to a command whose own view was dropped as older than the cached
    * revision. Its own board is shown only when the delivered board is that very
-   * revision; a newer delivered board is a later pair, and when no delivered
-   * board reaches the revision the guest was never handed it.
+   * revision (never for a `completedRequestId` recovery receipt, whose command
+   * completed at an earlier revision than `revision`); a newer delivered board
+   * is a later pair, and when no delivered board reaches the revision the guest
+   * was never handed it.
    */
-  private droppedViewResult(revision: number): SubmitResult {
-    if (this.deliveredRevision !== null && revision === this.deliveredRevision) return { events: [], log_entries: [] };
-    if (this.deliveredRevision !== null && revision < this.deliveredRevision) {
+  private droppedViewResult(revision: number, isRecoveryReceipt = false): SubmitResult {
+    if (!isRecoveryReceipt && this.deliveredRevision !== null && revision === this.deliveredRevision) {
+      return { events: [], log_entries: [] };
+    }
+    if (
+      this.deliveredRevision !== null
+      && (isRecoveryReceipt ? revision <= this.deliveredRevision : revision < this.deliveredRevision)
+    ) {
       return { events: [], log_entries: [], delivery: "advanced" };
     }
     return { events: [], log_entries: [], delivery: "withheld" };
@@ -6790,6 +8042,9 @@ export class P2PGuestAdapter implements EngineAdapter {
     }
     if (!this.acceptsHostAuthority(msg)) return;
     switch (msg.type) {
+      case "saying_result":
+        this.settleSaying(msg);
+        break;
       case "player_latencies": {
         if (typeof msg.latencies !== "object" || msg.latencies === null || Array.isArray(msg.latencies)) return;
         const entries = Object.entries(msg.latencies);
@@ -6902,9 +8157,13 @@ export class P2PGuestAdapter implements EngineAdapter {
       case "state_update": {
         if (this.authenticatedSession !== session) return;
         const completedRequestId = msg.completedRequestId ?? msg.requestId;
+        const ackedSayings = msg.completedSayings?.map(({ payment, seq }) => ({ payment, seq }));
         // Duplicate/stale views still carry completion receipts, but must not
         // replay events or logs. A Full replacement for a withheld revision is
         // not a duplicate: the guest has never received that revision's board.
+        // Settle any matching receipt independently of `msg.saying`: stamped
+        // submissions settle only on their own id, so an uncorrelated saying
+        // broadcast still leaves parked commands untouched.
         if (
           msg.revision !== undefined
           && this.cachedRevision !== null
@@ -6915,10 +8174,11 @@ export class P2PGuestAdapter implements EngineAdapter {
           // this guest was never handed, unless a delivered board already covers it.
           this.settlePendingSubmission({
             kind: "resolve",
-            result: this.droppedViewResult(msg.revision),
+            result: this.droppedViewResult(msg.revision, msg.completedRequestId !== undefined),
           }, completedRequestId);
+          this.settleCompletedSayings(msg.completedSayings, msg.revision, true, "state_update");
           // Report the newer revision held, with only this frame's completion.
-          this.sendStateAck(completedRequestId);
+          this.sendStateAck(completedRequestId, ackedSayings);
           return;
         }
         this.cachedRevision = msg.revision ?? null;
@@ -6932,7 +8192,8 @@ export class P2PGuestAdapter implements EngineAdapter {
             ? { events: [], log_entries: [], delivery: "advanced" }
             : { events: msg.events, log_entries: msg.logEntries },
         }, completedRequestId);
-        this.sendStateAck(completedRequestId);
+        this.settleCompletedSayings(msg.completedSayings, msg.revision, false, "state_update");
+        this.sendStateAck(completedRequestId, ackedSayings);
         this.settleWithheld();
         // Recovery settles the old command, not this transition's payload.
         if (!settled || msg.completedRequestId !== undefined) {
@@ -6947,6 +8208,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       }
       case "state_withheld": {
         const completedRequestId = msg.completedRequestId ?? msg.requestId;
+        const ackedSayings = msg.completedSayings?.map(({ payment, seq }) => ({ payment, seq }));
         if (this.cachedRevision !== null && msg.revision <= this.cachedRevision) {
           // An older notice only bookkeeps. It still answers a command whose board
           // this guest was never handed, unless a delivered board already covers it.
@@ -6955,7 +8217,8 @@ export class P2PGuestAdapter implements EngineAdapter {
             kind: "resolve",
             result: covered ? { events: [], log_entries: [] } : { events: [], log_entries: [], delivery: "withheld" },
           }, completedRequestId);
-          this.sendStateAck(completedRequestId);
+          this.settleCompletedSayings(msg.completedSayings, msg.revision, true, "state_withheld");
+          this.sendStateAck(completedRequestId, ackedSayings);
           return;
         }
         this.cachedRevision = msg.revision;
@@ -6965,7 +8228,8 @@ export class P2PGuestAdapter implements EngineAdapter {
           kind: "resolve",
           result: { events: [], log_entries: [], delivery: "withheld" },
         }, completedRequestId);
-        this.sendStateAck(completedRequestId);
+        this.settleCompletedSayings(msg.completedSayings, msg.revision, false, "state_withheld");
+        this.sendStateAck(completedRequestId, ackedSayings);
         this.emit({ type: "stateDelivery", withheld: this.withheldState });
         break;
       }
@@ -7138,15 +8402,40 @@ export class P2PGuestAdapter implements EngineAdapter {
   }
 
   /** Only a completion echoing the parked request may take its slot and timer. */
-  private settlePendingSubmission(outcome: PendingSubmissionOutcome, requestId: unknown): boolean {
-    const pending = this.submissions.take(requestId);
+  private settlePendingSubmission(outcome: PendingSubmissionOutcome, requestId?: unknown): boolean {
+    // A session loss has no echoing completion: the slot empties regardless of
+    // which command it holds, and the caller's outcome settles from the send
+    // tracking below.
+    const pending = outcome.kind === "sessionLost"
+      ? this.submissions.drop()
+      : this.submissions.take(requestId);
     if (!pending) return false;
     if (this.pendingSubmissionTimer !== null) {
       clearTimeout(this.pendingSubmissionTimer);
       this.pendingSubmissionTimer = null;
     }
-    if (outcome.kind === "resolve") pending.resolve(outcome.result);
-    else pending.reject(outcome.error);
+    if (outcome.kind === "resolve") {
+      pending.resolve(outcome.result);
+      return true;
+    }
+    if (outcome.kind === "sessionLost") {
+      // The slot is released now, but the caller's outcome waits for the
+      // transport: only a send it reports as failed proves a no-send. A frame
+      // that was sent, or that may still leave the old session's FIFO, is in
+      // doubt — retrying it could apply the action twice.
+      const send = this.pendingSubmissionSend;
+      this.pendingSubmissionSend = null;
+      if (send === null) {
+        pending.reject(actionNotSentError());
+      } else {
+        void send.then(
+          (sent) => pending.reject(sent ? actionInDoubtError() : actionNotSentError()),
+          () => pending.reject(actionInDoubtError()),
+        );
+      }
+      return true;
+    }
+    pending.reject(outcome.error);
     return true;
   }
 
@@ -7173,6 +8462,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       "Superseded by a later submission before the host replied",
       true,
     ));
+    this.pendingSubmissionSend = null;
     const pending = this.submissions.claim(resolve, reject, true);
     this.pendingSubmissionTimer = setTimeout(() => {
       if (!this.submissions.release(pending)) return;
@@ -7247,8 +8537,9 @@ export class P2PGuestAdapter implements EngineAdapter {
 
   private handleHostDisconnect(session: PeerSession): void {
     if (session !== this.session) return;
-    this.rejectPendingSubmission(
-      new AdapterError("P2P_ERROR", "Host disconnected while submitting an action", true),
+    this.settlePendingSubmission({ kind: "sessionLost" });
+    this.rejectAllPendingSayings(
+      new AdapterError("P2P_ERROR", "Host disconnected while submitting a saying", true),
     );
     this.rejectPendingManaPaymentPreviews(
       new AdapterError("P2P_ERROR", "Host disconnected during mana-payment preview", true),
