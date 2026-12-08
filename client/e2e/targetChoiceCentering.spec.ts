@@ -36,7 +36,7 @@ async function loadTargetChoice(page: Page, log: "open" | "closed") {
 
 /** Offset of the buttons from the board column's middle, and how far they reach into the local plate. */
 const placement = (page: Page) => page.evaluate(() => {
-  const boxes = [...document.querySelectorAll("[data-board-choice-actions] button")].map((button) => button.getBoundingClientRect());
+  const boxes = Array.from(document.querySelectorAll("[data-board-choice-actions] button")).map((button) => button.getBoundingClientRect());
   const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
   const plate = document.querySelector('[data-player-hud="0"]')!.getBoundingClientRect();
   const left = Math.min(...boxes.map((box) => box.left));
