@@ -1,28 +1,32 @@
 import { act, cleanup, render } from "@testing-library/react";
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, type CSSProperties, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DeathShatter } from "../DeathShatter.tsx";
 import { MillRevealAnimation, type MillCard } from "../MillRevealAnimation.tsx";
 import { RippleRevealAnimation } from "../RippleRevealAnimation.tsx";
 
-const playback = vi.hoisted(() => ({ completions: [] as Array<() => void> }));
+const playback = vi.hoisted(() => ({ completions: [] as Array<(() => void) | undefined> }));
 
 vi.mock("framer-motion", async () => {
   // This hoisted factory runs before the file's React imports initialize.
   const { createElement } = await import("react");
-  function MotionDiv({ children, onAnimationComplete }: {
+  function MotionDiv({ children, onAnimationComplete, style }: {
     children?: ReactNode;
     onAnimationComplete?: () => void;
+    style?: CSSProperties;
   }) {
-    if (onAnimationComplete) playback.completions.push(onAnimationComplete);
+    if (style?.position === "fixed") playback.completions.push(onAnimationComplete);
     return createElement("div", null, children);
   }
   return { motion: { div: MotionDiv } };
 });
 
 // Unknown card backs need no invented card text or image lookup.
-const CARDS: MillCard[] = [{ objectId: 70, snapshot: null, colors: [] }];
+const CARDS: MillCard[] = [
+  { objectId: 70, snapshot: null, colors: [] },
+  { objectId: 71, snapshot: null, colors: [] },
+];
 const POSITION = { x: 40, y: 60, width: 63, height: 88 };
 const POINT = { x: 0, y: 0 };
 
@@ -31,12 +35,21 @@ function effect(kind: string, onComplete: () => void, timeScale = 1) {
     case "DeathShatter":
       return <DeathShatter position={POSITION} image={document.createElement("img")} timeScale={timeScale} onComplete={onComplete} />;
     case "MillRevealAnimation":
-      return <MillRevealAnimation cards={CARDS} timing={{ index: 0, size: 1, stepMs: 400 }} from={POINT} to={POINT} timeScale={timeScale} onComplete={onComplete} />;
+      return <MillRevealAnimation cards={CARDS} timing={{ index: 0, size: CARDS.length, stepMs: 400 }} from={POINT} to={POINT} timeScale={timeScale} onComplete={onComplete} />;
     case "RippleRevealAnimation":
       return <RippleRevealAnimation cards={CARDS} from={POINT} timeScale={timeScale} onComplete={onComplete} />;
     default:
       throw new Error(`Unknown effect: ${kind}`);
   }
+}
+
+function finalCardCompletion(kind: string) {
+  if (kind === "DeathShatter") return undefined;
+  expect(playback.completions).toHaveLength(CARDS.length);
+  expect(playback.completions[0]).toBeUndefined();
+  const complete = playback.completions.at(-1);
+  expect(complete).toBeTypeOf("function");
+  return complete!;
 }
 
 function visibility(hidden: boolean) {
@@ -66,6 +79,7 @@ describe.each(["DeathShatter", "MillRevealAnimation", "RippleRevealAnimation"])(
   it("finishes synchronously when the tab becomes hidden without advancing time", () => {
     const onComplete = vi.fn();
     render(effect(kind, onComplete));
+    const complete = finalCardCompletion(kind);
     expect(onComplete).not.toHaveBeenCalled();
 
     visibility(false);
@@ -76,7 +90,7 @@ describe.each(["DeathShatter", "MillRevealAnimation", "RippleRevealAnimation"])(
     visibility(false);
     visibility(true);
     act(() => {
-      for (const complete of playback.completions) complete();
+      complete?.();
       vi.advanceTimersByTime(5000);
     });
     expect(onComplete).toHaveBeenCalledTimes(1);
@@ -110,12 +124,12 @@ describe.each(["DeathShatter", "MillRevealAnimation", "RippleRevealAnimation"])(
   it("never completes after unmount, even from a late motion callback", () => {
     const onComplete = vi.fn();
     const { unmount } = render(effect(kind, onComplete));
-    const lateCompletions = [...playback.completions];
+    const complete = finalCardCompletion(kind);
     unmount();
 
     visibility(true);
     act(() => {
-      for (const complete of lateCompletions) complete();
+      complete?.();
       vi.advanceTimersByTime(5000);
     });
     expect(onComplete).not.toHaveBeenCalled();
@@ -139,5 +153,26 @@ describe.each(["DeathShatter", "MillRevealAnimation", "RippleRevealAnimation"])(
     visibility(true);
     expect(original).not.toHaveBeenCalled();
     expect(latest).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.each(["MillRevealAnimation", "RippleRevealAnimation"])("%s visible completion", (kind) => {
+  it("finishes on the final card's Motion callback before the safety deadline and ignores late callbacks after unmount", () => {
+    const onComplete = vi.fn();
+    const { unmount } = render(effect(kind, onComplete));
+    const complete = finalCardCompletion(kind)!;
+    expect(onComplete).not.toHaveBeenCalled();
+
+    act(() => complete());
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    visibility(true);
+    act(() => complete());
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    unmount();
+    act(() => {
+      complete();
+      vi.advanceTimersByTime(5000);
+    });
+    expect(onComplete).toHaveBeenCalledTimes(1);
   });
 });

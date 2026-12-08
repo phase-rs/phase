@@ -3,11 +3,17 @@ import type { CSSProperties, ReactNode } from "react";
 import type * as FramerMotion from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { GameEvent } from "../../../adapter/types.ts";
+import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
+import { director } from "../../../animation/director.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { lifeChangeImpactDelayMs, type StepEffect } from "../../../animation/types.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
 import { LifeTotal } from "../LifeTotal.tsx";
 
 interface LifeMotion {
@@ -21,6 +27,9 @@ interface LifeMotion {
 }
 
 const motionState = vi.hoisted(() => ({ reduced: false, totals: [] as LifeMotion[] }));
+const reducedMotionListeners = new Set<(event: MediaQueryListEvent) => void>();
+
+vi.mock("../../animation/ParticleCanvas.tsx", () => ({ ParticleCanvas: () => null }));
 
 vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof FramerMotion>();
@@ -30,7 +39,7 @@ vi.mock("framer-motion", async (importOriginal) => {
     motionState.totals.push({ initial, transition });
     return createElement("span", props, children);
   }
-  return { ...actual, useReducedMotion: () => motionState.reduced, motion: { ...actual.motion, span: MotionSpan } };
+  return { ...actual, motion: { div: actual.motion.div, span: MotionSpan } };
 });
 
 const preferences = usePreferencesStore.getState();
@@ -39,11 +48,25 @@ beforeEach(() => {
   vi.useFakeTimers();
   motionState.reduced = false;
   motionState.totals.length = 0;
+  reducedMotionListeners.clear();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    get matches() {
+      return query === "(prefers-reduced-motion: reduce)" && motionState.reduced;
+    },
+    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => reducedMotionListeners.add(listener),
+    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => reducedMotionListeners.delete(listener),
+    addListener: (listener: (event: MediaQueryListEvent) => void) => reducedMotionListeners.add(listener),
+    removeListener: (listener: (event: MediaQueryListEvent) => void) => reducedMotionListeners.delete(listener),
+  }));
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   useGameStore.setState({ gameState: buildGameState() });
   useAnimationStore.setState({ activeStep: null, pace: null, displayedLife: null });
   usePreferencesStore.setState({
     animationSpeedMultiplier: 1,
     pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1 },
+    cardAnimationStyle: "classic",
+    vfxQuality: "full",
   });
 });
 
@@ -53,6 +76,8 @@ afterEach(() => {
   useGameStore.getState().reset();
   usePreferencesStore.setState(preferences);
   vi.clearAllTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -94,6 +119,39 @@ function lifeTotal() {
   const total = screen.queryByText("20");
   expect(total).not.toBeNull();
   return total!;
+}
+
+function playCombatHit() {
+  // Phantom Monster is a 3/3 Illusion with printed text "Flying".
+  const attacker = gameObjectFactory.withId(11).named("Phantom Monster")
+    .creature(3, 3).ownedBy(1).params({
+      keywords: ["Flying"],
+      base_keywords: ["Flying"],
+      card_types: { subtypes: ["Illusion"] },
+    }).build();
+  const before = buildGameState({ objects: buildObjectMap(attacker) });
+  const after = { ...before, players: before.players.map(
+    (player) => player.id === 0 ? { ...player, life: 17 } : player,
+  ) };
+  useGameStore.setState({ gameState: before });
+  // deal_damage.rs applies the life loss (life.rs) before emitting the hit.
+  const events: GameEvent[] = [
+    { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: 17 } },
+    { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 3, is_combat: true } },
+    { type: "CombatDamageDealtToPlayer", data: { player_id: 0, source_amounts: [[11, 3]], total_damage: 3 } },
+  ];
+  const steps = normalizeEvents(events, {
+    preEventState: before,
+    pacingMultipliers: usePreferencesStore.getState().pacingMultipliers,
+  });
+  render(<>
+    <AnimationOverlay containerRef={{ current: null }} />
+    <LifeTotal playerId={0} />
+  </>);
+  let playback!: Promise<void>;
+  act(() => { playback = director.play({ steps, snapshotSeq: 1, state: after }); });
+  expect(useAnimationStore.getState().pace).toBe(1);
+  return { impactDelay: COMBAT_STRIKE_BANDS.medium.flightMs, playback };
 }
 
 describe("LifeTotal effects pacing", () => {
@@ -205,6 +263,75 @@ describe("LifeTotal effects pacing", () => {
     expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
     act(() => vi.advanceTimersByTime(800));
     expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
+  });
+
+  it("lands the normalized combat total and flash together after Effects rises from zero, for 800 ms at Director pace 1", async () => {
+    usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 } });
+    const { impactDelay, playback } = playCombatHit();
+
+    act(() => vi.advanceTimersByTime(impactDelay / 2));
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 },
+    }));
+    act(() => vi.advanceTimersByTime(impactDelay / 2 - 1));
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+    expect(screen.queryByText("17")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    const total = screen.getByText("17");
+    expect(total.classList.contains("bg-red-500/30")).toBe(true);
+    expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+
+    act(() => vi.advanceTimersByTime(799));
+    expect(total.classList.contains("bg-red-500/30")).toBe(true);
+    act(() => vi.advanceTimersByTime(1));
+    expect(total.classList.contains("bg-transparent")).toBe(true);
+    act(() => vi.advanceTimersByTime(useAnimationStore.getState().activeStep?.duration ?? 0));
+    await playback;
+  });
+
+  it("lands the normalized combat total without a flash when Effects is zero at contact", async () => {
+    usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 } });
+    const { impactDelay, playback } = playCombatHit();
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+
+    act(() => vi.advanceTimersByTime(impactDelay - 1));
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 },
+    }));
+    expect(screen.queryByText("17")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    const total = screen.getByText("17");
+    expect(total.classList.contains("bg-transparent")).toBe(true);
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 },
+    }));
+    expect(total.classList.contains("bg-red-500/30")).toBe(false);
+    act(() => vi.advanceTimersByTime(800));
+    expect(total.classList.contains("bg-transparent")).toBe(true);
+    act(() => vi.advanceTimersByTime(useAnimationStore.getState().activeStep?.duration ?? 0));
+    await playback;
+  });
+
+  it("drops the next number pop but keeps its colour cue when reduced motion is enabled while mounted", () => {
+    render(<LifeTotal playerId={0} />);
+    expect(motionState.totals.at(-1)?.initial).toEqual({ scale: 1.3 });
+    expect(motionState.totals.at(-1)?.transition?.duration).toBe(0.2);
+
+    act(() => {
+      motionState.reduced = true;
+      for (const listener of reducedMotionListeners) listener({ matches: true } as MediaQueryListEvent);
+    });
+    act(() => useAnimationStore.getState().enqueueSteps([{
+      duration: 300,
+      effects: [{ event: { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: 17 } }, duration: 300 }],
+    }], 1));
+    act(() => useAnimationStore.getState().recordDisplayedLife(
+      [0], 17, useGameStore.getState().engineCommitEpoch, 0, 1,
+    ));
+
+    expect(screen.getByText("17").classList.contains("bg-red-500/30")).toBe(true);
+    expect(motionState.totals.at(-1)?.initial).toBe(false);
+    expect(motionState.totals.at(-1)?.transition?.duration).toBe(0);
   });
 
   it("leaves no flash timer behind after unmount", () => {
