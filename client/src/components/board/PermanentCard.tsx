@@ -822,6 +822,12 @@ export const PermanentCard = memo(function PermanentCard({
   const tapTurnTransition = useMemo(() => ({
     type: "tween" as const, duration: 0.22 * effectPace, times: [0, 0.7, 1], ease: "easeOut" as const,
   }), [effectPace]);
+  // An edge keeps the pace it started with: a pacing change mid-edge must not
+  // restart the same turn (a second rotation start, or a snap back to `from`).
+  const tapTurnTransitionRef = useRef(tapTurnTransition);
+  useLayoutEffect(() => {
+    tapTurnTransitionRef.current = tapTurnTransition;
+  }, [tapTurnTransition]);
   const cardTransition = useMemo<Transition>(() => {
     const spring = PERMANENT_SPRING;
     if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring };
@@ -847,7 +853,7 @@ export const PermanentCard = memo(function PermanentCard({
     // tween's completion hands rotation back; the flash can expire before RAF.
     let cancelled = false;
     const turn = animateMotion(cardRef.current, { rotate: tapTurnTarget }, {
-      ...tapTurnTransition,
+      ...tapTurnTransitionRef.current,
       onComplete: () => {
         if (!cancelled) setCompletedTapTurn(sequence);
       },
@@ -856,7 +862,7 @@ export const PermanentCard = memo(function PermanentCard({
       cancelled = true;
       turn.stop();
     };
-  }, [tapEdgeActive, tapEdge?.sequence, tapTurnTarget, tapTurnTransition]);
+  }, [tapEdgeActive, tapEdge?.sequence, tapTurnTarget]);
 
   if (!obj) return null;
 
