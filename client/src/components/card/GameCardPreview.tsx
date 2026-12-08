@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import { usePreviewDismiss } from "../../hooks/usePreviewDismiss.ts";
@@ -34,6 +35,16 @@ export function GameCardPreview() {
   const isDragging = useUiStore((s) => s.isDragging);
   const shiftHeld = useUiStore((s) => s.shiftHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
+  // A replaced game reuses object ids, so an open inspection would carry over to
+  // whatever now has the id. Close it; looking again is a new inspection.
+  const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const inspectedSessionRef = useRef(sessionGeneration);
+  const dismissPreview = useUiStore((s) => s.dismissPreview);
+  useEffect(() => {
+    if (inspectedSessionRef.current === sessionGeneration) return;
+    inspectedSessionRef.current = sessionGeneration;
+    dismissPreview();
+  }, [sessionGeneration, dismissPreview]);
   const previewSource = useUiStore((s) => s.previewSource);
   // Card-preview behavior preference. In "shift" mode the preview only renders
   // while Shift is held; in "side" mode it docks to the screen edge.

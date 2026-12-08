@@ -293,6 +293,8 @@ describe("PlayerHand zoom source with the real preview", () => {
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
     expect(badge()).not.toBeNull();
     expect(badge()!.closest(".opacity-0, [aria-hidden]")).toBeNull();
+    // Only the paint is handed over: the face stays readable to assistive technology.
+    expect(face(container, 402).closest("[aria-hidden]")).toBeNull();
     const zoom = container.querySelector("[data-card-preview]")!;
     expect(zoom.querySelector('[data-testid="unimplemented-mechanics-badge"]')).not.toBeNull();
   });
@@ -312,11 +314,11 @@ describe("PlayerHand zoom source with the real preview", () => {
     const replacement = structuredClone(useGameStore.getState().gameState!);
     replacement.objects[402].name = name;
     act(() => useGameStore.setState({ gameSessionGeneration: session() + 1, gameState: replacement }));
-    expect(container.querySelector("[data-card-preview]")).not.toBeNull();
     expect(face(container, 402)).not.toHaveClass("opacity-0");
 
-    // Looking again, in the new game, takes the card as usual.
-    act(() => useUiStore.getState().dismissPreview());
+    // The inspection ends with its game, so looking again in the new one,
+    // without moving away first, takes the card as usual.
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
     await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
     hoverCard(container, 402);
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));

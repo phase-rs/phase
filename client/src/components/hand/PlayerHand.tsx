@@ -1099,7 +1099,7 @@ const HandCard = memo(function HandCard({
         style={{ x: displaceX }}
       >
         <AbilityChoiceRing objectId={objectId} />
-        <div data-hand-card-face aria-hidden={isZoomSource || undefined} className={isZoomSource ? "opacity-0" : undefined}>
+        <div data-hand-card-face className={isZoomSource ? "opacity-0" : undefined}>
         <CardImage
           cardName={cardName}
           size="normal"
