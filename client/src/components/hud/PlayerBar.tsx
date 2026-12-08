@@ -17,7 +17,6 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
-import { PhaseIconFor } from "../controls/phaseIcons.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
@@ -100,13 +99,12 @@ export function trailingContentShrank(
   );
 }
 
-/** The bar's slot: the dock layer, whose content box is the room the bar has
- *  and does not follow the bar's own content. Every box between the two is
- *  content-sized. The docked log narrows the layer and the action rail's
- *  reserve pads it, so observing it covers both. Outside the dock, the nearest
- *  positioned box stands in. */
+/** The bar's fit slot has the side-control padding; its parent owns the
+ *  independent width used to decide whether those controls fit beside it.
+ *  Observing the fit slot also catches Undo appearing or disappearing without
+ *  a resize of that parent. Outside the dock, use the nearest positioned box. */
 function findBarSlot(frame: HTMLElement): HTMLElement | null {
-  const slot = frame.closest<HTMLElement>("[data-player-bar-slot]");
+  const slot = frame.closest<HTMLElement>("[data-player-bar-fit-slot], [data-player-bar-slot]");
   if (slot !== null) return slot;
   let node = frame.parentElement;
   while (node) {
@@ -214,9 +212,6 @@ export function PlayerBar({
     return shown.find((tile) => tile.getAttribute("aria-label") === name)
       ?? shown.find((tile) => tile.dataset.phaseCurrent === "true")
       ?? shown[0]
-      // The narrowest bar shows no tile, only the popover that holds them.
-      ?? Array.from(contentRef.current?.querySelectorAll<HTMLElement>("button") ?? [])
-        .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"))
       ?? null;
   };
   const TargetCluster = onClick ? "button" : "div";
@@ -475,16 +470,11 @@ export function PlayerBar({
           {stepChip}
           <PhaseBarTiles />
         </div>
-        {/* Narrow: the current step alone, named. Collapsed lets this group
-            give room back first, and its step name truncates, so the life
-            block and the details trigger are never clipped away. */}
+        {/* Narrow: the current step alone, named while there is room. Its
+            group never shrinks below the 28px tile face. */}
         <div
           className={`${layout === "full" ? "hidden" : "flex"} ${
-            tight ? "min-w-0 shrink" : "shrink-0"
-          } ${
-            // Under 265px the current tile cannot sit beside the "more" button
-            // and the mode chips, so that button takes the tile's glyph.
-            tight && hasTile ? "@max-[264px]:hidden" : ""
+            tight ? `${hasTile ? "min-w-7" : "min-w-0"} shrink` : "shrink-0"
           } items-center gap-[6px] touch-tablet:mr-[10px]`}
         >
           {stepChip}
@@ -523,17 +513,7 @@ export function PlayerBar({
         {layout === "collapsed" ? (
           <PopoverMenu
             ariaLabel={t("playerBar.moreAria")}
-            // The trigger's description names the step its glyph may stand for.
-            triggerTitle={step.step}
             menuWidthPx={248}
-            triggerIcon={hasTile && step.phase != null ? (
-              <>
-                <span className="@max-[264px]:hidden">⋯</span>
-                <span data-bar-step-icon={step.phase} className="hidden text-white @max-[264px]:flex">
-                  <PhaseIconFor phase={step.phase} className="h-4 w-4" />
-                </span>
-              </>
-            ) : undefined}
             ownsActivationKeys
             // The trailing content is unmounted while collapsed, so a mana
             // spend or badge loss inside the popover is invisible to the

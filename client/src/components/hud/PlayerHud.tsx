@@ -36,22 +36,39 @@ interface PlayerHudProps {
   ref?: Ref<HTMLDivElement>;
 }
 
-/** The buttons beside the slim bar hang outside its box. The dock reserves
- *  their overhang on both sides, so the bar stays centred under the hand and
- *  the buttons stay clear of the action panel. */
+/** Collapsed touch content needs at most 258px plus 16px of bar chrome.
+ *  Round up so the phase face and both 44px chips never compete for room. */
+const MIN_SLIM_BAR_WIDTH_PX = 280;
+
+/** Fit against the slot BEFORE reserving the side column, never the bar.
+ *  When both cannot fit, dock the column below the bar and lift the hand and
+ *  bar together: no new control covers the hand or the action-rail reserve. */
 function reserveSideControls(column: HTMLDivElement | null) {
   const slot = column?.closest<HTMLElement>("[data-player-bar-slot]");
   const hud = column?.closest<HTMLElement>("[data-player-hud]");
-  if (!column || !slot || !hud || typeof ResizeObserver === "undefined") return;
+  const row = slot?.closest<HTMLElement>('[data-flex-zone="player-row"]');
+  if (!column || !slot || !hud || !row || typeof ResizeObserver === "undefined") return;
   const publish = () => {
-    const overhang = column.getBoundingClientRect().right - hud.getBoundingClientRect().right;
-    slot.style.setProperty("--hud-side-reserve", `${Math.max(0, Math.ceil(overhang))}px`);
+    const style = getComputedStyle(slot);
+    const available = slot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const scale = hud.offsetHeight ? hud.getBoundingClientRect().height / hud.offsetHeight : 1;
+    const bounds = column.getBoundingClientRect();
+    const reserve = column.childElementCount ? bounds.width + 4 * scale : 0;
+    const below = reserve > 0 && available < MIN_SLIM_BAR_WIDTH_PX * scale + reserve;
+    column.dataset.placement = below ? "below" : "side";
+    slot.style.setProperty("--hud-side-reserve", `${below ? 0 : Math.ceil(reserve)}px`);
+    // 12px between drawn boxes leaves the column's upper touch extension clear
+    // of the bar; its existing bottom padding contains the lower extension.
+    row.style.setProperty("--hud-side-lift", `${below ? Math.ceil(bounds.height + 12 * scale) : 0}px`);
   };
   const observer = new ResizeObserver(publish);
   observer.observe(column);
+  observer.observe(slot);
+  publish();
   return () => {
     observer.disconnect();
     slot.style.removeProperty("--hud-side-reserve");
+    row.style.removeProperty("--hud-side-lift");
   };
 }
 
@@ -181,14 +198,14 @@ export function PlayerHud({ ref }: PlayerHudProps) {
     </>
   );
   const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
-  // Keep tablet hit boxes 44px tall without growing the drawn buttons. The
-  // column reserves their rightward extension as well as their visible width.
+  // Keep tablet hit boxes 44px tall without growing the drawn buttons. A narrow
+  // slim-bar slot moves the same column below the bar, inside its width.
   const sideControls = (
     <div
       ref={slimBar ? reserveSideControls : undefined}
       data-player-hud-side-controls=""
       className={`pointer-events-none absolute left-full z-20 ml-1 flex flex-col items-start gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
-        slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"
+        slimBar ? "bottom-0 touch-tablet:pb-[11px] data-[placement=below]:bottom-auto data-[placement=below]:left-auto data-[placement=below]:right-0 data-[placement=below]:top-full data-[placement=below]:ml-0 data-[placement=below]:mt-3" : "top-1/2 -translate-y-1/2"
       }`}
     >
       <SandboxLifeCorrection />

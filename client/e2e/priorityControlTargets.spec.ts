@@ -52,20 +52,21 @@ const database = {
   },
 };
 
-async function loadControl(page: Page, seats = 2): Promise<Locator> {
+async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed"): Promise<Locator> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(() => {
+  await page.addInitScript((logPanelLastChoice) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, masterVolume: 0,
         sfxVolume: 0, musicVolume: 0, priorityPassingMode: "FullControl", cardPreviewMode: "side", boardBackground: "none",
+        ...(logPanelLastChoice ? { logPanelLastChoice } : {}),
       },
     }));
-  });
+  }, logPanelLastChoice);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats)));
@@ -166,7 +167,7 @@ test.describe("touch-tablet reach", () => {
     for (const seats of [3, 4]) {
       test(`chips, menu items, Undo and phase tiles reach 44px at ${viewport.width}x${viewport.height}, ${seats} seats`, async ({ page }) => {
         await page.setViewportSize(viewport);
-        const chip = await loadControl(page, seats);
+        const chip = await loadControl(page, seats, "open");
         expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
         const bar = page.locator("[data-player-bar-layout]");
         await expectReach44(chip);
@@ -180,9 +181,12 @@ test.describe("touch-tablet reach", () => {
         const undo = page.locator("[data-undo-button]");
         await expect(undo).toBeVisible();
         await expectReach44(undo);
+        const current = bar.locator('[data-phase-current="true"]:visible');
+        await expect(current).toHaveCount(1);
+        await expect(current).toBeVisible();
+        await expectReach44(current);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
-        // The narrowest bar has no tile of its own; its stops are in the popover.
-        if (await tiles.count()) await expectReach44(tiles);
+        await expectReach44(tiles);
         const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
         if (await overflow.count()) {
           await overflow.first().click();
@@ -192,6 +196,9 @@ test.describe("touch-tablet reach", () => {
         } else {
           await expect(tiles).toHaveCount(11);
         }
+        await page.keyboard.press("Escape");
+        await undo.click();
+        await expect(undo).toBeHidden();
       });
     }
   }

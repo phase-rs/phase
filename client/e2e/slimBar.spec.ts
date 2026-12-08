@@ -157,6 +157,7 @@ test("the hand and the bar keep clear of an action rail that Flex Layout scales 
 for (const [width, height, log, seats] of [
   [1024, 768, "closed", 2],
   [1024, 768, "open", 2],
+  [1024, 1366, "open", 2],
   [1366, 1024, "closed", 2],
   [1366, 1024, "open", 2],
   [1024, 768, "open", 4],
@@ -173,9 +174,21 @@ for (const [width, height, log, seats] of [
     await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
     await expect(buttons).toHaveCount(1);
     await expect.poll(clickable).toEqual([true]);
-    // Nor may making room for them squeeze the bar: a tight table gives up the
-    // centring first.
-    expect((await page.locator("[data-player-bar-layout]").boundingBox())!.width).toBeGreaterThan(220);
+    const bar = page.locator("[data-player-bar-layout]");
+    const current = bar.locator('[data-phase-current="true"]:visible');
+    await expect(current).toHaveCount(1);
+    await expect(current).toBeVisible();
+    await current.click({ trial: true });
+    const missed = await current.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+      return [[cx - 15, cy], [cx + 15, cy], [cx, cy - 15], [cx, cy + 15]]
+        .some(([x, y]) => !button.contains(document.elementFromPoint(x, y)));
+    });
+    expect(missed, "the current phase keeps its 32px mouse target").toBe(false);
+    expect((await bar.boundingBox())!.width).toBeGreaterThan(220);
+    await buttons.first().click();
+    await expect(buttons).toHaveCount(0);
   });
 }
 
@@ -313,7 +326,7 @@ test("a life change amount rising out of the bar is not clipped", async ({ page 
 
 test.describe("the bar's controls on a touch tablet", () => {
   test.use({ hasTouch: true });
-  for (const [width, height] of [[1024, 768], [1366, 1024]] as const) {
+  for (const [width, height] of [[1024, 768], [1024, 1366], [1366, 1024]] as const) {
     for (const log of ["open", "closed"] as const) {
       test(`take a finger at ${width}x${height} with the log ${log}`, async ({ page }) => {
         await load(page, width, height, log);
@@ -324,17 +337,26 @@ test.describe("the bar's controls on a touch tablet", () => {
         await expectReach44(side);
         await expectReach44(bar.getByTestId("bar-mode-chip"));
         await expectReach44(bar.getByTestId("bar-manual"));
-        // The step the click moved to has reached the bar, and its row fits once
-        // the slot has settled: the row is read after the change, not during it.
-        // The narrowest bar names the step by the glyph on its "more" button.
-        await expect(bar.locator('[data-phase-current][aria-label*="ombat"]:visible, [data-bar-step-icon*="Combat"]:visible')).toHaveCount(1);
+        // Undo must leave the real current-phase tile visible and unobstructed.
+        const current = bar.locator('[data-phase-current="true"]:visible');
+        await expect(current).toHaveCount(1);
+        await expect(current).toBeVisible();
+        await expect(current).toHaveAttribute("aria-label", /ombat/);
+        await expectReach44(current);
+        if (width === 1024 && log === "open") {
+          await expect(page.locator("[data-player-hud-side-controls]")).toHaveAttribute("data-placement", "below");
+          const barBox = (await bar.boundingBox())!, undoBox = (await side.first().boundingBox())!;
+          expect(undoBox.y + undoBox.height / 2 - 22).toBeGreaterThanOrEqual(barBox.y + barBox.height);
+          expect(undoBox.x).toBeGreaterThanOrEqual(barBox.x);
+          expect(undoBox.x + undoBox.width + 8).toBeLessThanOrEqual(barBox.x + barBox.width + 1);
+        }
         await page.waitForTimeout(1500);
         expect(await bar.locator("[data-hud-bar-content]").evaluate(
           (node) => node.scrollWidth - node.clientWidth,
         )).toBeLessThanOrEqual(0);
-        // The narrowest bar has no tile of its own; its stops are in the popover.
+        expect(await barLayouts(page)).toHaveLength(1);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
-        if (await tiles.count()) await expectReach44(tiles);
+        await expectReach44(tiles);
         const triggers = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
         if (await triggers.count()) {
           await expectReach44(triggers);
@@ -343,6 +365,9 @@ test.describe("the bar's controls on a touch tablet", () => {
           await expect(stops).toHaveCount(11);
           await expectReach44(stops);
         }
+        await page.keyboard.press("Escape");
+        await side.first().click();
+        await expect(side).toHaveCount(0);
       });
     }
   }
