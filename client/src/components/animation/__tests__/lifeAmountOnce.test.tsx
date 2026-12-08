@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
-import { CARD_SLAM_FLIGHT_MS } from "../../../animation/types.ts";
+import { CARD_SLAM_FLIGHT_MS, GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS } from "../../../animation/types.ts";
 import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -278,6 +278,9 @@ describe("each hit paints its own amount at its own impact", () => {
       it("a grouped flurry lands a loss that a replaced result separates from its hit", () => {
         const { paints } = record(replacedFlurry, ["-1", "-12"]);
         expect(paints.map(({ amount }) => amount)).toEqual(["-12"]);
+        // The seat lands on 8 on the flurry's impact, with its number.
+        expect(paints[0].at).toBeGreaterThanOrEqual(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS);
+        expect(paints[0].total).toBe(8);
         expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(8);
       });
 
