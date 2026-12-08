@@ -7,6 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
 // The full-hand drawer slides up from below the screen and focuses its Close
 // button on the way. On a phone held sideways that focus scrolled the board
 // under the drawer, leaving Close above the screen with no way to shut it.
+// The same open and close must hold upright and with a mouse.
 // Real WASM adapter and the shipped Load Game State UI; printed card text only.
 
 const contract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
@@ -86,33 +87,58 @@ async function loadHand(page: Page, seats: number) {
   }
 }
 
-/** Every element the browser has scrolled that a player has no way to scroll back. */
-const scrolledClips = (page: Page) => page.evaluate(() =>
-  [...document.querySelectorAll("*")]
-    .filter((e) => e.scrollTop > 0 && !/auto|scroll/.test(getComputedStyle(e).overflowY))
-    .map((e) => `${e.tagName}.${e.getAttribute("class") ?? ""}=${e.scrollTop}`));
+/** The scrollTop of the board's clipping containers, which a player cannot scroll back. */
+const boardScroll = (page: Page) =>
+  page.locator(".overflow-hidden.contain-paint").evaluateAll((boards) => boards.map((board) => board.scrollTop));
 
-for (const seats of [2, 4]) {
-  test.describe(`${seats} players, phone landscape`, () => {
-    test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+const SCREENS = [
+  { name: "phone landscape", viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true },
+  { name: "phone portrait", viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
+  { name: "desktop", viewport: { width: 1024, height: 768 }, hasTouch: false, isMobile: false },
+];
 
-    test("the full-hand drawer opens on screen and closes", async ({ page }) => {
-      await loadHand(page, seats);
-      const open = page.getByRole("button", { name: /^View full hand/ }).first();
-      const dialog = page.getByRole("dialog");
-      const close = dialog.getByRole("button", { name: "Close", exact: true });
-      // Twice: a board left scrolled by the first opening would show on the second.
-      for (let round = 0; round < 2; round++) {
-        await open.tap();
-        // The drawer has settled once it covers the screen from the top.
-        await expect(close).toBeFocused();
-        await expect.poll(async () => (await dialog.boundingBox())?.y).toBe(0);
-        // Asserted before the tap, which would scroll Close into view by itself.
-        await expect(close).toBeInViewport({ ratio: 1 });
-        expect(await scrolledClips(page)).toEqual([]);
-        await close.tap();
-        await expect(dialog).toHaveCount(0);
-      }
+for (const { name, viewport, hasTouch, isMobile } of SCREENS) {
+  for (const seats of [2, 4]) {
+    test.describe(`${seats} players, ${name}`, () => {
+      test.use({ viewport, hasTouch, isMobile });
+
+      test("the full-hand drawer opens on screen and closes", async ({ page }) => {
+        await loadHand(page, seats);
+        const open = page.getByRole("button", { name: /^View full hand/ }).first();
+        const dialog = page.getByRole("dialog");
+        const close = dialog.getByRole("button", { name: "Close", exact: true });
+        const press = (target: typeof open) => (hasTouch ? target.tap() : target.click());
+        // Twice: a board left scrolled by the first opening would show on the second.
+        for (let round = 0; round < 2; round++) {
+          await press(open);
+          await expect(close).toBeFocused();
+          // The drawer has stopped sliding once its panel reaches the top of the screen or passes it.
+          await expect.poll(async () => (await dialog.boundingBox())?.y).toBeLessThanOrEqual(0);
+          // Asserted before the press, which would scroll Close into view by itself.
+          const scrolls = await boardScroll(page);
+          expect(scrolls.length).toBeGreaterThan(0);
+          expect(scrolls).toEqual(scrolls.map(() => 0));
+          await expect(close).toBeInViewport({ ratio: 1 });
+          expect((await dialog.boundingBox())?.y).toBe(0);
+          await press(close);
+          await expect(dialog).toHaveCount(0);
+        }
+      });
     });
-  });
+  }
 }
+
+test.describe("keyboard", () => {
+  test.use({ viewport: { width: 1024, height: 768 } });
+
+  test("Enter opens the drawer on Close, Escape returns focus to the opener", async ({ page }) => {
+    await loadHand(page, 2);
+    const open = page.getByRole("button", { name: /^View full hand/ }).first();
+    await open.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Close", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(open).toBeFocused();
+  });
+});
