@@ -466,7 +466,23 @@ fn admits_choice_anchor(effect: &Effect, anchor: Option<&TurnOrderAnchor>) -> bo
                 )
             )
         }
-        Some(TurnOrderAnchor::Player(_)) => false,
+        Some(TurnOrderAnchor::Player(
+            ControllerRef::SpecificPlayer { .. }
+            | ControllerRef::Opponent
+            | ControllerRef::ScopedPlayer
+            | ControllerRef::TargetPlayer
+            | ControllerRef::TargetOpponent
+            | ControllerRef::DeclaredPlayer { .. }
+            | ControllerRef::ParentTargetController
+            | ControllerRef::EventTargetController
+            | ControllerRef::ParentTargetOwner
+            | ControllerRef::DefendingPlayer { .. }
+            | ControllerRef::SourceChosenPlayer
+            | ControllerRef::ChosenPlayer { .. }
+            | ControllerRef::TriggeringPlayer
+            | ControllerRef::EnchantedPlayer
+            | ControllerRef::ActivePlayer,
+        )) => false,
     }
 }
 

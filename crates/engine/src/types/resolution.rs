@@ -4557,6 +4557,16 @@ impl ResolutionStack {
         }
     }
 
+    /// Mutable counterpart to [`Self::active_per_player_zone_choice`].
+    pub(crate) fn active_per_player_zone_choice_mut(
+        &mut self,
+    ) -> Option<&mut PendingPerPlayerZoneChoice> {
+        match self.frames.last_mut() {
+            Some(ResolutionFrame::PerPlayerZoneChoice(frame)) => Some(frame),
+            Some(_) | None => None,
+        }
+    }
+
     /// Consume exactly the active per-player zone-choice frame.
     pub fn take_active_per_player_zone_choice(
         &mut self,

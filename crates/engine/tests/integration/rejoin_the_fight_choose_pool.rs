@@ -10,19 +10,21 @@
 //! collects distinct answers before the final instruction returns the set.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-
-const REJOIN_THE_FIGHT: &str = "Mill three cards. Then starting with the next opponent in turn order, each opponent chooses a creature card in your graveyard that hasn't been chosen. Return each card chosen this way to the battlefield under your control.";
+use engine::types::zones::Zone;
 
 /// Every pool the resolution offered, in prompt order, with the chooser.
 fn drive(
     runner: &mut GameRunner,
     spell: engine::types::identifiers::ObjectId,
 ) -> Vec<(PlayerId, Vec<String>)> {
-    let mut commit = runner.cast(spell).free_cast().commit();
+    let mut commit = runner.cast(spell).commit();
     let mut offers: Vec<(PlayerId, Vec<String>)> = Vec::new();
 
     for _ in 0..80 {
@@ -78,9 +80,14 @@ fn board() -> (GameRunner, engine::types::identifiers::ObjectId) {
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PreCombatMain);
 
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Rejoin the Fight", false, REJOIN_THE_FIGHT)
-        .id();
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let spell = scenario.add_real_card(P0, "Rejoin the Fight", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..6)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
 
     for name in ["Buried Alpha", "Buried Beta", "Buried Gamma"] {
         scenario.add_creature_to_graveyard(P0, name, 2, 2);

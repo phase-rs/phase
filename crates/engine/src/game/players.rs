@@ -176,6 +176,13 @@ pub(crate) struct SubstituteChooserElection {
     pub candidates: Vec<PlayerId>,
 }
 
+/// CR 800.4g: whether a substitute for a departed chooser must, if possible,
+/// be another opponent of the object's controller.
+pub(crate) enum SubstituteChooserPreference {
+    Unrestricted,
+    PreserveOpponentRelation { original: PlayerId },
+}
+
 /// The election of a substitute chooser for a choice that `object` — the
 /// resolution carrier — requires of a player who has left (see
 /// [`SubstituteChooserElection`]).
@@ -183,7 +190,11 @@ pub(crate) fn substitute_chooser_election(
     state: &GameState,
     object: &StackEntry,
 ) -> SubstituteChooserElection {
-    substitute_chooser_election_with_preference(state, object, false)
+    substitute_chooser_election_with_preference(
+        state,
+        object,
+        SubstituteChooserPreference::Unrestricted,
+    )
 }
 
 /// CR 800.4g: an opponent's choice goes to another opponent of the object’s
@@ -191,7 +202,7 @@ pub(crate) fn substitute_chooser_election(
 pub(crate) fn substitute_chooser_election_with_preference(
     state: &GameState,
     object: &StackEntry,
-    original_opponent: bool,
+    preference: SubstituteChooserPreference,
 ) -> SubstituteChooserElection {
     let controller = super::stack::resolving_object_controller(state, object);
     let elector = if is_alive(state, controller) {
@@ -203,10 +214,13 @@ pub(crate) fn substitute_chooser_election_with_preference(
         .into_iter()
         .filter(|&player| is_alive(state, player))
         .collect();
-    if original_opponent
-        && candidates
-            .iter()
-            .any(|&player| is_opponent(state, controller, player))
+    if matches!(
+        preference,
+        SubstituteChooserPreference::PreserveOpponentRelation { original }
+            if is_opponent(state, controller, original)
+    ) && candidates
+        .iter()
+        .any(|&player| is_opponent(state, controller, player))
     {
         candidates.retain(|&player| is_opponent(state, controller, player));
     }

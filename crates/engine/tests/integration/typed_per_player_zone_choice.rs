@@ -18,7 +18,7 @@ use engine::types::game_state::{
     PersistedRestoreFinalization, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::{ObjectId, TrackedSetId};
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -1526,6 +1526,138 @@ fn sadistic_recursively_replaces_a_departed_substitute() {
     }
     assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
     assert!(state.active_per_player_zone_choice().is_none());
+}
+
+#[test]
+fn sadistic_prefers_live_controllers_opponents_after_commandeer_ends() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    scene.at_phase(Phase::PreCombatMain);
+    let own = scene.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let earlier = scene.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    let final_pick = scene.add_creature(P2, "Second creature", 2, 2).id();
+    let spell = scene.add_real_card(P0, "Sadistic Shell Game", Zone::Hand, db);
+    let commandeer = scene.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    scene.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scene.with_mana_pool(
+        P1,
+        (0..7)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scene.build();
+    runner.cast(spell).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(commandeer).target_object(spell).commit();
+    for _ in 0..8 {
+        if runner.state().objects[&commandeer].zone == Zone::Graveyard {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority).unwrap(),
+            WaitingFor::OptionalEffectChoice { .. } => runner
+                .act(GameAction::DecideOptionalEffect { accept: false })
+                .unwrap(),
+            ref other => panic!("unexpected Commandeer prompt: {other:?}"),
+        };
+    }
+    assert_eq!(runner.state().objects[&commandeer].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&spell].controller, P1);
+    for _ in 0..4 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+
+    let state = runner.state_mut();
+    for actor in [P2, P0] {
+        prompt(state, actor, vec![own, earlier, final_pick]);
+        pick(state, actor, &[earlier]);
+    }
+    prompt(state, P1, vec![own, earlier, final_pick]);
+    assert_eq!(
+        state
+            .active_per_player_zone_choice()
+            .unwrap()
+            .ability
+            .controller,
+        P1
+    );
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    // CR 800.4a + CR 800.4g: the spell returns to P0, so P0 elects another
+    // opponent to make P1's pending choice.
+    assert_eq!(state.objects[&spell].controller, P0);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P0, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P2])
+    );
+    elect(state, P0, P2);
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
+        panic!(
+            "expected the substitute's choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    let mut offered = cards.clone();
+    offered.sort();
+    let mut expected = [earlier, final_pick];
+    expected.sort();
+    assert_eq!(offered, expected);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P1)
+    );
+    assert_public_history(
+        state,
+        &[
+            answer(P2, earlier, Some("Grizzly Bears")),
+            answer(P0, earlier, Some("Grizzly Bears")),
+        ],
+    );
+
+    let mut forged = state.clone();
+    let WaitingFor::ChooseFromZoneChoice { cards, .. } = &mut forged.waiting_for else {
+        unreachable!()
+    };
+    cards.push(own);
+    let error = apply(
+        &mut forged,
+        P2,
+        GameAction::SelectCards { cards: vec![own] },
+    )
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("invalid answer for the current public choice"));
+
+    let result = apply(
+        state,
+        P2,
+        GameAction::SelectCards {
+            cards: vec![final_pick],
+        },
+    )
+    .unwrap();
+    assert_batch(
+        &result.events,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        &[earlier, final_pick],
+    );
+    assert_eq!(state.objects[&own].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&earlier].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&final_pick].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.active_per_player_zone_choice().is_none());
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
 #[test]

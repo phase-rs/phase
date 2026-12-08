@@ -7964,7 +7964,12 @@ fn shared_battlefield_choice_filter(
             verify(nom_primitives::parse_core_type, |ty| {
                 *ty == CoreType::Creature
             }),
-            opt(preceded(tag(" "), tag("you don't control"))),
+            opt(preceded(
+                tag(" "),
+                verify(nom_target::parse_controller_phrase, |phrase| {
+                    phrase.form == ControllerForm::Negated
+                }),
+            )),
         ),
         opt(tag(".")),
     ))

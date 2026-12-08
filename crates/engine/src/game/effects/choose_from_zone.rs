@@ -1467,7 +1467,7 @@ fn advance_per_player_iteration(
             // next player in turn order after them — elects another player to
             // make it. The pending pool (`current`) is carried through the
             // election unchanged.
-            let election = per_player_substitute_election(state, ability, &spec, owner)?;
+            let election = per_player_substitute_election(state, &spec, owner)?;
             if election.candidates.is_empty() {
                 return advance_per_player_iteration(
                     state,
@@ -1615,19 +1615,19 @@ pub(crate) fn answer_per_player_order(
 /// use the resolving object’s current controller authority.
 fn per_player_substitute_election(
     state: &GameState,
-    ability: &ResolvedAbility,
     spec: &PerPlayerSpec,
     original: PlayerId,
 ) -> Result<players::SubstituteChooserElection, EffectError> {
     let object = state.resolving_stack_entry.as_ref().ok_or_else(|| {
         EffectError::InvalidParam("no resolution carrier owns this election".into())
     })?;
-    let original_opponent = matches!(spec.chooser, ZoneChoiceChooser::Each(_))
-        && players::is_opponent(state, ability.controller, original);
+    let preference = if matches!(spec.chooser, ZoneChoiceChooser::Each(_)) {
+        players::SubstituteChooserPreference::PreserveOpponentRelation { original }
+    } else {
+        players::SubstituteChooserPreference::Unrestricted
+    };
     Ok(players::substitute_chooser_election_with_preference(
-        state,
-        object,
-        original_opponent,
+        state, object, preference,
     ))
 }
 
@@ -1647,7 +1647,7 @@ pub(crate) fn answer_substitute_chooser(
     let original = frame
         .current
         .ok_or_else(|| EffectError::InvalidParam("no pending chooser to substitute".into()))?;
-    let election = per_player_substitute_election(state, &frame.ability, &spec, original)?;
+    let election = per_player_substitute_election(state, &spec, original)?;
     if !matches!(&state.waiting_for,
         WaitingFor::ChooseFromZoneOpponentChooser { player, .. } if *player == election.elector
     ) || !election.candidates.contains(&elected)
@@ -1846,6 +1846,25 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
         return Ok(false);
     }
 
+    if matches!(
+        frame.ability.effect,
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        }
+    ) {
+        // CR 109.5 + CR 800.4a: bind the recomputed pool to the object's
+        // controller after control effects granted to departing players end.
+        super::rebind_parked_ability_to_live_controller(state, |state| {
+            Some(
+                state
+                    .resolution_stack
+                    .active_per_player_zone_choice_mut()?
+                    .ability
+                    .as_mut(),
+            )
+        });
+    }
     let pending = state
         .take_active_per_player_zone_choice()
         .expect("the active per-player frame was just read")
