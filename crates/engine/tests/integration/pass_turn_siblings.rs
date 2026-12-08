@@ -7,6 +7,7 @@
 //! what a spectator's envelope carries. Printed cards from the integration
 //! fixture only; every row goes through `apply` and `GameRunner`.
 
+use super::pass_turn_teams::recommended;
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
 use engine::game::derived_views::{derive_views, ClientGameStateRef};

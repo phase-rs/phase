@@ -9783,7 +9783,7 @@ mod tests {
             ),
             Err(error) => panic!("the spent submission must be refused as stale, got: {error:?}"),
             Ok(_) => panic!("the same submission is spent once"),
-        }
+        };
     }
 
     #[test]

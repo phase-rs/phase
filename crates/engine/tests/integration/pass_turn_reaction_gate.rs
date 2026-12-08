@@ -2695,10 +2695,13 @@ fn pass_turn_offer(
     runner: &mut GameRunner,
     viewer: Option<PlayerId>,
 ) -> Option<InteractionSubmission> {
-    let _ = bind_interaction_authority(
-        runner.state_mut(),
-        InteractionSessionId("pass-turn".to_string()),
-    );
+    if runner.state().interaction_session_id.is_none() {
+        bind_interaction_authority(
+            runner.state_mut(),
+            InteractionSessionId("pass-turn".to_string()),
+        )
+        .expect("bind the scenario's interaction authority once");
+    }
     let state = runner.state();
     let filtered = filter_state_for_viewer(state, viewer.unwrap_or(P1));
     derive_filtered_views(state, &filtered, viewer).pass_turn_submission

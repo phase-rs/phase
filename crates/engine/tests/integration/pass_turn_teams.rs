@@ -107,7 +107,7 @@ fn published_response(runner: &mut GameRunner, viewer: PlayerId) -> Option<u64> 
 }
 
 /// Whether the engine recommends `viewer` passes now.
-fn recommended(runner: &mut GameRunner, viewer: PlayerId) -> bool {
+pub(super) fn recommended(runner: &mut GameRunner, viewer: PlayerId) -> bool {
     let _ = bind_interaction_authority(
         runner.state_mut(),
         InteractionSessionId("pass-turn-teams".to_string()),
@@ -1509,7 +1509,8 @@ fn pass_turn_cancel_seats_are_published_to_the_installer_through_its_filtered_vi
 /// installer's mode now is. P0 armed P1 explicitly; P0 switches to Standard
 /// (the record and its authoritative meaning are kept; a preference write
 /// cannot downgrade them), P1's own cancel still leaves it and P0's cancel
-/// withdraws it; switching back to "Fewer stops" does not revive it.
+/// withdraws it; switching back to "Fewer stops" does not revive it. CR 117.3d:
+/// cancellation keeps the held window until the controller explicitly passes.
 #[test]
 fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
     let Some(db) = shared_card_db() else { return };
@@ -1542,7 +1543,15 @@ fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
 
     apply(runner.state_mut(), P0, GameAction::CancelAutoPass).expect("P0 cancels");
     assert!(!runner.state().auto_pass.contains_key(&P1));
-    assert!(runner.state().pass_turn_shortcuts.is_empty());
+    assert!(
+        record(&runner, P1).is_some_and(|record| record.released_window.is_some()),
+        "cancellation keeps the held window, not the request"
+    );
+    assert_eq!(published_cancel_seats(&mut runner, P0), Vec::<u8>::new());
+    assert!(
+        !recommended(&mut runner, P0),
+        "the controller keeps the window"
+    );
 
     apply(
         runner.state_mut(),
@@ -1554,8 +1563,18 @@ fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
     .expect("P0 switches back");
     assert!(
         !runner.state().auto_pass.contains_key(&P1)
-            && runner.state().pass_turn_shortcuts.is_empty(),
+            && record(&runner, P1).is_some_and(|record| record.released_window.is_some()),
         "switching back does not revive the cancelled request"
+    );
+    assert!(
+        !recommended(&mut runner, P0),
+        "switching back does not pass the kept window"
+    );
+    apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("the controller explicitly passes the controlled seat's window");
+    assert!(
+        runner.state().pass_turn_shortcuts.is_empty(),
+        "the explicit pass consumes the kept window"
     );
 }
 

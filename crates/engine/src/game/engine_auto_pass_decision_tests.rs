@@ -7927,7 +7927,7 @@ fn pass_turn_record_is_attributed_to_the_controller_in_every_mode() {
         assert_eq!(record.installer, PlayerId(0));
         assert_eq!(state.auto_pass.get(&PlayerId(1)), Some(&record.mode));
         assert!(
-            state.pass_turn_shortcuts.get(&PlayerId(0)).is_none(),
+            !state.pass_turn_shortcuts.contains_key(&PlayerId(0)),
             "the controller's own seat is not written"
         );
     }
