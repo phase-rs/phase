@@ -1339,6 +1339,7 @@ fn pass_turn_a_departed_controller_cannot_skip_the_owners_attack() {
     for owner_mode in [
         PriorityPassingMode::SkipLowUseWindows,
         PriorityPassingMode::Standard,
+        PriorityPassingMode::AutoPass,
     ] {
         let (mut runner, elves) = armed_at_a_controlled_declaration(db, owner_mode);
 
@@ -1391,4 +1392,61 @@ fn pass_turn_a_live_controllers_request_still_skips_the_attack() {
         "the declaration was submitted"
     );
     assert!(!runner.state().objects[&elves].tapped);
+}
+
+/// CR 805.5b + CR 117.3d: the recurring-trigger hand-back keeps P2's window,
+/// but P3's standing Auto-pass still records its own pass on the same team.
+/// Worldgorger Dragon and Animate Dead produce the loop through their printed
+/// enters/leaves abilities, as in the two-seat hand-back regressions.
+#[test]
+fn pass_turn_loop_hand_back_does_not_strand_an_auto_pass_teammate() {
+    let Some(db) = shared_card_db() else { return };
+    let p3 = PlayerId(3);
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    set_mode(&mut runner, P1, PriorityPassingMode::AutoPass);
+    set_mode(&mut runner, P2, PriorityPassingMode::SkipLowUseWindows);
+    set_mode(&mut runner, p3, PriorityPassingMode::AutoPass);
+    drop(runner.cast(animate).target_object(dragon).commit());
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes Animate Dead");
+    assert_eq!(waiting_player(&runner), P2, "P1 passed from its own mode");
+    apply(runner.state_mut(), P2, armed()).expect("P2 arms over Animate Dead");
+    assert_eq!(waiting_player(&runner), P0, "Animate Dead resolved");
+    assert!(record(&runner, P2).is_some(), "P2's request is armed");
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            },
+        },
+    )
+    .expect("P0 runs its own turn-boundary request");
+
+    assert_eq!(waiting_player(&runner), P2);
+    let top = runner.state().stack.back().expect("the recurring trigger");
+    assert_eq!(top.controller, P0);
+    let top_id = top.id.0;
+    assert_eq!(published_response(&mut runner, P2), Some(top_id));
+    assert!(!recommended(&mut runner, P2), "P2 must decide");
+    assert!(
+        runner.state().priority_passes.contains(&p3),
+        "the hand-back did not strand P3's standing pass"
+    );
+    assert!(!runner.state().priority_passes.contains(&P2));
+    assert!(runner.state().auto_pass.contains_key(&P2));
 }

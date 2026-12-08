@@ -3194,7 +3194,7 @@
       "FullControl": "Zatrzymuje grę za każdym razem, gdy otrzymujesz priorytet.",
       "Standard": "Zatrzymuje grę, gdy możesz coś zrobić, oraz w wybranych przez ciebie krokach.",
       "SkipLowUseWindows": "Dodatkowo pomija przy pustym stosie krok utrzymania, dobierania i końcowy w każdej turze, nawet gdy masz natychmiastowy czar lub zdolność do użycia. Twoje zatrzymania nadal działają.",
-      "AutoPass": "Przekazuje priorytet, dopóki przeciwnik nie umieści czaru lub zdolności na stosie, nie staniesz przed wyborem albo nie wyłączysz tego trybu."
+      "AutoPass": "Przekazuje priorytet w każdym oknie, także w odpowiedzi na czary i zdolności przeciwników. Zatrzymuje się tylko przy decyzjach, których gra wymaga od ciebie, albo do wyłączenia trybu."
     }
   }
 }

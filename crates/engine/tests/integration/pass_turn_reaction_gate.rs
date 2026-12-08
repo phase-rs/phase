@@ -4,9 +4,9 @@
 //!
 //! Cards (printed text, from the integration fixture): Lightning Bolt
 //! ("Lightning Bolt deals 3 damage to any target."), Counterspell ("Counter
-//! target spell."). Every other mode, and every request that is not armed, is
-//! the request it always was: its first window is passed unconditionally and an
-//! opposing object on top ends the run.
+//! target spell."). UnlessResponse only changes "Fewer stops": other modes
+//! still pass the first window unconditionally. Standard stops at opposing
+//! objects; standing Auto-pass passes them even with a bounded request.
 
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
@@ -247,11 +247,13 @@ fn pass_turn_other_modes_pass_the_first_window_unconditionally() {
         PriorityPassingMode::AutoPass,
     ] {
         let (mut runner, bolt) = board(db, true);
-        set_mode(&mut runner, P0, mode);
         runner.act(GameAction::PassPriority).expect("P0 passes");
         cast_bolt(&mut runner, bolt, P0);
         runner.act(GameAction::PassPriority).expect("P1 passes");
         assert_eq!(waiting_player(&runner), P0, "{mode:?}: reach guard");
+        // Select at installation: standing Auto-pass would otherwise consume
+        // this response window before the request could be installed.
+        set_mode(&mut runner, P0, mode);
 
         runner.act(armed()).expect("P0 installs the request");
 
@@ -441,6 +443,56 @@ fn pass_turn_follows_the_live_mode_after_install() {
 
     assert_eq!(waiting_player(&runner), P0, "base: the mode was read live");
     assert_eq!(runner.life(P0), 20);
+}
+
+/// Switching to Auto-pass restores its ordinary phase-stop semantics: a stop
+/// consumed under Fewer stops ends the request and retires its record.
+#[test]
+fn pass_turn_switch_to_auto_pass_retires_the_consumed_record_at_a_stop() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+    runner
+        .act(GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::PreCombatMain,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        })
+        .expect("P0 sets a stop");
+    runner.act(armed()).expect("P0 arms at the stop");
+    assert_eq!(
+        record(&runner, P0).and_then(|rec| rec.consumed_step),
+        Some(Phase::PreCombatMain),
+        "reach guard: Fewer stops consumed this stop"
+    );
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("P0 selects Auto-pass while P1 holds priority");
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(waiting_player(&runner), P0);
+    assert_eq!(runner.life(P0), 20, "finishing the request stops this run");
+    assert!(!runner.state().auto_pass.contains_key(&P0));
+    assert!(record(&runner, P0).is_none(), "the record retires too");
+    // CR 117.3d + CR 117.4: the standing mode still authorizes the response
+    // window, despite Counterspell, and its ordinary pass resolves Bolt.
+    let actions = engine::ai_support::legal_actions(runner.state());
+    assert!(engine::ai_support::auto_pass_recommended_for_viewer(
+        runner.state(),
+        P0,
+        &actions,
+    ));
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes Bolt");
+    assert_eq!(runner.life(P0), 17);
 }
 
 /// Sync lag: an armed request that arrives before the seat's mode does is the
