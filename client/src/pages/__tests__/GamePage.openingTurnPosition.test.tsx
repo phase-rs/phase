@@ -471,6 +471,75 @@ describe("GamePage opening turn position", () => {
       expect(dispatchMock).toHaveBeenCalledTimes(1);
     });
 
+    it("relocks the bottom-card prompt when a card leaves and returns under the same id", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      expect(openingCards().every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+
+      // The last card left the hand and came back (CR 400.7: a new object under
+      // the same id). Both moves arrive in one snapshot: same ids, same order.
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 106: { ...state.objects[106], incarnation: 1 } },
+      } }));
+      expect(openingCards()).toHaveLength(7);
+      expect(openingCards().every((card) => (card as HTMLButtonElement).disabled)).toBe(true);
+
+      // Only the returned card deals again: its old element unmounted, so its
+      // new deal is the last of seven pending completions.
+      expect(dealAnimations.size).toBe(7);
+      finishDeal(6, 7);
+      expect(openingCards().every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+    });
+
+    it("drops a selected card that leaves the hand, so Confirm cannot submit it", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      fireEvent.click(openingCards()[6]);
+      const confirm = () => screen.queryByRole("button", { name: "Confirm Selection" }) as HTMLButtonElement;
+      expect(confirm().disabled).toBe(false);
+
+      // Sandbox Tools → Remove Object takes the selected card out of the hand.
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        players: state.players.map((player) => player.id === 0
+          ? { ...player, hand: player.hand.filter((id) => id !== 106) }
+          : player),
+      } }));
+      expect(openingCards()).toHaveLength(6);
+      expect(confirm().disabled).toBe(true);
+      fireEvent.click(confirm());
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      fireEvent.click(openingCards()[0]);
+      expect(confirm().disabled).toBe(false);
+      fireEvent.click(confirm());
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(dispatchMock.mock.calls[0])).not.toContain("106");
+    });
+
+    it("re-deals a review hand whose card returns under the same id in the same order", () => {
+      dealOpeningHand(OPEN_ROUND);
+      renderGamePage();
+      finishDeal();
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).not.toBeNull();
+
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 106: { ...state.objects[106], incarnation: 1 } },
+      } }));
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+      finishDeal(0, 6);
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+      finishDeal();
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).not.toBeNull();
+    });
+
     it("keeps review actions hidden when the hand returns to an earlier order mid-deal", () => {
       dealOpeningHand(OPEN_ROUND);
       renderGamePage();
