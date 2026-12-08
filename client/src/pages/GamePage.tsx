@@ -2716,7 +2716,9 @@ function MulliganDecisionPrompt({
   // when this prompt stays mounted (free reveals and Serum Powder included).
   // Buttons show once the last card lands, or at once for an empty hand.
   const [dealtHand, setDealtHand] = useState<string | null>(null);
-  const handKey = player?.hand.join(",") ?? "";
+  // Keyed by occurrence (id + incarnation, CR 400.7): a card that left and came
+  // back under the same id is a new card and deals again.
+  const handKey = player?.hand.map((id) => `${id}:${objects?.[id]?.incarnation ?? 0}`).join(",") ?? "";
   // Each new hand key remounts the cards and replays the deal, so a completion
   // recorded for an earlier generation of the same key (A → B → A) is dropped.
   const [dealGeneration, setDealGeneration] = useState(handKey);
@@ -3033,7 +3035,11 @@ function MulliganBottomCardsPrompt({
   // the end mid-deal cannot strand it. A card stays landed while it stays in
   // hand (its element is kept, so it never deals again); a card that joins the
   // hand, as a sandbox draw can, must land before the prompt unlocks.
-  const [landedIds, setLandedIds] = useState<ReadonlySet<number>>(() => new Set());
+  // Keyed by occurrence (id + incarnation, CR 400.7), so a card that leaves and
+  // returns under the same id, even between two rendered snapshots, deals again.
+  const [landedIds, setLandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleSelectedCard = useUiStore((s) => s.toggleSelectedCard);
+  const handIds = player?.hand.join(",") ?? "";
 
   // Issue #1546: `selectedCardIds` is a single store array shared with targeting,
   // convoke, and tap-for-mana overlays. If a prior overlay left a stale selection
@@ -3045,6 +3051,12 @@ function MulliganBottomCardsPrompt({
     clearSelectedCards();
     return () => clearSelectedCards();
   }, [clearSelectedCards]);
+  // A selected card that leaves the hand (a sandbox removal) leaves the
+  // selection too, so Confirm never submits a card the engine would reject.
+  useEffect(() => {
+    const hand = new Set(handIds.split(",").filter(Boolean).map(Number));
+    for (const id of selectedCardIds) if (!hand.has(id)) toggleSelectedCard(id);
+  }, [handIds, selectedCardIds, toggleSelectedCard]);
 
   if (!player || !objects) return null;
 
@@ -3057,15 +3069,18 @@ function MulliganBottomCardsPrompt({
     .filter(Boolean);
   // A card that leaves the hand forgets its landing, so if it returns (and
   // remounts) it must land again.
-  const inHand = new Set(handObjects.map((obj) => obj.id));
-  if ([...landedIds].some((id) => !inHand.has(id))) {
-    setLandedIds(new Set([...landedIds].filter((id) => inHand.has(id))));
+  const occurrence = (obj: { id: number; incarnation?: number }) => `${obj.id}:${obj.incarnation ?? 0}`;
+  const inHand = new Set(handObjects.map(occurrence));
+  if ([...landedIds].some((key) => !inHand.has(key))) {
+    setLandedIds(new Set([...landedIds].filter((key) => inHand.has(key))));
   }
-  const buttonsVisible = handObjects.every((obj) => landedIds.has(obj.id));
-  const markLanded = (id: number) => {
-    setLandedIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+  const buttonsVisible = handObjects.every((obj) => landedIds.has(occurrence(obj)));
+  const markLanded = (key: string) => {
+    setLandedIds((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
   };
-  const isReady = buttonsVisible && selectedCardIds.length === count;
+  const handIdSet = new Set(handObjects.map((obj) => obj.id));
+  const isReady = buttonsVisible && selectedCardIds.length === count
+    && selectedCardIds.every((id) => handIdSet.has(id));
 
   const handleConfirm = () => {
     onChoose(selectedCardIds.join(","));
@@ -3127,7 +3142,7 @@ function MulliganBottomCardsPrompt({
               const isSelected = selectedCardIds.includes(obj.id);
               return (
                 <motion.button
-                  key={obj.id}
+                  key={occurrence(obj)}
                   onClick={() => cycleSelectedCard(obj.id, count)}
                   disabled={!buttonsVisible}
                   className={`flex-shrink-0 rounded-[18px] p-1 transition hover:z-50 ${
@@ -3146,7 +3161,7 @@ function MulliganBottomCardsPrompt({
                     ease: "easeOut",
                   }}
                   whileHover={buttonsVisible ? { scale: 1.06, y: -12 } : undefined}
-                  onAnimationComplete={() => markLanded(obj.id)}
+                  onAnimationComplete={() => markLanded(occurrence(obj))}
                   {...(buttonsVisible ? hoverProps(obj.id) : {})}
                 >
                   <CardImage
