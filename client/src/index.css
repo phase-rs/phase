@@ -129,9 +129,7 @@
 
 :root {
   --screen-scale: 1;
-  /* The corner column grows more gently than the rest of the furniture: at full
-     screen scale its buttons crowded large screens. 1080p is unchanged. */
-  --corner-scale: calc(1 + (var(--screen-scale) - 1) * 0.6);
+  --corner-scale: var(--screen-scale);
   --card-size-scale: 1;
   --card-viewport-scale: 1;
   --art-crop-viewport-scale: 1;
@@ -538,8 +536,7 @@ select.select-dark option {
     position: absolute;
     top: 50%;
     left: 50%;
-    width: 100%;
-    min-width: 2.75rem;
+    width: max(100%, min(2.75rem, var(--pile-hit-width, 2.75rem)));
     height: 100%;
     min-height: 2.75rem;
     translate: -50% -50%;
@@ -577,11 +574,16 @@ select.select-dark option {
 
 @media (min-width: 1200px) {
   :root {
-    /* Above 1080p, keep the shipped face's share of the tighter viewport axis.
-       Tall viewports (aspect ratio 10:11 or narrower) keep the caps set below. */
-    --card-base: max(clamp(4.5rem, calc((5.9vw + 12vh) / 2), 7.25rem), min(10.74vh, 6.04vw));
+    --card-base: clamp(4.5rem, calc((5.9vw + 12vh) / 2), 7.25rem);
     --card-radius: 8px;
-    --art-crop-base: max(clamp(6.5rem, calc((8.2vw + 15.5vh) / 2), 10rem), min(14.82vh, 8.33vw));
+    --art-crop-base: clamp(6.5rem, calc((8.2vw + 15.5vh) / 2), 10rem);
+  }
+}
+
+@media (min-width: 1920px) and (min-height: 1080px) {
+  :root {
+    --card-base: calc(7.25rem * var(--screen-scale));
+    --art-crop-base: calc(10rem * var(--screen-scale));
   }
 }
 

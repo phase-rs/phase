@@ -1526,10 +1526,10 @@ function GamePageContent({
   } as CSSProperties;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
     ? { "--card-w": "28px", "--card-h": "39px" }
-    : { "--card-w": "clamp(45px, 4.5vw, 70px)", "--card-h": "clamp(63px, 6.3vw, 98px)" };
+    : { "--card-w": "calc(clamp(45px, 4.5vw, 70px) * var(--screen-scale))", "--card-h": "calc(clamp(63px, 6.3vw, 98px) * var(--screen-scale))" };
   const pileSize = isMobile
     ? { width: "38px", height: "53px" }
-    : { width: "clamp(45px, 4.5vw, 70px)", height: "clamp(63px, 6.3vw, 98px)" };
+    : { width: "var(--card-w)", height: "var(--card-h)" };
   const handleViewZone = useCallback(
     (
       zone: "graveyard" | "exile" | "library",

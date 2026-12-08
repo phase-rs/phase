@@ -204,12 +204,12 @@ export function BattlefieldZoneOverflow({
 // values are a floor — card content (mana/type chips) still expands the tile.
 // Support runs wider and taller than lands because it carries type-count chips.
 const LANDS_TILE_MIN: CSSProperties = {
-  minWidth: "calc(var(--card-base) * 1.07)",
-  minHeight: "calc(var(--card-base) * 0.46)",
+  minWidth: "calc(var(--card-base) / var(--screen-scale) * 1.07)",
+  minHeight: "calc(var(--card-base) / var(--screen-scale) * 0.46)",
 };
 const SUPPORT_TILE_MIN: CSSProperties = {
-  minWidth: "calc(var(--card-base) * 1.32)",
-  minHeight: "calc(var(--card-base) * 0.54)",
+  minWidth: "calc(var(--card-base) / var(--screen-scale) * 1.32)",
+  minHeight: "calc(var(--card-base) / var(--screen-scale) * 0.54)",
 };
 
 // Fixed, readable card size for the scrollable creature grid. Big enough to
@@ -512,7 +512,7 @@ function ZoneSummaryTile({
     // handle outside the scaled node would stay at the unscaled corner.)
     <span
       data-board-surface=""
-      className={`relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
+      className={`game-scaled-chrome relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
       style={
         summaryScale !== 1
           ? {

@@ -108,12 +108,12 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
 
   return (
     <div
-      className={`relative z-10 flex min-w-0 items-center justify-end rounded-sm border shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${rootStateChrome} ${rootTargetChrome} ${
+      className={`game-scaled-chrome relative z-10 flex min-w-0 items-center justify-end rounded-sm border shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${rootStateChrome} ${rootTargetChrome} ${
         isValidPlayerTarget ? "ring-1 ring-cyan-300/55" : ""
       }`}
       data-testid={`opponent-seat-header-${playerId}`}
       data-player-hud={String(playerId)}
-      style={{ borderTopColor: `${seatColor}aa` }}
+      style={{ borderTopColor: `${seatColor}aa`, zoom: "var(--split-chrome-scale, var(--screen-scale))" }}
     >
       <NextUpBadge
         playerId={playerId}
@@ -265,7 +265,7 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
       {onKickPlayer && (
         <button
           type="button"
-          className="touch-hit relative z-20 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-red-950/70 text-[12px] font-bold text-red-200 ring-1 ring-red-400/30 hover:bg-red-800"
+          className={`${isValidPlayerTarget ? "" : "touch-hit "}relative z-20 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-red-950/70 text-[12px] font-bold text-red-200 ring-1 ring-red-400/30 hover:bg-red-800`}
           aria-label={t("opponentHud.kickPlayer", { seat: playerId + 1 })}
           title={t("opponentHud.kickPlayerTooltip")}
           onClick={(event) => {

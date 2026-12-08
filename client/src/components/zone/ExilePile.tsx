@@ -38,7 +38,7 @@ export function ExilePile({ playerId, onClick, size }: ExilePileProps) {
   return (
     <button
       onClick={(event) => onClick(event.currentTarget)}
-      className={`touch-hit touch-wide group relative cursor-pointer ${hasSelectableCards ? "ring-2 ring-amber-400/60 rounded-lg shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]" : ""}`}
+      className={`touch-hit group relative shrink-0 cursor-pointer ${hasSelectableCards ? "ring-2 ring-amber-400/60 rounded-lg shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]" : ""}`}
       title={t("zone.exileTitle", { count })}
       data-exile-pile={playerId}
       data-grouped-ids={visibleExileObjectIds.length > 0 ? visibleExileObjectIds.join(" ") : undefined}
@@ -69,7 +69,7 @@ export function ExilePile({ playerId, onClick, size }: ExilePileProps) {
           </span>
         </div>
       </div>
-      <div className="absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-950 text-[9px] font-bold text-indigo-200 ring-1 ring-indigo-500/60">
+      <div className="game-scaled-chrome absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-950 text-[9px] font-bold text-indigo-200 ring-1 ring-indigo-500/60">
         {count}
       </div>
     </button>

@@ -354,7 +354,7 @@ export function PlayerArea({
       // Staggered/expanded copies already reserve their offsets in layout.
       // Inspect every member, not just the collapsed representative.
       if (group.count >= GROUP_COLLAPSE_THRESHOLD) {
-        const badge = `${PERMANENT_BADGE_OUTSET_PX}px`;
+        const badge = `calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--screen-scale))`;
         starts.push(badge);
         ends.push(badge);
         inlines.push(badge);
@@ -375,7 +375,7 @@ export function PlayerArea({
     // BattlefieldRow's one-line footprint includes 8px of layout slack. Fit a
     // whole swept attachment group, not the combined height of all rows: other
     // rows and wrapped lines must still overflow and remain scrollable.
-    const paintHeight = `calc(var(${faceVar}-h) * ${scale} + ${layoutBlock + 8}px + ${blockStart} + ${blockEnd})`;
+    const paintHeight = `calc(var(${faceVar}-h) * ${scale} + ${layoutBlock}px * var(--screen-scale) + 8px + ${blockStart} + ${blockEnd})`;
     return {
       paddingBlockStart: blockStart,
       paddingBlockEnd: blockEnd,

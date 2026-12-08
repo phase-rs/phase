@@ -260,7 +260,13 @@ export const GameBoard = memo(function GameBoard({
             {opponents.length > 0 ? (
               <div
                 className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"
-                style={{ gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))` }}
+                // Dense split columns retain main's header/rail height rather
+                // than consume wrapped creature rows. Column count is sizing
+                // input, independent of measured cards: no feedback loop.
+                style={{
+                  gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))`,
+                  "--split-chrome-scale": opponents.length > 3 ? 1 : "var(--screen-scale)",
+                } as React.CSSProperties}
               >
                 {opponents.map((opponentId) => (
                   <OpponentSeatPane

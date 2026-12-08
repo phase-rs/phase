@@ -108,14 +108,20 @@ export function BattlefieldRow({
     const el = containerRef.current?.parentElement;
     if (!el) return;
     const observer = new ResizeObserver(([entry]) => {
+      // Above 1080p, spend the split lane's existing inter-row gap before
+      // shrinking a width-bound creature to make room for growing pile rails.
+      // Cards are bottom-aligned, so this only uses empty space above the lane.
+      const gap = splitOverview && screenScale() > 1 && el.parentElement
+        ? Number.parseFloat(getComputedStyle(el.parentElement).rowGap) || 0
+        : 0;
       setContainerSize({
         width: entry.contentRect.width,
-        height: entry.contentRect.height,
+        height: entry.contentRect.height + gap,
       });
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [rowType, hasGroups, fixedSize]);
+  }, [rowType, hasGroups, fixedSize, splitOverview]);
 
   useEffect(() => {
     const currentGroupIds = new Set(groups.map((group) => group.ids[0]));
@@ -146,11 +152,10 @@ export function BattlefieldRow({
   /** Minimum readable card height — below this, switch to multi-row wrapping.
    *  Lowered on compact-height (landscape phones) so creatures stay single-row
    *  in the limited vertical space rather than wrapping into a tiny grid.
-   *  Split panes drop lower still: `cardHFromHeight` already guarantees the
-   *  wrapped rows fit the band, and it's only the up-clamp to this floor that
-   *  can break containment — 44px matches the pane's mini-card scale, so the
-   *  clamp stops firing for any band tall enough to matter. */
-  const MIN_CARD_H = splitOverview ? 44 : isCompactHeight ? 56 : 80;
+   *  Split panes use their smaller 1080p floor in the same coordinate scale
+   *  as their cards. Leaving that threshold at 44px makes a larger viewport
+   *  switch a wrapped board back to one tiny row. */
+  const MIN_CARD_H = splitOverview ? 44 * viewportScale : isCompactHeight ? 56 : 80;
   /** Maximum creature card height — prevents oversized cards with few creatures */
   const MAX_CARD_H = isCompactHeight ? 90 : Math.round(150 * viewportScale);
   let creatureWrap = false;

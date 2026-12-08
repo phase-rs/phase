@@ -31,7 +31,7 @@ const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Arti
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker" | "zone-counts" | "linked-exile";
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "bolt" | "crowded";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -53,16 +53,16 @@ const invasionTrigger = {
   },
 };
 
-function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: "lands" | "support" = "lands") {
+function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: "lands" | "support" = "lands") {
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
   const onStack = scene === "stack" || scene === "stack-creature";
   const trigger = scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
   const objects = [
-    boardObject("forest", 1, 0, "Hand"),
+    boardObject(scene === "bolt" ? "lightning bolt" : "forest", 1, 0, "Hand"),
     ...(scene === "planeswalker" ? opponents.map((seat) => boardObject("jace beleren", 101 + seat, seat, "Battlefield", {
       loyalty: 3, base_loyalty: 3, counters: { loyalty: 3 }, entered_battlefield_turn: 0,
     })) : []),
-    ...Array.from({ length: scene === "empty" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker" ? 1 : seats }, (_, seat) =>
+    ...Array.from({ length: scene === "empty" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker" || scene === "linked-exile" ? 1 : seats }, (_, seat) =>
       boardObject("grizzly bears", 101 + seat, seat, "Battlefield", {
         ...(scene ? { entered_battlefield_turn: 0 } : {}),
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
@@ -71,15 +71,23 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     ...(scene === "pair" ? opponents.map((seat) => boardObject("grizzly bears", 170 + seat, seat, "Battlefield", {
       entered_battlefield_turn: 0,
     })) : []),
+    ...(scene === "crowded" ? opponents.flatMap((seat) => Array.from({ length: 7 }, (_, index) =>
+      boardObject("grizzly bears", 500 + seat * 20 + index, seat, "Battlefield", {
+        entered_battlefield_turn: 0, counters: { P1P1: index + 1 },
+      }))) : []),
     ...(attachmentZone === "support" || scene === "commanders" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
       ...(scene === "tapped" || scene === "pair" ? { tapped: true } : {}),
       attachments: attachmentZone === "lands" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
     }))),
+    ...(scene === "crowded" ? opponents.flatMap((seat) => Array.from({ length: 7 }, (_, index) =>
+      boardObject("forest", 700 + seat * 20 + index, seat, "Battlefield", {
+        counters: { P1P1: index + 1 },
+      }))) : []),
     ...opponents.flatMap((seat) => Array.from({ length: auraCount }, (_, index) =>
       boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
         attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
       }))),
-    ...((scene === "tapped" || scene === "pair" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle ? [] :
+    ...(scene === "linked-exile" || ((scene === "tapped" || scene === "pair" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle) ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
         attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
@@ -93,29 +101,49 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     ...(scene === "commanders" ? opponents.map((seat) => boardObject("isamaru, hound of konda", 160 + seat, seat, "Command", {
       is_commander: true,
     })) : []),
+    ...(scene === "linked-exile" ? [
+      boardObject("nightveil specter", 121, 1, "Battlefield", {
+        entered_battlefield_turn: 0, attachments: [198],
+      }),
+      boardObject("song of the dryads", 198, 0, "Battlefield", { attached_to: { type: "Object", data: 121 } }),
+    ] : []),
+    ...(scene === "dock-badges" ? [
+      boardObject("sorin, lord of innistrad", 195, 0, "Battlefield", { loyalty: 3, base_loyalty: 3 }),
+      boardObject("progenitus", 197, 1, "Battlefield", { is_commander: true, entered_battlefield_turn: 0 }),
+    ] : []),
     ...(scene === "zone-counts" || scene === "linked-exile" ? opponents.flatMap((seat) => [
-      boardObject("forest", 180 + seat, seat, "Exile"),
-      boardObject("forest", 190 + seat, seat, scene === "linked-exile" ? "Exile" : "Graveyard"),
+      boardObject("forest", 180 + seat, scene === "linked-exile" ? 0 : seat, "Exile"),
+      boardObject("forest", 190 + seat, scene === "linked-exile" ? 0 : seat, scene === "linked-exile" ? "Exile" : "Graveyard"),
     ]) : []),
-    ...(scene === "zone-counts" ? [boardObject("lantern of insight", 194, 0)] : []),
+    ...(scene === "zone-counts" ? [boardObject("lantern of insight", 400, 0)] : []),
     ...libraries.slice(0, seats).flat(),
   ];
   return {
     ...nativeDefaults,
     rng_seed: 1,
+    ...(seats === 8 || scene === "dock-badges" ? { format_config: {
+      ...("format_config" in nativeDefaults ? nativeDefaults.format_config as object : {}),
+      format: seats === 8 ? "CommanderDraft" : "Commander",
+      starting_life: 40, deck_size: seats === 8 ? { type: "Minimum", data: 60 } : { type: "Exactly", data: 100 },
+      min_players: seats === 8 ? 3 : 2, max_players: seats,
+      uses_commander: true, command_zone: true, singleton: seats !== 8, commander_damage_threshold: 21,
+    } } : {}),
     players: libraries.slice(0, seats).map((library, id) => ({
       ...nativePlayerDefaults, id, library: library.map((object) => object.id), hand: id === 0 ? [1] : [],
       graveyard: scene === "zone-counts" && id > 0 ? [190 + id] : [],
+      ...(scene === "linked-exile" && id === 0 ? { life: 16 } : {}),
     })),
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: objects.filter((object) => object.zone === "Battlefield").map((object) => object.id),
     command_zone: objects.filter((object) => object.zone === "Command").map((object) => object.id),
     exile: objects.filter((object) => object.zone === "Exile").map((object) => object.id),
-    // Layout-only restored links: WASM still publishes the live ghost projection.
+    // Nightveil connects twice, then Song of the Dryads makes it a Forest:
+    // the source and its linked ghosts now belong in the scrollable land row.
     exile_links: scene === "linked-exile" ? opponents.flatMap((seat) => [180 + seat, 190 + seat].map((id) => ({
       exiled_id: id, source_id: 120 + seat, kind: "TrackedBySource",
     }))) : [],
+    ...(scene === "dock-badges" ? { commander_damage: [{ player: 0, commander: 197, damage: 10 }] } : {}),
     next_object_id: onStack ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
     stack: onStack ? [{
       id: 400, source_id: 140, controller: 0,
@@ -138,7 +166,45 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     } : {}),
   };
 }
+
+// The generated database is also what the running WASM adapter consumes.
+// Normalize only the persistence fixture's P/T representation.
+const printedCards = JSON.parse(readFileSync(new URL("../public/card-data.json", import.meta.url), "utf8")) as Record<string, {
+  name: string; mana_cost: unknown; card_type: unknown;
+  power: { value: number } | null; toughness: { value: number } | null;
+  loyalty: string | null; defense: string | null; oracle_text: string;
+  abilities: unknown[]; triggers: unknown[]; static_abilities: unknown[]; replacements: unknown[]; keywords: unknown[];
+}>;
+function printedCard(key: string) {
+  const card = printedCards[key];
+  if (!card) throw new Error(`Missing printed review card: ${key}`);
+  return { ...card, power: card.power === null ? null : String(card.power.value), toughness: card.toughness === null ? null : String(card.toughness.value) };
+}
+// Presentation-only snapshots match the measurement fixture: retain printed
+// characteristics/keywords without executable entry or activation definitions.
+function printedLayoutCard(key: string) {
+  const card = printedCard(key);
+  return { ...card, abilities: [], triggers: [], static_abilities: [], replacements: [] };
+}
 const database = {
+  "nightveil specter": printedCard("nightveil specter"),
+  "sorin, lord of innistrad": printedCard("sorin, lord of innistrad"),
+  progenitus: printedCard("progenitus"),
+  "lightning bolt": printedCard("lightning bolt"),
+  "song of the dryads": printedCard("song of the dryads"),
+  island: printedLayoutCard("island"),
+  swamp: printedLayoutCard("swamp"),
+  plains: printedLayoutCard("plains"),
+  mountain: printedLayoutCard("mountain"),
+  "restless reef": printedLayoutCard("restless reef"),
+  "multiversal passage": printedLayoutCard("multiversal passage"),
+  "serra angel": printedLayoutCard("serra angel"),
+  "llanowar elves": printedLayoutCard("llanowar elves"),
+  "wurmcoil engine": printedLayoutCard("wurmcoil engine"),
+  "birds of paradise": printedLayoutCard("birds of paradise"),
+  "sol ring": printedLayoutCard("sol ring"),
+  pacifism: printedLayoutCard("pacifism"),
+  "baylen, the haymaker": printedLayoutCard("baylen, the haymaker"),
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" },
     card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
@@ -248,6 +314,24 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "isamaru, hound of konda": { cardId: 8, color: ["White"] },
   "jace beleren": { cardId: 9, color: ["Blue"] },
   "lantern of insight": { cardId: 10, color: [] },
+  "nightveil specter": { cardId: 11, color: ["Blue", "Black"] },
+  "sorin, lord of innistrad": { cardId: 12, color: ["White", "Black"] },
+  progenitus: { cardId: 13, color: ["White", "Blue", "Black", "Red", "Green"] },
+  "lightning bolt": { cardId: 14, color: ["Red"] },
+  "song of the dryads": { cardId: 15, color: ["Green"] },
+  island: { cardId: 16, color: [] },
+  swamp: { cardId: 17, color: [] },
+  plains: { cardId: 18, color: [] },
+  mountain: { cardId: 19, color: [] },
+  "restless reef": { cardId: 20, color: ["Blue", "Black"] },
+  "multiversal passage": { cardId: 21, color: [] },
+  "serra angel": { cardId: 22, color: ["White"] },
+  "llanowar elves": { cardId: 23, color: ["Green"] },
+  "wurmcoil engine": { cardId: 24, color: [] },
+  "birds of paradise": { cardId: 25, color: ["Green"] },
+  "sol ring": { cardId: 26, color: [] },
+  pacifism: { cardId: 27, color: ["White"] },
+  "baylen, the haymaker": { cardId: 28, color: ["Red", "Green", "White"] },
 };
 
 function boardObject(
@@ -266,6 +350,8 @@ function boardObject(
     card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
     power, base_power: power, toughness, base_toughness: toughness,
+    defense: card.defense === null ? null : Number(card.defense),
+    base_defense: card.defense === null ? null : Number(card.defense),
     loyalty: card.loyalty, base_loyalty: card.loyalty,
     color: identity.color, base_color: identity.color,
     keywords: card.keywords, base_keywords: card.keywords,
@@ -278,15 +364,71 @@ function boardObject(
     ...overrides,
   };
 }
-const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, index) =>
+const libraries = Array.from({ length: 8 }, (_, seat) => Array.from({ length: 20 }, (_, index) =>
   boardObject("forest", 200 + seat * 20 + index, seat, "Library")));
+
+// The measured floor board: seven distinct land groups, two support groups,
+// commander, seven creature groups (one staggered pair), and one attached Aura.
+// Use the shipped restore path and printed characteristics, not derived state.
+function splitFloorBoard() {
+  const state = boardState(8, false, "empty");
+  const objects = libraries.flat();
+  const creatureIds: number[][] = [];
+  let id = 1000;
+  const add = (key: keyof typeof database, owner: number, zone: "Battlefield" | "Hand" | "Graveyard" | "Exile" | "Command" = "Battlefield", overrides: Record<string, unknown> = {}) => {
+    const object = boardObject(key, id++, owner, zone, { entered_battlefield_turn: 0, ...overrides });
+    objects.push(object);
+    return object;
+  };
+  for (let seat = 0; seat < 8; seat++) {
+    for (const [key, tapped] of [
+      ["island", true], ["swamp", false], ["forest", true], ["restless reef", false],
+      ["multiversal passage", true], ["plains", false], ["mountain", false],
+    ] as const) add(key, seat, "Battlefield", { tapped });
+    const bears = add("grizzly bears", seat);
+    const creatures = [
+      bears, add("serra angel", seat), add("llanowar elves", seat, "Battlefield", { tapped: true }),
+      add("wurmcoil engine", seat), add("birds of paradise", seat),
+    ];
+    for (let token = 0; token < 3; token++) {
+      const cardTypes = { supertypes: [], core_types: ["Creature"], subtypes: ["Soldier"] };
+      creatures.push(add("grizzly bears", seat, "Battlefield", {
+        name: "Soldier", base_name: "Soldier", is_token: true, display_source: "Token",
+        card_types: cardTypes, base_card_types: cardTypes,
+        mana_cost: { type: "NoCost" }, base_mana_cost: { type: "NoCost" },
+        color: ["White"], base_color: ["White"], power: token === 0 ? 3 : 1, base_power: 1,
+        toughness: token === 0 ? 3 : 1, base_toughness: 1, counters: token === 0 ? { P1P1: 2 } : {},
+      }));
+    }
+    add("sol ring", seat);
+    add("pithing needle", seat);
+    const aura = add("pacifism", seat, "Battlefield", { attached_to: { type: "Object", data: bears.id } });
+    Object.assign(bears, { attachments: [aura.id] });
+    creatureIds.push([...creatures.map(object => object.id), aura.id]);
+    const hand = (seat === 0
+      ? ["lightning bolt", "forest", "swamp", "island", "mountain", "plains", "serra angel"] as const
+      : ["forest", "swamp", "island", "mountain", "grizzly bears"] as const).map(key => add(key, seat, "Hand").id);
+    const graveyard = (["lightning bolt", "grizzly bears", "island"] as const).map(key => add(key, seat, "Graveyard").id);
+    if (seat < 2) add("forest", seat, "Exile");
+    add("baylen, the haymaker", seat, "Command", { is_commander: true });
+    Object.assign(state.players[seat], { hand, graveyard, turns_taken: 3, life: [40, 33, 17, 5, 28, 21, 12, 9][seat] });
+  }
+  Object.assign(state, {
+    objects: Object.fromEntries(objects.map(object => [object.id, object])),
+    battlefield: objects.filter(object => object.zone === "Battlefield").map(object => object.id),
+    exile: objects.filter(object => object.zone === "Exile").map(object => object.id),
+    command_zone: objects.filter(object => object.zone === "Command").map(object => object.id),
+    next_object_id: id, turn_number: 5,
+  });
+  return { state, creatureIds };
+}
 
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
-  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay,
+  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay, restoredState,
 }: {
-  layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
+  layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic";
   motion?: "normal" | "reduced";
@@ -294,8 +436,9 @@ async function loadBoard(page: Page, {
   attachmentZone?: "lands" | "support"; collapsedZone?: "lands" | "support"; summaryScale?: number;
   railScale?: number;
   /** First-run rail hints already dismissed, so a later hint in the chain is wanted. */
-  dismissedHints?: ReadonlyArray<"flow" | "sandbox">;
+  dismissedHints?: ReadonlyArray<"flow" | "sandbox" | "report">;
   commandZoneDisplay?: "inline" | "compact";
+  restoredState?: object;
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -313,6 +456,7 @@ async function loadBoard(page: Page, {
         ...(scene ? { priorityPassingMode: "FullControl" } : {}),
         ...(dismissedHints.includes("flow") ? { dismissedFlowHelpNudge: true } : {}),
         ...(dismissedHints.includes("sandbox") ? { dismissedSandboxToolsNudge: true } : {}),
+        ...(dismissedHints.includes("report") ? { dismissedReportCardNudge: true } : {}),
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
         ...(commandZoneDisplay ? { commandZoneDisplay } : {}),
         ...(bands || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
@@ -327,9 +471,83 @@ async function loadBoard(page: Page, {
   }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene, auraCount, attachmentZone)));
+  await page.getByRole("textbox").fill(JSON.stringify(restoredState ?? boardState(seats, withBattle, scene, auraCount, attachmentZone)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
+  if (scene === "linked-exile") {
+    // The engine must produce both links through combat, then resolve Song.
+    const seed = boardState(2, true, "linked-exile");
+    seed.exile_links = [];
+    seed.exile = [];
+    seed.players[0].life = 20;
+    seed.players[0].hand.push(198);
+    for (const id of [181, 191]) {
+      seed.objects[id].zone = "Library";
+      seed.players[0].library.unshift(id);
+    }
+    Object.assign(seed.objects[198], { zone: "Hand", attached_to: null });
+    Object.assign(seed.objects[121], { attachments: [] });
+    seed.battlefield = seed.battlefield.filter((id) => id !== 198);
+    for (const id of [20, 21, 22]) {
+      seed.objects[id] = boardObject("forest", id, 0);
+      seed.battlefield.push(id);
+    }
+    Object.assign(seed, {
+      active_player: 1, priority_player: 1, phase: "DeclareBlockers",
+      waiting_for: { type: "Priority", data: { player: 1 } },
+      priority_passing_modes: { 0: "FullControl", 1: "FullControl" },
+      combat: {
+        attackers: [{ object_id: 121, defending_player: 0, attack_target: { type: "Player", data: 0 } }],
+        blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [0],
+        pending_blocker_declaration_events: [], damage_assignments: {},
+        first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+        attacked_permanents: {}, attacked_permanent_kinds: {},
+      },
+    });
+    const producedSave = await page.evaluate(async (seed) => {
+      // Browser-only module: a Node-side static import cannot access this store.
+      const url = "/src/stores/gameStore.ts";
+      const { useGameStore } = await import(url);
+      const adapter = useGameStore.getState().adapter;
+      await adapter.restoreState(seed);
+      let songCast = false;
+      for (let step = 0; step < 160; step++) {
+        const state = await adapter.getState();
+        const linked = state.exile_links.filter((link: { source_id: number }) => link.source_id === 121);
+        const waiting = state.waiting_for;
+        if (songCast && state.objects[121].card_types.core_types.includes("Land") && state.stack.length === 0) {
+          if (linked.length !== 2) throw new Error("Nightveil did not retain exactly two engine-produced links");
+          return adapter.exportPersistenceState();
+        }
+        const actor = state.derived?.unique_authorized_submitter ?? state.priority_player;
+        let action;
+        if (!songCast && linked.length === 2 && state.active_player === 0 && state.phase === "PreCombatMain" && waiting.type === "Priority") {
+          action = { type: "CastSpell", data: { object_id: 198, card_id: 15, targets: [] } };
+          songCast = true;
+        } else if (waiting.type === "DeclareAttackers") {
+          action = { type: "DeclareAttackers", data: { attacks: state.active_player === 1 && linked.length < 2 ? [[121, { type: "Player", data: 0 }]] : [] } };
+        } else if (waiting.type === "DeclareBlockers") {
+          action = { type: "DeclareBlockers", data: { assignments: [] } };
+        } else if (waiting.type === "TargetSelection") {
+          action = { type: "ChooseTarget", data: { target: { Object: 121 } } };
+        } else if (waiting.type === "Priority") {
+          action = { type: "PassPriority" };
+        } else {
+          const legal = await adapter.getLegalActionsForViewer(actor);
+          action = legal.manaPaymentShortcutActions?.[0];
+          if (!action) throw new Error(`Unexpected replay decision: ${JSON.stringify(waiting)}`);
+        }
+        await adapter.submitAction(action, actor);
+      }
+      throw new Error("Nightveil two-combat replay did not finish");
+    }, seed);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+    await page.getByRole("textbox").fill(producedSave);
+    await page.getByRole("button", { name: "Load", exact: true }).click();
+    await expect(page.getByTestId("player-area-0")).toBeVisible();
+    await test.info().attach("nightveil-after-two-combats.json", { body: producedSave, contentType: "application/json" });
+  }
 }
 
 async function changeCardSize(page: Page, cardSize: CardSizePreference) {
@@ -467,6 +685,59 @@ for (const layout of ["focused", "split"] as const) {
   }
 }
 
+test("eight-seat crowded split keeps wrapped creatures and summary chrome growing", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 8, layout: "split", scene: "crowded", display: "art_crop" });
+  const area = page.getByTestId("player-area-1");
+  const face = area.locator('[data-permanent-card="102"]');
+  const summary = area.getByRole("button", { name: /^Open lands drawer/ });
+  const measure = async () => ({
+    face: await face.evaluate(element => parseFloat(getComputedStyle(element).height)),
+    summary: (await summary.boundingBox())!,
+    label: await summary.locator(":scope > span:first-child > span:first-child").evaluate(element => {
+      let zoom = 1;
+      for (let parent: Element | null = element; parent; parent = parent.parentElement) zoom *= Number(getComputedStyle(parent).zoom) || 1;
+      return parseFloat(getComputedStyle(element).fontSize) * zoom;
+    }),
+  });
+  await expect(summary).toBeVisible();
+  await page.waitForTimeout(1200);
+  const menu = page.getByRole("button", { name: "Game menu", exact: true });
+  const referenceMenu = (await menu.boundingBox())!;
+  const reference = await measure();
+  for (const viewport of [{ width: 2560, height: 1440 }, { width: 3840, height: 2160 }]) {
+    await page.setViewportSize(viewport);
+    const scale = viewport.height / 1080;
+    await expect.poll(async () => (await measure()).label).toBeCloseTo(reference.label * scale, 1);
+    await page.waitForTimeout(1200);
+    const current = await measure();
+    expect(current.face).toBeGreaterThanOrEqual(reference.face * scale - 1);
+    expect(Math.abs(current.summary.height - reference.summary.height * scale)).toBeLessThan(1);
+    expect((await menu.boundingBox())!.width).toBeCloseTo(referenceMenu.width * scale, 0);
+  }
+});
+
+test("eight-seat crowded split at 1440p preserves main's 85px creature floor on the measured board", async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  const { state, creatureIds } = splitFloorBoard();
+  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", restoredState: state });
+  // Main's measured unrotated face height for this board is 85px. Include the
+  // attached Aura and staggered copies: seven opponents × nine rendered faces.
+  for (let seat = 1; seat < 8; seat++) {
+    const area = page.getByTestId(`player-area-${seat}`);
+    const cards = area.locator("[data-permanent-card]");
+    await expect(cards).toHaveCount(11); // nine creature/Aura faces + two support
+    const selectors = creatureIds[seat].map(id => `[data-permanent-card="${id}"]`).join(",");
+    const faces = area.locator(selectors);
+    await expect(faces).toHaveCount(9);
+    await expect.poll(() => faces.evaluateAll(elements =>
+      Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))),
+    )).toBeGreaterThanOrEqual(85);
+    const header = page.getByTestId(`opponent-seat-header-${seat}`);
+    await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56, 0);
+  }
+});
+
 test("2 seats: action buttons and life plate grow with a 4K window", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { seats: 2 });
@@ -475,8 +746,8 @@ test("2 seats: action buttons and life plate grow with a 4K window", async ({ pa
   await expect.poll(async () => await height(parts[0])).toBeGreaterThan(0);
   const before = { rail: await height(parts[0]), hud: await height(parts[1]) };
   await page.setViewportSize({ width: 3840, height: 2160 });
-  // The corner column grows 1.6x at twice the reference size, other chrome 2x.
-  await expect.poll(async () => (await height(parts[0])) / before.rail).toBeCloseTo(1.6, 1);
+  // Fixed chrome grows with the same 2x reference scale as the viewport.
+  await expect.poll(async () => (await height(parts[0])) / before.rail).toBeCloseTo(2, 1);
   await expect.poll(async () => (await height(parts[1])) / before.hud).toBeCloseTo(2, 1);
 });
 
@@ -568,11 +839,14 @@ test.describe("tablet chrome hit areas", () => {
     const pane = page.getByTestId("opponent-seat-pane-3");
     for (const zone of ["exile", "graveyard"] as const) {
       const pile = pane.locator(`[data-${zone}-pile]`);
-      const box = (await pile.boundingBox())!;
-      expect(box.height).toBeLessThan(44);
-      const point = { x: box.x + box.width / 2, y: box.y + box.height + 1 };
-      expect(await pile.evaluate((element, point) =>
-        element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+      let point = { x: 0, y: 0 };
+      await expect.poll(async () => {
+        const box = (await pile.boundingBox())!;
+        expect(box.height).toBeLessThan(44);
+        point = { x: box.x + box.width / 2, y: box.y + box.height + 1 };
+        return pile.evaluate((element, point) =>
+          element.contains(document.elementFromPoint(point.x, point.y)), point);
+      }).toBe(true);
       await page.touchscreen.tap(point.x, point.y);
       await expect(page.getByRole("dialog", { name: new RegExp(zone, "i") })).toBeVisible();
       await page.keyboard.press("Escape");
@@ -602,7 +876,7 @@ test("4K split pile counts clear the exile label and adjacent library edge", asy
   const exile = pane.locator("[data-exile-pile]");
   const label = (await exile.getByText("Exile", { exact: true }).boundingBox())!;
   const count = (await exile.locator(":scope > div").last().boundingBox())!;
-  expect(count.height).toBe(20);
+  expect(count.height).toBe(40);
   expect(label.y + label.height).toBeLessThan(count.y);
   const library = pane.locator("[data-library-pile] button");
   await expect(library).toBeEnabled();
@@ -619,7 +893,7 @@ test("4K split pile counts clear the exile label and adjacent library edge", asy
 test("4K collapsed exile count touches its ghost and stays inside the row scroll boundary", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadBoard(page, {
-    layout: "focused", seats: 2, scene: "linked-exile",
+    layout: "focused", seats: 2, scene: "linked-exile", withBattle: true,
     bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } },
   });
   const area = page.getByTestId("player-area-1");
@@ -644,6 +918,82 @@ test("4K collapsed exile count touches its ghost and stays inside the row scroll
       && box.left - 2 >= edge.left && box.right + 2 <= edge.right;
   })).toBe(true);
   await test.info().attach("4k-linked-exile-count.png", { body: await page.screenshot(), contentType: "image/png" });
+});
+
+test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
+  const producedSave = await page.evaluate(async () => {
+    // Browser store/adapter state cannot be imported into the Node test process.
+    const url = "/src/stores/gameStore.ts";
+    const { useGameStore } = await import(url);
+    const adapter = useGameStore.getState().adapter;
+    // Keep the UI parked at its initial Full Control window while the replay
+    // advances both seats; publishing an intermediate opponent window would
+    // race the page's local-game controller against this scripted replay.
+    await adapter.submitAction({ type: "ActivateAbility", data: { source_id: 195, ability_index: 1 } }, 0);
+    for (let i = 0; i < 4; i++) {
+      const state = await adapter.getState();
+      if (state.command_zone.some((id: number) => state.objects[id]?.is_emblem)) {
+        return adapter.exportPersistenceState();
+      }
+      await adapter.submitAction({ type: "PassPriority" }, state.derived?.unique_authorized_submitter ?? state.priority_player);
+    }
+    throw new Error("Sorin's emblem did not resolve");
+  });
+  // Restore the engine-produced save through the public load path. Direct
+  // snapshot publication is not a supported substitute for local delivery.
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(producedSave);
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  const dock = page.getByTestId("player-area-0").locator('[data-command-dock="player"]');
+  const emblem = dock.getByText("✦1", { exact: true });
+  const damage = dock.getByText("10", { exact: true });
+  await expect(emblem).toBeVisible();
+  await expect(damage).toBeVisible();
+  const a = (await emblem.boundingBox())!;
+  const b = (await damage.boundingBox())!;
+  expect(a.x + a.width).toBeLessThan(b.x);
+  expect(a.height).toBeGreaterThanOrEqual(32);
+  expect(b.height).toBeGreaterThanOrEqual(32);
+  for (const badge of [emblem, damage]) {
+    expect(await badge.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
+  await dock.getByRole("button", { name: "Command Zone", exact: true }).click();
+  await expect(page.getByText("Creatures you control get +1/+0", { exact: false }).first()).toBeVisible();
+  await test.info().attach("4k-compact-command-badges.png", { body: await page.screenshot(), contentType: "image/png" });
+});
+
+test.describe("eight-seat tablet pile ownership", () => {
+  test.use({ hasTouch: true });
+  test("adjacent rails preserve face widths and open only their own seat and zone", async ({ page }) => {
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await loadBoard(page, { seats: 8, layout: "split", scene: "zone-counts" });
+    for (const seat of [3, 4]) {
+      const pane = page.getByTestId(`opponent-seat-pane-${seat}`);
+      const bounds = (await pane.boundingBox())!;
+      for (const zone of ["exile", "graveyard"] as const) {
+        const pile = pane.locator(`[data-${zone}-pile="${seat}"]`);
+        const face = pile.locator(":scope > div.relative");
+        const box = (await pile.boundingBox())!;
+        expect(box.width).toBeCloseTo(26, 0);
+        expect((await face.boundingBox())!.width).toBeCloseTo(26, 0);
+        expect(box.x).toBeGreaterThanOrEqual(bounds.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+        const point = { x: zone === "exile" ? box.x + 1 : box.x + box.width - 1, y: box.y + box.height / 2 };
+        expect(await pile.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+        await page.touchscreen.tap(point.x, point.y);
+        const dialog = page.getByRole("dialog", { name: new RegExp(zone, "i") });
+        await expect(dialog).toBeVisible();
+        await expect(dialog.locator(`[data-object-id="${(zone === "exile" ? 180 : 190) + seat}"]`)).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(dialog).not.toBeVisible();
+      }
+    }
+    await test.info().attach("eight-seat-tablet-piles.png", { body: await page.screenshot(), contentType: "image/png" });
+  });
 });
 
 for (const layout of ["focused", "split"] as const) {
@@ -2546,3 +2896,54 @@ for (const seats of [2, 4] as const) {
     });
   }
 }
+
+test.describe("host header target hit ownership", () => {
+  test.use({ hasTouch: true });
+  test("a legal player target owns the kick extension, ordinary play owns the same point", async ({ page }) => {
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await loadBoard(page, { layout: "split", scene: "bolt" });
+    // Browser component fixture: host-enabled production header, real WASM
+    // casting and target submission. Peer transport is not under test.
+    await page.evaluate(async () => {
+      const reactUrl = "/node_modules/.vite/deps/react.js";
+      const clientUrl = "/node_modules/.vite/deps/react-dom_client.js";
+      const headerUrl = "/src/components/board/OpponentSeatHeader.tsx";
+      const storeUrl = "/src/stores/gameStore.ts";
+      const [react, client, { OpponentSeatHeader }, { useGameStore }] = await Promise.all([
+        import(reactUrl), import(clientUrl), import(headerUrl), import(storeUrl),
+      ]);
+      const { createElement } = react.default ?? react;
+      const { createRoot } = client.default ?? client;
+      await useGameStore.getState().dispatch({ type: "CastSpell", data: { object_id: 1, card_id: 14, targets: [] } });
+      const bounds = document.querySelector('[data-testid="opponent-seat-header-3"]')!.getBoundingClientRect();
+      const mount = document.createElement("div");
+      mount.dataset.hostHeaderCase = "";
+      Object.assign(mount.style, {
+        position: "fixed", left: `${bounds.left}px`, top: `${bounds.top}px`,
+        width: `${bounds.width}px`, zIndex: "45", "--game-seat-header-height": "3.5rem",
+      });
+      document.body.append(mount);
+      createRoot(mount).render(createElement(OpponentSeatHeader, {
+        playerId: 3, onKickPlayer: () => { throw new Error("This case must not confirm a kick"); },
+      }));
+    });
+    const header = page.locator("[data-host-header-case]");
+    const target = header.getByRole("button", { name: /^Target / });
+    await expect(target).toBeVisible();
+    const kick = header.getByRole("button", { name: "Kick player 4", exact: true });
+    const box = (await kick.boundingBox())!;
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 - 16 };
+    expect(await target.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
+    await page.touchscreen.tap(point.x, point.y);
+    await expect.poll(() => page.evaluate(async () => {
+      const url = "/src/stores/gameStore.ts";
+      const { useGameStore } = await import(url);
+      return JSON.stringify(useGameStore.getState().waitingFor?.data?.selection).includes('"Player":3');
+    })).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(target).not.toBeVisible();
+    await expect(page.getByRole("alertdialog", { name: /Kick/i })).not.toBeVisible();
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(page.getByRole("alertdialog", { name: /Kick/i })).toBeVisible();
+  });
+});
