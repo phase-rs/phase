@@ -1,6 +1,7 @@
 // The page callbacks below run in the browser; the Node project this spec is
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
+/// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -301,138 +302,179 @@ async function loadBoard(page: Page, {
 }
 
 async function changeCardSize(page: Page, cardSize: CardSizePreference) {
-  await page.evaluate((cardSize) => {
-    const value: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
-    if (!value || typeof value !== "object" || !("state" in value)
-      || !value.state || typeof value.state !== "object") throw new Error("No saved preferences");
-    Object.assign(value.state, { cardSize });
-    localStorage.setItem("phase-preferences", JSON.stringify(value));
-  }, cardSize);
-  await page.reload();
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Gameplay", exact: true }).click();
+  await settings.getByRole("button", { name: { small: "Small", medium: "Medium", large: "Large" }[cardSize], exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
   await expect.poll(() => page.evaluate(() =>
     Number(document.documentElement.style.getPropertyValue("--card-size-scale")),
   )).toBe(cardSize === "small" ? 0.8 : cardSize === "large" ? 1.25 : 1);
 }
 
-for (const layout of ["focused", "split"] as const) {
-  for (const cardSize of ["small", "medium", "large"] as const) {
-    test(`${layout}, ${cardSize}: painted board scales on resize without changing saved bands`, async ({ page }) => {
-      await page.setViewportSize({ width: 1920, height: 1080 });
-      await loadBoard(page, { layout, cardSize, bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } } });
-      const area = page.getByTestId("player-area-0");
-      await expect(area).toBeVisible();
-      const card = area.locator('[data-permanent-card="101"]');
-      // Measure the painted CardImage face, not inline-wrapper baseline space.
-      // Loading, image and art-fallback faces all consume the same dimensions.
-      const creatureFace = card.locator('[class*="h-[var(--card-h)]"]').first();
-      await expect(card).toBeVisible();
-      const grid = area.locator('xpath=ancestor::*[contains(@style, "grid-template-rows")][1]');
-      const readings = [];
-      let referenceHandWidth = 0;
-      let referencePreviewWidth = 0;
-      for (const viewport of [
-        { width: 1920, height: 1080 }, { width: 2560, height: 1440 },
-        { width: 3840, height: 2160 }, { width: 844, height: 390 },
-        { width: 390, height: 844 },
-      ]) {
-        await page.setViewportSize(viewport);
-        const scale = Math.max(1, Math.min(viewport.width / 1920, viewport.height / 1080));
-        await expect.poll(() => page.evaluate(() => Number(document.documentElement.style.getPropertyValue("--screen-scale")))).toBeCloseTo(scale);
-        const compact = viewport.height < 500;
-        await expect.poll(() => grid.evaluate((element, { layout, scale, compact }) => {
-          const css = getComputedStyle(element);
-          const height = element.getBoundingClientRect().height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
-          const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
-          return Math.max(
-            Math.abs(rows[0] - (layout === "split" ? 0 : Math.min(height * 0.08, compact ? Infinity : 60 * scale))),
-            Math.abs(rows[2] - Math.min(height * 0.3, compact ? Infinity : 240 * scale)),
-          );
-        }, { layout, scale, compact })).toBeLessThan(0.6);
-        const bounds = await grid.evaluate((element) => {
-          const css = getComputedStyle(element);
-          const rect = element.getBoundingClientRect();
-          return {
-            height: rect.height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom),
-            rows: css.gridTemplateRows.split(" ").map(Number.parseFloat),
-          };
-        });
-        expect(bounds.rows[0]).toBeCloseTo(layout === "split" ? 0 : Math.min(bounds.height * 0.08, compact ? Infinity : 60 * scale), 0);
-        expect(bounds.rows[2]).toBeCloseTo(Math.min(bounds.height * 0.3, compact ? Infinity : 240 * scale), 0);
-        if (viewport.width >= 1920) {
-          // One creature, no own lands/support: the live lane has room to reach
-          // the ceiling. A constant 150px ceiling fails at 1440p and 4K.
-          await expect.poll(async () => (await creatureFace.boundingBox())?.height ?? 0).toBeCloseTo(150 * scale, 0);
-        }
-        const face = await creatureFace.boundingBox();
-        expect(face).not.toBeNull();
-        expect(face!.height).toBeGreaterThan(0);
-        const hand = page.locator("[data-hand-card]").first();
-        await expect(hand).toBeVisible();
-        const handBox = await hand.boundingBox();
-        expect(handBox).not.toBeNull();
-        if (viewport.width === 1920) referenceHandWidth = handBox!.width;
-        if (viewport.width === 2560) expect(handBox!.width).toBeGreaterThan(referenceHandWidth * 1.2);
-        if (viewport.width === 3840) expect(handBox!.width).toBeGreaterThan(referenceHandWidth * 1.8);
-        let previewBox = null;
-        if (viewport.width >= 1920) {
-          await card.hover();
-          const preview = page.locator("[data-card-preview]");
-          await expect(preview).toBeVisible();
-          const image = preview.getByRole("img", { name: "Grizzly Bears", exact: true }).first();
-          await expect(image).toBeVisible();
-          previewBox = await image.boundingBox();
-          expect(previewBox).not.toBeNull();
-          if (viewport.width === 1920) referencePreviewWidth = previewBox!.width;
-          if (viewport.width === 2560) expect(previewBox!.width).toBeGreaterThan(referencePreviewWidth * 1.2);
-          if (viewport.width === 3840) expect(previewBox!.width).toBeGreaterThan(referencePreviewWidth * 1.8);
-          expect(previewBox!.x).toBeGreaterThanOrEqual(0);
-          expect(previewBox!.y).toBeGreaterThanOrEqual(0);
-          expect(previewBox!.x + previewBox!.width).toBeLessThanOrEqual(viewport.width);
-          expect(previewBox!.y + previewBox!.height).toBeLessThanOrEqual(viewport.height);
-          if (viewport.width === 2560 || viewport.width === 3840) {
-            await page.keyboard.down("Alt");
-            const parsed = preview.locator("[data-card-hover]").filter({ hasText: "Engine Parse" });
-            await expect(parsed).toBeVisible();
-            await expect(image).not.toBeVisible();
-            const parsedBox = await parsed.boundingBox();
-            expect(parsedBox).not.toBeNull();
-            expect(parsedBox!.width).toBeCloseTo(previewBox!.width, 0);
-            await page.keyboard.up("Alt");
-            // Alt is press-to-toggle; releasing it does not restore the art.
-            await page.keyboard.press("Alt");
-            await expect(image).toBeVisible();
-          }
-          await page.mouse.move(0, 0);
-          await expect(preview).not.toBeVisible();
-        }
-        readings.push({ viewport, scale, rows: bounds.rows, creature: face, hand: handBox, preview: previewBox });
-      }
-      // Browser coverage is resize-only. Visibility without resize delivery is
-      // discriminated by GamePage.screenScale.test.tsx, not by tab switching.
-      await page.setViewportSize({ width: 3840, height: 2160 });
-      await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--screen-scale"))).toBe("2");
-      await expect.poll(async () => grid.evaluate((element) => Number.parseFloat(getComputedStyle(element).gridTemplateRows.split(" ")[2]))).toBe(480);
-      const saved = await page.evaluate(() => {
-        const value: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
-        if (!value || typeof value !== "object" || !("state" in value)
-          || !value.state || typeof value.state !== "object" || !("flexLayout" in value.state)
-          || !value.state.flexLayout || typeof value.state.flexLayout !== "object"
-          || !("gridBands" in value.state.flexLayout)) throw new Error("No saved grid bands");
-        return value.state.flexLayout.gridBands;
-      });
-      expect(saved).toEqual({ top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } });
-      if (layout === "split") {
-        await expect.poll(() => page.getByTestId("player-area-1").evaluate((element) =>
-          Number(getComputedStyle(element).getPropertyValue("--card-size-scale")),
-        )).toBe(0.62);
-      }
-      await page.getByRole("button", { name: "Game menu", exact: true }).click();
-      await page.getByRole("button", { name: "Main Menu", exact: true }).click();
-      await expect(area).not.toBeVisible();
-      expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--screen-scale"))).toBe("");
-      await test.info().attach("painted-bounds.json", { body: JSON.stringify(readings, null, 2), contentType: "application/json" });
+/** Restore another native fixture without reloading the app, database or WASM worker. */
+async function restoreBoard(page: Page, state: unknown) {
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Main Menu", exact: true }).click();
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(state));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+}
+
+/** Wait for the painted group (including overhanging controls) to stop moving. */
+async function waitForPaintedGroup(group: Locator) {
+  await expect.poll(() => group.evaluate(async (element) => {
+    const faces = [element, ...Array.from(element.querySelectorAll("*"))];
+    const bounds = () => faces.flatMap((face) => {
+      const r = face.getBoundingClientRect();
+      return [r.x, r.y, r.width, r.height];
     });
-  }
+    const initial = bounds();
+    let movement = 0;
+    for (let frame = 0; frame < 4; frame++) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      requestAnimationFrame(() => resolve());
+      await promise;
+      movement = Math.max(movement, ...bounds().map((value, axis) => Math.abs(value - initial[axis])));
+    }
+    return movement;
+  }), { intervals: [50] }).toBeLessThan(0.05);
+}
+
+for (const layout of ["focused", "split"] as const) {
+  test(`${layout}: painted board scales on resize at every Card Size without changing saved bands`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await loadBoard(page, { layout, cardSize: "small", bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } } });
+    for (const cardSize of ["small", "medium", "large"] as const) {
+      await test.step(`${layout}, ${cardSize}`, async () => {
+        await page.setViewportSize({ width: 1920, height: 1080 });
+        if (cardSize !== "small") {
+          await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+          await page.getByRole("textbox").fill(JSON.stringify(boardState()));
+          await page.getByRole("button", { name: "Load", exact: true }).click();
+          await expect(page.getByTestId("player-area-0")).toBeVisible();
+        }
+        await changeCardSize(page, cardSize);
+        const area = page.getByTestId("player-area-0");
+        await expect(area).toBeVisible();
+        const card = area.locator('[data-permanent-card="101"]');
+        // Measure the painted CardImage face, not inline-wrapper baseline space.
+        // Loading, image and art-fallback faces all consume the same dimensions.
+        const creatureFace = card.locator('[class*="h-[var(--card-h)]"]').first();
+        await expect(card).toBeVisible();
+        const grid = area.locator('xpath=ancestor::*[contains(@style, "grid-template-rows")][1]');
+        const readings: unknown[] = [];
+        let referenceHandWidth = 0;
+        let referencePreviewWidth = 0;
+        for (const viewport of [
+          { width: 1920, height: 1080 }, { width: 2560, height: 1440 },
+          { width: 3840, height: 2160 }, { width: 844, height: 390 },
+          { width: 390, height: 844 },
+        ]) {
+          await test.step(`${viewport.width}x${viewport.height}`, async () => {
+            await page.setViewportSize(viewport);
+            const scale = Math.max(1, Math.min(viewport.width / 1920, viewport.height / 1080));
+            await expect.poll(() => page.evaluate(() => Number(document.documentElement.style.getPropertyValue("--screen-scale")))).toBeCloseTo(scale);
+            const compact = viewport.height < 500;
+            await expect.poll(() => grid.evaluate((element, { layout, scale, compact }) => {
+              const css = getComputedStyle(element);
+              const height = element.getBoundingClientRect().height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+              const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
+              return Math.max(
+                Math.abs(rows[0] - (layout === "split" ? 0 : Math.min(height * 0.08, compact ? Infinity : 60 * scale))),
+                Math.abs(rows[2] - Math.min(height * 0.3, compact ? Infinity : 240 * scale)),
+              );
+            }, { layout, scale, compact })).toBeLessThan(0.6);
+            const bounds = await grid.evaluate((element) => {
+              const css = getComputedStyle(element);
+              const rect = element.getBoundingClientRect();
+              return {
+                height: rect.height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom),
+                rows: css.gridTemplateRows.split(" ").map(Number.parseFloat),
+              };
+            });
+            expect(bounds.rows[0]).toBeCloseTo(layout === "split" ? 0 : Math.min(bounds.height * 0.08, compact ? Infinity : 60 * scale), 0);
+            expect(bounds.rows[2]).toBeCloseTo(Math.min(bounds.height * 0.3, compact ? Infinity : 240 * scale), 0);
+            if (viewport.width >= 1920) {
+              // One creature, no own lands/support: the live lane has room to reach
+              // the ceiling. A constant 150px ceiling fails at 1440p and 4K.
+              await expect.poll(async () => (await creatureFace.boundingBox())?.height ?? 0).toBeCloseTo(150 * scale, 0);
+            }
+            const face = await creatureFace.boundingBox();
+            expect(face).not.toBeNull();
+            expect(face!.height).toBeGreaterThan(0);
+            const hand = page.locator("[data-hand-card]").first();
+            await expect(hand).toBeVisible();
+            const handBox = await hand.boundingBox();
+            expect(handBox).not.toBeNull();
+            if (viewport.width === 1920) referenceHandWidth = handBox!.width;
+            if (viewport.width === 2560) expect(handBox!.width).toBeGreaterThan(referenceHandWidth * 1.2);
+            if (viewport.width === 3840) expect(handBox!.width).toBeGreaterThan(referenceHandWidth * 1.8);
+            let previewBox = null;
+            if (viewport.width >= 1920) {
+              await card.hover();
+              const preview = page.locator("[data-card-preview]");
+              await expect(preview).toBeVisible();
+              const image = preview.getByRole("img", { name: "Grizzly Bears", exact: true }).first();
+              await expect(image).toBeVisible();
+              previewBox = await image.boundingBox();
+              expect(previewBox).not.toBeNull();
+              if (viewport.width === 1920) referencePreviewWidth = previewBox!.width;
+              if (viewport.width === 2560) expect(previewBox!.width).toBeGreaterThan(referencePreviewWidth * 1.2);
+              if (viewport.width === 3840) expect(previewBox!.width).toBeGreaterThan(referencePreviewWidth * 1.8);
+              expect(previewBox!.x).toBeGreaterThanOrEqual(0);
+              expect(previewBox!.y).toBeGreaterThanOrEqual(0);
+              expect(previewBox!.x + previewBox!.width).toBeLessThanOrEqual(viewport.width);
+              expect(previewBox!.y + previewBox!.height).toBeLessThanOrEqual(viewport.height);
+              if (viewport.width === 2560 || viewport.width === 3840) {
+                await page.keyboard.down("Alt");
+                const parsed = preview.locator("[data-card-hover]").filter({ hasText: "Engine Parse" });
+                await expect(parsed).toBeVisible();
+                await expect(image).not.toBeVisible();
+                const parsedBox = await parsed.boundingBox();
+                expect(parsedBox).not.toBeNull();
+                expect(parsedBox!.width).toBeCloseTo(previewBox!.width, 0);
+                await page.keyboard.up("Alt");
+                // Alt is press-to-toggle; releasing it does not restore the art.
+                await page.keyboard.press("Alt");
+                await expect(image).toBeVisible();
+              }
+              await page.mouse.move(0, 0);
+              await expect(preview).not.toBeVisible();
+            }
+            readings.push({ viewport, scale, rows: bounds.rows, creature: face, hand: handBox, preview: previewBox });
+          });
+        }
+        // Browser coverage is resize-only. Visibility without resize delivery is
+        // discriminated by GamePage.screenScale.test.tsx, not by tab switching.
+        await page.setViewportSize({ width: 3840, height: 2160 });
+        await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--screen-scale"))).toBe("2");
+        await expect.poll(async () => grid.evaluate((element) => Number.parseFloat(getComputedStyle(element).gridTemplateRows.split(" ")[2]))).toBe(480);
+        const saved = await page.evaluate(() => {
+          const value: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
+          if (!value || typeof value !== "object" || !("state" in value)
+            || !value.state || typeof value.state !== "object" || !("flexLayout" in value.state)
+            || !value.state.flexLayout || typeof value.state.flexLayout !== "object"
+            || !("gridBands" in value.state.flexLayout)) throw new Error("No saved grid bands");
+          return value.state.flexLayout.gridBands;
+        });
+        expect(saved).toEqual({ top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } });
+        if (layout === "split") {
+          await expect.poll(() => page.getByTestId("player-area-1").evaluate((element) =>
+            Number(getComputedStyle(element).getPropertyValue("--card-size-scale")),
+          )).toBe(0.62);
+        }
+        await test.info().attach(`painted-bounds-${cardSize}.json`, { body: JSON.stringify(readings, null, 2), contentType: "application/json" });
+        await page.getByRole("button", { name: "Game menu", exact: true }).click();
+        await page.getByRole("button", { name: "Main Menu", exact: true }).click();
+        await expect(area).not.toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--screen-scale"))).toBe("");
+      });
+    }
+  });
 }
 
 for (const layout of ["focused", "split"] as const) {
@@ -554,7 +596,7 @@ test("compact default bands: hiding keywords leaves the opponent's only Darkstee
     await expect(land).not.toHaveAttribute("data-tap-angle");
     // Let the settings/layout springs settle without scrolling the card into
     // view; actionability helpers would conceal the missing-land regression.
-    await page.waitForTimeout(1200);
+    await waitForPaintedGroup(land);
     expect(await land.evaluate((element, original) => element === original && original.isConnected, mountedLand)).toBe(true);
     const band = (await rows.boundingBox())!;
     expect(band.height).toBeGreaterThan(20);
@@ -628,7 +670,7 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   const aura = drawerHost.locator('[data-permanent-card="160"]');
   await expect(aura).toBeVisible();
   await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
-  await page.waitForTimeout(1200); // Settle layout before measuring either surface.
+  await waitForPaintedGroup(drawerHost);
   const bandHeight = (await rows.boundingBox())!.height;
   expect(bandHeight).toBeGreaterThan(20);
   expect(bandHeight).toBeLessThan(100);
@@ -641,7 +683,7 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);
   const expectSummarySize = async () => {
-    await page.waitForTimeout(1200);
+    await waitForPaintedGroup(summary);
     const painted = await label.evaluate((element) => {
       if (!(element instanceof HTMLElement)) throw new Error("Not a summary label");
       return {
@@ -675,7 +717,7 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   await setCollapse("Always off");
   await expect(summary).toHaveCount(0);
   await expect(host.locator('[data-permanent-card="160"] [data-keyword-badge]')).toHaveAttribute("title", /^Enchant/);
-  await page.waitForTimeout(1200);
+  await waitForPaintedGroup(host);
   await rows.evaluate((element) => { element.scrollTop = 0; });
   await expect.poll(() => host.evaluate((element) => {
     const row = element.closest("[data-opponent-paint-row]");
@@ -703,341 +745,362 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
 }
 
 for (const display of ["art_crop", "full_card"] as const) {
-  for (const { tapRotation, auraCount } of (["mtga", "classic"] as const).flatMap((tapRotation) =>
-    [0, 1, 2].map((auraCount) => ({ tapRotation, auraCount })))) {
-    test(`4K ${display}, ${tapRotation}, ${auraCount} Wild Growth: live Forest tap and untap stay painted throughout the spring`, async ({ page }) => {
+  for (const tapRotation of ["mtga", "classic"] as const) {
+    test(`4K ${display}, ${tapRotation}: live Forest tap and untap stay painted throughout the spring at every Wild Growth count`, async ({ page }) => {
       // Install before Motion captures RAF/performance. Keep the real spring,
       // but advance its frames explicitly while the WASM command is in flight.
       await page.clock.install();
-      await page.setViewportSize({ width: 3840, height: 2160 });
-      await loadBoard(page, {
-        seats: 2, scene: "tap-animation", display, tapRotation, motion: "normal", auraCount,
-        // All attachment cases retain the unchanged default saved bands.
-      });
-      await expectDefault4KBands(page);
-      expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(false);
-      expect(await page.evaluate(() => {
-        const saved: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
-        if (!saved || typeof saved !== "object" || !("state" in saved)
-          || !saved.state || typeof saved.state !== "object" || !("animationSpeedMultiplier" in saved.state)) {
-          throw new Error("No saved animation speed");
-        }
-        return saved.state.animationSpeedMultiplier;
-      })).toBe(1);
-      const area = page.getByTestId("player-area-1");
-      const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
-      const land = area.locator('[data-permanent-card="111"]');
-      if (auraCount > 1) await land.click(); // Shipped selection expands the peek stack.
-      await page.clock.runFor(1200); // Settle mount/selection layout before measuring.
-      await expect(rows.locator("[data-permanent-card]")).toHaveCount(1 + auraCount);
-      await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
-      const paintedScale = await land.evaluate((element) => {
-        if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
-        return element.getBoundingClientRect().width / element.offsetWidth;
-      });
-      if (auraCount > 0) {
-        // The witness must contain a real, upright Aura face offset beyond the
-        // host, not an unattached support card or a hidden/collapsed duplicate.
-        for (let index = 0; index < auraCount; index++) {
-          const aura = land.locator(`[data-permanent-card="${160 + index}"]`);
-          await expect(aura).toBeVisible();
-          await expect(aura).not.toHaveAttribute("data-tap-angle");
-          await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
-          await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
-          expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
-            .toBeCloseTo(display === "art_crop" ? 22 : 26, 0);
-          const hostBox = (await land.boundingBox())!;
-          const auraBox = (await aura.boundingBox())!;
-          expect(auraBox.width).toBeCloseTo(hostBox.width, 0);
-          expect(auraBox.height).toBeCloseTo(hostBox.height, 0);
-          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * paintedScale, 0);
-          expect(Math.abs(auraBox.y - hostBox.y)).toBeLessThan(0.6);
-        }
-      }
-      await expect(area.locator('[data-permanent-card="121"], [data-permanent-card="131"]')).toHaveCount(0);
-      await expect(land).not.toHaveAttribute("data-tap-angle");
-      const face = await land.evaluate((element) => {
-        if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
-        const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
-        return { width: element.offsetWidth, height: element.offsetHeight, angle: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI };
-      });
-      expect(face.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
-      expect(face.height).toBeGreaterThan(180);
-      expect(face.angle).toBeCloseTo(0, 1);
-      // Keep the reviewed Medium witness well above thumbnail size even if its
-      // complete swept group needs a small fit adjustment.
-      expect((await land.boundingBox())!.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
-      expect((await land.boundingBox())!.height).toBeGreaterThan(180);
-      expect((await rows.boundingBox())!.height).toBeLessThan(425);
-      await rows.evaluate((element) => { element.scrollTop = 0; });
-
-      // Shipped Sandbox Click Mode -> Debug/SetTapped -> real WASM snapshot ->
-      // the mounted PermanentCard's spring. No DOM transform or store injection.
-      // Local Full Control holds priority so the AI cannot advance this scene.
-      await page.keyboard.press("k");
-      const tapAngle = tapRotation === "mtga" ? 17 : 90;
-      const badgeSweeps: { label: string; badges: number[][] }[] = [];
-      for (const { label, target } of [{ label: "Tap", target: tapAngle }, { label: "Untap", target: 0 }]) {
-        await land.click();
-        const command = page.getByRole("menu", { name: "Forest", exact: true }).getByRole("menuitem", { name: label, exact: true });
-        await expect(command).toBeVisible();
-        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
-        await expect(command).toBeEnabled();
-        const commandBox = await command.boundingBox();
-        if (!commandBox) throw new Error(`No ${label} command bounds`);
-        // Arm RAF sampling BEFORE dispatch. Polling just the final rectangle
-        // would miss Classic's tallest host and attachment poses mid-sweep.
-        const sampler = await land.evaluateHandle((element) => {
-          const viewport = element.closest("[data-opponent-rows-scroller]");
-          if (!viewport) throw new Error("No opponent scrollport");
-          const faces = [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-exile-ghost]"))];
-          const badges = Array.from(element.querySelectorAll("[data-attachment-type-badge], [data-keyword-badge], button"));
-          const samples: { angle: number; clipping: number[]; badges: number[]; scrollTop: number; connected: boolean }[] = [];
-          let frame = 0;
-          const sample = () => {
-            const clipping = (face: Element) => {
-              const rect = face.getBoundingClientRect();
-              const band = viewport.getBoundingClientRect();
-              return Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right);
-            };
-            const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
-            samples.push({
-              angle: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI,
-              clipping: faces.map(clipping),
-              badges: badges.map(clipping),
-              scrollTop: viewport.scrollTop,
-              connected: faces.every((face) => face.isConnected && element.contains(face))
-                && element === viewport.querySelector('[data-permanent-card="111"]'),
-            });
-            frame = requestAnimationFrame(sample);
-          };
-          sample();
-          return { samples, stop: () => cancelAnimationFrame(frame) };
-        });
-        try {
-          // Native pointer input needs no actionability RAF while paused.
-          // Enter is a global auto-pass shortcut on this game-surface menu;
-          // it prevents the button's native click instead of dispatching Tap.
-          await page.mouse.click(commandBox.x + commandBox.width / 2, commandBox.y + commandBox.height / 2);
+      for (const auraCount of [0, 1, 2]) {
+        await test.step(`${auraCount} Wild Growth`, async () => {
+          await page.setViewportSize({ width: 3840, height: 2160 });
+          if (auraCount === 0) await loadBoard(page, {
+            seats: 2, scene: "tap-animation", display, tapRotation, motion: "normal", auraCount,
+            // All attachment cases retain the unchanged default saved bands.
+          });
+          else await restoreBoard(page, boardState(2, false, "tap-animation", auraCount));
+          await expectDefault4KBands(page);
+          expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(false);
+          expect(await page.evaluate(() => {
+            const saved: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
+            if (!saved || typeof saved !== "object" || !("state" in saved)
+              || !saved.state || typeof saved.state !== "object" || !("animationSpeedMultiplier" in saved.state)) {
+              throw new Error("No saved animation speed");
+            }
+            return saved.state.animationSpeedMultiplier;
+          })).toBe(1);
+          const area = page.getByTestId("player-area-1");
+          const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
+          const land = area.locator('[data-permanent-card="111"]');
+          if (auraCount > 1) await land.click(); // Shipped selection expands the peek stack.
+          // Advance every real RAF until the mounted group has settled.
+          let previousBounds: number[] = [];
+          let stillFrames = 0;
           await expect.poll(async () => {
-            await page.clock.runFor(16);
-            return land.getAttribute("data-tap-angle");
-          }).toBe(target === 0 ? null : String(target));
-          // runFor delivers every scheduled frame; fastForward would skip the
-          // very intermediate poses this regression must observe.
-          await page.clock.runFor(1200);
-          const samples = await sampler.evaluate((sampler) => { sampler.stop(); return sampler.samples; });
-          // This is the discriminating premise: observe multiple real in-flight
-          // frames, including the clipping angle, on BOTH tap and untap.
-          const moving = samples.filter(({ angle }) => angle > 1 && angle < tapAngle - 1);
-          expect(moving.length, `${label}: observe the production spring in flight`).toBeGreaterThanOrEqual(2);
-          expect(moving.some(({ angle }) => tapRotation === "classic"
-            ? angle > 40 && angle < 65 : angle > 3 && angle < 15)).toBe(true);
-          expect(samples.slice(-12).every(({ angle }) => Math.abs(angle - target) < 0.1),
-            `${label}: reach and settle at the destination`).toBe(true);
-          expect(samples.every(({ connected }) => connected), `${label}: sample the mounted card`).toBe(true);
-          expect(samples.every(({ clipping }) => clipping.length === 1 + auraCount)).toBe(true);
-          for (let index = 0; index <= auraCount; index++) {
-            expect(Math.max(...samples.map(({ clipping }) => clipping[index])),
-              `${label}: ${index === 0 ? "Forest" : `Wild Growth ${index}`} stays inside the paint clip`).toBeLessThan(0.6);
+            await page.clock.runFor(64);
+            const bounds = await land.evaluate((element) =>
+              [element, ...Array.from(element.querySelectorAll("*"))].flatMap((face) => {
+                const r = face.getBoundingClientRect();
+                return [r.x, r.y, r.width, r.height];
+              }));
+            stillFrames = bounds.length === previousBounds.length
+              && bounds.every((value, axis) => Math.abs(value - previousBounds[axis]) < 0.01) ? stillFrames + 4 : 0;
+            previousBounds = bounds;
+            return stillFrames;
+          }, { intervals: [0] }).toBeGreaterThanOrEqual(12);
+          await expect(rows.locator("[data-permanent-card]")).toHaveCount(1 + auraCount);
+          await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
+          const paintedScale = await land.evaluate((element) => {
+            if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
+            return element.getBoundingClientRect().width / element.offsetWidth;
+          });
+          if (auraCount > 0) {
+            // The witness must contain a real, upright Aura face offset beyond the
+            // host, not an unattached support card or a hidden/collapsed duplicate.
+            for (let index = 0; index < auraCount; index++) {
+              const aura = land.locator(`[data-permanent-card="${160 + index}"]`);
+              await expect(aura).toBeVisible();
+              await expect(aura).not.toHaveAttribute("data-tap-angle");
+              await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
+              await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+              expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
+                .toBeCloseTo(display === "art_crop" ? 22 : 26, 0);
+              const hostBox = (await land.boundingBox())!;
+              const auraBox = (await aura.boundingBox())!;
+              expect(auraBox.width).toBeCloseTo(hostBox.width, 0);
+              expect(auraBox.height).toBeCloseTo(hostBox.height, 0);
+              expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * paintedScale, 0);
+              expect(Math.abs(auraBox.y - hostBox.y)).toBeLessThan(0.6);
+            }
           }
-          badgeSweeps.push({ label, badges: samples.map(({ badges }) => badges) });
-          expect(samples.every(({ scrollTop }) => scrollTop === 0)).toBe(true);
-        } finally {
-          await sampler.evaluate((sampler) => sampler.stop());
-          await sampler.dispose();
-          await page.clock.resume();
-        }
+          await expect(area.locator('[data-permanent-card="121"], [data-permanent-card="131"]')).toHaveCount(0);
+          await expect(land).not.toHaveAttribute("data-tap-angle");
+          const face = await land.evaluate((element) => {
+            if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
+            const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+            return { width: element.offsetWidth, height: element.offsetHeight, angle: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI };
+          });
+          expect(face.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
+          expect(face.height).toBeGreaterThan(180);
+          expect(face.angle).toBeCloseTo(0, 1);
+          // Keep the reviewed Medium witness well above thumbnail size even if its
+          // complete swept group needs a small fit adjustment.
+          expect((await land.boundingBox())!.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
+          expect((await land.boundingBox())!.height).toBeGreaterThan(180);
+          expect((await rows.boundingBox())!.height).toBeLessThan(425);
+          await rows.evaluate((element) => { element.scrollTop = 0; });
+
+          // Shipped Sandbox Click Mode -> Debug/SetTapped -> real WASM snapshot ->
+          // the mounted PermanentCard's spring. No DOM transform or store injection.
+          // Local Full Control holds priority so the AI cannot advance this scene.
+          await page.keyboard.press("k");
+          const tapAngle = tapRotation === "mtga" ? 17 : 90;
+          const badgeSweeps: { label: string; badges: number[][] }[] = [];
+          for (const { label, target } of [{ label: "Tap", target: tapAngle }, { label: "Untap", target: 0 }]) {
+            await land.click();
+            const command = page.getByRole("menu", { name: "Forest", exact: true }).getByRole("menuitem", { name: label, exact: true });
+            await expect(command).toBeVisible();
+            await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+            await expect(command).toBeEnabled();
+            const commandBox = await command.boundingBox();
+            if (!commandBox) throw new Error(`No ${label} command bounds`);
+            // Arm RAF sampling BEFORE dispatch. Polling just the final rectangle
+            // would miss Classic's tallest host and attachment poses mid-sweep.
+            const sampler = await land.evaluateHandle((element) => {
+              const viewport = element.closest("[data-opponent-rows-scroller]");
+              if (!viewport) throw new Error("No opponent scrollport");
+              const faces = [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-exile-ghost]"))];
+              const badges = Array.from(element.querySelectorAll("[data-attachment-type-badge], [data-keyword-badge], button"));
+              const samples: { angle: number; clipping: number[]; badges: number[]; scrollTop: number; connected: boolean }[] = [];
+              let frame = 0;
+              const sample = () => {
+                const clipping = (face: Element) => {
+                  const rect = face.getBoundingClientRect();
+                  const band = viewport.getBoundingClientRect();
+                  return Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right);
+                };
+                const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+                samples.push({
+                  angle: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI,
+                  clipping: faces.map(clipping),
+                  badges: badges.map(clipping),
+                  scrollTop: viewport.scrollTop,
+                  connected: faces.every((face) => face.isConnected && element.contains(face))
+                    && element === viewport.querySelector('[data-permanent-card="111"]'),
+                });
+                frame = requestAnimationFrame(sample);
+              };
+              sample();
+              return { samples, stop: () => cancelAnimationFrame(frame) };
+            });
+            try {
+              // Native pointer input needs no actionability RAF while paused.
+              // Enter is a global auto-pass shortcut on this game-surface menu;
+              // it prevents the button's native click instead of dispatching Tap.
+              await page.mouse.click(commandBox.x + commandBox.width / 2, commandBox.y + commandBox.height / 2);
+              await expect.poll(async () => {
+                await page.clock.runFor(16);
+                return land.getAttribute("data-tap-angle");
+              }).toBe(target === 0 ? null : String(target));
+              // Deliver every intermediate frame, stopping only after the last
+              // twelve samples have reached the destination and stopped moving.
+              await expect.poll(async () => {
+                await page.clock.runFor(64);
+                return sampler.evaluate(({ samples }, target) => {
+                  const tail = samples.slice(-12);
+                  return tail.length === 12 && tail.every(({ angle }) => Math.abs(angle - target) < 0.1)
+                    && Math.max(...tail.map(({ angle }) => angle)) - Math.min(...tail.map(({ angle }) => angle)) < 0.001;
+                }, target);
+              }, { intervals: [0] }).toBe(true);
+              const samples = await sampler.evaluate((sampler) => { sampler.stop(); return sampler.samples; });
+              // This is the discriminating premise: observe multiple real in-flight
+              // frames, including the clipping angle, on BOTH tap and untap.
+              const moving = samples.filter(({ angle }) => angle > 1 && angle < tapAngle - 1);
+              expect(moving.length, `${label}: observe the production spring in flight`).toBeGreaterThanOrEqual(2);
+              expect(moving.some(({ angle }) => tapRotation === "classic"
+                ? angle > 40 && angle < 65 : angle > 3 && angle < 15)).toBe(true);
+              expect(samples.slice(-12).every(({ angle }) => Math.abs(angle - target) < 0.1),
+                `${label}: reach and settle at the destination`).toBe(true);
+              expect(samples.every(({ connected }) => connected), `${label}: sample the mounted card`).toBe(true);
+              expect(samples.every(({ clipping }) => clipping.length === 1 + auraCount)).toBe(true);
+              for (let index = 0; index <= auraCount; index++) {
+                expect(Math.max(...samples.map(({ clipping }) => clipping[index])),
+                  `${label}: ${index === 0 ? "Forest" : `Wild Growth ${index}`} stays inside the paint clip`).toBeLessThan(0.6);
+              }
+              badgeSweeps.push({ label, badges: samples.map(({ badges }) => badges) });
+              expect(samples.every(({ scrollTop }) => scrollTop === 0)).toBe(true);
+            } finally {
+              await sampler.evaluate((sampler) => sampler.stop());
+              await sampler.dispose();
+              await page.clock.resume();
+            }
+          }
+          // This hook was added with the envelope fix. Check it only AFTER both
+          // face sweeps, so the reviewed-head run fails on clipping, not a hook.
+          await expect(land.locator("[data-attachment-type-badge]")).toHaveCount(auraCount);
+          if (auraCount > 0) {
+            for (const { label, badges } of badgeSweeps) {
+              expect(badges.every((frame) => frame.length >= auraCount)).toBe(true);
+              expect(Math.max(...badges.flat()),
+                `${label}: overhanging attachment controls and type badges stay painted`).toBeLessThan(0.6);
+            }
+          }
+          // Do not let the reviewed head's oversized padding stop the test before
+          // its discriminating face-clipping assertion during the live sweep.
+          await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+          await page.keyboard.press("k");
+        });
       }
-      // This hook was added with the envelope fix. Check it only AFTER both
-      // face sweeps, so the reviewed-head run fails on clipping, not a hook.
-      await expect(land.locator("[data-attachment-type-badge]")).toHaveCount(auraCount);
-      if (auraCount > 0) {
-        for (const { label, badges } of badgeSweeps) {
-          expect(badges.every((frame) => frame.length >= auraCount)).toBe(true);
-          expect(Math.max(...badges.flat()),
-            `${label}: overhanging attachment controls and type badges stay painted`).toBeLessThan(0.6);
-        }
-      }
-      // Do not let the reviewed head's oversized padding stop the test before
-      // its discriminating face-clipping assertion during the live sweep.
-      await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
     });
 
-    // Replace this weaker settled zero-Aura duplicate with the compact Citadel
-    // witness above; retain its live sweep and every attachment/support case.
-    if (display === "full_card" && tapRotation === "mtga" && auraCount === 0) continue;
-
-    // Replace two weaker settled no-Aura duplicates; keep their live sweeps
-    // and every default-band attachment/oversized-group regression.
-    if (auraCount === 0 && ((display === "art_crop" && tapRotation === "mtga")
-      || (display === "full_card" && tapRotation === "classic"))) {
-      const zone = display === "art_crop" ? "lands" : "support";
-      test(`constrained focused board: collapsed ${zone} summary keeps configured size and opens its drawer`, async ({ page }) => {
-        await expectCollapsedSummary(page, zone);
-      });
-      continue;
-    }
-
-    // Replace a weaker settled no-Aura duplicate with an oversized expanded
-    // group; do not add another costly browser case. Its live zero-Aura sibling
-    // above remains, along with every one/two-Aura transition.
-    const settledAuraCount = display === "art_crop" && tapRotation === "classic" && auraCount === 0 ? 8 : auraCount;
-    test(`4K ${display}, ${tapRotation}, ${settledAuraCount} Wild Growth: the first tapped Forest fits at scroll origin and support stays reachable`, async ({ page }) => {
-      await page.setViewportSize({ width: 3840, height: 2160 });
-      await loadBoard(page, {
-        seats: 2, scene: "tapped", display, tapRotation, auraCount: settledAuraCount,
-      });
-      await expectDefault4KBands(page);
-      const area = page.getByTestId("player-area-1");
-      const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
-      const land = area.locator('[data-permanent-card="111"]');
-      if (settledAuraCount > 1) await land.click();
-      await expect(land.locator("[data-permanent-card]")).toHaveCount(settledAuraCount);
-      await expect(land.locator("[data-keyword-badge]")).toHaveCount(settledAuraCount);
-      const support = area.locator('[data-permanent-card="121"]');
-      // No support or Battle above/beside the first land. Forest's printed
-      // mana ability has left it tapped; local priority holds the snapshot.
-      await expect(support).toHaveCount(0);
-      await expect(area.locator('[data-permanent-card="131"]')).toHaveCount(0);
-      await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "17" : "90");
-      await rows.evaluate((element) => { element.scrollTop = 0; });
-      await expect.poll(() => land.evaluate((element) => {
-        const transform = new DOMMatrixReadOnly(getComputedStyle(element).transform);
-        return Math.atan2(transform.b, transform.a) * 180 / Math.PI;
-      })).toBeCloseTo(tapRotation === "mtga" ? 17 : 90, 1);
-      const premise = await land.evaluate((element) => {
-        if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
-        return { width: element.offsetWidth, height: element.offsetHeight };
-      });
-      expect(premise.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
-      expect(premise.height).toBeGreaterThan(180);
-      // A large attachment count must fit as a group, not hide the host behind
-      // its own reserved top padding or leave only an offscreen peek.
-      expect((await land.boundingBox())!.width).toBeGreaterThan(40);
-      expect((await land.boundingBox())!.height).toBeGreaterThan(40);
-      const groupClipping = () => land.evaluate((element) => {
-        const band = element.closest("[data-opponent-rows-scroller]")?.getBoundingClientRect();
-        if (!band) throw new Error("No opponent scrollport");
-        return Math.max(...[element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))].map((face) => {
-          const rect = face.getBoundingClientRect();
-          return Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right);
-        }));
-      });
-      await expect.poll(groupClipping).toBeLessThan(0.6);
-      expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
-      if (settledAuraCount > 0) {
-        // Run after the paint assertion: the maintainer-reviewed head must fail
-        // on clipping first. The previous correction passes in Chromium but
-        // leaves a CSS length/length expression that Firefox/WebKit reject.
-        const fittedRow = land.locator('xpath=ancestor::*[@data-opponent-paint-row="lands"][1]');
-        const readZoom = () => fittedRow.evaluate((element) => {
-          if (!(element instanceof HTMLElement)) throw new Error("Not a fitted row");
-          return element.style.zoom;
-        });
-        await expect.poll(readZoom).toMatch(/^\d+(?:\.\d+)?$/);
-        if (settledAuraCount === 8) await page.waitForTimeout(1200); // Settle layout before capturing the recovery reference.
-        const initialZoom = Number(await readZoom());
-        expect(initialZoom).toBeGreaterThan(0);
-        expect(initialZoom).toBeLessThanOrEqual(1);
-        if (settledAuraCount === 8) {
-          expect(initialZoom, "an oversized real attachment group requires fitting").toBeLessThan(0.9);
-          const initialPaintBounds = await land.evaluate((element) =>
-            [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))]
-              .flatMap((face) => {
-                const rect = face.getBoundingClientRect();
-                return [rect.x, rect.y, rect.width, rect.height];
-              }));
-          const mounted = await land.elementHandle();
-          if (!mounted) throw new Error("No mounted Forest");
-          try {
-            for (const viewport of [{ width: 2560, height: 1440 }, { width: 3840, height: 2160 }]) {
-              await page.setViewportSize(viewport);
-              await page.waitForTimeout(1200); // Measure after the resize/layout springs, not during them.
-              await expect.poll(groupClipping).toBeLessThan(0.6);
-              await expect.poll(readZoom).toMatch(/^\d+(?:\.\d+)?$/);
-              expect(await land.evaluate((element, original) => element === original && original.isConnected, mounted)).toBe(true);
-              expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
-              const stability = await land.evaluateHandle((element) => {
-                const row = element.closest('[data-opponent-paint-row="lands"]');
-                if (!(row instanceof HTMLElement)) throw new Error("Not a fitted row");
-                const viewport = element.closest("[data-opponent-rows-scroller]");
-                if (!viewport) throw new Error("No opponent scrollport");
-                const faces = [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))];
-                const readings: { zoom: string; bounds: number[]; clipping: number; scrollTop: number }[] = [];
-                let frame = 0;
-                const sample = () => {
-                  const band = viewport.getBoundingClientRect();
-                  const rects = faces.map((face) => face.getBoundingClientRect());
-                  readings.push({
-                    zoom: row.style.zoom,
-                    bounds: rects.flatMap((rect) => [rect.x, rect.y, rect.width, rect.height]),
-                    clipping: Math.max(...rects.map((rect) =>
-                      Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right))),
-                    scrollTop: viewport.scrollTop,
-                  });
-                  if (readings.length < 16) frame = requestAnimationFrame(sample);
-                };
-                sample();
-                return { readings, stop: () => cancelAnimationFrame(frame) };
-              });
+    const settledCounts = display === "art_crop"
+      ? tapRotation === "mtga" ? [1, 2] : [8, 1, 2]
+      : [1, 2];
+    test(`4K ${display}, ${tapRotation}: the first tapped Forest fits at scroll origin and support stays reachable at every Wild Growth count`, async ({ page }) => {
+      for (const [caseIndex, settledAuraCount] of settledCounts.entries()) {
+        await test.step(`${settledAuraCount} Wild Growth`, async () => {
+          await page.setViewportSize({ width: 3840, height: 2160 });
+          if (caseIndex === 0) await loadBoard(page, {
+            seats: 2, scene: "tapped", display, tapRotation, auraCount: settledAuraCount,
+          });
+          else await restoreBoard(page, boardState(2, false, "tapped", settledAuraCount));
+          await expectDefault4KBands(page);
+          const area = page.getByTestId("player-area-1");
+          const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
+          const land = area.locator('[data-permanent-card="111"]');
+          if (settledAuraCount > 1) await land.click();
+          await expect(land.locator("[data-permanent-card]")).toHaveCount(settledAuraCount);
+          await expect(land.locator("[data-keyword-badge]")).toHaveCount(settledAuraCount);
+          const support = area.locator('[data-permanent-card="121"]');
+          // No support or Battle above/beside the first land. Forest's printed
+          // mana ability has left it tapped; local priority holds the snapshot.
+          await expect(support).toHaveCount(0);
+          await expect(area.locator('[data-permanent-card="131"]')).toHaveCount(0);
+          await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "17" : "90");
+          await rows.evaluate((element) => { element.scrollTop = 0; });
+          await expect.poll(() => land.evaluate((element) => {
+            const transform = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+            return Math.atan2(transform.b, transform.a) * 180 / Math.PI;
+          })).toBeCloseTo(tapRotation === "mtga" ? 17 : 90, 1);
+          const premise = await land.evaluate((element) => {
+            if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
+            return { width: element.offsetWidth, height: element.offsetHeight };
+          });
+          expect(premise.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
+          expect(premise.height).toBeGreaterThan(180);
+          // A large attachment count must fit as a group, not hide the host behind
+          // its own reserved top padding or leave only an offscreen peek.
+          expect((await land.boundingBox())!.width).toBeGreaterThan(40);
+          expect((await land.boundingBox())!.height).toBeGreaterThan(40);
+          const groupClipping = () => land.evaluate((element) => {
+            const band = element.closest("[data-opponent-rows-scroller]")?.getBoundingClientRect();
+            if (!band) throw new Error("No opponent scrollport");
+            return Math.max(...[element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))].map((face) => {
+              const rect = face.getBoundingClientRect();
+              return Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right);
+            }));
+          });
+          await expect.poll(groupClipping).toBeLessThan(0.6);
+          expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
+          if (settledAuraCount > 0) {
+            // Run after the paint assertion: the maintainer-reviewed head must fail
+            // on clipping first. The previous correction passes in Chromium but
+            // leaves a CSS length/length expression that Firefox/WebKit reject.
+            const fittedRow = land.locator('xpath=ancestor::*[@data-opponent-paint-row="lands"][1]');
+            const readZoom = () => fittedRow.evaluate((element) => {
+              if (!(element instanceof HTMLElement)) throw new Error("Not a fitted row");
+              return element.style.zoom;
+            });
+            await expect.poll(readZoom).toMatch(/^\d+(?:\.\d+)?$/);
+            if (settledAuraCount === 8) await waitForPaintedGroup(land);
+            const initialZoom = Number(await readZoom());
+            expect(initialZoom).toBeGreaterThan(0);
+            expect(initialZoom).toBeLessThanOrEqual(1);
+            if (settledAuraCount === 8) {
+              expect(initialZoom, "an oversized real attachment group requires fitting").toBeLessThan(0.9);
+              const initialPaintBounds = await land.evaluate((element) =>
+                [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))]
+                  .flatMap((face) => {
+                    const rect = face.getBoundingClientRect();
+                    return [rect.x, rect.y, rect.width, rect.height];
+                  }));
+              const mounted = await land.elementHandle();
+              if (!mounted) throw new Error("No mounted Forest");
               try {
-                await expect.poll(() => stability.evaluate(({ readings }) => readings.length)).toBe(16);
-                const frames = await stability.evaluate(({ readings }) => readings);
-                expect(new Set(frames.map(({ zoom }) => zoom)).size, "fitting settles without zoom feedback").toBe(1);
-                expect(Math.max(...frames.flatMap(({ bounds }) => bounds.map((value, axis) => Math.abs(value - frames[0].bounds[axis])))),
-                  "the same mounted Forest, every Wild Growth and their controls stay stable").toBeLessThan(0.1);
-                expect(Math.max(...frames.map(({ clipping }) => clipping)), "the entire settled group stays painted").toBeLessThan(0.6);
-                expect(frames.every(({ scrollTop }) => scrollTop === 0)).toBe(true);
+                for (const viewport of [{ width: 2560, height: 1440 }, { width: 3840, height: 2160 }]) {
+                  await page.setViewportSize(viewport);
+                  await waitForPaintedGroup(land);
+                  await expect.poll(groupClipping).toBeLessThan(0.6);
+                  await expect.poll(readZoom).toMatch(/^\d+(?:\.\d+)?$/);
+                  expect(await land.evaluate((element, original) => element === original && original.isConnected, mounted)).toBe(true);
+                  expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
+                  const stability = await land.evaluateHandle((element) => {
+                    const row = element.closest('[data-opponent-paint-row="lands"]');
+                    if (!(row instanceof HTMLElement)) throw new Error("Not a fitted row");
+                    const viewport = element.closest("[data-opponent-rows-scroller]");
+                    if (!viewport) throw new Error("No opponent scrollport");
+                    const faces = [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))];
+                    const readings: { zoom: string; bounds: number[]; clipping: number; scrollTop: number }[] = [];
+                    let frame = 0;
+                    const sample = () => {
+                      const band = viewport.getBoundingClientRect();
+                      const rects = faces.map((face) => face.getBoundingClientRect());
+                      readings.push({
+                        zoom: row.style.zoom,
+                        bounds: rects.flatMap((rect) => [rect.x, rect.y, rect.width, rect.height]),
+                        clipping: Math.max(...rects.map((rect) =>
+                          Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right))),
+                        scrollTop: viewport.scrollTop,
+                      });
+                      if (readings.length < 16) frame = requestAnimationFrame(sample);
+                    };
+                    sample();
+                    return { readings, stop: () => cancelAnimationFrame(frame) };
+                  });
+                  try {
+                    await expect.poll(() => stability.evaluate(({ readings }) => readings.length)).toBe(16);
+                    const frames = await stability.evaluate(({ readings }) => readings);
+                    expect(new Set(frames.map(({ zoom }) => zoom)).size, "fitting settles without zoom feedback").toBe(1);
+                    expect(Math.max(...frames.flatMap(({ bounds }) => bounds.map((value, axis) => Math.abs(value - frames[0].bounds[axis])))),
+                      "the same mounted Forest, every Wild Growth and their controls stay stable").toBeLessThan(0.1);
+                    expect(Math.max(...frames.map(({ clipping }) => clipping)), "the entire settled group stays painted").toBeLessThan(0.6);
+                    expect(frames.every(({ scrollTop }) => scrollTop === 0)).toBe(true);
+                  } finally {
+                    await stability.evaluate(({ stop }) => stop());
+                    await stability.dispose();
+                  }
+                }
+                await expectDefault4KBands(page);
+                // A zoom-dependent denominator oscillates or ratchets down even
+                // after returning to the same viewport. Require stable recovery.
+                let stableReadings = 0;
+                await expect.poll(async () => {
+                  stableReadings = await readZoom() === String(initialZoom) ? stableReadings + 1 : 0;
+                  return stableReadings;
+                }).toBeGreaterThanOrEqual(4);
+                const recoveredPaintBounds = await land.evaluate((element) =>
+                  [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))]
+                    .flatMap((face) => {
+                      const rect = face.getBoundingClientRect();
+                      return [rect.x, rect.y, rect.width, rect.height];
+                    }));
+                expect(recoveredPaintBounds).toHaveLength(initialPaintBounds.length);
+                expect(Math.max(...recoveredPaintBounds.map((value, axis) => Math.abs(value - initialPaintBounds[axis]))),
+                  "returning to 4K restores the entire group's original painted position and size").toBeLessThan(0.1);
               } finally {
-                await stability.evaluate(({ stop }) => stop());
-                await stability.dispose();
+                await mounted.dispose();
               }
             }
-            await expectDefault4KBands(page);
-            // A zoom-dependent denominator oscillates or ratchets down even
-            // after returning to the same viewport. Require stable recovery.
-            let stableReadings = 0;
-            await expect.poll(async () => {
-              stableReadings = await readZoom() === String(initialZoom) ? stableReadings + 1 : 0;
-              return stableReadings;
-            }).toBeGreaterThanOrEqual(4);
-            const recoveredPaintBounds = await land.evaluate((element) =>
-              [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))]
-                .flatMap((face) => {
-                  const rect = face.getBoundingClientRect();
-                  return [rect.x, rect.y, rect.width, rect.height];
-                }));
-            expect(recoveredPaintBounds).toHaveLength(initialPaintBounds.length);
-            expect(Math.max(...recoveredPaintBounds.map((value, axis) => Math.abs(value - initialPaintBounds[axis]))),
-              "returning to 4K restores the entire group's original painted position and size").toBeLessThan(0.1);
-          } finally {
-            await mounted.dispose();
           }
-        }
-      }
 
-      // Restore the constrained support/Battle scene through the same shipped
-      // UI and WASM, not injected DOM geometry. Compact tapping uses 12°.
-      await page.setViewportSize({ width: 844, height: 330 });
-      await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation, withBattle: true, auraCount: settledAuraCount });
-      await expect(land).toHaveAttribute("data-tap-angle", "12");
-      await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(1);
-      await rows.evaluate((element) => { element.scrollTop = 0; });
-      await expect.poll(async () => {
-        const g = await targetGeometry(support);
-        return g.bottom - g.bandBottom;
-      }).toBeGreaterThan(1);
-      await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-      await expect.poll(() => rows.evaluate((element) => element.scrollTop)).toBeGreaterThan(1);
-      await expect.poll(() => supportIsPainted(support)).toBe(true);
-      await expect.poll(async () => {
-        const rowBox = (await rows.boundingBox())!;
-        const areaBox = (await area.boundingBox())!;
-        return rowBox.height - areaBox.height * 0.4;
-      }).toBeLessThan(0.6);
+          // Restore the constrained support/Battle scene through the same shipped
+          // UI and WASM, not injected DOM geometry. Compact tapping uses 12°.
+          await page.setViewportSize({ width: 844, height: 330 });
+          await restoreBoard(page, boardState(2, true, "tapped", settledAuraCount));
+          await expect(land).toHaveAttribute("data-tap-angle", "12");
+          await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(1);
+          await rows.evaluate((element) => { element.scrollTop = 0; });
+          await expect.poll(async () => {
+            const g = await targetGeometry(support);
+            return g.bottom - g.bandBottom;
+          }).toBeGreaterThan(1);
+          await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+          await expect.poll(() => rows.evaluate((element) => element.scrollTop)).toBeGreaterThan(1);
+          await expect.poll(() => supportIsPainted(support)).toBe(true);
+          await expect.poll(async () => {
+            const rowBox = (await rows.boundingBox())!;
+            const areaBox = (await area.boundingBox())!;
+            return rowBox.height - areaBox.height * 0.4;
+          }).toBeLessThan(0.6);
+        });
+      }
     });
   }
+}
+
+for (const zone of ["lands", "support"] as const) {
+  test(`constrained focused board: collapsed ${zone} summary keeps configured size and opens its drawer`, async ({ page }) => {
+    await expectCollapsedSummary(page, zone);
+  });
 }
 
 // Measure the real clipping ancestor by the pre-existing row structure, not the
@@ -2241,7 +2304,11 @@ test.describe("compact opponent scroll-region input", () => {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
       for (let step = 1; step <= 15; step++) {
         await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: start - step * 5 }] });
-        await page.waitForTimeout(16);
+        await page.evaluate(async () => {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          requestAnimationFrame(() => resolve());
+          await promise;
+        });
       }
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await expect.poll(() => rows.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
@@ -2253,39 +2320,43 @@ test.describe("compact opponent scroll-region input", () => {
 });
 
 for (const seats of [2, 4] as const) {
-  for (const viewport of [{ width: 1920, height: 1080 }, { width: 3840, height: 2160 }]) {
-    test(`${seats} seats, ${viewport.width}px wide: focused opponent lands and support honor Card Size`, async ({ page }) => {
-      await page.setViewportSize(viewport);
-      await loadBoard(page, {
-        seats, cardSize: "small",
-        bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
-      });
-      const area = page.getByTestId("player-area-1");
-      const middle = area.locator('[data-debug-label="Middle Row"]').locator("../..");
-      const land = area.locator('[data-permanent-card="111"]');
-      const support = area.locator('[data-permanent-card="121"]');
-      let previousLandWidth = 0;
-      let previousSupportWidth = 0;
-      for (const cardSize of ["small", "medium", "large"] as const) {
-        await changeCardSize(page, cardSize);
-        await expect(land).toBeVisible();
-        await expect(support).toBeVisible();
-        // Strict painted growth, not merely an inherited CSS token. The
-        // reviewed subtree override leaves both widths constant and fails.
-        await expect.poll(async () => (await land.boundingBox())?.width ?? 0).toBeGreaterThan(previousLandWidth * 1.2);
-        await expect.poll(async () => (await support.boundingBox())?.width ?? 0).toBeGreaterThan(previousSupportWidth * 1.2);
-        const landBox = (await land.boundingBox())!;
-        const supportBox = (await support.boundingBox())!;
-        const rowBox = (await middle.boundingBox())!;
-        // This fixture must be unconstrained: neither face is clipped/scrolled.
-        expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
-        expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);
-        previousLandWidth = landBox.width;
-        previousSupportWidth = supportBox.width;
-      }
+  test(`${seats} seats: focused opponent lands and support honor Card Size at 1920px and 4K`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await loadBoard(page, {
+      seats, cardSize: "small",
+      bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
     });
-  }
-
+    for (const viewport of [{ width: 1920, height: 1080 }, { width: 3840, height: 2160 }]) {
+      await test.step(`${viewport.width}px wide`, async () => {
+        await page.setViewportSize(viewport);
+        const area = page.getByTestId("player-area-1");
+        const middle = area.locator('[data-debug-label="Middle Row"]').locator("../..");
+        const land = area.locator('[data-permanent-card="111"]');
+        const support = area.locator('[data-permanent-card="121"]');
+        let previousLandWidth = 0;
+        let previousSupportWidth = 0;
+        for (const cardSize of ["small", "medium", "large"] as const) {
+          await test.step(cardSize, async () => {
+            await changeCardSize(page, cardSize);
+            await expect(land).toBeVisible();
+            await expect(support).toBeVisible();
+            // Strict painted growth, not merely an inherited CSS token. The
+            // reviewed subtree override leaves both widths constant and fails.
+            await expect.poll(async () => (await land.boundingBox())?.width ?? 0).toBeGreaterThan(previousLandWidth * 1.2);
+            await expect.poll(async () => (await support.boundingBox())?.width ?? 0).toBeGreaterThan(previousSupportWidth * 1.2);
+            const landBox = (await land.boundingBox())!;
+            const supportBox = (await support.boundingBox())!;
+            const rowBox = (await middle.boundingBox())!;
+            // This fixture must be unconstrained: neither face is clipped/scrolled.
+            expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
+            expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);
+            previousLandWidth = landBox.width;
+            previousSupportWidth = supportBox.width;
+          });
+        }
+      });
+    }
+  });
   for (const bands of [undefined, { top: { pct: 30, pxCap: 1000 }, bottom: { pct: 30, pxCap: 1000 } }]) {
     test(`${seats} seats: ${bands ? "constrained" : "default-band"} 4K focused opponent retains a usable creature lane with a Battle`, async ({ page }) => {
       await page.setViewportSize({ width: 3840, height: 2160 });
@@ -2299,38 +2370,40 @@ for (const seats of [2, 4] as const) {
       const creatureFace = creature.locator('[class*="h-[var(--card-h)]"]').first();
       let previousBattleWidth = 0;
       for (const cardSize of ["small", "medium", "large"] as const) {
-        await changeCardSize(page, cardSize);
-        await battle.scrollIntoViewIfNeeded();
-        await expect(battle).toBeInViewport();
-        // Scrolling, not shrinking: the other-row permanent keeps Card Size.
-        await expect.poll(async () => (await battle.boundingBox())?.width ?? 0).toBeGreaterThan(previousBattleWidth * 1.2);
-        previousBattleWidth = (await battle.boundingBox())!.width;
-        await support.scrollIntoViewIfNeeded();
-        await expect(support).toBeInViewport();
-        await expect(creature).toBeVisible();
-        await expect.poll(async () => {
-          const areaBox = (await area.boundingBox())!;
-          const laneBox = (await lane.boundingBox())!;
-          return laneBox.height / areaBox.height;
-        }).toBeGreaterThan(0.4);
-        await expect.poll(async () => (await creatureFace.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(80);
-        // Wait for ResizeObserver sizing, not just the first CSS/fallback frame.
-        // The single viewport bounds both the Battle and lands/support stack.
-        await expect.poll(async () => {
-          const areaBox = (await area.boundingBox())!;
-          const rowBox = (await rows.boundingBox())!;
-          const laneBox = (await lane.boundingBox())!;
-          const face = (await creatureFace.boundingBox())!;
-          const center = face.y + face.height / 2;
-          return Math.max(
-            rowBox.height - areaBox.height * 0.5,
-            rowBox.y + rowBox.height - laneBox.y,
-            rowBox.y + rowBox.height - face.y,
-            laneBox.y - center,
-            center - (laneBox.y + laneBox.height),
-            face.y + face.height - (areaBox.y + areaBox.height),
-          );
-        }).toBeLessThan(0.6);
+        await test.step(cardSize, async () => {
+          await changeCardSize(page, cardSize);
+          await battle.scrollIntoViewIfNeeded();
+          await expect(battle).toBeInViewport();
+          // Scrolling, not shrinking: the other-row permanent keeps Card Size.
+          await expect.poll(async () => (await battle.boundingBox())?.width ?? 0).toBeGreaterThan(previousBattleWidth * 1.2);
+          previousBattleWidth = (await battle.boundingBox())!.width;
+          await support.scrollIntoViewIfNeeded();
+          await expect(support).toBeInViewport();
+          await expect(creature).toBeVisible();
+          await expect.poll(async () => {
+            const areaBox = (await area.boundingBox())!;
+            const laneBox = (await lane.boundingBox())!;
+            return laneBox.height / areaBox.height;
+          }).toBeGreaterThan(0.4);
+          await expect.poll(async () => (await creatureFace.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(80);
+          // Wait for ResizeObserver sizing, not just the first CSS/fallback frame.
+          // The single viewport bounds both the Battle and lands/support stack.
+          await expect.poll(async () => {
+            const areaBox = (await area.boundingBox())!;
+            const rowBox = (await rows.boundingBox())!;
+            const laneBox = (await lane.boundingBox())!;
+            const face = (await creatureFace.boundingBox())!;
+            const center = face.y + face.height / 2;
+            return Math.max(
+              rowBox.height - areaBox.height * 0.5,
+              rowBox.y + rowBox.height - laneBox.y,
+              rowBox.y + rowBox.height - face.y,
+              laneBox.y - center,
+              center - (laneBox.y + laneBox.height),
+              face.y + face.height - (areaBox.y + areaBox.height),
+            );
+          }).toBeLessThan(0.6);
+        });
       }
     });
   }

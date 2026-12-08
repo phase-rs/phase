@@ -198,20 +198,30 @@ test.describe("step names", () => {
 
   // One case per destination, then a populated 4-seat board. The real engine moves a populated game on by itself from the
   // Upkeep and End windows, so the populated case uses a main phase, where it holds priority.
-  for (const [phase, label, seats, populated] of [
-    ["Upkeep", "Draw", 2, false],
-    ["PreCombatMain", "Begin Combat", 3, false],
-    ["PostCombatMain", "End Step", 2, false],
-    ["End", "Next Turn", 2, false],
-    ["PreCombatMain", "Begin Combat", 4, true],
-  ] as const) {
-    test(`${phase}, ${seats} seats${populated ? ", populated hand and board" : ""}: names the step the engine publishes`, async ({ page }) => {
-      await load(page, state(seats, phase, { populated }));
-      await expect(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
-      await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toBeEnabled();
-      expect(await noOverflow(page)).toBe(true);
-    });
-  }
+  test("every published step name fits the pass buttons across seat setups", async ({ page }) => {
+    for (const [index, [phase, label, seats, populated]] of ([
+      ["Upkeep", "Draw", 2, false],
+      ["PreCombatMain", "Begin Combat", 3, false],
+      ["PostCombatMain", "End Step", 2, false],
+      ["End", "Next Turn", 2, false],
+      ["PreCombatMain", "Begin Combat", 4, true],
+    ] as const).entries()) {
+      await test.step(`${phase}, ${seats} seats${populated ? ", populated hand and board" : ""}: names the step the engine publishes`, async () => {
+        if (index === 0) await load(page, state(seats, phase, { populated }));
+        else {
+          await page.getByRole("button", { name: "Game menu", exact: true }).click();
+          await page.getByRole("button", { name: "Main Menu", exact: true }).click();
+          await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+          await page.getByRole("textbox").fill(JSON.stringify(state(seats, phase, { populated })));
+          await page.getByRole("button", { name: "Load", exact: true }).click();
+          await expect(page.getByTestId("player-area-0")).toBeVisible();
+        }
+        await expect(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
+        await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toBeEnabled();
+        expect(await noOverflow(page)).toBe(true);
+      });
+    }
+  });
 
   // Display check after a real pass: the viewer presses the engine's own pass, the engine moves priority, and the projection
   // the viewer then receives disables Pass turn. Nothing here is a hand-written priority_passes value. This is NOT a guard
@@ -227,17 +237,16 @@ test.describe("step names", () => {
   }
 });
 
-for (const viewport of VIEWPORTS) {
-  test.describe(`${viewport.width}px`, () => {
-    test.use({ viewport: { width: viewport.width, height: viewport.height } });
-
-    // Neighbours driven into their real states: a populated hand, a standing yield (the chip renders nothing without one), the
-    // status row, and the open log; then every other visible control is checked for overlap with the pass buttons.
-    for (const language of viewport.locales) {
-      test(`${language}: with a populated hand, a standing yield and the log open, nothing overlaps the pass buttons`, async ({ page }) => {
-        const strings = game(language);
-        const common = read(`../src/i18n/locales/${language}/common.json`);
-        await load(page, state(3, "PreCombatMain", { populated: true, yields: true }), language);
+for (const language of ["en", "de", "fr", "ja"] as const) {
+  test(`${language}: with a populated hand, a standing yield and the log open, nothing overlaps the pass buttons at every viewport`, async ({ page }) => {
+    const viewports = VIEWPORTS.filter((viewport) => (viewport.locales as readonly string[]).includes(language));
+    await page.setViewportSize({ width: viewports[0].width, height: viewports[0].height });
+    const strings = game(language);
+    const common = read(`../src/i18n/locales/${language}/common.json`);
+    await load(page, state(3, "PreCombatMain", { populated: true, yields: true }), language);
+    for (const viewport of viewports) {
+      await test.step(`${language}, ${viewport.width}x${viewport.height}`, async () => {
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
         const main = strings.phaseName.BeginCombat;
         const secondary = strings.actionButton.pass;
         await expect(page.getByRole("button", { name: main, exact: true })).toBeEnabled();
@@ -253,6 +262,11 @@ for (const viewport of VIEWPORTS) {
           await page.getByText(common.gameMenu.openGameLog, { exact: true }).click();
         }
         await expect(panel).toBeVisible();
+        await expect.poll(async () => {
+          const result = await overlapsWithPassButtons(page, [main, secondary], logLabel);
+          return result.found.length === 0 && result.seen.hand > 0 && result.seen.status > 0
+            && (viewport.width < 1440 || result.seen.row > 0);
+        }).toBe(true);
         const { passCount, found, seen } = await overlapsWithPassButtons(page, [main, secondary], logLabel);
         console.log(`OVERLAP ${language} ${viewport.width}px ${JSON.stringify(found)} seen ${JSON.stringify(seen)}`);
         expect(passCount).toBe(2);
@@ -305,36 +319,41 @@ for (const viewport of VIEWPORTS) {
           expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 1);
           expect(await el.evaluate((node) => node.scrollWidth > node.clientWidth + 1)).toBe(false);
         }
+        // Undo only the test's text substitution before measuring another size.
+        await page.getByRole("button", { name: longest, exact: true }).evaluate((el, text) => {
+          const leaf = Array.from(el.querySelectorAll("*")).reverse().find((n) => n.children.length === 0 && n.textContent?.trim() === el.textContent?.trim());
+          (leaf ?? el).textContent = text;
+        }, main);
       });
     }
-
-    // A stack object: under Full Control the engine holds it, the pass buttons give way to Resolve and Resolve All.
-    if (viewport.stack) test("a held stack object: Resolve and Resolve All do not overlap their neighbours", async ({ page }) => {
-      const strings = game("en");
-      await observeEngine(page);
-      await load(page, state(3, "PreCombatMain", { populated: true, yields: true, stack: true }), "en", true);
-      // The saved Full Control preference is applied by a SetPriorityPassingMode request after load; wait for the engine to finish it
-      // (nothing in flight, that action completed) before reading the stack scene.
-      await expect.poll(() => page.evaluate(() => {
-        const seen = window as unknown as Observation;
-        return seen.passPending === 0 && seen.passCompleted.includes("SetPriorityPassingMode");
-      })).toBe(true);
-      await expect(page.getByRole("button", { name: strings.actionButton.resolve, exact: true })).toBeEnabled();
-      // Two yield controls are on screen in the stack scene (the status-row chip and a round stack-side button); both are checked below.
-      await expect(page.getByRole("button", { name: new RegExp(strings.priorityYield.menuButtonShortActive) }).first()).toBeVisible();
-      const common = read("../src/i18n/locales/en/common.json");
-      const panel = page.locator(`aside[aria-label="${strings.log.panelLabel}"]`);
-      if (!(await panel.isVisible())) {
-        await page.getByRole("button", { name: common.gameMenu.menu, exact: true }).first().click();
-        await page.getByText(common.gameMenu.openGameLog, { exact: true }).click();
-      }
-      await expect(panel).toBeVisible();
-      const { passCount, found, seen } = await overlapsWithPassButtons(page, [strings.actionButton.resolve, strings.actionButton.resolveAll], strings.log.panelLabel);
-      expect(passCount).toBe(2);
-      expect(seen.log).toBeGreaterThan(0);
-      expect(seen.hand).toBeGreaterThan(0);
-      expect(found).toEqual([]);
-      expect(await noOverflow(page)).toBe(true);
-    });
   });
 }
+
+test("a held stack object: Resolve and Resolve All do not overlap their neighbours", async ({ page }) => {
+  await page.setViewportSize({ width: VIEWPORTS[0].width, height: VIEWPORTS[0].height });
+  const strings = game("en");
+  await observeEngine(page);
+  await load(page, state(3, "PreCombatMain", { populated: true, yields: true, stack: true }), "en", true);
+  // The saved Full Control preference is applied by a SetPriorityPassingMode request after load; wait for the engine to finish it
+  // (nothing in flight, that action completed) before reading the stack scene.
+  await expect.poll(() => page.evaluate(() => {
+    const seen = window as unknown as Observation;
+    return seen.passPending === 0 && seen.passCompleted.includes("SetPriorityPassingMode");
+  })).toBe(true);
+  await expect(page.getByRole("button", { name: strings.actionButton.resolve, exact: true })).toBeEnabled();
+  // Two yield controls are on screen in the stack scene (the status-row chip and a round stack-side button); both are checked below.
+  await expect(page.getByRole("button", { name: new RegExp(strings.priorityYield.menuButtonShortActive) }).first()).toBeVisible();
+  const common = read("../src/i18n/locales/en/common.json");
+  const panel = page.locator(`aside[aria-label="${strings.log.panelLabel}"]`);
+  if (!(await panel.isVisible())) {
+    await page.getByRole("button", { name: common.gameMenu.menu, exact: true }).first().click();
+    await page.getByText(common.gameMenu.openGameLog, { exact: true }).click();
+  }
+  await expect(panel).toBeVisible();
+  const { passCount, found, seen } = await overlapsWithPassButtons(page, [strings.actionButton.resolve, strings.actionButton.resolveAll], strings.log.panelLabel);
+  expect(passCount).toBe(2);
+  expect(seen.log).toBeGreaterThan(0);
+  expect(seen.hand).toBeGreaterThan(0);
+  expect(found).toEqual([]);
+  expect(await noOverflow(page)).toBe(true);
+});

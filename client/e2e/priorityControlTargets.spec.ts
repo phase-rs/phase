@@ -102,8 +102,7 @@ for (const layout of LAYOUTS) {
     // Every point on a grid inside each visible tile lands on that tile, not on the badge.
     // The tile boxes are read in the same task as the hit test, so a late layout
     // change between reading a box and probing it cannot mix two layouts.
-    await page.waitForTimeout(300);
-    const misses = await group.evaluate((element) => {
+    const missesAtTiles = () => group.evaluate((element) => {
       const found: string[] = [];
       const buttons = Array.from(element.querySelectorAll("button"));
       buttons.forEach((button, index) => {
@@ -118,7 +117,8 @@ for (const layout of LAYOUTS) {
       });
       return found;
     });
-    expect(misses).toEqual([]);
+    await expect.poll(missesAtTiles).toEqual([]);
+    expect(await missesAtTiles()).toEqual([]);
 
     // A real tap on the outer corner of the top-right tile selects it and leaves help closed.
     const topRight = tiles.nth(layout.columns === 4 ? 3 : 1);
@@ -278,31 +278,41 @@ function installReach(): void {
   (window as unknown as ReachWindow).reachOf = reachOf;
 }
 
-for (const form of FORMS) test.describe(form.name, () => {
-  test.use({ viewport: form.viewport, hasTouch: form.touch });
+for (const touch of [true, false]) test.describe(touch ? "with touch" : "with a mouse", () => {
+  test.use({ hasTouch: touch });
   for (const seats of [2, 3, 4]) {
-    test(`the mode tiles show ${form.glyphs ? "glyphs" : "text"}: ${form.name}, ${seats} seats`, async ({ page }) => {
-      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(form.touch);
+    test(`the mode tiles keep their glyphs, text and targets across device sizes: ${seats} seats`, async ({ page }) => {
+      const forms = FORMS.filter((form) => form.touch === touch);
+      await page.setViewportSize(forms[0].viewport);
       const control = await loadControl(page, seats);
-      const tiles = control.getByRole("group").getByRole("button");
-      await expect(tiles).toHaveCount(4);
-      const shown = await tiles.evaluateAll((buttons) => buttons.map((button) => {
-        const drawn = (element: Element | null) => !!element && getComputedStyle(element).display !== "none"
-          && element.getBoundingClientRect().width > 0;
-        return {
-          name: button.getAttribute("aria-label"),
-          tooltip: button.getAttribute("title"),
-          glyph: drawn(button.querySelector("svg")),
-          text: drawn(button.querySelector("span")),
-        };
-      }));
-      expect(shown).toEqual(MODE_NAMES.map((name) => (
-        { name, tooltip: name, glyph: form.glyphs, text: !form.glyphs }
-      )));
-      // The tap target is the tile plus its ::after hit area.
-      await page.evaluate(installReach);
-      const reach = await tiles.evaluateAll((buttons) => buttons.map((button) => (window as unknown as ReachWindow).reachOf(button)));
-      expect(reach).toEqual(MODE_NAMES.map(() => ({ centre: true, wide: true, tall: true })));
+      for (const form of forms) {
+        await test.step(`the mode tiles show ${form.glyphs ? "glyphs" : "text"}: ${form.name}, ${seats} seats`, async () => {
+          await page.setViewportSize(form.viewport);
+          expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(form.touch);
+          const tiles = control.getByRole("group").getByRole("button");
+          await expect(tiles).toHaveCount(4);
+          const shownTiles = () => tiles.evaluateAll((buttons) => buttons.map((button) => {
+            const drawn = (element: Element | null) => !!element && getComputedStyle(element).display !== "none"
+              && element.getBoundingClientRect().width > 0;
+            return {
+              name: button.getAttribute("aria-label"),
+              tooltip: button.getAttribute("title"),
+              glyph: drawn(button.querySelector("svg")),
+              text: drawn(button.querySelector("span")),
+            };
+          }));
+          const expected = MODE_NAMES.map((name) => (
+            { name, tooltip: name, glyph: form.glyphs, text: !form.glyphs }
+          ));
+          await expect.poll(shownTiles).toEqual(expected);
+          expect(await shownTiles()).toEqual(expected);
+          // The tap target is the tile plus its ::after hit area.
+          await page.evaluate(installReach);
+          await expect.poll(() => tiles.evaluateAll((buttons) =>
+            buttons.map((button) => (window as unknown as ReachWindow).reachOf(button)),
+          )).toEqual(MODE_NAMES.map(() => ({ centre: true, wide: true, tall: true })));
+        });
+      }
     });
   }
 });
