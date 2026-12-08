@@ -1442,9 +1442,7 @@ fn parse_token_color_prefix(mut text: &str) -> (Vec<ManaColor>, &str) {
 
         let trimmed = text.trim_start();
         let trimmed_lower = trimmed.to_lowercase();
-        if let Some((_, rest)) = nom_on_lower(trimmed, &trimmed_lower, |i| {
-            alt((value((), tag("and ")), value((), tag(", ")))).parse(i)
-        }) {
+        if let Some((_, rest)) = nom_on_lower(trimmed, &trimmed_lower, token_color_list_separator) {
             text = rest;
             continue;
         }
@@ -1452,6 +1450,20 @@ fn parse_token_color_prefix(mut text: &str) -> (Vec<ManaColor>, &str) {
     }
 
     (colors, text.trim_start())
+}
+
+/// CR 105.1: the separators of a token's color list. "red, green, and white"
+/// (Oxford comma), "red, green" (bare comma list), and "green and white"
+/// (plain conjunction) are the same list, so the conjunction leg of the Oxford
+/// form must be consumed with its comma. Longest alternative first, or `", and "`
+/// is read as `", "` and leaves a stranded "and" for the type-line reader.
+fn token_color_list_separator(i: &str) -> OracleResult<'_, ()> {
+    alt((
+        value((), tag(", and ")),
+        value((), tag(" and ")),
+        value((), tag(", ")),
+    ))
+    .parse(i)
 }
 
 /// Strip a lowercase color word from the start of text, returning the parsed
@@ -1467,7 +1479,7 @@ fn strip_color_word(text: &str) -> Option<(Option<ManaColor>, &str)> {
     if let Some((_, rest)) =
         nom_on_lower(text, &text_lower, |i| value((), tag("colorless")).parse(i))
     {
-        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        if is_color_word_boundary(rest) {
             return Some((None, rest.trim_start()));
         }
     }
@@ -1475,12 +1487,19 @@ fn strip_color_word(text: &str) -> Option<(Option<ManaColor>, &str)> {
     // nom's parse_color expects lowercase, and we match only lowercase here
     // (Oracle text preserves original casing in token descriptions).
     if let Ok((rest, color)) = nom_primitives::parse_color.parse(text) {
-        // Word boundary: color word must be followed by whitespace or end
-        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        if is_color_word_boundary(rest) {
             return Some((Some(color), rest.trim_start()));
         }
     }
     None
+}
+
+/// CR 105.1: a color word ends at end of input, whitespace, or a comma. The
+/// comma is a list separator ("red, green, and white"), so refusing it would
+/// reject the whole list before the separator can be read — the first word of
+/// every multi-color token description is comma-terminated.
+fn is_color_word_boundary(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with(',')
 }
 
 fn split_token_head(text: &str) -> Option<(&str, &str)> {
