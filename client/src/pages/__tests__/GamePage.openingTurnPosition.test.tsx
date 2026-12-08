@@ -169,6 +169,21 @@ const BOTTOM_ONE: WaitingFor = {
   },
 };
 
+// Two mulligans: two cards go on the bottom.
+const BOTTOM_TWO: WaitingFor = {
+  type: "MulliganDecision",
+  data: {
+    pending: [
+      {
+        player: 0,
+        mulligan_count: 2,
+        phase: { type: "BottomCards", count: 2, then: { type: "Keep" } },
+      },
+    ],
+    free_first_mulligan: false,
+  },
+};
+
 function showOpeningHand(waitingFor: WaitingFor, derived?: DerivedViews) {
   const state = gameStateFactory
     .withPlayers(0, 1)
@@ -552,6 +567,47 @@ describe("GamePage opening turn position", () => {
       expect(confirm().disabled).toBe(false);
       fireEvent.click(confirm());
       expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [106] } });
+    });
+
+    it("keeps a stale selection from before the prompt cleared, without republishing it", () => {
+      // A prior overlay left a card selected that is not in this hand.
+      act(() => useUiStore.setState({ selectedCardIds: [999] }));
+      const published: number[][] = [];
+      const unsubscribe = useUiStore.subscribe((state, prev) => {
+        if (state.selectedCardIds !== prev.selectedCardIds) published.push([...state.selectedCardIds]);
+      });
+      try {
+        dealOpeningHand(BOTTOM_ONE);
+        renderGamePage();
+        finishDeal();
+      } finally {
+        unsubscribe();
+      }
+      expect(published.length > 0).toBe(true);
+      expect(published.some((ids) => ids.includes(999))).toBe(false);
+      expect(useUiStore.getState().selectedCardIds).toEqual([]);
+    });
+
+    it("keeps an unaffected choice when another selected card returns under the same id", () => {
+      dealOpeningHand(BOTTOM_TWO);
+      renderGamePage();
+      finishDeal();
+      fireEvent.click(openingCards()[5]);
+      fireEvent.click(openingCards()[6]);
+      expect(screen.queryByText("Selected 2 of 2")).not.toBeNull();
+
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 106: { ...state.objects[106], incarnation: 1 } },
+      } }));
+      finishDeal(6, 7);
+      expect(screen.queryByText("Selected 1 of 2")).not.toBeNull();
+      expect(useUiStore.getState().selectedCardIds).toEqual([105]);
+
+      fireEvent.click(openingCards()[0]);
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Selection" }));
+      expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [105, 100] } });
     });
 
     it("re-deals a review hand whose card returns under the same id in the same order", () => {
