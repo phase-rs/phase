@@ -17,6 +17,7 @@ use crate::draft_session::authorize_client_draft_action;
 use crate::lobby::RegisterGameRequest;
 use crate::protocol::{
     answered_draft_prompt, DraftCommandKey, DraftLobbyMetadata, DraftStreamGeneration,
+    NativeDraftReadings,
 };
 use crate::session::AiDriverFault;
 
@@ -186,6 +187,10 @@ pub struct CommandReceipt {
     pub action: DraftAction,
     pub prompt_id: Option<DraftPromptId>,
     pub view: DraftPlayerView,
+    /// The readings read with `view`, saved by the save that commits it;
+    /// absent on a receipt an earlier build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readings: Option<NativeDraftReadings>,
 }
 
 /// A key's status in one seat's committed stream.
@@ -530,6 +535,7 @@ mod tests {
                 prompt_id: answered_draft_prompt(&action),
                 action,
                 view: view(),
+                readings: None,
             }
         }
 

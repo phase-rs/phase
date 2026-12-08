@@ -212,6 +212,7 @@ import {
   POD_SETUP_ROOM_CODE_ERROR,
   POD_SETUP_SELECT_SET_ERROR,
   useDraftPodStore,
+  type NativeSetupEntry,
 } from "../../stores/draftPodStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
@@ -421,6 +422,23 @@ describe("DraftPodPage native setup route", () => {
       expect(await screen.findByText("Draft is full")).toBeInTheDocument();
       expect(native.state.instances).toHaveLength(2);
     });
+
+    it("shows a native create whose seat record cannot be saved", async () => {
+      renderApp(["/", admittedEntry()]);
+      await openHostForm();
+      mocks.failSave = true;
+
+      await createPod();
+      // Reach: the create was sent once, and its failing seat record write ran.
+      await waitFor(() => expect(native.state.instances[0]?.createCalls).toHaveLength(1));
+      await waitFor(() => expect(mocks.failSave).toBe(false));
+
+      expect(await screen.findByText(SAVE_TEXT)).toBeInTheDocument();
+      expect(screen.queryByText("podError.recoverySave")).toBeNull();
+      // Reach: the setup remounted on its choice screen.
+      expect(screen.getByRole("button", { name: /Host a Pod/ })).toBeInTheDocument();
+      expect(native.state.instances).toHaveLength(1);
+    });
   });
 
   describe("an admitted setup's join form", () => {
@@ -438,6 +456,24 @@ describe("DraftPodPage native setup route", () => {
       expect(mocks.joinRoom).not.toHaveBeenCalled();
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", transport: "native", phase: "lobby" });
       expect(await screen.findByText(LOBBY_TEXT)).toBeInTheDocument();
+    });
+
+    it("shows a native join whose seat record cannot be saved", async () => {
+      useDraftPodStore.setState({ joinCode: "NAT123" });
+      renderApp(["/", admittedEntry()]);
+      await openJoinForm();
+      mocks.failSave = true;
+
+      await userEvent.setup().click(screen.getByRole("button", { name: "Join Pod" }));
+      // Reach: the join was sent once, and its failing seat record write ran.
+      await waitFor(() => expect(native.state.instances[0]?.joinCalls).toHaveLength(1));
+      await waitFor(() => expect(mocks.failSave).toBe(false));
+
+      expect(await screen.findByText(SAVE_TEXT)).toBeInTheDocument();
+      expect(screen.queryByText("podError.recoverySave")).toBeNull();
+      // Reach: the setup remounted on its choice screen.
+      expect(screen.getByRole("button", { name: /Join a Pod/ })).toBeInTheDocument();
+      expect(native.state.instances).toHaveLength(1);
     });
 
     // The real adapter never settles a join the server answers with
@@ -559,7 +595,12 @@ describe("DraftPodPage native setup route", () => {
       if (setup === "native") expect(screen.queryByRole("button", { name: "Cube" })).toBeNull();
       else expect(screen.getByRole("button", { name: "Cube" })).toBeInTheDocument();
     };
-    const nativeSetupFor = (setup: Setup) => (setup === "native" ? useDraftPodStore.getState().nativeSetup : null);
+    const nativeSetupFor = (setup: Setup): NativeSetupEntry | null => {
+      if (setup !== "native") return null;
+      const held = useDraftPodStore.getState().nativeSetup;
+      if (held === null) throw new Error("no admitted setup");
+      return { setup: held, routeToken: 1 };
+    };
     const expectNothingStarted = () => {
       expect(native.state.instances).toHaveLength(0);
       expect(fetchDouble).not.toHaveBeenCalledWith("/draft-pools.json");
@@ -777,11 +818,22 @@ describe("DraftPodPage native setup route", () => {
       },
     );
 
-    it("is not shown on a later plain /draft-pod mount", async () => {
-      await storeNativeSeat();
-      failReconnect(new Error("Seat not found"));
-      renderApp(["/", "/draft-pod?entry=native"]);
-      expect(await screen.findByText("Seat not found")).toBeInTheDocument();
+    it.each(["recovery", "create"] as const)("is not shown, after a failed %s, on a later plain /draft-pod mount or a later native entry", async (step) => {
+      const failure = step === "recovery" ? "Seat not found" : "Draft is full";
+      if (step === "recovery") {
+        await storeNativeSeat();
+        failReconnect(new Error(failure));
+        renderApp(["/", "/draft-pod?entry=native"]);
+      } else {
+        renderApp(["/", admittedEntry()]);
+        await openHostForm();
+        native.state.nextCreate.push((_double, settle) => {
+          settle.reject(new Error(failure));
+        });
+        await createPod();
+      }
+      // Reach: the failure showed on its own entry.
+      expect(await screen.findByText(failure)).toBeInTheDocument();
 
       await act(async () => { navigateTo!("/"); });
       await settle(40);
@@ -792,8 +844,16 @@ describe("DraftPodPage native setup route", () => {
       await settle(40);
 
       expect(pathname).toBe("/draft-pod");
-      expect(useDraftPodStore.getState().nativeRecoveryFailure).toMatchObject({ error: "Seat not found" });
-      expect(screen.queryByText("Seat not found")).toBeNull();
+      expect(useDraftPodStore.getState().nativeEntryFailure).toMatchObject({ step, error: failure });
+      expect(screen.queryByText(failure)).toBeNull();
+
+      // A later native entry: its own recovery clears the failure.
+      const later = admittedEntry();
+      await act(async () => { navigateTo!({ pathname: later.pathname, search: later.search }, { state: later.state }); });
+      await settle(80);
+      expect(pathname).toBe("/draft-pod?entry=native");
+      expect(useDraftPodStore.getState().nativeEntryFailure).toBeNull();
+      expect(screen.queryByText(failure)).toBeNull();
     });
   });
 });

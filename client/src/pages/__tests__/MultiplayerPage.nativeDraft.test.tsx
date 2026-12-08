@@ -691,7 +691,7 @@ describe("MultiplayerPage server-hosted draft entry", () => {
       });
       expect(native.state.instances).toHaveLength(1);
       expect(native.state.instances[0]!.disposeCount).toBe(0);
-      expect(useDraftPodStore.getState().nativeRecoveryFailure).toBeNull();
+      expect(useDraftPodStore.getState().nativeEntryFailure).toBeNull();
       expect(useMultiplayerDraftStore.getState().phase).toBe("lobby");
     });
 

@@ -153,7 +153,7 @@ fn draft_join_bootstrap_precedes_a_concurrent_host_mutation() {
             // The join is published inside its draft guard, after its save,
             // to every seat already attached: the host reads it first.
             match next_draft_result(&mut host).await {
-                ServerMessage::DraftStateUpdate { view } => {
+                ServerMessage::DraftStateUpdate { view, .. } => {
                     assert_eq!(view.seats[1].display_name, "guest");
                     assert!(view.seats[1].connected);
                 }
@@ -172,7 +172,7 @@ fn draft_join_bootstrap_precedes_a_concurrent_host_mutation() {
                 },
             }
             loop {
-                if let ServerMessage::DraftStateUpdate { view } =
+                if let ServerMessage::DraftStateUpdate { view, .. } =
                     recv_server_message(&mut guest).await
                 {
                     assert_eq!(view.seats[7].display_name, "after-bootstrap");

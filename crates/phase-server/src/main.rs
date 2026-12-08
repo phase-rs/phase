@@ -2865,7 +2865,7 @@ type DraftSeatGrant = (
 /// The seat is attached through the fence, on either flow: its next
 /// generation is saved and granted (with `pending`'s outcome, read from its
 /// own stream), and the view is read after the attachment, so it is the
-/// newest committed view.
+/// newest committed view; the readings published with it are read with it.
 /// The caller owns the returned draft lease through its bootstrap enqueue.
 #[allow(clippy::too_many_arguments)]
 async fn reconnect_draft_seat(
@@ -2879,7 +2879,7 @@ async fn reconnect_draft_seat(
 ) -> Result<
     (
         tokio::sync::OwnedMutexGuard<DraftSessionManager>,
-        draft_core::view::DraftPlayerView,
+        server_core::draft_session::SeatPublication,
         Option<DraftSeatGrant>,
     ),
     String,
@@ -2922,17 +2922,17 @@ async fn reconnect_draft_seat(
         .await;
     }
 
-    let view = manager
+    let publication = manager
         .sessions
         .get(&draft_code)
-        .map(|session| session.view_for_seat(seat))
+        .map(|session| session.publication_for_seat(seat))
         .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
     identity.draft_code = Some(draft_code);
     identity.draft_seat = Some(seat);
     identity.draft_token = Some(player_token);
     // Keep the draft lease through Full reattachment and bootstrap enqueue.
     // Otherwise a newer draft view can overtake this captured reconnect view.
-    Ok((manager, view, grant))
+    Ok((manager, publication, grant))
 }
 
 /// Attach an authenticated draft seat to its current spawned Full game.
@@ -2943,7 +2943,7 @@ async fn reconnect_draft_seat(
 #[allow(clippy::too_many_arguments)]
 async fn attach_current_draft_match(
     draft_manager: tokio::sync::OwnedMutexGuard<DraftSessionManager>,
-    draft_view: draft_core::view::DraftPlayerView,
+    draft_publication: server_core::draft_session::SeatPublication,
     grant: Option<DraftSeatGrant>,
     state: &SharedState,
     game_db: &SharedGameDb,
@@ -2958,21 +2958,30 @@ async fn attach_current_draft_match(
     executor: &game_executor::GameExecutor,
     #[cfg(test)] hooks: &socket_test_hooks::Hooks,
 ) -> Result<(), String> {
-    // The one answer of an accepted reconnect: the seat's view, carrying the
-    // reconnect's own request id and the attachment's grant.
+    // The one answer of an accepted reconnect: the seat's view with its
+    // readings, carrying the reconnect's own request id and the attachment's
+    // grant.
     let (stream_generation, pending_command) = match grant {
         Some((generation, outcome)) => (Some(generation), outcome),
         None => (None, None),
     };
-    let reconnected = move |view: draft_core::view::DraftPlayerView| {
+    let reconnected = move |publication: server_core::draft_session::SeatPublication| {
         ServerMessage::draft_accepted(
             request_id,
             DraftCommandResult::Reconnected {
-                view,
+                view: publication.view,
+                readings: Some(publication.readings),
                 stream_generation,
                 pending_command: pending_command.clone(),
             },
         )
+    };
+    // A refused match attachment's view, with the readings captured with it.
+    let refused_view = |publication: server_core::draft_session::SeatPublication| {
+        ServerMessage::DraftStateUpdate {
+            view: publication.view,
+            readings: Some(publication.readings),
+        }
     };
     let (attached_draft, draft_seat, draft_token) = identity
         .draft_seat()
@@ -2992,7 +3001,7 @@ async fn attach_current_draft_match(
         .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
     let Some((pairing, game_code, game_player)) = draft_session.active_match_for_seat(draft_seat)
     else {
-        let _ = tx.send(reconnected(draft_view));
+        let _ = tx.send(reconnected(draft_publication));
         return Ok(());
     };
     let opponent_index = match game_player {
@@ -3026,7 +3035,7 @@ async fn attach_current_draft_match(
             game = %game_code,
             "draft pairing references a game that is no longer resident"
         );
-        let _ = tx.send(reconnected(draft_view));
+        let _ = tx.send(reconnected(draft_publication));
         return Ok(());
     };
     let full_key = session
@@ -3081,7 +3090,7 @@ async fn attach_current_draft_match(
                 game = %game_code,
                 "draft pairing disappeared during prior-route retirement"
             );
-            let _ = tx.send(reconnected(draft_view));
+            let _ = tx.send(reconnected(draft_publication));
             return Ok(());
         };
         session = current;
@@ -3102,7 +3111,7 @@ async fn attach_current_draft_match(
             request_id,
             "Draft match is no longer active",
         ));
-        let _ = tx.send(ServerMessage::DraftStateUpdate { view: draft_view });
+        let _ = tx.send(refused_view(draft_publication));
         return Ok(());
     }
     let active_key = match game_db.load_active_full_key(&game_code) {
@@ -3117,7 +3126,7 @@ async fn attach_current_draft_match(
             request_id,
             "Draft match is no longer active",
         ));
-        let _ = tx.send(ServerMessage::DraftStateUpdate { view: draft_view });
+        let _ = tx.send(refused_view(draft_publication));
         return Ok(());
     }
     // Only a cross-game handoff released this lease after revoking its old
@@ -3136,7 +3145,7 @@ async fn attach_current_draft_match(
             request_id,
             "Draft match seat belongs to a newer Full connection",
         ));
-        let _ = tx.send(ServerMessage::DraftStateUpdate { view: draft_view });
+        let _ = tx.send(refused_view(draft_publication));
         return Ok(());
     }
     was_disconnected |= !session.connected[player_index];
@@ -3163,7 +3172,7 @@ async fn attach_current_draft_match(
                 build_game_started_message(session, &decision, game_player, None, Vec::new());
             // Both leases still fence capture and publication, while projection
             // and decision derivation occupy only a blocking CPU worker.
-            for message in [binding, game_started, reconnected(draft_view)] {
+            for message in [binding, game_started, reconnected(draft_publication)] {
                 let _ = sender.send(message);
             }
         })
@@ -8515,8 +8524,8 @@ async fn maybe_spawn_tournament_matches(
     }
 }
 
-/// Sends each seat sender its own `DraftStateUpdate`: the fence's one
-/// seat fan-out.
+/// Sends each seat sender its own `DraftStateUpdate`, its view with the
+/// readings published beside it: the fence's one seat fan-out.
 fn send_draft_views(
     session: &DraftSession,
     players: &HashMap<PlayerId, crate::socket_mailbox::Sender>,
@@ -8524,8 +8533,10 @@ fn send_draft_views(
     for (pid, sender) in players.iter() {
         let seat = pid.0 as usize;
         if seat < session.player_tokens.len() {
+            let publication = session.publication_for_seat(seat);
             let msg = ServerMessage::DraftStateUpdate {
-                view: session.view_for_seat(seat),
+                view: publication.view,
+                readings: Some(publication.readings),
             };
             let _ = sender.send(msg);
         }
@@ -9069,7 +9080,7 @@ mod fifo_scheduler {
         let Some(bound) = manager
             .sessions
             .get(draft_code)
-            .map(|session| session.bot_step_bound())
+            .map(|session| session.session.bot_run_bound())
         else {
             return;
         };
@@ -9634,11 +9645,16 @@ mod fifo_scheduler {
     /// The reply to a seat command answered from its seat's committed stream.
     fn seat_command_reply(request_id: DraftRequestId, answer: SeatCommandAnswer) -> ServerMessage {
         match answer {
-            SeatCommandAnswer::Committed { prompt_id, view } => ServerMessage::draft_accepted(
+            SeatCommandAnswer::Committed {
+                prompt_id,
+                view,
+                readings,
+            } => ServerMessage::draft_accepted(
                 request_id,
                 DraftCommandResult::Applied {
                     prompt_id,
                     view: *view,
+                    readings,
                 },
             ),
             SeatCommandAnswer::ReceiptExpired => {
@@ -10258,8 +10274,9 @@ mod fifo_scheduler {
     /// no game yet, in the registry only; saves the row that records them
     /// (a failed save removes them again, writing nothing durable); only then
     /// initializes each game's Full lifetime, dropping any that fails and
-    /// saving the row again without it; and announces each initialized game
-    /// to its two seats with `DraftMatchStart`, under the draft guard.
+    /// saving the row again without it; publishes every seat its view with the
+    /// readings that record leaves; and announces each initialized game to its
+    /// two seats with `DraftMatchStart`, under the draft guard.
     pub(super) async fn draft_match_step(
         mut draft: tokio::sync::OwnedMutexGuard<DraftSessionManager>,
         scheduler: &FifoScheduler,
@@ -10318,6 +10335,10 @@ mod fifo_scheduler {
             .await;
         drop(game_mgr);
         if !announced.is_empty() {
+            // The record changed the readings (a seat whose game runs is no
+            // longer offered): every seat gets its view with them before any
+            // game is announced.
+            publish_draft_views_locked(&draft, scheduler, draft_code).await;
             let conns = scheduler.connections.lock().await;
             let players = conns.get(draft_code);
             for (spawn, full_key) in &announced {
@@ -10648,7 +10669,7 @@ mod fifo_scheduler_tests {
         drain(rx)
             .into_iter()
             .filter_map(|message| match message {
-                ServerMessage::DraftStateUpdate { view } => {
+                ServerMessage::DraftStateUpdate { view, .. } => {
                     Some(view.fifo.expect("a FIFO view").state.revision)
                 }
                 _ => None,
@@ -11883,7 +11904,7 @@ mod fifo_scheduler_tests {
                     id: u64::from(request_id),
                     reason,
                 },
-                ServerMessage::DraftStateUpdate { view } => {
+                ServerMessage::DraftStateUpdate { view, .. } => {
                     Seen::Update(view.fifo.expect("a FIFO view").state.revision)
                 }
                 ServerMessage::DraftSpectatorView { view } => {
@@ -12059,7 +12080,12 @@ mod fifo_scheduler_tests {
             .iter()
             .find(|receipt| receipt["key"] == wanted)
             .map(|receipt| {
-                serde_json::json!({"prompt_id": receipt["prompt_id"], "view": receipt["view"]})
+                let mut result =
+                    serde_json::json!({"prompt_id": receipt["prompt_id"], "view": receipt["view"]});
+                if let Some(readings) = receipt.get("readings") {
+                    result["readings"] = readings.clone();
+                }
+                result
             })
     }
 
@@ -13256,7 +13282,7 @@ mod fifo_scheduler_tests {
         frames
             .iter()
             .filter_map(|frame| match frame {
-                ServerMessage::DraftStateUpdate { view } => Some(view.clone()),
+                ServerMessage::DraftStateUpdate { view, .. } => Some(view.clone()),
                 _ => None,
             })
             .collect()
@@ -13983,6 +14009,100 @@ mod fifo_scheduler_tests {
         assert_eq!(fx.sessions.lock().await.game_count(), games_before + 4);
         for rx in receivers.iter_mut() {
             assert_eq!(match_starts_on(rx), 1);
+        }
+    }
+
+    /// The readings of every seat view among `frames`, in order.
+    pub(super) fn published_readings(
+        frames: &[ServerMessage],
+    ) -> Vec<server_core::protocol::NativeDraftReadings> {
+        frames
+            .iter()
+            .filter_map(|frame| match frame {
+                ServerMessage::DraftStateUpdate { readings, .. } => Some(
+                    readings
+                        .clone()
+                        .expect("a seat view is published with its readings"),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The readings of the last seat view among `frames` sent before the
+    /// first `DraftMatchStart`; `None` when no match start follows a view.
+    pub(super) fn readings_before_match_start(
+        frames: &[ServerMessage],
+    ) -> Option<server_core::protocol::NativeDraftReadings> {
+        let start = frames
+            .iter()
+            .position(|frame| matches!(frame, ServerMessage::DraftMatchStart { .. }))?;
+        published_readings(&frames[..start]).pop()
+    }
+
+    /// On a legacy pod the match step publishes the record of its spawned
+    /// games, with the readings it leaves, before any game is announced: the
+    /// host is offered no seat whose game runs, and a guest holds no offers.
+    #[tokio::test]
+    async fn a_legacy_spawn_record_is_published_with_its_readings() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let (pod, mut receivers) = sealed_pod_with_decks(&fx).await;
+        for rx in receivers.iter_mut() {
+            drain(rx);
+        }
+        match_step(&fx, &pod.code).await;
+        {
+            let manager = s.draft_state.lock().await;
+            let session = &manager.sessions[&pod.code];
+            assert_eq!(session.active_matches.len(), 4);
+            assert!((0..pod.tokens.len()).all(|seat| session.seat_has_unreported_game(seat)));
+        }
+        let host = readings_before_match_start(&drain(&mut receivers[0]))
+            .expect("reach: the host was sent a view and then its match");
+        assert_eq!(
+            host.host_offers.expect("the host's offers").replace_seats,
+            Vec::<u8>::new()
+        );
+        let guest = readings_before_match_start(&drain(&mut receivers[1]))
+            .expect("reach: a guest was sent a view and then its match");
+        assert_eq!(guest.host_offers, None);
+        assert_eq!(guest.start, host.start);
+    }
+
+    /// Every seat's view is published with its own readings, on both flows:
+    /// the start readiness to every seat, and the offers to the host's seat
+    /// alone. A filled seat is offered as an open one is; the replaced seat,
+    /// now a bot, is not.
+    #[tokio::test]
+    async fn every_seat_view_is_published_with_its_readings() {
+        for fifo in [false, true] {
+            let fx = fixture();
+            let pod = if fifo {
+                fenced_fifo_pod(&fx, untimed_fifo(4)).await
+            } else {
+                fenced_legacy_pod(&fx, DraftKind::Premier, false).await
+            };
+            let mut host_rx = attach_seat(&fx, &pod.code, 0).await;
+            let mut guest_rx = attach_seat(&fx, &pod.code, 1).await;
+            HostCommands::of(&fx, &pod, 0).applied(replace(3)).await;
+            let host = published_readings(&drain(&mut host_rx))
+                .pop()
+                .expect("reach: the host was sent the replacement's view");
+            let guest = published_readings(&drain(&mut guest_rx))
+                .pop()
+                .expect("reach: the guest was sent the replacement's view");
+            let others: Vec<u8> = (1..pod.tokens.len() as u8)
+                .filter(|&seat| seat != 3)
+                .collect();
+            assert_eq!(
+                host.host_offers.expect("the host's offers").replace_seats,
+                others,
+                "fifo {fifo}"
+            );
+            assert_eq!(guest.host_offers, None);
+            assert!(host.start.filled_seats.contains(&3));
+            assert_eq!(guest.start, host.start);
         }
     }
 
@@ -16044,7 +16164,7 @@ mod fifo_scheduler_tests {
             .collect();
         assert_eq!(committed, [0, 0, 0, 0, 0, 1, 1, 0]);
         assert_eq!(saved_pools(&fx, &code), committed);
-        let bound = manager.sessions[&code].bot_step_bound();
+        let bound = manager.sessions[&code].session.bot_run_bound();
         let step = fifo_scheduler::run_bot_step_locked(&mut manager, s, &code, bound).await;
         assert_eq!(step.applied, 1);
         assert_eq!(step.end, fifo_scheduler::BotStepEnd::Quiescent);
@@ -22410,26 +22530,32 @@ async fn handle_client_message(
                         )
                         .await
                         .and_then(|attached| {
-                            let view = mgr
+                            let publication = mgr
                                 .sessions
                                 .get(&draft_code)
-                                .map(|session| session.view_for_seat(attached.seat))
+                                .map(|session| session.publication_for_seat(attached.seat))
                                 .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
                             let seat_index = u8::try_from(attached.seat)
                                 .map_err(|_| "Invalid seat index".to_string())?;
-                            Ok((attached.token, seat_index, view, Some(attached.generation)))
+                            Ok((
+                                attached.token,
+                                seat_index,
+                                publication,
+                                Some(attached.generation),
+                            ))
                         })
                     }
                 };
                 match joined {
-                    Ok((player_token, seat_index, view, stream_generation)) => {
+                    Ok((player_token, seat_index, publication, stream_generation)) => {
                         let _ = tx.send(ServerMessage::draft_accepted(
                             request_id,
                             DraftCommandResult::Joined {
                                 draft_code: draft_code.clone(),
                                 player_token: player_token.clone(),
                                 seat_index,
-                                view,
+                                view: publication.view,
+                                readings: Some(publication.readings),
                                 stream_generation,
                             },
                         ));
@@ -22613,10 +22739,10 @@ async fn handle_client_message(
             .await;
 
             match result {
-                Ok((draft_manager, draft_view, grant)) => {
+                Ok((draft_manager, draft_publication, grant)) => {
                     match attach_current_draft_match(
                         draft_manager,
-                        draft_view,
+                        draft_publication,
                         grant,
                         state,
                         game_db,
@@ -25541,7 +25667,7 @@ mod draft_socket_authority_tests {
                 false,
             ).await;
             assert!(matches!(accepted_result(next_draft_result(&mut socket).await, 90),
-                DraftCommandResult::Applied { prompt_id: None, view } if view.pool.len() == 1
+                DraftCommandResult::Applied { prompt_id: None, view, .. } if view.pool.len() == 1
                     && view.flow == draft_core::types::DraftFlow::LegacyBarrier && view.fifo.is_none()));
             // The pick's fan-out follows its result; drain it so the next read
             // answers the next command.
@@ -25697,7 +25823,7 @@ mod draft_socket_authority_tests {
             .await;
             assert!(matches!(
                 accepted_result(next_draft_result(&mut host).await, 61),
-                DraftCommandResult::Applied { prompt_id: None, view }
+                DraftCommandResult::Applied { prompt_id: None, view, .. }
                     if view.status == DraftStatus::Drafting
                         && view.current_pack.as_ref().unwrap().len() == 3
                         && view.fifo.is_none()
@@ -25707,7 +25833,7 @@ mod draft_socket_authority_tests {
                 ServerMessage::DraftStateUpdate { .. }
             ));
             let guest_card = match next_draft_result(&mut guest).await {
-                ServerMessage::DraftStateUpdate { view } => {
+                ServerMessage::DraftStateUpdate { view, .. } => {
                     view.current_pack.as_ref().unwrap()[0].instance_id.clone()
                 }
                 other => {
@@ -25732,6 +25858,7 @@ mod draft_socket_authority_tests {
                 DraftCommandResult::Applied {
                     prompt_id: None,
                     view,
+                    ..
                 } => {
                     let pool: Vec<_> = view
                         .pool
@@ -25749,7 +25876,7 @@ mod draft_socket_authority_tests {
             ));
             assert!(matches!(
                 next_draft_result(&mut host).await,
-                ServerMessage::DraftStateUpdate { view } if view.pool.is_empty()
+                ServerMessage::DraftStateUpdate { view, .. } if view.pool.is_empty()
             ));
 
             // A refused action answers its own id and changes no pool.
@@ -31393,7 +31520,7 @@ mod issue_4548_full_create_tests {
             // the host connected, every other seat unclaimed and not
             // connected.
             match next_draft_result(&mut socket).await {
-                ServerMessage::DraftStateUpdate { view } => {
+                ServerMessage::DraftStateUpdate { view, .. } => {
                     assert!(!view.seats[0].display_name.is_empty());
                     assert!(view.seats[0].connected);
                     assert!(view.seats[1..]
@@ -32111,7 +32238,7 @@ mod issue_4548_full_create_tests {
         frames
             .iter()
             .filter_map(|frame| match frame {
-                ServerMessage::DraftStateUpdate { view } => {
+                ServerMessage::DraftStateUpdate { view, .. } => {
                     view.fifo.as_ref().map(|f| f.state.revision)
                 }
                 _ => None,
@@ -32321,10 +32448,12 @@ mod issue_4548_full_create_tests {
             .and_then(|receipts| receipts.iter().find(|receipt| receipt["key"] == key))
             .cloned()
             .expect("the row holds the receipt");
-        serde_json::json!({
-            "type": "Applied",
-            "data": { "prompt_id": receipt["prompt_id"], "view": receipt["view"] },
-        })
+        let mut data =
+            serde_json::json!({ "prompt_id": receipt["prompt_id"], "view": receipt["view"] });
+        if let Some(readings) = receipt.get("readings") {
+            data["readings"] = readings.clone();
+        }
+        serde_json::json!({ "type": "Applied", "data": data })
     }
 
     async fn manager_generation(app: &AppState, code: &str, seat: usize) -> Option<u64> {
@@ -32346,12 +32475,19 @@ mod issue_4548_full_create_tests {
     fn committed_outcome(result: &DraftCommandResult) -> serde_json::Value {
         match result {
             DraftCommandResult::Reconnected {
-                pending_command: Some(PendingCommandOutcome::Committed { prompt_id, view }),
+                pending_command:
+                    Some(PendingCommandOutcome::Committed {
+                        prompt_id,
+                        view,
+                        readings,
+                    }),
                 ..
-            } => serde_json::json!({
-                "type": "Applied",
-                "data": { "prompt_id": prompt_id, "view": view },
-            }),
+            } => serde_json::to_value(DraftCommandResult::Applied {
+                prompt_id: prompt_id.clone(),
+                view: (**view).clone(),
+                readings: readings.clone(),
+            })
+            .unwrap(),
             other => panic!("expected a committed outcome, got {other:?}"),
         }
     }
@@ -32704,7 +32840,7 @@ mod issue_4548_full_create_tests {
                 .await
                 .into_iter()
                 .filter_map(|frame| match frame {
-                    ServerMessage::DraftStateUpdate { view } => Some(view),
+                    ServerMessage::DraftStateUpdate { view, .. } => Some(view),
                     _ => None,
                 })
                 .collect();
@@ -32724,12 +32860,73 @@ mod issue_4548_full_create_tests {
         .await;
     }
 
+    /// A join is answered with the joiner's readings, read from the state its
+    /// save committed, on both flows: the joiner's seat is filled, and a guest
+    /// holds no offers.
+    #[tokio::test]
+    async fn a_join_is_answered_with_the_joiners_readings() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut sealed = pod_frame(4, false);
+            if let ClientMessage::CreateDraftWithSettings { kind, .. } = &mut sealed {
+                *kind = draft_core::types::DraftKind::Sealed;
+            }
+            let mut flows = Vec::new();
+            for frame in [fifo_frame(4, false), sealed] {
+                let (code, _host) = create_fifo(&url, &frame).await;
+                let mut sock = connect_as(&url, "build-a").await;
+                let (seat, readings) =
+                    match answer(&exchange(&mut sock, &draft_join(&code)).await).clone() {
+                        ServerMessage::DraftCommandAccepted {
+                            result:
+                                DraftCommandResult::Joined {
+                                    seat_index,
+                                    view,
+                                    readings,
+                                    stream_generation,
+                                    ..
+                                },
+                            ..
+                        } => {
+                            assert!(stream_generation.is_some(), "reach: the join was granted");
+                            flows.push(view.flow);
+                            (
+                                seat_index,
+                                readings.expect("a join is answered with its readings"),
+                            )
+                        }
+                        other => panic!("join refused: {other:?}"),
+                    };
+                assert!(readings.start.filled_seats.contains(&seat), "{readings:?}");
+                assert_eq!(
+                    readings.start.start,
+                    server_core::protocol::StartAdmission::WaitsForSeats
+                );
+                assert_eq!(readings.host_offers, None);
+                assert_eq!(
+                    readings,
+                    app.draft_sessions.lock().await.sessions[&code]
+                        .publication_for_seat(usize::from(seat))
+                        .readings
+                );
+            }
+            assert_eq!(
+                flows,
+                [
+                    draft_core::types::DraftFlow::FifoAsync,
+                    draft_core::types::DraftFlow::LegacyBarrier
+                ]
+            );
+        })
+        .await;
+    }
+
     /// The seat views among `frames`.
     fn views_of(frames: Vec<ServerMessage>) -> Vec<draft_core::view::DraftPlayerView> {
         frames
             .into_iter()
             .filter_map(|frame| match frame {
-                ServerMessage::DraftStateUpdate { view } => Some(view),
+                ServerMessage::DraftStateUpdate { view, .. } => Some(view),
                 _ => None,
             })
             .collect()
@@ -32804,7 +33001,7 @@ mod issue_4548_full_create_tests {
                 let (_code, mut host) = create_fifo(&url, &frame).await;
                 let frames = host.drain().await;
                 let view = match frames.first() {
-                    Some(ServerMessage::DraftStateUpdate { view }) => view.clone(),
+                    Some(ServerMessage::DraftStateUpdate { view, .. }) => view.clone(),
                     other => panic!("expected the creation's view, got {other:?}"),
                 };
                 assert!(!view.seats[0].display_name.is_empty() && view.seats[0].connected);
@@ -32834,7 +33031,7 @@ mod issue_4548_full_create_tests {
             let departed = frames
                 .iter()
                 .position(|frame| {
-                    matches!(frame, ServerMessage::DraftStateUpdate { view } if !view.seats[1].connected)
+                    matches!(frame, ServerMessage::DraftStateUpdate { view, .. } if !view.seats[1].connected)
                 })
                 .expect("the departure's view");
             assert!(departed < frames.len() - 1);
@@ -33353,6 +33550,135 @@ mod issue_4548_full_create_tests {
                 super::fifo_scheduler::STREAM_CLOSED_REFUSAL
             );
             applied(&exchange(&mut seat.sock, &keyed(&code, action, 2, 1)).await);
+        })
+        .await;
+    }
+
+    /// A reattach is answered with its seat's readings, read after the
+    /// attachment: the host's carry its offers, a guest's none.
+    #[tokio::test]
+    async fn a_reattach_is_answered_with_its_seats_readings() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let pod = started_fifo_pod(&url).await;
+            let code = pod.code.clone();
+            for index in [0, 1] {
+                let seat = pod.seats[index].seat;
+                let token = pod.seats[index].token.clone();
+                let mut sock = connect_as(&url, "build-a").await;
+                let result =
+                    reconnect_result(&exchange(&mut sock, &reattach(&code, &token, None)).await);
+                granted(&result);
+                let DraftCommandResult::Reconnected { readings, .. } = result else {
+                    unreachable!()
+                };
+                let readings = readings.expect("a reattach is answered with its readings");
+                assert_eq!(
+                    readings.host_offers.is_some(),
+                    seat == server_core::draft_session::DRAFT_HOST_SEAT,
+                    "seat {seat}"
+                );
+                assert_eq!(
+                    readings,
+                    app.draft_sessions.lock().await.sessions[&code]
+                        .publication_for_seat(seat)
+                        .readings
+                );
+            }
+        })
+        .await;
+    }
+
+    /// The readings an applied answer carries.
+    fn applied_readings(result: &serde_json::Value) -> server_core::protocol::NativeDraftReadings {
+        serde_json::from_value(result["data"]["readings"].clone())
+            .expect("an applied answer carries its readings")
+    }
+
+    /// An applied answer carries the readings read from the state its save
+    /// committed, and the saved receipt holds the same: the host's
+    /// replacement leaves its seat filled and no longer offered, and a
+    /// guest's answer holds no offers.
+    #[tokio::test]
+    async fn an_applied_answer_carries_the_readings_its_save_committed() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod = fifo_pod(&url, 4, false).await;
+            let code = pod.code.clone();
+            let host = &mut pod.seats[0];
+            let result = applied(
+                &host
+                    .act(
+                        &code,
+                        DraftAction::ReplaceSeatWithBot {
+                            seat: 2,
+                            name: None,
+                        },
+                    )
+                    .await,
+            );
+            let key = command_key(host.generation, host.next_id);
+            let readings = applied_readings(&result);
+            assert_eq!(
+                readings
+                    .host_offers
+                    .expect("the host's offers")
+                    .replace_seats,
+                [1, 3]
+            );
+            assert_eq!(readings.start.filled_seats, [0, 1, 2, 3]);
+            // Reach: the row holds the receipt, with the same readings.
+            assert!(result["data"]["readings"].is_object());
+            assert_eq!(result, row_receipt(&app, &code, 0, key));
+
+            start_fifo(&mut pod).await;
+            let result = applied(&select_head(&app, &mut pod, 1).await);
+            let guest = &pod.seats[1];
+            let key = command_key(guest.generation, guest.next_id);
+            let readings = applied_readings(&result);
+            assert_eq!(readings.host_offers, None);
+            assert_eq!(
+                readings.start.start,
+                server_core::protocol::StartAdmission::PastLobby
+            );
+            assert_eq!(result, row_receipt(&app, &code, guest.seat, key));
+        })
+        .await;
+    }
+
+    /// A retried command is answered with its original readings, never the
+    /// readings of the state the pod has reached since.
+    #[tokio::test]
+    async fn a_retried_command_answers_its_original_readings() {
+        let (url, server, _dir, _app) = spawn_fifo_server().await;
+        timed(server, async {
+            let (code, mut host) = create_fifo(&url, &fifo_frame(4, false)).await;
+            let _guest = join_fifo(&url, &code).await;
+            host.next_id += 1;
+            let frame = keyed(
+                &code,
+                DraftAction::ReplaceSeatWithBot {
+                    seat: 3,
+                    name: None,
+                },
+                host.generation,
+                host.next_id,
+            );
+            let first = applied(&exchange(&mut host.sock, &frame).await);
+            assert_eq!(applied_readings(&first).start.filled_seats, [0, 1, 3]);
+            host.drain().await;
+
+            // The pod moves on: a guest joins the open seat.
+            let joiner = join_fifo(&url, &code).await;
+            assert_eq!(joiner.seat, 2, "reach: the join was accepted");
+            let published = super::fifo_scheduler_tests::published_readings(&host.drain().await)
+                .pop()
+                .expect("the join's view");
+            assert_eq!(published.start.filled_seats, [0, 1, 2, 3]);
+
+            let resent = applied(&exchange(&mut host.sock, &frame).await);
+            assert_eq!(resent, first);
+            assert_eq!(applied_readings(&resent).start.filled_seats, [0, 1, 3]);
         })
         .await;
     }
@@ -34550,6 +34876,183 @@ mod issue_4548_full_create_tests {
             granted(&reconnect_result(&frames));
         })
         .await;
+    }
+
+    /// A refused match attachment sends the seat its view with the readings
+    /// read with it.
+    #[tokio::test]
+    async fn a_refused_match_attachment_publishes_the_view_with_its_readings() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod = pod_before_its_last_deck(&url, &app).await;
+            let code = pod.code.clone();
+            let frames = submit_last_deck(&mut pod).await;
+            seat_match_starts(&mut pod, frames).await;
+            let seat = pod.seats[1].seat;
+            let game_code = app.draft_sessions.lock().await.sessions[&code]
+                .active_match_for_seat(seat)
+                .expect("seat 1 plays a game")
+                .1
+                .to_string();
+            lock_session(&app.sessions, &game_code)
+                .await
+                .expect("the seat's game")
+                .state
+                .waiting_for = engine::types::game_state::WaitingFor::GameOver { winner: None };
+
+            let token = pod.seats[1].token.clone();
+            let mut sock = connect_as(&url, "build-a").await;
+            let refusal = exchange(&mut sock, &reattach(&code, &token, None)).await;
+            assert_eq!(rejected(&refusal), "Draft match is no longer active");
+            let next =
+                tokio::time::timeout(Duration::from_secs(10), recv_server_message(&mut sock))
+                    .await
+                    .expect("the seat's view");
+            let ServerMessage::DraftStateUpdate { view, readings } = next else {
+                panic!("expected the seat's view, got {next:?}");
+            };
+            let expected =
+                app.draft_sessions.lock().await.sessions[&code].publication_for_seat(seat);
+            assert_eq!(readings, Some(expected.readings));
+            assert_eq!(
+                serde_json::to_value(view).unwrap(),
+                serde_json::to_value(expected.view).unwrap()
+            );
+        })
+        .await;
+    }
+
+    /// The match step publishes the record of its spawned games, with the
+    /// readings it leaves, before any game is announced: the host is offered
+    /// no seat whose game runs, and a guest holds no offers. Once a game
+    /// reports, its seats are offered again.
+    #[tokio::test]
+    async fn the_spawn_record_is_published_with_its_readings_before_the_games_are_announced() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod = pod_before_its_last_deck(&url, &app).await;
+            let code = pod.code.clone();
+            submit_last_deck(&mut pod).await;
+            // The last seat's socket first: its command, match step
+            // included, has finished before another socket is read.
+            pod.seats[3].drain().await;
+            let host = pod.seats[0].drain().await;
+            let guest = pod.seats[1].drain().await;
+            let games: Vec<([PlayerId; 2], String)> = {
+                let drafts = app.draft_sessions.lock().await;
+                let session = &drafts.sessions[&code];
+                assert_eq!(session.active_matches.len(), 2);
+                for seat in 1..4 {
+                    assert!(session.seat_has_unreported_game(seat), "seat {seat}");
+                }
+                session
+                    .session
+                    .pairings
+                    .iter()
+                    .map(|pairing| {
+                        (
+                            pairing.players,
+                            session.active_matches[&pairing.match_id].clone(),
+                        )
+                    })
+                    .collect()
+            };
+            let readings = super::fifo_scheduler_tests::readings_before_match_start(&host)
+                .expect("reach: the host was sent a view and then its match");
+            assert_eq!(
+                readings
+                    .host_offers
+                    .expect("the host's offers")
+                    .replace_seats,
+                Vec::<u8>::new()
+            );
+            let guest = super::fifo_scheduler_tests::readings_before_match_start(&guest)
+                .expect("reach: a guest was sent a view and then its match");
+            assert_eq!(guest.host_offers, None);
+            assert_eq!(guest.start, readings.start);
+
+            // The guests' game reports: its seats are offered again, and the
+            // host's opponent is not.
+            let (players, game) = games
+                .iter()
+                .find(|(players, _)| !players.contains(&PlayerId(0)))
+                .cloned()
+                .expect("a game of two guests");
+            report(&app, &game, Some(PlayerId(0))).await;
+            let readings =
+                super::fifo_scheduler_tests::published_readings(&pod.seats[0].drain().await)
+                    .pop()
+                    .expect("the report's view");
+            let mut reported: Vec<u8> = players.iter().map(|player| player.0).collect();
+            reported.sort_unstable();
+            assert_eq!(
+                readings
+                    .host_offers
+                    .expect("the host's offers")
+                    .replace_seats,
+                reported
+            );
+        })
+        .await;
+    }
+
+    /// A spawned game that fails to start leaves the record, and the
+    /// publication after the record offers its seats again, exactly as
+    /// admission does; the same when the corrective save fails too, read from
+    /// the in-memory record.
+    #[tokio::test]
+    async fn a_spawned_game_that_fails_to_start_is_offered_again() {
+        for corrective_fails in [false, true] {
+            let (url, server, dir, app) = spawn_fifo_server().await;
+            timed(server, async {
+                let mut pod = pod_before_its_last_deck(&url, &app).await;
+                let code = pod.code.clone();
+                let keys = super::fifo_scheduler_tests::fault_full_keys_after(&db_path(&dir), 1);
+                let corrective = corrective_fails.then(|| {
+                    super::fifo_scheduler_tests::fault_when(
+                        &db_path(&dir),
+                        &code,
+                        "(SELECT count(*) FROM json_each(NEW.session_json, '$.active_matches')) = 1",
+                    )
+                });
+                submit_last_deck(&mut pod).await;
+                pod.seats[3].drain().await;
+                let host = pod.seats[0].drain().await;
+                let offered_by_admission: Vec<u8> = {
+                    let drafts = app.draft_sessions.lock().await;
+                    let session = &drafts.sessions[&code];
+                    assert_eq!(session.active_matches.len(), 1);
+                    let running: Vec<usize> = (0..4)
+                        .filter(|&seat| session.seat_has_unreported_game(seat))
+                        .collect();
+                    assert_eq!(running.len(), 2, "one game runs: {running:?}");
+                    (1..4u8)
+                        .filter(|&seat| !session.seat_has_unreported_game(usize::from(seat)))
+                        .collect()
+                };
+                assert!(!offered_by_admission.is_empty() && offered_by_admission.len() < 3);
+                if corrective_fails {
+                    assert_eq!(
+                        row_matches(&app, &code).len(),
+                        2,
+                        "the row still names every spawned game"
+                    );
+                }
+                let readings = super::fifo_scheduler_tests::published_readings(&host)
+                    .pop()
+                    .expect("reach: the host was sent the record's view");
+                assert_eq!(
+                    readings.host_offers.expect("the host's offers").replace_seats,
+                    offered_by_admission,
+                    "corrective save fails: {corrective_fails}"
+                );
+                if let Some(conn) = corrective {
+                    super::fifo_scheduler_tests::release(conn);
+                }
+                super::fifo_scheduler_tests::release_full_keys(keys);
+            })
+            .await;
+        }
     }
 
     fn fifo_match_context(app: &AppState) -> super::fifo_scheduler::FifoMatchContext {

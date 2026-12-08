@@ -2338,42 +2338,6 @@ fn apply_draft_action_inner(action_json: &str) -> Result<Vec<DraftDelta>, String
     })
 }
 
-/// The termination bound for one shared-stack bot run, DERIVED from the state
-/// rather than chosen, so it tracks the real board instead of a magic constant.
-///
-/// With `U` undrafted cards (main stack plus every pile) and `n` piles, the
-/// bound is `U * (n + 1) + 1`. The proof it comes from, read off
-/// `shared_stack::apply_shared_stack_decision`:
-///
-/// * `Phi = U * (n + 1) + (n - c)` is a non-negative integer (`c <= n - 1`, so
-///   `n - c >= 1`) and STRICTLY DECREASES on every applied decision. A `Take` or
-///   a final-pile `Decline` drops `U` by at least 1, costing at least `n + 1`,
-///   while `(n - c)` can rise by at most `n - 1`; a non-final `Decline` leaves
-///   `U` alone and drops `(n - c)` by exactly 1. So the loop terminates.
-/// * The `Err` branch is unreachable, by a tighter per-turn count: a turn's
-///   cursor starts at 0 and advances by exactly 1 per non-final `Decline`, which
-///   requires `cursor + 1 < n`, so a turn holds at most `n - 1` non-final
-///   declines plus exactly one turn-ender -- **at most `n` decisions per turn**.
-///   Every turn-ender drops `U` by at least 1 and the session leaves `Drafting`
-///   the instant `U` reaches 0, so there are at most `U` turns. Therefore
-///   `applied <= U * n < U * (n + 1) + 1`, with slack `U + 1`.
-///
-/// MEASURED, for scale: a 2-seat 90-card pod gives `U = 90`, `n = 3`, a bound of
-/// 361, a theoretical ceiling of 270 and 74-77 actual decisions; a 4-seat pod's
-/// longest consecutive bot run was 9 decisions against a bound of 720.
-///
-/// Returns 0 for a session with no shared stack -- there is nothing to drive,
-/// and the loop's own `break` handles that case before the bound is consulted.
-fn shared_stack_bot_turn_bound(session: &DraftSession) -> usize {
-    let Some(state) = session.shared_stack.as_ref() else {
-        return 0;
-    };
-    let undrafted = state.main_stack.len() + state.piles.iter().map(Vec::len).sum::<usize>();
-    undrafted
-        .saturating_mul(state.piles.len() + 1)
-        .saturating_add(1)
-}
-
 /// Drive every consecutive shared-stack turn that belongs to a bot seat, from
 /// whatever state the session is in, and stop at the first turn that does not.
 ///
@@ -2386,13 +2350,14 @@ fn shared_stack_bot_turn_bound(session: &DraftSession) -> usize {
 /// `bound` is a parameter rather than an inline expression ONLY so
 /// `the_loop_fails_loudly_rather_than_spinning` can drive the failure branch
 /// without mutating the production arithmetic; the production caller passes
-/// [`shared_stack_bot_turn_bound`], computed once at entry from the state.
+/// [`DraftSession::bot_run_bound`], computed once at entry from the state.
 ///
 /// **Loud on violation, never silent.** Three distinct failures get three
 /// distinct `Err`s and none of them is a `break`:
 ///
 /// * the bound trips -- an engine invariant broke, and the termination proof
-///   above says this is unreachable from any legal state;
+///   on [`DraftSession::bot_run_bound`] says this is unreachable from any legal
+///   state;
 /// * `winston_decision` returns `None` for the active seat while drafting,
 ///   which `some_decision_is_always_legal_for_the_active_seat_while_drafting`
 ///   proves cannot happen, so it is a defect rather than a state;
@@ -2462,7 +2427,7 @@ fn drive_shared_stack_bot_turns(
 fn resolve_shared_stack_bot_turns_inner() -> Result<Vec<DraftDelta>, String> {
     let difficulty = DIFFICULTY.with(|cell| cell.get());
     with_draft_mut_inner(|session| {
-        let bound = shared_stack_bot_turn_bound(session);
+        let bound = session.bot_run_bound();
         CARD_DB.with(|cell| {
             let db_borrow = cell.borrow();
             drive_shared_stack_bot_turns(session, difficulty, db_borrow.as_ref(), bound)
@@ -2723,7 +2688,7 @@ fn start_local_fifo_draft(
 
     let mut rng = ChaCha20Rng::seed_from_u64(session.config.rng_seed);
     let enhancement = PICK_ENHANCEMENT.with(|cell| cell.get());
-    let bound = local_fifo_bot_batch_bound(&session);
+    let bound = session.bot_run_bound();
     CARD_DB.with(|cell| {
         let db_borrow = cell.borrow();
         drive_local_fifo_bot_batch(
@@ -2845,32 +2810,6 @@ fn fifo_burns(pack: &[DraftCardInstance], picked: &[String], burns: usize) -> Ve
         .collect()
 }
 
-/// The termination bound for one local bot batch, DERIVED from the state: the
-/// undrafted cards (every queued pack plus every unopened pack), plus one.
-///
-/// Every bot application removes at least one card from that total: the
-/// engine's requirements take at least one pick from a non-empty head, and a
-/// bot returns no draft-effect card to the pack. Opening a round moves cards
-/// from unopened packs into queues without changing the total. So a batch makes
-/// at most as many applications as there are undrafted cards, and the bound
-/// cannot trip from a legal state.
-fn local_fifo_bot_batch_bound(session: &DraftSession) -> usize {
-    let queued: usize = session.fifo.as_ref().map_or(0, |fifo| {
-        fifo.seats
-            .iter()
-            .flat_map(|seat| &seat.queue)
-            .map(|queued| queued.pack.0.len())
-            .sum()
-    });
-    let unopened: usize = session
-        .packs_by_seat
-        .iter()
-        .flatten()
-        .map(|pack| pack.0.len())
-        .sum();
-    queued.saturating_add(unopened).saturating_add(1)
-}
-
 /// The engine bot's settings for one local bot batch, and who decides the bot
 /// seats' heads.
 struct LocalBotSettings<'a> {
@@ -2927,7 +2866,7 @@ fn llm_holds_head(
 ///
 /// `bound` is a parameter so `the_bot_batch_fails_loudly_rather_than_spinning`
 /// can drive the failure branch; production passes
-/// [`local_fifo_bot_batch_bound`]. Loud on violation, never silent: the bound
+/// [`DraftSession::bot_run_bound`]. Loud on violation, never silent: the bound
 /// tripping, a bot seat with no selection, and a refused selection are each an
 /// `Err`. The legitimate exits are the session leaving `Drafting` and no bot
 /// seat holding a head the engine drafts.
@@ -3001,7 +2940,7 @@ fn run_local_fifo_bot_batch(session: &mut DraftSession, now_ms: u64) -> Result<(
     let mut rng = RNG
         .with(|cell| cell.take())
         .ok_or_else(|| "RNG not initialized".to_string())?;
-    let bound = local_fifo_bot_batch_bound(session);
+    let bound = session.bot_run_bound();
     let result = CARD_DB.with(|cell| {
         let db_borrow = cell.borrow();
         drive_local_fifo_bot_batch(
@@ -3866,10 +3805,7 @@ mod shared_stack_bot_loop_tests {
         let state = session.shared_stack.as_ref().expect("a live pile turn");
         let undrafted = state.main_stack.len() + state.piles.iter().map(Vec::len).sum::<usize>();
         let piles = state.piles.len();
-        assert_eq!(
-            shared_stack_bot_turn_bound(&session),
-            undrafted * (piles + 1) + 1
-        );
+        assert_eq!(session.bot_run_bound(), undrafted * (piles + 1) + 1);
 
         let mut starved = session.clone();
         let error = drive_shared_stack_bot_turns(&mut starved, AiDifficulty::Medium, None, 1)
@@ -3882,7 +3818,7 @@ mod shared_stack_bot_loop_tests {
         // Paired positive: the SAME state runs clean under the derived bound,
         // so the `Err` above is the bound tripping and not a broken fixture.
         let mut healthy = session;
-        let bound = shared_stack_bot_turn_bound(&healthy);
+        let bound = healthy.bot_run_bound();
         let deltas = drive_shared_stack_bot_turns(&mut healthy, AiDifficulty::Medium, None, bound)
             .expect("the derived bound is not reachable from a legal state");
         assert!(decisions_in(&deltas).len() > 1);
@@ -9212,7 +9148,7 @@ mod local_fifo_runtime_tests {
         );
         assert!(!bots_quiescent(&session), "reach: the bots hold heads");
         // 8 seats x 3 boosters x 3 cards undrafted, plus one.
-        assert_eq!(local_fifo_bot_batch_bound(&session), 73);
+        assert_eq!(session.bot_run_bound(), 73);
 
         let settings = LocalBotSettings {
             difficulty: AiDifficulty::Medium,
@@ -9233,7 +9169,7 @@ mod local_fifo_runtime_tests {
 
         // Paired positive: the same state runs clean under the derived bound.
         let mut healthy = session;
-        let bound = local_fifo_bot_batch_bound(&healthy);
+        let bound = healthy.bot_run_bound();
         drive_local_fifo_bot_batch(
             &mut healthy,
             &settings,
@@ -9913,7 +9849,7 @@ mod local_fifo_runtime_tests {
         ));
         assert_eq!(steps(&session, 2), 1);
 
-        let bound = local_fifo_bot_batch_bound(&session);
+        let bound = session.bot_run_bound();
         drive_local_fifo_bot_batch(
             &mut session,
             &LocalBotSettings {

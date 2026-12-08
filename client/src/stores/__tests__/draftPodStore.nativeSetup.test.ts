@@ -80,7 +80,12 @@ vi.mock("../../network/connection", async (importOriginal) => ({
   joinRoom: doubles.joinRoom,
 }));
 
-import { nativeDraftSetupRouteToken, useDraftPodStore, type NativeDraftSetup } from "../draftPodStore";
+import {
+  nativeDraftSetupRouteToken,
+  useDraftPodStore,
+  type NativeDraftSetup,
+  type NativeSetupEntry,
+} from "../draftPodStore";
 import { DRAFT_OFFLINE_ERROR, useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { useConnectivityStore } from "../connectivityStore";
 import { canonicalNativeDraftEndpoint, getDraftStore } from "../../services/draftPersistence";
@@ -227,7 +232,7 @@ describe("admitting a native draft setup", () => {
       admit("ws://b:9374/ws");
       seedForm();
 
-      void pod().createPod(stale);
+      void pod().createPod({ setup: stale, routeToken: 1 });
       // Reach: the create loaded and published its procedure.
       await vi.waitFor(() => expect(pod().procedureCacheKey).not.toBeNull());
       expect(doubles.draftProcedure).toHaveBeenCalledOnce();
@@ -245,7 +250,7 @@ describe("admitting a native draft setup", () => {
       seedForm();
       useDraftPodStore.setState({ configError: "stale" });
 
-      void pod().joinPod(stale);
+      void pod().joinPod({ setup: stale, routeToken: 1 });
       // Reach: the join form's checks passed and cleared the error it was seeded with.
       expect(pod().configError).toBeNull();
       await flush();
@@ -260,23 +265,73 @@ describe("admitting a native draft setup", () => {
       admit("ws://a:9374/ws");
       const held = admit("ws://b:9374/ws");
       seedForm();
-      useDraftPodStore.setState({ nativeRecoveryFailure: { error: "Seat not found", routeToken: 1 } });
+      useDraftPodStore.setState({ nativeEntryFailure: { step: "recovery", error: "Seat not found", routeToken: 1 } });
 
-      if (start === "create") void pod().createPod(held);
-      else void pod().joinPod(held);
+      if (start === "create") void pod().createPod({ setup: held, routeToken: 2 });
+      else void pod().joinPod({ setup: held, routeToken: 2 });
+      // A later explicit action supersedes the route entry's last failure.
+      expect(pod().nativeEntryFailure).toBeNull();
       await vi.waitFor(() => expect(doubles.instances).toHaveLength(1));
 
       const double = doubles.instances[0]!;
       expect(double.url).toBe("ws://b:9374/ws");
       if (start === "create") expect(double.createCalls).toHaveLength(1);
       else expect(double.joinCalls).toEqual([["NAT123", "Alice", undefined]]);
-      // A later explicit action supersedes the entry recovery's failure.
-      expect(pod().nativeRecoveryFailure).toBeNull();
+      expect(pod().nativeEntryFailure).toBeNull();
     });
+
+    it("leaves a later entry recovery to clear the route entry's last failure", async () => {
+      useDraftPodStore.setState({ nativeEntryFailure: { step: "create", error: "Draft is full", routeToken: 1 } });
+      const resumeNativeDraft = useMultiplayerDraftStore.getState().resumeNativeDraft;
+      const resume = vi.fn(async () => ({ status: "absent" as const }));
+      useMultiplayerDraftStore.setState({ resumeNativeDraft: resume });
+      try {
+        const resuming = pod().resumeNativeDraftPod({ routeToken: 2, signal: new AbortController().signal });
+        expect(pod().nativeEntryFailure).toBeNull();
+        await resuming;
+        // Reach: the recovery ran.
+        expect(resume).toHaveBeenCalledOnce();
+        expect(pod().nativeEntryFailure).toBeNull();
+      } finally {
+        useMultiplayerDraftStore.setState({ resumeNativeDraft });
+      }
+    });
+
+    it.each(["create", "join"] as const)(
+      "a native %s's failure is kept for its route entry through a setup refresh",
+      async (start) => {
+        seedForm();
+        const setup = admit("ws://a:9374/ws");
+        const entry: NativeSetupEntry = { setup, routeToken: 7 };
+        const operating = start === "create" ? pod().createPod(entry) : pod().joinPod(entry);
+        await vi.waitFor(() => expect(doubles.instances).toHaveLength(1));
+        const double = doubles.instances[0]!;
+        await vi.waitFor(() => expect(double.settles).toHaveLength(1));
+        // Reach: the double's create or join ran.
+        if (start === "create") expect(double.createCalls).toHaveLength(1);
+        else expect(double.joinCalls).toHaveLength(1);
+
+        // The setup refreshes its procedure before the outcome settles, as a
+        // setup remounted in its place does.
+        const reads = doubles.draftProcedure.mock.calls.length;
+        await pod().refreshProcedure();
+        // Reach: the refresh read the procedure again.
+        expect(doubles.draftProcedure).toHaveBeenCalledTimes(reads + 1);
+
+        double.settles[0]!.reject(new Error("Draft is full"));
+        await operating;
+        expect(pod().nativeEntryFailure).toEqual({ step: start, error: "Draft is full", routeToken: 7 });
+        // A native outcome is the route entry's, never the forms' validation error.
+        expect(pod().configError).toBeNull();
+      },
+    );
 
     it.each(["create", "join"] as const)("a %s that fails after its setup was replaced writes nothing into the new one", async (start) => {
       seedForm();
-      const operate = (setup: NativeDraftSetup) => start === "create" ? pod().createPod(setup) : pod().joinPod(setup);
+      const operate = (setup: NativeDraftSetup) => {
+        const entry: NativeSetupEntry = { setup, routeToken: 1 };
+        return start === "create" ? pod().createPod(entry) : pod().joinPod(entry);
+      };
       const opened = async (count: number) => {
         await vi.waitFor(() => expect(doubles.instances).toHaveLength(count));
         const double = doubles.instances[count - 1]!;
@@ -288,9 +343,9 @@ describe("admitting a native draft setup", () => {
       const first = operate(admit("ws://a:9374/ws"));
       (await opened(1)).settles[0]!.reject(new Error("Draft is full"));
       await first;
-      expect(pod().configError).toBe("Draft is full");
+      expect(pod().nativeEntryFailure).toEqual({ step: start, error: "Draft is full", routeToken: 1 });
 
-      useDraftPodStore.setState({ configError: null });
+      useDraftPodStore.setState({ nativeEntryFailure: null });
       const replaced = admit("ws://a:9374/ws");
       const second = operate(replaced);
       const double = await opened(2);
@@ -301,6 +356,7 @@ describe("admitting a native draft setup", () => {
       await second;
 
       expect(pod().nativeSetup).toBe(current);
+      expect(pod().nativeEntryFailure).toBeNull();
       expect(pod().configError).toBeNull();
     });
 
@@ -312,7 +368,7 @@ describe("admitting a native draft setup", () => {
           const read = held<unknown>();
           doubles.draftProcedure.mockImplementationOnce(() => read.promise);
           const calls = doubles.draftProcedure.mock.calls.length;
-          const creating = pod().createPod(setup);
+          const creating = pod().createPod({ setup, routeToken: 1 });
           // Reach: the create is reading its procedure.
           await vi.waitFor(() => expect(doubles.draftProcedure).toHaveBeenCalledTimes(calls + 1));
           if (replace) admit("ws://b:9374/ws");

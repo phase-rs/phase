@@ -93,7 +93,7 @@ import {
   useDraftPodStore,
   type HostedPodRecoveryFailure,
   type NativeDraftSetup,
-  type NativeRecoveryFailure,
+  type NativeEntryFailure,
 } from "../stores/draftPodStore";
 import { useEffectiveOffline } from "../stores/connectivityStore";
 
@@ -160,15 +160,20 @@ function hostRecoveryFailurePresentation(kind: HostedPodRecoveryFailure["kind"])
 /**
  * The pod setup forms. With `nativeSetup`, the server this navigation admitted,
  * they create and join on that server: sets only, no password and no room
- * name. `nativeRecoveryFailure` is the native route entry's own seat recovery
- * failure, shown on the choice screen only.
+ * name, each bound to the route entry `routeToken` reads when it starts.
+ * `nativeEntryFailure` is that route entry's failure: any step's shows on the
+ * choice screen, where a setup remounted after its failure lands; a create's
+ * also shows on the host form and a join's on the join form, and the seat
+ * recovery's on neither form.
  */
 function PodSetup({
   nativeSetup,
-  nativeRecoveryFailure,
+  routeToken,
+  nativeEntryFailure,
 }: {
   nativeSetup: NativeDraftSetup | null;
-  nativeRecoveryFailure: NativeRecoveryFailure | null;
+  routeToken: () => number;
+  nativeEntryFailure: NativeEntryFailure | null;
 }) {
   const { t } = useTranslation("draft");
   const effectiveOffline = useEffectiveOffline();
@@ -269,7 +274,11 @@ function PodSetup({
     podSizeItems.find((item) => item.value === String(config.podSize))?.label ??
     t("podSetup.playerCount", { count: config.podSize });
   const configErrorMessage = usePodErrorMessage(configError);
-  const nativeRecoveryMessage = usePodErrorMessage(nativeRecoveryFailure?.error ?? null);
+  const nativeEntryMessage = usePodErrorMessage(nativeEntryFailure?.error ?? null);
+  const nativeCreateMessage = nativeEntryFailure?.step === "create" ? nativeEntryMessage : null;
+  const nativeJoinMessage = nativeEntryFailure?.step === "join" ? nativeEntryMessage : null;
+  // The native setup's create or join, bound to the route entry current when it starts.
+  const nativeEntry = () => nativeSetup && { setup: nativeSetup, routeToken: routeToken() };
   // The seat ceiling is the lobby broker's; a server lists any pod it admits.
   const listingEligible = nativeSetup !== null || podListingEligible(config.podSize);
   const listed = listing.isPublic && listingEligible;
@@ -344,9 +353,9 @@ function PodSetup({
           </ul>
         </div>
 
-        {nativeRecoveryMessage && (
+        {nativeEntryMessage && (
           <div className="rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300">
-            {nativeRecoveryMessage}
+            {nativeEntryMessage}
           </div>
         )}
       </div>
@@ -705,7 +714,7 @@ function PodSetup({
                     setCode: distinctJoined(packs.map((pack) => pack.code), "+"),
                     setName: distinctJoined(packs.map((pack) => pack.name), " · "),
                   });
-                  void createPod(nativeSetup);
+                  void createPod(nativeEntry());
                 }}
               />
             )}
@@ -725,6 +734,11 @@ function PodSetup({
         {configErrorMessage && (
           <div className="rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300">
             {configErrorMessage}
+          </div>
+        )}
+        {nativeCreateMessage && (
+          <div className="rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300">
+            {nativeCreateMessage}
           </div>
         )}
 
@@ -781,9 +795,14 @@ function PodSetup({
           {configErrorMessage}
         </div>
       )}
+      {nativeJoinMessage && (
+        <div className="rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300">
+          {nativeJoinMessage}
+        </div>
+      )}
 
       <button
-        onClick={() => void joinPod(nativeSetup)}
+        onClick={() => void joinPod(nativeEntry())}
         disabled={!joinCode.trim() || !guestDisplayName.trim()}
         className={menuButtonClass({
           tone: "blue",
@@ -1837,7 +1856,10 @@ function DraftPodPageContent() {
   const nativeSetup = useDraftPodStore((s) =>
     routeSetupToken !== null && s.nativeSetup?.token === routeSetupToken ? s.nativeSetup : null,
   );
-  const nativeRecoveryFailure = useDraftPodStore((s) => s.nativeRecoveryFailure);
+  const nativeEntryFailure = useDraftPodStore((s) => s.nativeEntryFailure);
+  // Read when the setup starts a create or join, not at render: the entry
+  // effect advances the route token after the first render.
+  const currentRouteToken = useCallback(() => entryGeneration.current, []);
   const [responsiveViewport, setResponsiveViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -1855,9 +1877,9 @@ function DraftPodPageContent() {
   ) ? hostRecoveryFailure : null;
   // Both conditions: route tokens restart with each page mount, so a later
   // mount's first token can equal an earlier mount's.
-  const visibleNativeRecoveryFailure = entryMode === "native"
-    && nativeRecoveryFailure?.routeToken === entryGeneration.current
-    ? nativeRecoveryFailure
+  const visibleNativeEntryFailure = entryMode === "native"
+    && nativeEntryFailure?.routeToken === entryGeneration.current
+    ? nativeEntryFailure
     : null;
 
   const responsiveLayout: ResponsiveDraftLayout = getResponsiveDraftLayout(
@@ -2139,7 +2161,11 @@ function DraftPodPageContent() {
               />
             : phaseContent(
                 visibleScreen,
-                <PodSetup nativeSetup={nativeSetup} nativeRecoveryFailure={visibleNativeRecoveryFailure} />,
+                <PodSetup
+                  nativeSetup={nativeSetup}
+                  routeToken={currentRouteToken}
+                  nativeEntryFailure={visibleNativeEntryFailure}
+                />,
                 handleLeave,
                 responsiveLayout,
                 fillEmbeddedHeight,

@@ -149,6 +149,81 @@ impl DraftSession {
         self.pack_sizes.iter().copied().map(usize::from).sum()
     }
 
+    /// The most selections a run of bot seats can apply from this state, plus
+    /// one: the stop every bot loop keeps. Read from the core session alone and
+    /// DERIVED from the state rather than chosen, so it tracks the real board
+    /// instead of a magic constant. Each loop computes it once at entry and
+    /// fails loudly when its run passes it; from a legal state no run does.
+    ///
+    /// **Shared stack.** With `U` undrafted cards (main stack plus every pile)
+    /// and `n` piles, the bound is `U * (n + 1) + 1`. The proof, read off
+    /// `shared_stack::apply_shared_stack_decision`:
+    ///
+    /// * `Phi = U * (n + 1) + (n - c)` is a non-negative integer (`c <= n - 1`,
+    ///   so `n - c >= 1`) and STRICTLY DECREASES on every applied decision. A
+    ///   `Take` or a final-pile `Decline` drops `U` by at least 1, costing at
+    ///   least `n + 1`, while `(n - c)` can rise by at most `n - 1`; a non-final
+    ///   `Decline` leaves `U` alone and drops `(n - c)` by exactly 1. So a run
+    ///   terminates.
+    /// * The bound is unreachable, by a tighter per-turn count: a turn's cursor
+    ///   starts at 0 and advances by exactly 1 per non-final `Decline`, which
+    ///   requires `cursor + 1 < n`, so a turn holds at most `n - 1` non-final
+    ///   declines plus exactly one turn-ender -- **at most `n` decisions per
+    ///   turn**. Every turn-ender drops `U` by at least 1 and the session leaves
+    ///   `Drafting` the instant `U` reaches 0, so there are at most `U` turns.
+    ///   Therefore `applied <= U * n < U * (n + 1) + 1`, with slack `U + 1`.
+    ///
+    /// MEASURED, for scale: a 2-seat 90-card pod gives `U = 90`, `n = 3`, a
+    /// bound of 361, a theoretical ceiling of 270 and 74-77 actual decisions; a
+    /// 4-seat pod's longest consecutive bot run was 9 decisions against a bound
+    /// of 720. A shared-stack session with no stack state answers 1: there is
+    /// nothing to drive.
+    ///
+    /// **Pick-and-pass and all-at-once.** Every card in a held pack (the legacy
+    /// `current_pack`), a queued pack (each FIFO seat's queue) or an unopened
+    /// pack, plus one. Each bot application drafts at least one card and returns
+    /// none to a pack, because a bot spends no draft-effect card (a card such as
+    /// Cogwork Librarian is what would return one); opening a round moves cards
+    /// from unopened packs into queues or held packs without adding any. So a
+    /// run makes at most as many applications as there are undrafted cards.
+    pub fn bot_run_bound(&self) -> usize {
+        match self.kind.procedure().distribution {
+            PackDistribution::SharedStackPiles { .. } => {
+                self.shared_stack.as_ref().map_or(1, |state| {
+                    let undrafted =
+                        state.main_stack.len() + state.piles.iter().map(Vec::len).sum::<usize>();
+                    undrafted
+                        .saturating_mul(state.piles.len() + 1)
+                        .saturating_add(1)
+                })
+            }
+            PackDistribution::PickAndPass | PackDistribution::AllAtOnce => {
+                let held: usize = self
+                    .current_pack
+                    .iter()
+                    .flatten()
+                    .map(|pack| pack.0.len())
+                    .sum();
+                let queued: usize = self.fifo.as_ref().map_or(0, |fifo| {
+                    fifo.seats
+                        .iter()
+                        .flat_map(|seat| &seat.queue)
+                        .map(|queued| queued.pack.0.len())
+                        .sum()
+                });
+                let unopened: usize = self
+                    .packs_by_seat
+                    .iter()
+                    .flatten()
+                    .map(|pack| pack.0.len())
+                    .sum();
+                held.saturating_add(queued)
+                    .saturating_add(unopened)
+                    .saturating_add(1)
+            }
+        }
+    }
+
     /// Booster sizes for every pack of the session, in pack order. Derived so
     /// clients render progress without reconstructing pack shape themselves.
     pub fn pack_size_sequence(&self) -> Vec<u8> {
@@ -6824,5 +6899,205 @@ mod tests {
         let deltas = apply_at(&mut session, replace(1), None, 1000).unwrap();
         assert_eq!(session.status, DraftStatus::Pairing);
         assert!(completes_deckbuilding(&deltas));
+    }
+
+    /// The bot-run bound counts every undrafted card, plus one, on each
+    /// distribution: a legacy pod's held and unopened packs, a FIFO pod's
+    /// queued and unopened packs, a Sealed pod's unopened packs, and a shared
+    /// stack's undrafted cards times its piles plus one. Each value is derived
+    /// from its leg's own seats, boosters and cards.
+    #[test]
+    fn the_bot_run_bound_counts_every_undrafted_card_by_distribution() {
+        // Legacy pick-and-pass: 8 seats x 3 boosters x 14 cards, the first
+        // booster held, then one pick moves one card into a pool.
+        let (mut legacy, source) = test_session(8);
+        apply(&mut legacy, DraftAction::StartDraft, Some(&source)).unwrap();
+        assert_eq!(legacy.current_pack.iter().flatten().count(), 8);
+        assert_eq!(legacy.bot_run_bound(), 8 * 3 * 14 + 1);
+        let picked = legacy.current_pack[0].as_ref().unwrap().0[0]
+            .instance_id
+            .clone();
+        apply(
+            &mut legacy,
+            DraftAction::Pick {
+                seat: 0,
+                card_instance_ids: vec![picked],
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(legacy.pools[0].len(), 1);
+        assert_eq!(legacy.bot_run_bound(), 8 * 3 * 14);
+
+        // FIFO pick-and-pass on the same config: the first booster is queued,
+        // never held.
+        let (lobby, source) = test_session(8);
+        let mut config = lobby.config.clone();
+        config.flow = crate::types::DraftFlow::FifoAsync;
+        config.clock_policy = crate::types::DraftClockPolicy {
+            pick: crate::types::PickClockPolicy::Fixed { duration_ms: 1000 },
+            review_duration_ms: 0,
+        };
+        let mut fifo = DraftSession::new_fifo(
+            config,
+            lobby.seats.clone(),
+            "TEST-FIFO".to_string(),
+            DraftSessionId("bound".to_string()),
+        )
+        .unwrap();
+        apply_at(&mut fifo, DraftAction::StartDraft, Some(&source), 1000).unwrap();
+        assert!(fifo.current_pack.iter().all(Option::is_none));
+        assert_eq!(
+            fifo.fifo
+                .as_ref()
+                .unwrap()
+                .seats
+                .iter()
+                .filter_map(|seat| seat.queue.front())
+                .count(),
+            8
+        );
+        assert_eq!(fifo.bot_run_bound(), 8 * 3 * 14 + 1);
+
+        // All at once: a started Sealed pod holds every card in its pools. No
+        // legal state holds a Sealed pack after the start, and the bound reads
+        // state alone, so a hand-built lobby with one 14-card unopened pack
+        // reaches the unopened term.
+        let (mut sealed, source) = test_session(2);
+        make_sealed(&mut sealed);
+        let mut sealed_lobby = sealed.clone();
+        apply(&mut sealed, DraftAction::StartDraft, Some(&source)).unwrap();
+        assert!(sealed.pools.iter().all(|pool| !pool.is_empty()));
+        assert_eq!(sealed.bot_run_bound(), 1);
+        let pack = legacy.current_pack[1].clone().unwrap();
+        assert_eq!(pack.0.len(), 14);
+        sealed_lobby.packs_by_seat = vec![vec![pack]];
+        assert_eq!(sealed_lobby.bot_run_bound(), 14 + 1);
+
+        // Shared stack: two seats' 3 boosters of 14 cards, three piles.
+        let winston = winston_started();
+        assert_eq!(winston.shared_stack.as_ref().unwrap().piles.len(), 3);
+        assert_eq!(winston.bot_run_bound(), 2 * 3 * 14 * 4 + 1);
+
+        // A shared-stack session with no stack state yet: nothing to drive.
+        let (mut winston_lobby, _) = test_session(2);
+        winston_lobby.kind = DraftKind::Winston;
+        winston_lobby.config.kind = DraftKind::Winston;
+        assert!(winston_lobby.shared_stack.is_none());
+        assert_eq!(winston_lobby.bot_run_bound(), 1);
+    }
+
+    /// The bot-run bound has one definition: no crate outside draft-core keeps
+    /// a copy of either of its counts. Each copy is a line reading the unopened
+    /// packs, or a line multiplying by the pile count.
+    #[test]
+    fn the_bot_run_bound_has_one_definition() {
+        // Needles assembled with `format!`, as `draft_procedure_is_single_authority`
+        // assembles its own, so no line of this crate matches them contiguously
+        // (the walk skips this crate anyway).
+        let unopened_read = format!(".packs_{}", "by_seat");
+        let pile_count = format!(".piles.{}", "len()");
+        let multiply = format!("saturating_{}", "mul");
+        let caller = format!("bot_run_{}()", "bound");
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("crates/draft-core sits two levels under the workspace root");
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        let mut stack = vec![root.join("crates")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {dir:?}: {e}")) {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|name| name == "target") {
+                        continue;
+                    }
+                    stack.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+
+        let server = "crates/server-core/src/draft_session.rs";
+        let wasm = "crates/draft-wasm/src/lib.rs";
+        let scheduler = "crates/phase-server/src/main.rs";
+        let mut total_bytes = 0usize;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut callers: HashMap<String, usize> = HashMap::new();
+        let mut unopened_copies: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut pile_copies: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for path in &files {
+            let rel = path
+                .strip_prefix(root)
+                .expect("under the workspace root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.starts_with("crates/draft-core/") {
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            total_bytes += text.len();
+            *callers.entry(rel.clone()).or_default() += text.matches(&caller).count();
+            for (index, line) in text.lines().enumerate() {
+                if line.contains(&unopened_read) {
+                    unopened_copies
+                        .entry(rel.clone())
+                        .or_default()
+                        .push(index + 1);
+                }
+                if line.contains(&pile_count) && line.contains(&multiply) {
+                    pile_copies.entry(rel.clone()).or_default().push(index + 1);
+                }
+            }
+            seen.insert(rel);
+        }
+
+        // Reach guards: the walk read source, saw each caller's file, and each
+        // caller reads the core bound.
+        assert!(
+            total_bytes > 0,
+            "reach-guard: the walk read no source at all"
+        );
+        for file in [server, wasm, scheduler] {
+            assert!(seen.contains(file), "reach-guard: the walk missed {file}");
+        }
+        assert!(
+            callers[scheduler] >= 1,
+            "reach-guard: the server's bot step does not read the core bound"
+        );
+        assert!(
+            callers[wasm] >= 3,
+            "reach-guard: draft-wasm's three bot-loop callers do not all read the core bound"
+        );
+
+        // Each caller's copy fails its own assertion.
+        assert_eq!(
+            unopened_copies.get(server),
+            None,
+            "the server's bot step keeps a copy of the bound"
+        );
+        assert_eq!(
+            pile_copies.get(server),
+            None,
+            "the server's bot step keeps a copy of the bound"
+        );
+        assert_eq!(
+            unopened_copies.get(wasm),
+            None,
+            "draft-wasm's local FIFO batch keeps a copy of the bound"
+        );
+        assert_eq!(
+            pile_copies.get(wasm),
+            None,
+            "draft-wasm's shared-stack turns keep a copy of the bound"
+        );
+        assert!(
+            unopened_copies.is_empty() && pile_copies.is_empty(),
+            "the bot-run bound must be read from DraftSession::bot_run_bound, but a copy \
+             survives at: unopened {unopened_copies:?}, piles {pile_copies:?}"
+        );
     }
 }
