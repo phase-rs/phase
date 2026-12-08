@@ -1,11 +1,11 @@
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { motion, useReducedMotion, type Easing } from "framer-motion";
+import { motion, useReducedMotion, type Easing, type Transition } from "framer-motion";
 import type React from "react";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
+import type { GameEvent, GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
@@ -59,7 +59,7 @@ import {
   collectObjectActions,
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle } from "./tapGeometry.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot } from "./tapGeometry.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -93,6 +93,20 @@ const HOVERED_CARD_Z_INDEX = 60;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
 const EMPTY_KEYWORD_BADGES: Keyword[] = [];
 const EMPTY_LINKED_EXILE_IDS: ObjectId[] = [];
+
+interface SeenTap {
+  incarnation: number | undefined;
+  sessionGeneration: number;
+  rewindCount: number;
+  tapped: boolean;
+  visible: boolean;
+  events: GameEvent[];
+}
+
+// GroupedPermanent changes its subtree when a tapped member splits from a pile.
+// Keep the last painted state by object, not by that replaceable React instance.
+const seenTaps = new Map<ObjectId, SeenTap>();
+let seenTapSession: number | undefined;
 
 /** Whether the committed update declares `id` attacking. */
 function declaredNow(id: ObjectId): boolean {
@@ -394,6 +408,7 @@ export const PermanentCard = memo(function PermanentCard({
     incomingAttackerCounts,
     manaTappableObjectIds,
     selectableManaCostCreatureIds,
+    showActivationRings,
     undoableTapObjectIds,
     validAttackerIds,
     validTargetObjectIds,
@@ -563,6 +578,51 @@ export const PermanentCard = memo(function PermanentCard({
     || (combatMode === "attackers" && selectedAttackers.includes(objectId));
   const [lunge, setLunge] = useState<CardLunge | null>(null);
   const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const rewindCount = useGameStore((s) => s.rewindCount);
+  const effectPace = usePreferencesStore((s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects);
+  const tapped = obj?.tapped === true;
+  const incarnation = obj?.incarnation;
+  const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
+  const tapEvents = useGameStore((s) => s.events);
+  const tapSeenOnInstance = useRef(false);
+  const [tapEdge, setTapEdge] = useState<{ tapped: boolean; from: boolean | null } | null>(null);
+
+  // Only a fresh engine-published tap/untap turns and flashes. Takeback state
+  // arrives before its approval notice on P2P, with no transition events; the
+  // notice-driven rewindCount alone cannot fence that render. Eventless views
+  // (including reconnects) settle normally, never inventing a gameplay edge.
+  useLayoutEffect(() => {
+    if (seenTapSession !== sessionGeneration) {
+      seenTaps.clear();
+      seenTapSession = sessionGeneration;
+    }
+    const previous = seenTaps.get(objectId);
+    const remounted = !tapSeenOnInstance.current;
+    tapSeenOnInstance.current = true;
+    seenTaps.set(objectId, {
+      incarnation, sessionGeneration, rewindCount, tapped, visible: tapVisible, events: tapEvents,
+    });
+    if (reduceMotion || !(effectPace > 0) || !tapVisible || !previous
+      || previous.incarnation !== incarnation || previous.sessionGeneration !== sessionGeneration
+      || previous.rewindCount !== rewindCount) {
+      setTapEdge(null);
+      return;
+    }
+    if (previous.tapped !== tapped) {
+      const publishedEdge = previous.events !== tapEvents && tapEvents.some((event) =>
+        ((event.type === "PermanentTapped" && tapped) || (event.type === "PermanentUntapped" && !tapped))
+        && event.data.object_id === objectId);
+      setTapEdge(publishedEdge && previous.visible && document.visibilityState !== "hidden"
+        ? { tapped, from: remounted ? previous.tapped : null }
+        : null);
+    }
+  }, [objectId, incarnation, sessionGeneration, rewindCount, tapped, tapVisible, tapEvents, reduceMotion, effectPace]);
+
+  useEffect(() => {
+    if (!tapEdge) return;
+    const timer = window.setTimeout(() => setTapEdge(null), 300 * effectPace);
+    return () => window.clearTimeout(timer);
+  }, [tapEdge, effectPace]);
   const seenAttack = useRef<{ generation: number; attacking: boolean } | null>(null);
 
   useLayoutEffect(() => {
@@ -656,11 +716,15 @@ export const PermanentCard = memo(function PermanentCard({
 
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
-  const cardTransition = useMemo(() => {
+  const tapEdgeActive = tapEdge?.tapped === tapped && !reduceMotion && effectPace > 0;
+  const cardTransition = useMemo<Transition>(() => {
     const spring = PERMANENT_SPRING;
-    if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring };
-    // The spring stays on rotate/opacity (attackers tap while they slide); only
-    // y and scale run keyframes.
+    const rotate: Transition = tapEdgeActive
+      ? { type: "tween", duration: 0.22 * effectPace, times: [0, 0.7, 1], ease: "easeOut" }
+      : spring;
+    if (!lunge) return { rotate, opacity: spring, y: spring, scale: spring };
+    // The spring (or a tap edge's tween) stays on rotate/opacity (attackers
+    // tap while they slide); only y and scale run keyframes.
     const keyframes = {
       duration: lunge.durationMs / 1000,
       times: lunge.times,
@@ -668,8 +732,8 @@ export const PermanentCard = memo(function PermanentCard({
       // A negative delay starts the run partway through.
       delay: -lunge.elapsedMs / 1000,
     };
-    return { rotate: spring, opacity: spring, y: keyframes, scale: keyframes };
-  }, [lunge]);
+    return { rotate, opacity: spring, y: keyframes, scale: keyframes };
+  }, [lunge, effectPace, tapEdgeActive]);
 
   if (!obj) return null;
 
@@ -780,7 +844,7 @@ export const PermanentCard = memo(function PermanentCard({
   } else if (isSelectableForManaCost) {
     glowClass =
       "ring-2 ring-emerald-300/70 shadow-[0_0_10px_3px_rgba(74,222,128,0.35)]";
-  } else if (isActivatable) {
+  } else if (isActivatable && showActivationRings) {
     glowClass =
       "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]";
   } else if (isUndoableTap) {
@@ -1026,7 +1090,9 @@ export const PermanentCard = memo(function PermanentCard({
             : undefined,
       }}
       animate={{
-        rotate: isRotatedFull ? tapAngle : 0,
+        rotate: tapEdgeActive && tapEdge
+          ? [tapEdge.from === null ? null : tapEdge.from ? tapAngle : 0, tapped ? tapAngle + permanentTapOvershoot(tapAngle) : -permanentTapOvershoot(tapAngle), tapped ? tapAngle : 0]
+          : isRotatedFull ? tapAngle : 0,
         opacity: tapOpacity,
         y: lungeY ?? attackSlide,
         ...(lungeScale ? { scale: lungeScale } : {}),
@@ -1038,6 +1104,17 @@ export const PermanentCard = memo(function PermanentCard({
       onPointerLeave={handlePointerLeave}
     >
       {isAttacking && <AttackArrow upward={attacksUpward} />}
+      {tapEdgeActive && (
+        <motion.div
+          key={`tap-flash-${tapped}`}
+          data-tap-flash
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-[70] rounded-lg bg-white"
+          initial={{ opacity: 0.75 }}
+          animate={{ opacity: 0 }}
+          transition={{ duration: 0.3 * effectPace, ease: "easeOut" }}
+        />
+      )}
       {isManaPaymentPreviewSource && (
         <div
           aria-hidden
