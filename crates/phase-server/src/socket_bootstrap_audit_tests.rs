@@ -15,13 +15,16 @@ use crate::socket_test_hooks::run_async_test;
 use draft_core::types::{DraftAction, PodPolicy};
 use engine::types::actions::{GameAction, MulliganChoice};
 use server_core::protocol::{
-    ClientMessage, DeckChoice, DeckData, DraftCommandResult, ServerMessage,
+    ClientMessage, DeckChoice, DeckData, DraftCommandResult, DraftStreamGeneration, ServerMessage,
 };
 
 type ClientSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn draft_host(app: &crate::AppState, url: String) -> (String, ClientSocket) {
+async fn draft_host(
+    app: &crate::AppState,
+    url: String,
+) -> (String, ClientSocket, DraftStreamGeneration) {
     let mut config = test_draft_config();
     config.pod_policy = PodPolicy::Casual;
     let (code, token, _) = app
@@ -41,14 +44,16 @@ async fn draft_host(app: &crate::AppState, url: String) -> (String, ClientSocket
         false,
     )
     .await;
-    assert!(matches!(
-        accepted_result(next_draft_result(&mut host).await, 401),
-        DraftCommandResult::Reconnected { .. }
-    ));
-    (code, host)
+    let generation = match accepted_result(next_draft_result(&mut host).await, 401) {
+        DraftCommandResult::Reconnected {
+            stream_generation, ..
+        } => stream_generation.expect("a granted host"),
+        other => panic!("expected the host's reconnect, got {other:?}"),
+    };
+    (code, host, generation)
 }
 
-async fn replace_bot(host: &mut ClientSocket, code: &str) {
+async fn replace_bot(host: &mut ClientSocket, code: &str, generation: DraftStreamGeneration) {
     send_test_message(
         host,
         &ClientMessage::DraftAction {
@@ -58,7 +63,7 @@ async fn replace_bot(host: &mut ClientSocket, code: &str) {
                 name: Some("after-bootstrap".to_string()),
             },
             request_id: draft_request_id(402),
-            stream_generation: None,
+            stream_generation: Some(generation),
         },
         false,
     )
@@ -130,7 +135,7 @@ fn draft_join_bootstrap_precedes_a_concurrent_host_mutation() {
     run_async_test(|| async {
         let (url, server, _directory, app) = spawn_full_mode_server().await;
         let outcome = tokio::time::timeout(Duration::from_secs(10), async {
-            let (code, mut host) = draft_host(&app, url.clone()).await;
+            let (code, mut host, generation) = draft_host(&app, url.clone()).await;
             let gate = app.context.socket_hooks.arm_cutover();
             let mut guest = connect_and_hello(url).await;
             send_test_message(
@@ -154,7 +159,7 @@ fn draft_join_bootstrap_precedes_a_concurrent_host_mutation() {
                 }
                 other => panic!("expected the join's view, got {other:?}"),
             }
-            replace_bot(&mut host, &code).await;
+            replace_bot(&mut host, &code, generation).await;
             match next_draft_result(&mut guest).await {
                 ServerMessage::DraftStateUpdate { .. } => {
                     panic!("a draft update overtook the joining seat's binding")
@@ -187,7 +192,7 @@ fn draft_spectator_bootstrap_precedes_a_concurrent_host_mutation() {
     run_async_test(|| async {
         let (url, server, _directory, app) = spawn_full_mode_server().await;
         let outcome = tokio::time::timeout(Duration::from_secs(10), async {
-            let (code, mut host) = draft_host(&app, url.clone()).await;
+            let (code, mut host, generation) = draft_host(&app, url.clone()).await;
             let gate = app.context.socket_hooks.arm_cutover();
             let mut spectator = connect_and_hello(url).await;
             send_test_message(
@@ -199,7 +204,7 @@ fn draft_spectator_bootstrap_precedes_a_concurrent_host_mutation() {
             )
             .await;
             gate.entered.notified().await;
-            replace_bot(&mut host, &code).await;
+            replace_bot(&mut host, &code, generation).await;
             let before = loop {
                 if let ServerMessage::DraftSpectatorView { view } =
                     recv_server_message(&mut spectator).await

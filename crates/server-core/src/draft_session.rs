@@ -2478,20 +2478,16 @@ impl DraftSessionManager {
     }
 
     /// Stages one seat command, on either flow. Refuses while a result is
-    /// unsaved. A keyed command re-reads its key's status in the committed
+    /// unsaved. The command re-reads its key's status in the committed
     /// stream and answers any key that is not new without staging. A new
     /// command's action passes its flow's staging rules on a clone (FIFO: the
     /// client authority, the companion check and core's staged transaction;
     /// legacy: the client authority, the legacy admission, the companion check
-    /// and the reducer); a keyed command's receipt is recorded in the candidate
+    /// and the reducer); its receipt is recorded in the candidate
     /// streams only, and the result is held as that seat command's, with a
     /// FIFO owner's wake cleared, until [`Self::commit_pending_result`].
     ///
-    /// A command naming no key (a client that predates seat streams) is
-    /// admitted only on a legacy pod: nothing is looked up, no receipt is
-    /// recorded and the result holds no seat command.
-    ///
-    /// The candidate streams of a keyed command always differ from the
+    /// The candidate streams always differ from the
     /// committed ones (they hold the new receipt), so an accepted command is
     /// always `Staged`, even when core's own state is unchanged.
     #[allow(clippy::too_many_arguments)]
@@ -2499,7 +2495,7 @@ impl DraftSessionManager {
         &mut self,
         draft_code: &str,
         token: &str,
-        key: Option<DraftCommandKey>,
+        key: DraftCommandKey,
         action: DraftAction,
         pack_source: Option<&dyn PackSource>,
         now_ms: u64,
@@ -2509,10 +2505,8 @@ impl DraftSessionManager {
         if self.pending_row(draft_code).is_some() {
             return Err(FIFO_RESULT_UNSAVED.to_string());
         }
-        if let Some(key) = key {
-            if let Some(answer) = seat_command_answer_from(stream.status(key)) {
-                return Ok(SeatCommandStage::Answered(answer));
-            }
+        if let Some(answer) = seat_command_answer_from(stream.status(key)) {
+            return Ok(SeatCommandStage::Answered(answer));
         }
         let session = self
             .sessions
@@ -2520,9 +2514,6 @@ impl DraftSessionManager {
             .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
         let (action, candidate, lobby_meta, pick_timer) = match &session.schedule {
             DraftSchedule::Fifo(_) => {
-                if key.is_none() {
-                    return Err(NOT_A_LEGACY_SESSION.to_string());
-                }
                 let (action, candidate) = stage_fifo_candidate(
                     session,
                     card_db.as_deref(),
@@ -2552,24 +2543,17 @@ impl DraftSessionManager {
             }
         };
         let mut streams = session.command_streams.clone();
-        let held = match key {
-            Some(key) => {
-                let receipt = CommandReceipt {
-                    key,
-                    prompt_id: answered_draft_prompt(&action),
-                    view: session.view_of(&candidate, seat),
-                    action,
-                };
-                streams
-                    .get_mut(seat)
-                    .ok_or_else(|| {
-                        "the draft session holds no command stream for this seat".to_string()
-                    })?
-                    .record(receipt);
-                Some(HeldSeatCommand { seat, key })
-            }
-            None => None,
+        let receipt = CommandReceipt {
+            key,
+            prompt_id: answered_draft_prompt(&action),
+            view: session.view_of(&candidate, seat),
+            action,
         };
+        streams
+            .get_mut(seat)
+            .ok_or_else(|| "the draft session holds no command stream for this seat".to_string())?
+            .record(receipt);
+        let held = Some(HeldSeatCommand { seat, key });
         let active_matches = session.active_matches.clone();
         let row = serde_json::to_string(&session.persisted_with(
             &candidate,
@@ -2591,14 +2575,6 @@ impl DraftSessionManager {
             fifo.abort_wake();
         }
         Ok(SeatCommandStage::Staged)
-    }
-
-    /// Drops the unsaved result, if any: a result whose save failed and that
-    /// is not held for a retry.
-    pub fn discard_pending(&mut self, draft_code: &str) {
-        if let Some(session) = self.sessions.get_mut(draft_code) {
-            session.pending = None;
-        }
     }
 
     /// Builds the row that grants the token's seat its next stream
@@ -6118,7 +6094,7 @@ mod tests {
         let action =
             draft_core::pick_pass::legal_auto_selection(&mgr.sessions[&code].session, 3).unwrap();
         assert!(matches!(
-            mgr.stage_seat_command(&code, &token, Some(stream_key(1, 7)), action, None, 1100),
+            mgr.stage_seat_command(&code, &token, stream_key(1, 7), action, None, 1100),
             Ok(SeatCommandStage::Staged)
         ));
         mgr.commit_pending_result(&code).unwrap();
@@ -6145,8 +6121,7 @@ mod tests {
         // Core refuses a prompt of another seat: nothing is recorded or held.
         let other =
             draft_core::pick_pass::legal_auto_selection(&mgr.sessions[&code].session, 4).unwrap();
-        let refused =
-            mgr.stage_seat_command(&code, &token, Some(stream_key(1, 6)), other, None, 1100);
+        let refused = mgr.stage_seat_command(&code, &token, stream_key(1, 6), other, None, 1100);
         assert!(
             refused
                 .as_ref()
@@ -6161,7 +6136,7 @@ mod tests {
         let action =
             draft_core::pick_pass::legal_auto_selection(&mgr.sessions[&code].session, 3).unwrap();
         assert!(matches!(
-            mgr.stage_seat_command(&code, &token, Some(stream_key(1, 7)), action, None, 1100),
+            mgr.stage_seat_command(&code, &token, stream_key(1, 7), action, None, 1100),
             Ok(SeatCommandStage::Staged)
         ));
         assert_eq!(
@@ -6832,14 +6807,7 @@ mod tests {
         action: DraftAction,
         fifo: bool,
     ) -> Result<(), String> {
-        mgr.stage_seat_command(
-            code,
-            token,
-            Some(key),
-            action,
-            Some(&pack_source(fifo)),
-            1000,
-        )?;
+        mgr.stage_seat_command(code, token, key, action, Some(&pack_source(fifo)), 1000)?;
         mgr.commit_pending_result(code).map(|_| ())
     }
 
@@ -7051,29 +7019,15 @@ mod tests {
             let replace = |seat| DraftAction::ReplaceSeatWithBot { seat, name: None };
             let before = committed_row(&mgr, &code);
             assert_eq!(
-                mgr.stage_seat_command(
-                    &code,
-                    &host,
-                    Some(stream_key(1, 1)),
-                    replace(0),
-                    None,
-                    1000
-                )
-                .err(),
+                mgr.stage_seat_command(&code, &host, stream_key(1, 1), replace(0), None, 1000)
+                    .err(),
                 Some(HOST_SEAT_STAYS_HUMAN.to_string())
             );
             assert!(mgr.pending_row(&code).is_none());
             assert_eq!(committed_row(&mgr, &code), before);
             assert_eq!(
-                mgr.stage_seat_command(
-                    &code,
-                    &guest,
-                    Some(stream_key(1, 1)),
-                    replace(2),
-                    None,
-                    1000
-                )
-                .err(),
+                mgr.stage_seat_command(&code, &guest, stream_key(1, 1), replace(2), None, 1000)
+                    .err(),
                 Some("Only the draft host can perform this action".to_string())
             );
             assert!(mgr.pending_row(&code).is_none());
