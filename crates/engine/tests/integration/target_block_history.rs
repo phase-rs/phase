@@ -2768,7 +2768,10 @@ fn triton_tactics_targets_that_blocked_nothing_untap_normally() {
         p1_before - 4,
         "reach: T and T2 were not blocked"
     );
-    assert!(!tapped(&runner, b), "B was not blocked by a target");
+    assert!(
+        !tapped(&runner, b),
+        "reach: P1's creature, which declared no block, is untouched"
+    );
     let restricted: Vec<_> = runner
         .state()
         .transient_continuous_effects

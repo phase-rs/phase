@@ -19882,7 +19882,7 @@ fn affected_objects_from_events(
         // (issue #2898). Both scopes read the same tap/untap events, so the
         // untapped permanents become the chain's tracked set.
         //
-        // CR 701.26a + CR 608.2c: when nothing changed state, a single
+        // CR 701.26a/b + CR 608.2c: when nothing changed state, a single
         // tap/untap still names its declared target (it was already tapped or
         // untapped). A mass tap/untap declares no object target: its referent
         // is its selection, which `publish_tracked_set_with_damage_delivery`
