@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
-import { CARD_SLAM_FLIGHT_MS, GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS } from "../../../animation/types.ts";
+import {
+  CARD_SLAM_FLIGHT_MS,
+  defaultPacingMultipliers,
+  GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS,
+} from "../../../animation/types.ts";
 import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -44,6 +48,7 @@ function play(
   panelOpen = false,
   advanceMs = CARD_SLAM_FLIGHT_MS + 20,
   seat = 1,
+  pacing = defaultPacingMultipliers(),
 ) {
   render(
     <>
@@ -62,7 +67,7 @@ function play(
     </>,
   );
   act(() => {
-    useAnimationStore.getState().enqueueSteps(normalizeEvents(events), 1);
+    useAnimationStore.getState().enqueueSteps(normalizeEvents(events, { pacingMultipliers: pacing }), 1);
   });
   act(() => {
     vi.advanceTimersByTime(advanceMs);
@@ -384,6 +389,28 @@ describe("each hit paints its own amount at its own impact", () => {
           expect(paints[0].at).toBe(paints[1].at);
           expect(landedAt).toBe(paints[0].at);
           expect(paints.map((paint) => paint.total)).toEqual([22, 22]);
+        });
+      }
+
+      // Pacing turned down ends a beat before a card's slam would land.
+      for (const reduced of [false, true]) {
+        it(`a beat paced shorter than its hit still shows the loss and the gain, ${reduced ? "reduced" : "full"} motion`, () => {
+          motionPreference.reduced = reduced;
+          const brisk = { ...defaultPacingMultipliers(), combat: 0.1, effects: 0.1 };
+          play(selfDamageThenGain(2), true, false, 0, 1, brisk);
+          const seen = new Set<string>();
+          for (let at = 0; at <= CARD_SLAM_FLIGHT_MS + 100; at += 10) {
+            for (const amount of ["-2", "+2"]) {
+              if (screen.queryAllByText(amount).length > 0 || document.querySelector(`[data-pop="${amount}"]`)) {
+                seen.add(amount);
+              }
+            }
+            act(() => {
+              vi.advanceTimersByTime(10);
+            });
+          }
+          expect([...seen].sort()).toEqual(["+2", "-2"]);
+          expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
         });
       }
 

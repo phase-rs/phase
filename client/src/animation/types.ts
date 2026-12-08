@@ -241,6 +241,14 @@ export function lifeChangeImpactDelayMs(
   return Math.max(0, ...effects.map((effect) => damageLandingMs(effect, causeState)));
 }
 
+/** The last moment in a step at which one of its hits or life changes lands,
+ *  before the speed multiplier. The step must not end ahead of it. */
+export function latestLandingMs(effects: readonly StepEffect[], causeState: GameState | null): number {
+  return Math.max(0, ...effects.map((effect) => effect.event.type === "LifeChanged"
+    ? lifeChangeImpactDelayMs(effect, effects, effect.event.data.player_id, causeState)
+    : damageLandingMs(effect, causeState)));
+}
+
 /** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
  *  A struck permanent takes as long to reach as a struck player. */
 export function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {

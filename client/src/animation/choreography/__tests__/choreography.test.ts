@@ -11,7 +11,7 @@ import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
-import type { AnimationEvent, StepEffect } from "../../types.ts";
+import { type AnimationEvent, CARD_SLAM_FLIGHT_MS, type StepEffect } from "../../types.ts";
 import type { BatchTiming } from "../../batchTiming.ts";
 import { FLIGHT_BATCH_MAX } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
@@ -445,14 +445,16 @@ describe("a combat pair's returning hit", () => {
     strikeBand: band,
   });
 
-  function present(cardElement: (objectId: number) => HTMLElement | null) {
-    const out = strike(X, Y);
-    const back = strike(Y, X);
+  function present(
+    cardElement: (objectId: number) => HTMLElement | null,
+    effects: StepEffect[] = [strike(X, Y), strike(Y, X)],
+  ) {
+    const [out, back] = effects;
     const calls: string[] = [];
     const scheduled: { callback: () => void; delay: number }[] = [];
     const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
     const context: ChoreographyContext = {
-      stepEffects: [out, back],
+      stepEffects: effects,
       owningStepMs: 900,
       snapshotSeq: 1,
       pace: 0.5,
@@ -482,6 +484,19 @@ describe("a combat pair's returning hit", () => {
     expect(scheduled.map((timer) => timer.delay)).toEqual([270]);
     scheduled[0].callback();
     expect(floats()).toEqual(["float:-3:#ef4444"]);
+  });
+
+  it("a noncombat pair beside a life change waits for the slam too", () => {
+    // A fight whose returning fighter has lifelink (CR 120.3f).
+    const fight = (source: number, target: number): StepEffect => effectFor({
+      type: "DamageDealt",
+      data: { source_id: source, target: { Object: target }, amount: 3, is_combat: false },
+    });
+    const gain = effectFor({ type: "LifeChanged", data: { player_id: 0, amount: 3 } });
+    const { scheduled, floats } = present(() => boardObjectElement(), [fight(X, Y), fight(Y, X), gain]);
+
+    expect(floats()).toEqual([]);
+    expect(scheduled.map((timer) => timer.delay)).toEqual([CARD_SLAM_FLIGHT_MS * 0.5]);
   });
 
   it("shows both numbers at once when no card can slam", () => {
