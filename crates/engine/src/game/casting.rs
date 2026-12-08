@@ -73,6 +73,7 @@ use super::functioning_abilities::{active_static_definitions, static_kind_presen
 use super::game_object::{GameObject, PreparedState, PrototypeFormState};
 use super::layers::remove_core_type;
 use super::mana_payment;
+use super::mana_sources::ManualManaAbilityScope;
 use super::priority;
 use super::quantity::resolve_quantity;
 use super::restrictions;
@@ -4082,6 +4083,10 @@ pub(crate) fn pending_phyrexian_route_is_payable_for(
         return true;
     }
     super::triggers::resolve_tap_mana_triggers_inline(&mut preview, &mut preview_events, 0);
+    // CR 605.4a + CR 107.4f: count the choice-free bonuses the live payment
+    // settles before the spend, as the affordability preview does;
+    // choice-owing bonuses are not counted here.
+    super::triggers::settle_echo_bonuses_for_preview(&mut preview, &preview_events);
     let hand_demand = mana_payment::compute_hand_color_demand(&preview, player, spell_object);
     let mut pool = preview
         .players
@@ -18230,6 +18235,9 @@ fn resolution_trial_mana_lower_bound_is_unpayable(
         || !pending.additional_cost_queue.is_empty()
         || pending.additional_cost_payment_mode.is_some()
         || pending.deferred_target_selection
+        // CR 118.9: an alternative cost still to be offered replaces the
+        // bounded mana cost, which is outside this proof.
+        || casting_costs::pending_alternative_cost_is_offered(state, player, pending)
         || !generic_only(base_cost)
         || !pending.declared_mana_additions.iter().all(generic_only)
         || !object.strive_cost.as_ref().is_none_or(generic_only)
@@ -18983,14 +18991,20 @@ fn library_spell_face_is_granted(
     }
 }
 
-pub(crate) fn library_spell_face_is_castable(
+/// CR 709.3a + CR 712.11c: Only the chosen face of a split card or spell//spell
+/// MDFC is evaluated to see whether it can be cast. A library cast must also be
+/// admitted by a top-of-library grant for that face. The single authority for
+/// the face election's gate in every zone, and for a library election's
+/// offered faces and `ChooseModalFace` answer.
+pub(crate) fn spell_face_is_castable(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     face: ModalCardFace,
 ) -> bool {
-    library_spell_face_is_granted(state, player, object_id, face)
-        && can_cast_modal_face_now(state, player, object_id, face == ModalCardFace::Back)
+    state.objects.get(&object_id).is_some_and(|obj| {
+        obj.zone != Zone::Library || library_spell_face_is_granted(state, player, object_id, face)
+    }) && can_cast_modal_face_now(state, player, object_id, face == ModalCardFace::Back)
 }
 
 pub(crate) fn library_spell_face_choice(state: &GameState, object_id: ObjectId) -> bool {
@@ -22106,14 +22120,16 @@ pub fn handle_cast_spell_with_payment_mode(
     // The committed-face flag suppresses this prompt when the choice re-enters casting.
     if let Some(obj) = state.objects.get(&object_id) {
         if cast_spell_face_choice_offered_from_zone(state, player, obj) {
-            // CR 601.3: A library grant must leave at least one legal announcement.
-            if obj.zone == Zone::Library
-                && ![ModalCardFace::Front, ModalCardFace::Back]
-                    .into_iter()
-                    .any(|face| library_spell_face_is_castable(state, player, object_id, face))
+            // CR 709.3a + CR 712.11c + CR 601.3: only the chosen face is evaluated,
+            // so the election opens only when some face is castable now — with none
+            // it would be a choice with no legal answer (#10306). A library cast
+            // also needs a grant admitting that face.
+            if ![ModalCardFace::Front, ModalCardFace::Back]
+                .into_iter()
+                .any(|face| spell_face_is_castable(state, player, object_id, face))
             {
                 return Err(EngineError::InvalidAction(format!(
-                    "Neither face of {object_id:?} can be cast from the library now",
+                    "Neither face of {object_id:?} can be cast now (CR 709.3a / CR 712.11c)",
                 )));
             }
             return Ok(WaitingFor::ModalFaceChoice {
@@ -23488,7 +23504,7 @@ fn announce_spell_on_stack(
     ) {
         super::layers::mark_layers_full(state);
     }
-    stack::push_announced_spell_to_stack(
+    stack::push_to_stack(
         state,
         StackEntry {
             id: prepared.object_id,
@@ -26787,10 +26803,12 @@ fn can_pay_mana_cost_after_auto_tap_with_context_and_cache(
         return true;
     }
     // CR 605.4a + CR 608.2d: the pre-spend settlement resolves deterministic
-    // delayed bonuses without needing a continuation. The live rootless
-    // boundary settles exactly the same choice-free firings and carries the
-    // rest to its release boundary, so a settled bonus is payable regardless of
-    // what else the frame owes.
+    // bonuses the inline pass left (delayed, CR 603.2d additional
+    // instances, or a battlefield firing whose chain does more than add
+    // mana) without needing a continuation. The live rootless boundary
+    // settles exactly the same choice-free firings and carries the rest to its
+    // release boundary, so a settled bonus is payable regardless of what else
+    // the frame owes.
     let settlement = super::triggers::settle_echo_bonuses_for_preview(simulated, &tap_events);
     if payable_from_state(simulated) {
         return true;
@@ -26836,11 +26854,13 @@ fn can_pay_mana_cost_after_auto_tap_with_context_and_cache(
 /// aggregate count vector. Deduplicating the reachable vectors at every firing
 /// keeps `k` identical two-type firings to `k + 1` states instead of `2^k`.
 ///
-/// Deterministic delayed bonuses (fixed or single-type echo) were already
-/// resolved into `simulated` by the collector, so `baseline_pool` includes
-/// them; `firings` carries only the choice-owing ones. `tap_payment_mode` is
-/// the authoritative spell-tap contribution (`ConvokeMode`) when one applies,
-/// or `None` for a mana-only payment.
+/// Choice-free bonuses (fixed or single-type echo; delayed, CR 603.2d
+/// additional instances, or battlefield firings whose chain does more than
+/// add mana) were already resolved into `simulated` by the
+/// collector, so `baseline_pool` includes them; `firings` carries only the
+/// choice-owing ones. `tap_payment_mode` is the authoritative spell-tap
+/// contribution (`ConvokeMode`) when one applies, or `None` for a mana-only
+/// payment.
 fn echo_bonus_preview_can_pay(
     simulated: &GameState,
     player: PlayerId,
@@ -27112,6 +27132,12 @@ pub(crate) fn pending_mana_obligation_is_stable_before_targets(
         || pending.additional_cost_payment_mode.is_some()
         || pending.deferred_target_selection
     {
+        return false;
+    }
+
+    // CR 118.9 + CR 601.2b: an alternative cost the cast will still be offered
+    // after its targets (As Foretold's {0}) can replace the whole mana obligation.
+    if casting_costs::pending_alternative_cost_is_offered(state, player, pending) {
         return false;
     }
 
@@ -27713,11 +27739,13 @@ pub(super) fn can_feasibly_pay_mana_cost(
     can_feasibly_pay_mana_cost_with_probe(state, player, source_id, cost, None)
 }
 
-#[cfg(test)]
+/// CR 601.2g + CR 117.1d: whether a mana ability in `scope` that auto-tap
+/// cannot activate can be activated for this spell's payment.
 pub(crate) fn has_manual_mana_ability_for_spell_payment(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
+    scope: ManualManaAbilityScope,
 ) -> bool {
     let spell_meta = build_spell_meta(state, player, source_id);
     let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
@@ -27726,6 +27754,7 @@ pub(crate) fn has_manual_mana_ability_for_spell_payment(
         player,
         Some(source_id),
         spell_ctx.as_ref(),
+        scope,
     )
 }
 
@@ -28425,6 +28454,7 @@ fn manual_mana_payment_route(
         player,
         source_id,
         spell_ctx.as_ref(),
+        ManualManaAbilityScope::AnyManual,
     ) {
         return ManualPaymentRoute::Infeasible;
     }
@@ -28550,17 +28580,20 @@ pub fn can_pay_ability_mana_cost_after_auto_tap_excluding(
 }
 
 /// CR 605.3b + CR 616.1 + CR 605.4a + CR 608.2d: how an affordability probe
-/// treats a live payment that pauses mid-payment for a choice — either a
-/// replacement choice on an auto-tapped mana ability's own cost or a pre-spend
-/// choice-owing mana echo.
+/// treats a live payment that pauses mid-payment for a choice — a replacement
+/// choice on an auto-tapped mana ability's own cost, an interaction its mana
+/// frame leaves unanswered (a replacement-order question or a whitelisted
+/// wait), or a pre-spend choice-owing mana echo.
 ///
 /// Whether that pause is "still payable" depends on the live payment the probe
 /// previews, not on the mana: a payment made with a resumable root surfaces the
 /// choice and continues, while one made without a root cannot suspend at all —
 /// neither for the replacement choice nor for the choice-owing echo. A
-/// choice-free delayed bonus owes no choice, so it is settled at the rootless
-/// affordability boundary before both the preview and the spend; only the
-/// choice-owing echo is left for the release boundary.
+/// choice-free bonus (delayed, a CR 603.2d additional instance, or a
+/// battlefield firing whose chain does more than add mana) owes no
+/// choice, so it is settled at the rootless affordability boundary before both
+/// the preview and the spend; only the choice-owing echo is left for the
+/// release boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PausedManaPayment {
     /// The live payment carries a resumable root and will surface the choice.
@@ -28910,8 +28943,8 @@ pub(super) fn effect_payment_simulated_ceiling(
         return None;
     }
     let permissions = effect_payment_permissions(&simulated, payer);
-    // CR 605.4a + CR 608.2d: settle choice-free delayed bonuses into the pool
-    // exactly as the exact check's preview does.
+    // CR 605.4a + CR 608.2d: settle choice-free bonuses into the pool exactly
+    // as the exact check's preview does.
     let settlement = super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &tap_events);
     let pool = &simulated.players.iter().find(|p| p.id == payer)?.mana_pool;
     let effect_ctx = PaymentContext::Effect;
@@ -28976,9 +29009,9 @@ pub(super) fn can_pay_effect_mana_cost_after_auto_tap(
     // CR 605.4a + CR 608.2d: effect-time payments carry a typed resolution
     // root when the live path can suspend for a pre-spend echo choice, so the
     // preview must account for the same bonus the spell/ability preview does.
-    // A rootless live payment settles its choice-free delayed bonuses at the
-    // same boundary and carries only the choice-owing work, so the settled
-    // bonuses are payable here too.
+    // A rootless live payment settles its choice-free bonuses at the same
+    // boundary, so the preflight settles the whole frame before deciding, and
+    // refuses a frame that leaves an interaction it cannot carry.
     let payable = |state: &GameState| {
         state
             .players
@@ -28993,19 +29026,28 @@ pub(super) fn can_pay_effect_mana_cost_after_auto_tap(
                 )
             })
     };
-    if payable(&simulated) {
+    let resumable = matches!(paused, PausedManaPayment::Resumable);
+    if resumable && payable(&simulated) {
         return true;
     }
     // CR 605.4a + CR 608.2d: the pre-spend settlement resolves deterministic
-    // delayed bonuses without needing a continuation. The live rootless
-    // boundary settles exactly the same choice-free firings and carries the
-    // rest to its release boundary, so a settled bonus is payable regardless of
-    // what else the frame owes.
+    // bonuses without needing a continuation. The live rootless boundary
+    // settles exactly the same choice-free firings and carries the rest to its
+    // release boundary, so a settled bonus is payable even when other firings
+    // in the frame are carried.
     let settlement = super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &tap_events);
+    // CR 608.2g + CR 605.3b + CR 605.4a + CR 616.1: a payment with no resume
+    // root cannot suspend for an interaction its mana frame leaves unanswered
+    // (Overabundance's damage under Furnace of Rath and Torbran; Battlefield
+    // Forge's under Urza's Armor and Furnace of Rath), so a source whose frame
+    // leaves one cannot fund it, whatever the pool already covers (tracker
+    // #11908). Same refusal as the cost-move pause above.
+    if !resumable && super::triggers::mana_frame_left_interaction_unanswered(state, &simulated) {
+        return false;
+    }
     if payable(&simulated) {
         return true;
     }
-    let resumable = matches!(paused, PausedManaPayment::Resumable);
     if !resumable {
         return false;
     }
@@ -29967,7 +30009,9 @@ fn pay_non_cast_mana_cost(
     // offering the choice.
     //
     // A rootless payment (`pay_unless_cost`) cannot suspend for a choice, but a
-    // delayed deterministic bonus owes none and is settled at the same
+    // deterministic bonus the inline pass left (delayed, a CR 603.2d
+    // additional instance, or a battlefield firing whose chain does more
+    // than add mana) owes none and is settled at the same
     // affordability boundary. A choice-owing batch is left untouched for the
     // normal release boundary; the pool check below still decides whether the
     // payment can proceed without it.
@@ -29993,7 +30037,7 @@ fn pay_non_cast_mana_cost(
     if resume.is_some() {
         settle_pre_spend_echoes(state, player, events, events_before, resume, None)?;
     } else {
-        super::triggers::settle_choice_free_delayed_mana(state, events, events_before)?;
+        super::triggers::settle_choice_free_mana(state, events, events_before)?;
     }
 
     if !pool_covers(state) {
@@ -30968,6 +31012,111 @@ pub(crate) fn resolve_non_self_discard_requirement(
         ));
     }
     Ok(Some((count, eligible)))
+}
+
+/// CR 701.9b + CR 404.3 + CR 400.2: How the payer selects the cards a chosen
+/// hand-discard cost discards. Every producer of a `PayCostKind::Discard` cost
+/// prompt decides through [`DiscardCostSelection::new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DiscardCostSelection {
+    /// One card is required and the only discardable card is eligible: there is
+    /// no card to choose (CR 701.9b) and nothing to arrange (CR 404.3 needs two or
+    /// more), so the cost is paid with it without a prompt.
+    Forced(Vec<ObjectId>),
+    /// The payer chooses `count` of `eligible` (CR 701.9b), or arranges two or more
+    /// cards that go to the graveyard together (CR 404.3).
+    Prompt {
+        count: usize,
+        eligible: Vec<ObjectId>,
+    },
+}
+
+impl DiscardCostSelection {
+    /// `count >= 1` (every caller except turn face up, whose printed counts are
+    /// all 1, settles a zero count first) and `eligible.len() >= count` (callers
+    /// refuse an unpayable cost first). `eligible` is drawn from the cards
+    /// [`find_eligible_discard_targets`] returns with no filter for the same
+    /// `player` and `source`.
+    ///
+    /// CR 400.2 + CR 402.3: the hand is hidden, but its size is public. Whether a
+    /// prompt appears is visible to every player, so the cost is forced only when
+    /// the lack of choice follows from public information: every card the payer
+    /// could discard is eligible. A filtered cost with exactly one matching card
+    /// among other cards still prompts, so the prompt never reveals how many
+    /// hidden cards match.
+    ///
+    /// CR 601.2g + CR 601.2h: on a spell's additional cost, which the engine pays
+    /// before the spell's mana abilities, a selection with no choice stays a
+    /// prompt while a reveal-then-mana ability could still reveal the card for
+    /// mana; see [`DiscardCostRoute`].
+    pub(crate) fn new(
+        state: &GameState,
+        player: PlayerId,
+        source: ObjectId,
+        count: usize,
+        eligible: Vec<ObjectId>,
+        route: DiscardCostRoute,
+    ) -> Self {
+        if count == 1
+            && eligible.len() == count
+            && find_eligible_discard_targets(state, player, source, None, None).len()
+                == eligible.len()
+            && !route.card_may_still_be_revealed_for_mana(state, player, source)
+        {
+            Self::Forced(eligible)
+        } else {
+            Self::Prompt { count, eligible }
+        }
+    }
+}
+
+/// CR 601.2b + CR 601.2h (CR 602.2b for an activation): the route that pays a
+/// discard cost, which fixes when its card moves relative to the mana
+/// abilities activated for the same payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiscardCostRoute {
+    /// A spell's additional cost. The engine pays it before the spell's mana
+    /// abilities, although CR 601.2g has mana abilities activated before costs are paid.
+    SpellAdditionalCost,
+    /// An activated ability's cost leg.
+    ActivationCost,
+    /// A mana ability's own cost, paid with the rest of its cost after its mana
+    /// sub-cost window (CR 605.3a).
+    ManaAbilityCost,
+    /// A deferred "discard your hand", paid at the payment commit.
+    DeferredWholeHand,
+    /// A turn-face-up cost (CR 702.37e): a single leaf with no mana.
+    TurnFaceUp,
+}
+
+impl DiscardCostRoute {
+    /// CR 601.2g + CR 107.1c: whether moving the card now could remove a legal
+    /// line. A reveal-then-mana ability could still reveal it for mana before
+    /// the discard is paid. Hand-spending mana abilities can't: the forced
+    /// card is the whole discardable hand, so spending it leaves the discard
+    /// unpayable (CR 601.2h). CR 400.2: reads the payer's battlefield, never
+    /// the card. A spell cast without paying its mana cost still answers
+    /// `true` on a reader board, which keeps the conservative prompt.
+    fn card_may_still_be_revealed_for_mana(
+        self,
+        state: &GameState,
+        player: PlayerId,
+        source: ObjectId,
+    ) -> bool {
+        match self {
+            Self::SpellAdditionalCost => has_manual_mana_ability_for_spell_payment(
+                state,
+                player,
+                source,
+                ManualManaAbilityScope::HandReveal,
+            ),
+            // The activation is offered or refused by `activation_verdict`,
+            // whose auto-tap dry run never activates a reader, so a prompt here
+            // changes no offer. That dry run also never offers an activation only a reader could fund.
+            Self::ActivationCost => false,
+            Self::ManaAbilityCost | Self::DeferredWholeHand | Self::TurnFaceUp => false,
+        }
+    }
 }
 
 /// Whose context a discard cost's filter reads: an announced ability's, or a mana
@@ -36270,6 +36419,8 @@ fn activate_with_cost_carrier(
             // Courier's "Discard your hand" on an empty hand) is paid by doing nothing — the
             // helper returns `Ok(None)` so we FALL THROUGH to the following cost detection
             // rather than surfacing a dead `PayCost { count: 0 }`.
+            // CR 701.9b + CR 404.3 + CR 400.2: a forced selection (see
+            // `DiscardCostSelection`) is paid through the prompt's own handler.
             if let Some((count, eligible)) = resolve_non_self_discard_requirement(
                 state,
                 player,
@@ -36287,16 +36438,34 @@ fn activate_with_cost_carrier(
                 );
                 pending_discard.activation_phyrexian_intent = phyrexian_intent.clone();
                 pending_discard.activation_cost = Some(cost.clone());
-                return Ok(WaitingFor::PayCost {
+                return match DiscardCostSelection::new(
+                    state,
                     player,
-                    kind: PayCostKind::Discard,
-                    choices: eligible,
+                    source_id,
                     count,
-                    min_count: 0,
-                    resume: CostResume::Spell {
-                        spell: Box::new(pending_discard),
-                    },
-                });
+                    eligible,
+                    DiscardCostRoute::ActivationCost,
+                ) {
+                    DiscardCostSelection::Forced(cards) => casting_costs::handle_discard_for_cost(
+                        state,
+                        player,
+                        pending_discard,
+                        cards.len(),
+                        &cards,
+                        &cards,
+                        events,
+                    ),
+                    DiscardCostSelection::Prompt { count, eligible } => Ok(WaitingFor::PayCost {
+                        player,
+                        kind: PayCostKind::Discard,
+                        choices: eligible,
+                        count,
+                        min_count: 0,
+                        resume: CostResume::Spell {
+                            spell: Box::new(pending_discard),
+                        },
+                    }),
+                };
             }
 
             // CR 701.59a + CR 602.2b: Pre-check for a collect-evidence activation

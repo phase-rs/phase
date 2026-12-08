@@ -10,6 +10,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
+
+/** The element Tab reaches after `anchor` in the page's tab order, outside any open menu. */
+function tabbableAfter(anchor: HTMLElement): HTMLElement | undefined {
+  return tabStopAfter(anchor, tabbableElements(document.body), (element) => Boolean(element.closest('[role="menu"]')));
+}
+
 const MENU_GAP_PX = 4;
 const MENU_VIEWPORT_PADDING_PX = 8;
 const OPEN_UP_THRESHOLD_PX = 200;
@@ -48,6 +55,11 @@ interface PopoverMenuProps {
   /** Notified when the menu opens/closes — e.g. to dismiss a hover preview
    *  that would otherwise sit behind the portaled menu. */
   onOpenChange?: (open: boolean) => void;
+  /** While true the menu closes and stays closed — e.g. its host is leaving and has gone inert. */
+  dismissed?: boolean;
+  /** Where focus goes from the menu when the trigger cannot take it back (disconnected, inert,
+   *  or the whole menu unmounting with focus inside). Without it focus falls to the page. */
+  returnFocus?: () => void;
   /** Render the menu items; call `close` after an action runs. `focusTrigger`
    *  provides a stable return target before an action opens another surface. */
   children: (close: () => void, focusTrigger: () => void) => ReactNode;
@@ -68,12 +80,18 @@ export function PopoverMenu({
   triggerClassName,
   renderTrigger,
   onOpenChange,
+  dismissed = false,
+  returnFocus,
   children,
 }: PopoverMenuProps) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const restoreFocusAfterCloseRef = useRef(false);
+  // Set while Tab out of the menu's end is replayed on its trigger, so that replay is not
+  // taken for a Tab into the menu.
+  const advancingRef = useRef(false);
+  const restoreFocusIfLostRef = useRef(false);
   const [style, setStyle] = useState<PopoverMenuStyle>({
     top: 0,
     bottom: "auto",
@@ -95,17 +113,53 @@ export function PopoverMenu({
     if (variant === "dialog") restoreFocusAfterCloseRef.current = true;
     changeOpen(false);
   }, [changeOpen, variant]);
+  // An option closing the menu takes focus with it as it unmounts: focus inside the menu goes
+  // back to the trigger, as Escape sends it, rather than falling to the page.
+  const closeFromMenu = useCallback(() => {
+    if (menuRef.current?.contains(document.activeElement)) restoreFocusIfLostRef.current = true;
+    close();
+  }, [close]);
+  // The latest fallback, read by the effects below and by the unmount cleanup.
+  const returnFocusRef = useRef(returnFocus);
+  useLayoutEffect(() => {
+    returnFocusRef.current = returnFocus;
+  });
   const focusTrigger = useCallback(() => {
-    if (triggerRef.current?.isConnected) triggerRef.current.focus();
+    const trigger = triggerRef.current;
+    if (trigger?.isConnected && !trigger.closest("[inert]")) {
+      trigger.focus();
+      if (document.activeElement === trigger) return;
+    }
+    returnFocusRef.current?.();
   }, []);
   const toggle = useCallback(
     (event: MouseEvent) => {
       event.stopPropagation();
       if (open) close();
-      else changeOpen(true);
+      else if (!dismissed) changeOpen(true);
     },
-    [changeOpen, close, open],
+    [changeOpen, close, dismissed, open],
   );
+
+  // Dismissed while open: close, and if focus was in the menu, hand it back (to the trigger
+  // when it can take it, else to the fallback) rather than letting it fall to the page.
+  useLayoutEffect(() => {
+    if (!dismissed || !open) return;
+    const hadFocus = menuRef.current?.contains(document.activeElement) ?? false;
+    restoreFocusAfterCloseRef.current = false;
+    changeOpen(false);
+    if (hadFocus) focusTrigger();
+  }, [changeOpen, dismissed, focusTrigger, open]);
+
+  // Unmounting with focus inside the open menu (its host went away with it): straight to the
+  // fallback, since the trigger leaves too. Layout cleanups run before the portal leaves the
+  // DOM, so focus is still inside it here.
+  useLayoutEffect(() => {
+    const menu = menuRef;
+    return () => {
+      if (menu.current?.contains(document.activeElement)) returnFocusRef.current?.();
+    };
+  }, []);
 
   const position = useCallback(() => {
     const trigger = triggerRef.current;
@@ -145,7 +199,15 @@ export function PopoverMenu({
     }
     if (!open && restoreFocusAfterCloseRef.current) {
       restoreFocusAfterCloseRef.current = false;
+      restoreFocusIfLostRef.current = false;
       focusTrigger();
+    }
+    // Only where focus went down with the option: what the option opened (a confirmation,
+    // say) may already have taken it.
+    if (!open && restoreFocusIfLostRef.current) {
+      restoreFocusIfLostRef.current = false;
+      const active = document.activeElement;
+      if (!active || active === document.body || !active.isConnected) focusTrigger();
     }
   }, [focusTrigger, open, variant]);
 
@@ -160,7 +222,36 @@ export function PopoverMenu({
       if (event.key === "Escape") {
         close();
         if (variant === "menu") focusTrigger();
+        return;
       }
+      if (event.key !== "Tab" || event.defaultPrevented || variant !== "menu" || advancingRef.current) return;
+      // The menu is portaled to the end of the page, but in the tab order it sits right after
+      // its trigger: Tab from the trigger goes to its first option, and Tab out of either end
+      // closes it, Shift+Tab onto the trigger and Tab on to what follows the trigger.
+      const trigger = triggerRef.current;
+      const options = menuRef.current ? tabbableElements(menuRef.current) : [];
+      const active = document.activeElement;
+      if (active === trigger) {
+        if (event.shiftKey || options.length === 0) return;
+        event.preventDefault();
+        options[0].focus();
+        return;
+      }
+      if (!(active instanceof HTMLElement) || active !== (event.shiftKey ? options[0] : options.at(-1))) return;
+      event.preventDefault();
+      close();
+      focusTrigger();
+      if (event.shiftKey || document.activeElement !== trigger || !trigger) return;
+      // Tab on from the trigger, as a Tab pressed there would go: its owner's own tab
+      // handling first (the stack's bubble hands it to the next row), else document order.
+      const onward = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+      advancingRef.current = true;
+      try {
+        trigger.dispatchEvent(onward);
+      } finally {
+        advancingRef.current = false;
+      }
+      if (!onward.defaultPrevented) tabbableAfter(trigger)?.focus();
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
@@ -232,7 +323,7 @@ export function PopoverMenu({
             }}
             className="fixed z-[120] flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar"
           >
-            {children(close, focusTrigger)}
+            {children(closeFromMenu, focusTrigger)}
           </div>,
           document.body,
         )}

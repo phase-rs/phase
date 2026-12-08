@@ -1,9 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -11,14 +14,43 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { printingsShardKey } from "../printingsShard.ts";
 import type { PrintingEntry } from "../scryfall.ts";
+import {
+  printingsFixtureBody,
+  printingsFixtureFetch,
+  printingsFixtureResponse,
+  printingsFixtureWidth,
+} from "./printingsFixture.ts";
+import {
+  placeholderWarRoom,
+  SEEDSHIP_ORACLE,
+  WAR_ROOM_ORACLE,
+  WAR_ROOM_ROWS,
+  WITNESS_ORACLE,
+  WITNESS_ROWS,
+} from "./realPrintingsFixtures.ts";
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../..",
 );
+
+// Interpreter for the printings generator suites. Prefer `/bin/bash` when it is
+// executable: on macOS that is the stock bash 3.2 the repo supports, whereas a
+// Homebrew `bash` on PATH is bash 5 and would let a bash-4+ construct pass
+// every behavioural row unnoticed. Same precedent as
+// scripts/lib/prelowered_ratchet_tests.sh ("under the OLDEST bash on the box").
+function printingsGeneratorBash(): string {
+  try {
+    accessSync("/bin/bash", fsConstants.X_OK);
+    return "/bin/bash";
+  } catch {
+    return "bash";
+  }
+}
 
 function withTempDir(run: (dir: string) => void, prefix = "scryfall-") {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
@@ -80,6 +112,12 @@ function rejectedJsonResponse(): Response {
   });
 }
 
+/** A 200 response whose `json()` hands back `value` itself, so a test can see
+ * what admission did to the payload object. */
+function heldJsonResponse(value: unknown): Response {
+  return Object.assign(new Response("", { status: 200 }), { json: vi.fn().mockResolvedValue(value) });
+}
+
 function validCardEntry() {
   return {
     oracle_id: "lightning-bolt",
@@ -132,7 +170,7 @@ describe("exact printing frame metadata", () => {
       collector_number: "1522", released_at: "2024-02-05", frame: "2015",
     };
     for (const frame of ["2015", undefined, null, 2015]) {
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({
+      vi.stubGlobal("fetch", vi.fn(printingsFixtureFetch({
         [witnessOracle]: [neighbor, { ...witness, frame }],
       })));
       const { getCardPrintings, findPrintingById } = await loadScryfallModule();
@@ -295,6 +333,226 @@ describe("local Scryfall data authorities", () => {
     expect(resolvePrintingImageUrl(validPrintingEntry(), 0, "normal")).toBeNull();
     await expect(loadPrintingsData()).resolves.toEqual({ "lightning-bolt": [validPrintingEntry()] });
     expect(fetchMock).toHaveBeenCalledTimes(9);
+  });
+});
+
+describe("scryfall-data admission shares equal entries", () => {
+  const PINNACLE = "f3d48efa-910a-4872-a5b1-a353c5dbce99";
+  const FIRE_ICE = "ae92942b-919c-4ea9-b693-85fcef765d5a";
+  const BOLT = "4457ed35-7c10-48c8-9776-456485fdf070";
+  const AMAJIG_FIRST = "03d38eac-5240-4ca3-bfc7-0ba2fecc2c93";
+  const AMAJIG_LAST = "ee6abc45-daf8-4bb8-9788-0b08582e9ed7";
+  const GOBLIN = "fa8ea5cd-b390-41a1-9a2a-11af1bc6bfd0";
+  const MYSTIC_PEAK_NORMAL = "https://img.example/Mystic%20Peak.jpg";
+  const BOLT_NORMAL = "https://img.example/Lightning%20Bolt.jpg";
+
+  type RawMap = Record<string, Record<string, unknown>>;
+
+  function images(name: string) {
+    return {
+      image_uris: {
+        normal: `https://img.example/${encodeURIComponent(name)}.jpg`,
+        art_crop: `https://img.example/${encodeURIComponent(name)}-art.jpg`,
+      },
+    };
+  }
+
+  // The real generator's output over a minimal oracle-cards input. The second
+  // Everythingamajig (a real Unstable variant with its own Oracle id) comes after
+  // the first, so the generator overwrites the shared name key with it while the
+  // key keeps the first variant's position: that alias precedes its canonical key.
+  let generatedText = "";
+  beforeAll(() => {
+    withTempDir((dir) => {
+      const input = path.join(dir, "oracle-cards.json");
+      const output = path.join(dir, "scryfall-data.json");
+      writeFileSync(input, JSON.stringify([
+        {
+          oracle_id: AMAJIG_FIRST, layout: "normal", name: "Everythingamajig", mana_cost: "{5}", cmc: 5,
+          type_line: "Artifact", colors: [], color_identity: [], keywords: [],
+          image_uris: {
+            normal: "https://img.example/Everythingamajig-first.jpg",
+            art_crop: "https://img.example/Everythingamajig-first-art.jpg",
+          },
+        },
+        {
+          oracle_id: PINNACLE, layout: "modal_dfc", name: "Pinnacle Monk // Mystic Peak", cmc: 5,
+          type_line: "Creature — Djinn Monk // Land", colors: ["R"], color_identity: ["R"], keywords: ["Prowess"],
+          card_faces: [
+            { name: "Pinnacle Monk", mana_cost: "{3}{R}{R}", type_line: "Creature — Djinn Monk", ...images("Pinnacle Monk") },
+            { name: "Mystic Peak", mana_cost: "", type_line: "Land", ...images("Mystic Peak") },
+          ],
+        },
+        {
+          oracle_id: FIRE_ICE, layout: "split", name: "Fire // Ice", mana_cost: "{1}{R} // {1}{U}", cmc: 4,
+          type_line: "Instant // Instant", colors: ["R", "U"], color_identity: ["R", "U"], keywords: [],
+          ...images("Fire // Ice"),
+          card_faces: [
+            { name: "Fire", mana_cost: "{1}{R}", type_line: "Instant" },
+            { name: "Ice", mana_cost: "{1}{U}", type_line: "Instant" },
+          ],
+        },
+        {
+          oracle_id: BOLT, layout: "normal", name: "Lightning Bolt", mana_cost: "{R}", cmc: 1,
+          type_line: "Instant", colors: ["R"], color_identity: ["R"], keywords: [], ...images("Lightning Bolt"),
+        },
+        {
+          oracle_id: AMAJIG_LAST, layout: "normal", name: "Everythingamajig", mana_cost: "{5}", cmc: 5,
+          type_line: "Artifact", colors: [], color_identity: [], keywords: [],
+          image_uris: {
+            normal: "https://img.example/Everythingamajig-last.jpg",
+            art_crop: "https://img.example/Everythingamajig-last-art.jpg",
+          },
+        },
+        {
+          oracle_id: GOBLIN, layout: "token", name: "Goblin", type_line: "Token Creature — Goblin",
+          oracle_text: "Haste", colors: ["R"], color_identity: ["R"], keywords: ["Haste"],
+          power: "2", toughness: "1", ...images("Goblin"),
+        },
+      ]));
+      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-images.sh")], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, SCRYFALL_ORACLE_FILE: input, SCRYFALL_IMAGES_OUTPUT: output },
+        stdio: "pipe",
+      });
+      generatedText = readFileSync(output, "utf8");
+    });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A fresh parse of the generated asset: every key holds its own objects. */
+  function freshPayload(): RawMap {
+    return JSON.parse(generatedText) as RawMap;
+  }
+
+  async function loadHeld(payload: RawMap) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(heldJsonResponse(payload)));
+    const mod = await loadScryfallModule();
+    const data = await mod.loadScryfallData();
+    return { mod, data };
+  }
+
+  it("points every alias at its own Oracle's entry, in place, for every key shape the generator emits", async () => {
+    const raw = freshPayload();
+    const keys = Object.keys(raw);
+    expect(keys).toEqual(expect.arrayContaining([
+      PINNACLE, "pinnacle monk", "pinnacle monk // mystic peak", FIRE_ICE, "fire", "fire // ice",
+      BOLT, "lightning bolt", AMAJIG_FIRST, AMAJIG_LAST, "everythingamajig", "token:goblin",
+    ]));
+    expect(keys.indexOf("everythingamajig")).toBeLessThan(keys.indexOf(AMAJIG_LAST));
+    expect(raw["pinnacle monk"]).not.toBe(raw[PINNACLE]);
+
+    const { data } = await loadHeld(raw);
+
+    expect(data).toBe(raw);
+    expect(data!["pinnacle monk"]).toBe(data![PINNACLE]);
+    expect(data!["pinnacle monk // mystic peak"]).toBe(data![PINNACLE]);
+    expect(data!.fire).toBe(data![FIRE_ICE]);
+    expect(data!["fire // ice"]).toBe(data![FIRE_ICE]);
+    expect(data!["lightning bolt"]).toBe(data![BOLT]);
+    expect(data!.everythingamajig).toBe(data![AMAJIG_LAST]);
+    expect(data!.everythingamajig).not.toBe(data![AMAJIG_FIRST]);
+    expect(data![AMAJIG_FIRST]).not.toBe(data![AMAJIG_LAST]);
+    const equalGroups = new Set(Object.values(freshPayload()).map((entry) => JSON.stringify(entry)));
+    expect(new Set(Object.values(data!)).size).toBe(equalGroups.size);
+    expect(JSON.stringify(data)).toBe(JSON.stringify(freshPayload()));
+  });
+
+  it("keeps an alias that differs from its canonical entry in one leaf or in key order", async () => {
+    // No printed card's generated entry has either shape (the generator writes
+    // one `$entry` per card and emits it under every key); the nearest printed
+    // cards are Lightning Bolt and Fire // Ice. This guards the comparator.
+    const raw = freshPayload();
+    const bolt = raw["lightning bolt"] as { faces: Record<string, unknown>[] };
+    const otherArt = "https://img.example/Lightning%20Bolt-other-art.jpg";
+    raw["lightning bolt"] = { ...bolt, faces: [{ ...bolt.faces[0], art_crop: otherArt }] };
+    const { oracle_id: fireOracle, ...fireRest } = raw.fire;
+    raw.fire = { ...fireRest, oracle_id: fireOracle };
+    const fireKeys = Object.keys(raw.fire);
+    expect(fireKeys.at(-1)).toBe("oracle_id");
+
+    const { data } = await loadHeld(raw);
+
+    expect(data!["pinnacle monk"]).toBe(data![PINNACLE]);
+    expect(data!["lightning bolt"]).not.toBe(data![BOLT]);
+    expect(data!["lightning bolt"].faces[0].art_crop).toBe(otherArt);
+    expect(data!.fire).not.toBe(data![FIRE_ICE]);
+    expect(Object.keys(data!.fire)).toEqual(fireKeys);
+  });
+
+  it("answers every lookup over shared entries with each key's own content", async () => {
+    const raw = freshPayload();
+    const { mod } = await loadHeld(raw);
+
+    expect(mod.resolveOracleIdSync("Pinnacle Monk")).toBe(PINNACLE);
+    expect(mod.resolveOracleIdSync("Pinnacle Monk // Mystic Peak")).toBe(PINNACLE);
+    expect(mod.resolveOracleIdSync("Fire//Ice")).toBe(FIRE_ICE);
+    // Six printed cards share this name, so no card text says which Oracle the
+    // bare name means: the payload's own choice (the generator's last write) is
+    // preserved.
+    expect(mod.resolveOracleIdSync("Everythingamajig")).toBe(freshPayload().everythingamajig.oracle_id);
+    expect(mod.resolveOracleIdSync("Everythingamajig")).toBe(AMAJIG_LAST);
+    expect(mod.resolveFaceIndexSync(PINNACLE, "Mystic Peak")).toBe(1);
+    expect(mod.resolveAlternateCardFaceSync("Pinnacle Monk")).toEqual({ name: "Mystic Peak", faceIndex: 1, side: "back" });
+    expect(mod.isCardImageRotatedSync(FIRE_ICE, "Fire // Ice", 0)).toBe(true);
+    expect(mod.isCardImageRotatedSync(BOLT, "Lightning Bolt", 0)).toBe(false);
+    await expect(mod.fetchCardData("Pinnacle Monk")).resolves.toMatchObject({
+      name: "Pinnacle Monk // Mystic Peak", mana_cost: "{3}{R}{R}", colors: ["R"], keywords: ["Prowess"],
+    });
+    expect((await mod.fetchCardImageAsset("Pinnacle Monk // Mystic Peak", 1, "normal")).src).toBe(MYSTIC_PEAK_NORMAL);
+    expect((await mod.fetchCardImageAssetByOracleId(PINNACLE, "Mystic Peak", "normal")).src).toBe(MYSTIC_PEAK_NORMAL);
+    expect(mod.buildLocalSearchCard({
+      oracleId: BOLT, name: "Lightning Bolt", cmc: 1, colorIdentity: ["R"], legalities: {},
+    }).image_uris?.normal).toBe(BOLT_NORMAL);
+  });
+
+  function ownerFetch(ownerPayload: unknown) {
+    return vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost/");
+      if (url.pathname === "/scryfall-data.json" && url.searchParams.has("phase-owner-art")) {
+        return heldJsonResponse(ownerPayload);
+      }
+      if (url.pathname === "/scryfall-printings.json") return jsonResponse({}, 404);
+      throw new Error(`Unexpected fetch: ${url.href}`);
+    });
+  }
+
+  it("admits the owner reader's private snapshot through the same function", async () => {
+    const rawOwner = freshPayload();
+    const fetchMock = ownerFetch(rawOwner);
+    vi.stubGlobal("fetch", fetchMock);
+    const { createOwnerArtCatalogReader } = await loadScryfallModule();
+    const reader = createOwnerArtCatalogReader();
+    try {
+      await reader.prepare({ cardName: "Pinnacle Monk", faceIndex: 0, offline: false });
+
+      expect(rawOwner["pinnacle monk"]).toBe(rawOwner[PINNACLE]);
+      expect(rawOwner["lightning bolt"]).toBe(rawOwner[BOLT]);
+      const authority = reader.read({ cardName: "Pinnacle Monk", faceName: "Mystic Peak", faceIndex: 0, offline: false });
+      expect([authority.oracleId, authority.faceIndex]).toEqual([PINNACLE, 1]);
+      const dataRequests = fetchMock.mock.calls
+        .map(([input]) => new URL(String(input), "http://localhost/"))
+        .filter((url) => url.pathname === "/scryfall-data.json");
+      expect(dataRequests.length).toBeGreaterThan(0);
+      expect(dataRequests.filter((url) => !url.searchParams.has("phase-owner-art"))).toEqual([]);
+    } finally {
+      reader.release();
+    }
+  });
+
+  it("still rejects an invalid map on the owner reader's path", async () => {
+    const raw = freshPayload();
+    vi.stubGlobal("fetch", ownerFetch({ "lightning bolt": { ...raw["lightning bolt"], cmc: "1" } }));
+    const { createOwnerArtCatalogReader } = await loadScryfallModule();
+    const reader = createOwnerArtCatalogReader();
+    try {
+      await reader.prepare({ cardName: "Lightning Bolt", faceIndex: 0, offline: false });
+
+      expect(reader.read({ cardName: "Lightning Bolt", faceIndex: 0, offline: false }).oracleId).toBeNull();
+    } finally {
+      reader.release();
+    }
   });
 });
 
@@ -703,106 +961,51 @@ describe("fetchCardImageUrl", () => {
   });
 
   it.each([false, true])("falls back from Scryfall's placeholder with finish metadata present = %s", async (metadata) => {
-    const oracleId = "war-room-oracle";
-    global.fetch = vi.fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            [oracleId]: {
-              oracle_id: oracleId,
-              face_names: ["war room"],
-              faces: [
-                {
-                  normal: "https://errors.scryfall.com/soon.jpg",
-                  art_crop: "https://errors.scryfall.com/soon.jpg",
-                },
-              ],
-              layout: "normal",
-              name: "War Room",
-              mana_cost: "",
-              cmc: 0,
-              type_line: "Land",
-              colors: [],
-              color_identity: [],
-              keywords: [],
-            },
-            "war room": {
-              oracle_id: oracleId,
-              face_names: ["war room"],
-              faces: [
-                {
-                  normal: "https://errors.scryfall.com/soon.jpg",
-                  art_crop: "https://errors.scryfall.com/soon.jpg",
-                },
-              ],
-              layout: "normal",
-              name: "War Room",
-              mana_cost: "",
-              cmc: 0,
-              type_line: "Land",
-              colors: [],
-              color_identity: [],
-              keywords: [],
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            [oracleId]: [
-              {
-                id: "future-placeholder",
-                set: "soc",
-                set_name: "Secrets of Strixhaven Commander",
-                collector_number: "422",
-                released_at: "2026-04-24",
-                border_color: "black",
-                frame_effects: [],
-                full_art: false,
-                faces: [
-                  {
-                    normal: "https://errors.scryfall.com/soon.jpg",
-                    art_crop: "https://errors.scryfall.com/soon.jpg",
-                  },
-                ],
-              },
-              {
-                id: "real-printing",
-                set: "cmm",
-                set_name: "Commander Masters",
-                collector_number: "1054",
-                ...(metadata ? { finishes: ["nonfoil"], promo_types: [], games: ["paper"] } : {}),
-                released_at: "2023-08-04",
-                border_color: "black",
-                frame_effects: [],
-                full_art: false,
-                faces: [
-                  {
-                    normal: "https://cards.scryfall.io/normal/front/w/r/war-room.jpg",
-                    art_crop: "https://cards.scryfall.io/art_crop/front/w/r/war-room.jpg",
-                  },
-                ],
-              },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
+    const { entry, rows } = placeholderWarRoom();
+    if (metadata) rows[1] = { ...rows[1], finishes: ["nonfoil"], promo_types: [], games: ["paper"] };
+    const fetchMock = vi.fn(printingsFixtureFetch({ [WAR_ROOM_ORACLE]: rows }, (u) =>
+      u === __SCRYFALL_DATA_URL__
+        ? jsonResponse({ [WAR_ROOM_ORACLE]: entry, "war room": entry })
+        : new Response(null, { status: 404 })));
+    global.fetch = fetchMock;
+    const [soc, cmm] = WAR_ROOM_ROWS;
+    const cmmNormal = cmm.faces[0].normal;
 
-    const { fetchCardImageAssetByOracleId, fetchCardImageUrl, getCardPrintings, hasAlternatePrintingsSync } =
-      await loadScryfallModule();
+    const {
+      fetchCardImageAssetByOracleId,
+      fetchCardImageUrl,
+      getCardPrintings,
+      hasAlternatePrintingsSync,
+      printingsShardUrl,
+    } = await loadScryfallModule();
     const url = await fetchCardImageUrl("War Room", 0, "normal");
-    const oracleAsset = await fetchCardImageAssetByOracleId(oracleId, "War Room", "normal");
+    const oracleAsset = await fetchCardImageAssetByOracleId(WAR_ROOM_ORACLE, "War Room", "normal");
 
-    expect(url).toBe("https://cards.scryfall.io/normal/front/w/r/war-room.jpg");
-    expect(oracleAsset.src).toBe("https://cards.scryfall.io/normal/front/w/r/war-room.jpg");
-    expect(hasAlternatePrintingsSync(oracleId)).toBe(true);
-    const printings = await getCardPrintings(oracleId);
-    expect(printings.map((printing) => printing.id)).toEqual(["future-placeholder", "real-printing"]);
+    expect(url).toBe(cmmNormal);
+    expect(oracleAsset.src).toBe(cmmNormal);
+    expect(hasAlternatePrintingsSync(WAR_ROOM_ORACLE)).toBe(true);
+    const printings = await getCardPrintings(WAR_ROOM_ORACLE);
+    expect(printings.map((printing) => printing.id)).toEqual([soc.id, cmm.id]);
     expect(printings[1].games).toEqual(metadata ? ["paper"] : undefined);
-    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([input]) => String(input)))
+      .toEqual([__SCRYFALL_DATA_URL__, printingsShardUrl("7")]);
+  });
+
+  it("resolves the canonical finish printing through the same placeholder fallback", async () => {
+    const { entry, rows } = placeholderWarRoom();
+    const fetchMock = vi.fn(printingsFixtureFetch({ [WAR_ROOM_ORACLE]: rows }, (u) =>
+      u === __SCRYFALL_DATA_URL__
+        ? jsonResponse({ [WAR_ROOM_ORACLE]: entry, "war room": entry })
+        : new Response(null, { status: 404 })));
+    global.fetch = fetchMock;
+
+    const { getCanonicalFinishPrinting, printingsShardUrl } = await loadScryfallModule();
+    const selected = await getCanonicalFinishPrinting(WAR_ROOM_ORACLE, rows);
+
+    expect(selected?.id).toBe(WAR_ROOM_ROWS[1].id);
+    expect(fetchMock.mock.calls.map(([input]) => String(input)))
+      .toEqual([__SCRYFALL_DATA_URL__, printingsShardUrl("7")]);
+    expect(fetchMock).not.toHaveBeenCalledWith(__SCRYFALL_PRINTINGS_SINGLETONS_URL__);
   });
 
   it("throws when card image is not in local data (no API fallback)", async () => {
@@ -1043,15 +1246,27 @@ describe("card image rotation — landscape faces (issue #9502)", () => {
 
   it("leaves an older transform face upright and accepts older printing faces", async () => {
     const mod = await loadScryfallModule();
-    global.fetch = vi.fn()
-      .mockResolvedValueOnce(jsonResponse({ legacy: multiFaceEntry("legacy", "transform", "Creature // Creature", [{ name: "Legacy Front" }, { name: "Legacy Back" }]) }))
-      .mockResolvedValueOnce(jsonResponse({ legacy: [{ ...validPrintingEntry(), faces: [{ normal: "https://img.example/legacy-pin.jpg" }] }] }));
-    const image = await mod.fetchCardImageAssetByOracleId("legacy", "Legacy Back");
-    expect(image.src).toBe("https://img.example/Legacy%20Back.jpg");
+    const delver = multiFaceEntry(delverOracle, "transform", "Creature — Human Wizard // Creature — Human Insect", [
+      { name: "Delver of Secrets" },
+      { name: "Insectile Aberration" },
+    ]);
+    const pin = {
+      ...validPrintingEntry(),
+      id: "11bf83bb-c95b-4b4f-9a56-ce7a1816307a",
+      set: "isd",
+      collector_number: "51",
+      faces: [{ normal: "https://img.example/delver-pin.jpg" }],
+    };
+    global.fetch = vi.fn(printingsFixtureFetch({ [delverOracle]: [pin] }, (u) =>
+      u === __SCRYFALL_DATA_URL__
+        ? jsonResponse({ [delverOracle]: delver, "delver of secrets": delver })
+        : new Response(null, { status: 404 })));
+    const image = await mod.fetchCardImageAssetByOracleId(delverOracle, "Insectile Aberration");
+    expect(image.src).toBe("https://img.example/Insectile%20Aberration.jpg");
     expect(image.isRotated).toBe(false);
-    const printings = await mod.getCardPrintings("legacy");
+    const printings = await mod.getCardPrintings(delverOracle);
     expect(printings).toHaveLength(1);
-    expect(mod.resolvePrintingImageUrl(printings[0], 0, "normal")).toBe("https://img.example/legacy-pin.jpg");
+    expect(mod.resolvePrintingImageUrl(printings[0], 0, "normal")).toBe("https://img.example/delver-pin.jpg");
   });
 });
 
@@ -1344,7 +1559,7 @@ describe("Scryfall generation scripts — reversible cards (issue #2031)", () =>
         ]),
       );
 
-      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      execFileSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
@@ -1359,55 +1574,57 @@ describe("Scryfall generation scripts — reversible cards (issue #2031)", () =>
       expect(generated[oracleId][0].id).toBe("new-printing");
       expect(generated[oracleId][1].id).toBe("old-printing");
     });
-  });
+  }, 30_000);
+});
+
+// Real oracle ids: Pollen-Shield Hare // Hare Raising and Delver of Secrets //
+// Insectile Aberration (MTGJSON scryfallOracleId).
+const hareOracle = "3ef02f2b-b611-40c3-a1d5-8b34989643cf";
+const delverOracle = "edd531b9-f615-4399-8c8c-1c5e18c4acbf";
+
+const urls = (key: string) => ({
+  normal: `https://img.example/${key}.jpg`,
+  art_crop: `https://img.example/${key}-art.jpg`,
+});
+
+/** An adventure printing: Scryfall puts its single image on the card, and
+ *  its `card_faces` carry no `image_uris`. */
+const harePrinting = (id: string, released: string) => ({
+  id,
+  oracle_id: hareOracle,
+  layout: "adventure",
+  name: "Pollen-Shield Hare // Hare Raising",
+  set: "woe",
+  set_name: "Wilds of Eldraine",
+  collector_number: id,
+  released_at: released,
+  border_color: "black",
+  full_art: false,
+  image_uris: urls(id),
+  card_faces: [{ name: "Pollen-Shield Hare" }, { name: "Hare Raising" }],
+});
+
+/** A transform printing: each face carries its own image. The card-level
+ *  `image_uris` is present only to pin that a face's own URL wins. */
+const delverPrinting = (id: string, released: string) => ({
+  id,
+  oracle_id: delverOracle,
+  layout: "transform",
+  name: "Delver of Secrets // Insectile Aberration",
+  set: "isd",
+  set_name: "Innistrad",
+  collector_number: id,
+  released_at: released,
+  border_color: "black",
+  full_art: false,
+  image_uris: urls(`${id}-card`),
+  card_faces: [
+    { name: "Delver of Secrets", image_uris: urls(`${id}-front`) },
+    { name: "Insectile Aberration", image_uris: urls(`${id}-back`) },
+  ],
 });
 
 describe("Scryfall generation scripts — printings face images (#10899)", () => {
-  const hareOracle = "3ef02f2b-b611-40c3-a1d5-8b34989643cf";
-  const delverOracle = "delver-oracle";
-
-  const urls = (key: string) => ({
-    normal: `https://img.example/${key}.jpg`,
-    art_crop: `https://img.example/${key}-art.jpg`,
-  });
-
-  /** An adventure printing: Scryfall puts its single image on the card, and
-   *  its `card_faces` carry no `image_uris`. */
-  const harePrinting = (id: string, released: string) => ({
-    id,
-    oracle_id: hareOracle,
-    layout: "adventure",
-    name: "Pollen-Shield Hare // Hare Raising",
-    set: "woe",
-    set_name: "Wilds of Eldraine",
-    collector_number: id,
-    released_at: released,
-    border_color: "black",
-    full_art: false,
-    image_uris: urls(id),
-    card_faces: [{ name: "Pollen-Shield Hare" }, { name: "Hare Raising" }],
-  });
-
-  /** A transform printing: each face carries its own image. The card-level
-   *  `image_uris` is present only to pin that a face's own URL wins. */
-  const delverPrinting = (id: string, released: string) => ({
-    id,
-    oracle_id: delverOracle,
-    layout: "transform",
-    name: "Delver of Secrets // Insectile Aberration",
-    set: "isd",
-    set_name: "Innistrad",
-    collector_number: id,
-    released_at: released,
-    border_color: "black",
-    full_art: false,
-    image_uris: urls(`${id}-card`),
-    card_faces: [
-      { name: "Delver of Secrets", image_uris: urls(`${id}-front`) },
-      { name: "Insectile Aberration", image_uris: urls(`${id}-back`) },
-    ],
-  });
-
   it("gives every face of a one-image printing that printing's card image, and keeps per-face images", () => {
     withTempDir((dir) => {
       const input = path.join(dir, "default-cards.json");
@@ -1423,7 +1640,7 @@ describe("Scryfall generation scripts — printings face images (#10899)", () =>
         ]),
       );
 
-      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      execFileSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
@@ -1453,6 +1670,874 @@ describe("Scryfall generation scripts — printings face images (#10899)", () =>
         "delver-old": [urls("delver-old-front"), urls("delver-old-back")],
       });
     });
+  }, 30_000);
+});
+
+describe("Scryfall generation scripts — per-oracle printings shards", () => {
+  // Seedship Agrarian (EOE 204) has one printing, so it is in no shard and not
+  // in the multiple-printing catalog.
+  const seedshipOracle = "003d9c17-5d5c-469f-ad87-d78faf55e025";
+  // No printed card has an uppercase oracle id; this hostile key pins that the
+  // generator's jq `ascii_downcase` routes as the client's lowercase does.
+  const delverUpper = delverOracle.toUpperCase();
+  const family = (JSON.parse(readFileSync(path.join(REPO_ROOT, "data-files.json"), "utf8")) as string[])
+    .map((fileName) => /^scryfall-printings-shard-([0-9a-f]+)\.json$/.exec(fileName)?.[1])
+    .filter((prefix): prefix is string => prefix !== undefined);
+  const width = family[0].length;
+  const shardName = (prefix: string) => `scryfall-printings-shard-${prefix}.json`;
+  const outputNames = ["scryfall-printings.json", "scryfall-printings-singletons.json", ...family.map(shardName)];
+
+  const seedshipPrinting = {
+    id: "2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2",
+    oracle_id: seedshipOracle,
+    layout: "normal",
+    name: "Seedship Agrarian",
+    set: "eoe",
+    set_name: "Edge of Eternities",
+    collector_number: "204",
+    released_at: "2025-08-01",
+    border_color: "black",
+    full_art: false,
+    games: ["paper"],
+    finishes: ["nonfoil", "foil"],
+    image_uris: urls("seedship"),
+  };
+
+  function shardBulk(delverOracleId = delverUpper): unknown[] {
+    return [
+      ...basicLandPrintingFixtures(),
+      harePrinting("hare-old", "2023-09-08"),
+      harePrinting("hare-new", "2024-01-01"),
+      { ...delverPrinting("delver-old", "2011-09-30"), oracle_id: delverOracleId },
+      { ...delverPrinting("delver-new", "2016-04-08"), oracle_id: delverOracleId },
+      seedshipPrinting,
+    ];
+  }
+
+  // Static denylist of NAMED bash-4+ constructs in the printings generator. This
+  // is a lint, not proof of bash 3.2 compatibility: it only flags the constructs
+  // listed here. The behavioural 3.2 check is that every generator row in this
+  // suite runs under `/bin/bash` (stock 3.2 on macOS) via printingsGeneratorBash().
+  // Each entry carries a planted sample line so the guard proves it discriminates.
+  const testV = /(?:\[\[?|\btest)\s+!?\s*-v\s/;
+  const declFlag = /\b(?:declare|typeset|local)\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*[glu]/;
+  const oneCharCase = /\$\{[A-Za-z_]\w*(?:\[[^\]]*\])?[\^,]/;
+  const caseTerminator = /;;?&/;
+  const autoFd = /(?<!\$)\{[A-Za-z_]\w*\}\s*[<>]/;
+  const bash4Only: Array<{ name: string; pattern: RegExp; samples: string[] }> = [
+    { name: "mapfile", pattern: /\bmapfile\b/, samples: ["mapfile -t lines < file"] },
+    { name: "readarray", pattern: /\breadarray\b/, samples: ["readarray -t lines < file"] },
+    { name: "associative array", pattern: /\b(?:declare|typeset|local)\s+-[a-zA-Z]*A/, samples: ["declare -A seen"] },
+    { name: "nameref", pattern: /\b(?:declare|typeset|local)\s+-[a-zA-Z]*n/, samples: ["local -n ref=target"] },
+    { name: "case modification", pattern: /\$\{[^}]*(?:,,|\^\^)[^}]*\}/, samples: ['echo "${name^^}"'] },
+    { name: "negative array subscript", pattern: /\$\{[A-Za-z_]\w*\[-\d+\]\}/, samples: ['echo "${arr[-1]}"'] },
+    { name: "|&", pattern: /\|&/, samples: ["cmd |& tee log"] },
+    { name: "&>>", pattern: /&>>/, samples: ["cmd &>> log"] },
+    { name: "coproc", pattern: /\bcoproc\b/, samples: ["coproc worker { cat; }"] },
+    {
+      name: "-v variable test",
+      pattern: testV,
+      samples: ["[[ -v MAYBE ]] && echo set", "test -v MAYBE", "if [ -v MAYBE ]; then", "[[ ! -v MAYBE ]]"],
+    },
+    {
+      name: "declare/local/typeset -g -l -u",
+      pattern: declFlag,
+      samples: ["declare -g GLOBAL=1", "local -l lowered=$1", "typeset -u UPPER", "declare -r -g CONST=1"],
+    },
+    {
+      name: "single-char case modification",
+      pattern: oneCharCase,
+      samples: ['echo "${name^}"', 'echo "${name,}"', 'echo "${arr[0]^}"'],
+    },
+    {
+      name: "@ transformation operator",
+      pattern: /\$\{[A-Za-z_]\w*(?:\[[^\]]*\])?@[QEPAaUuLKk]\}/,
+      samples: ['echo "${name@Q}"', 'echo "${name@E}"', 'echo "${name@a}"'],
+    },
+    { name: "wait -n", pattern: /\bwait\s+-[a-zA-Z]*n/, samples: ["wait -n", "wait -fn"] },
+    {
+      name: "EPOCHREALTIME/EPOCHSECONDS/BASHPID",
+      pattern: /\$\{?(?:EPOCHREALTIME|EPOCHSECONDS|BASHPID)\b/,
+      samples: ['now="$EPOCHREALTIME"', 'now="${EPOCHSECONDS}"', 'echo "$BASHPID"'],
+    },
+    { name: ";;& / ;& case terminator", pattern: caseTerminator, samples: ["  a) echo a ;;&", "  a) echo a ;&"] },
+    { name: "{name}> / {name}< automatic fd", pattern: autoFd, samples: ["exec {fd}> out.txt", "exec {fd}< in.txt"] },
+    { name: "shopt globstar", pattern: /\bshopt\b[^\n]*\bglobstar\b/, samples: ["shopt -s globstar"] },
+  ];
+  const flagBash4Only = (code: string) =>
+    bash4Only.filter(({ pattern }) => pattern.test(code)).map(({ name }) => name);
+
+  it("flags every planted bash-4+ sample line (the denylist discriminates)", () => {
+    for (const { name, samples } of bash4Only) {
+      for (const sample of samples) {
+        expect(flagBash4Only(sample), `sample for "${name}": ${sample}`).toContain(name);
+      }
+    }
+  });
+
+  it("does not flag benign bash 3.2 lines that resemble denylisted constructs", () => {
+    const benign = [
+      'echo "${name:-a,b}"',
+      'echo "${HOME}>x"',
+      'echo "${#arr[@]}"',
+      "cmd && other",
+      "local -r CONST=1",
+      "declare -a list",
+      "wait",
+      "wait $pid",
+      '[ -n "$x" ]',
+      "[[ -z $x ]]",
+      "case $x in a) echo a ;; esac",
+    ];
+    for (const line of benign) {
+      expect(flagBash4Only(line), line).toEqual([]);
+    }
+  });
+
+  it("has no named bash-4+ construct in the printings generator source", () => {
+    const source = readFileSync(path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh"), "utf8");
+    const code = source
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n");
+    expect(flagBash4Only(code)).toEqual([]);
+  });
+
+  function generate(dir: string, bulk: string, env: Record<string, string> = {}, cwd = REPO_ROOT) {
+    const result = spawnSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      cwd,
+      env: {
+        ...process.env,
+        SCRYFALL_DEFAULT_CARDS_FILE: bulk,
+        SCRYFALL_PRINTINGS_OUTPUT: path.join(dir, "scryfall-printings.json"),
+        ...env,
+      },
+      encoding: "utf8",
+      timeout: 25_000,
+    });
+    return { status: result.status, log: `${result.stdout}${result.stderr}`, stderr: result.stderr };
+  }
+
+  function generateFrom(dir: string, bulk: unknown[]) {
+    const input = path.join(dir, "default-cards.json");
+    writeFileSync(input, JSON.stringify(bulk));
+    return generate(dir, input);
+  }
+
+  function readJson(file: string): Record<string, unknown[]> {
+    return JSON.parse(readFileSync(file, "utf8"));
+  }
+
+  function snapshot(dir: string): Map<string, Buffer> {
+    return new Map(outputNames.map((name) => [name, readFileSync(path.join(dir, name))]));
+  }
+
+  /** Each key in the shard its prefix names, each list equal to the catalog's, keys exactly the catalog's. */
+  function expectPartition(dir: string) {
+    const full = readJson(path.join(dir, "scryfall-printings.json"));
+    const shardKeys: string[] = [];
+    for (const prefix of family) {
+      const shard = readJson(path.join(dir, shardName(prefix)));
+      expect(shard).toBeTypeOf("object");
+      for (const [key, list] of Object.entries(shard)) {
+        expect(key.slice(0, width).toLowerCase()).toBe(prefix);
+        expect(JSON.stringify(list)).toBe(JSON.stringify(full[key]));
+        shardKeys.push(key);
+      }
+    }
+    expect(shardKeys.length).toBeGreaterThan(0);
+    expect(shardKeys.sort()).toEqual(Object.keys(full).sort());
+    return full;
+  }
+
+  function stubCurl(dir: string) {
+    const binDir = path.join(dir, "bin");
+    mkdirSync(binDir);
+    const marker = path.join(dir, "curl-invoked");
+    const stubPath = path.join(binDir, "curl");
+    writeFileSync(stubPath, `#!/usr/bin/env bash\ntouch "$CURL_MARKER"\nexit 1\n`);
+    chmodSync(stubPath, 0o755);
+    return {
+      marker,
+      env: {
+        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        CURL_MARKER: marker,
+      },
+    };
+  }
+
+  it("emits the complete manifest family as a byte-equal partition of the full catalog", () => {
+    withTempDir((dir) => {
+      const result = generateFrom(dir, shardBulk());
+      expect(result.status, result.log).toBe(0);
+
+      const shardFiles = readdirSync(dir).filter((name) => name.startsWith("scryfall-printings-shard-"));
+      expect(shardFiles.sort()).toEqual(family.map(shardName).sort());
+      const full = expectPartition(dir);
+      expect(Object.keys(full)).toContain(hareOracle);
+      expect(full[seedshipOracle]).toBeUndefined();
+
+      const populated = new Set(Object.keys(full).map((key) => key.slice(0, width).toLowerCase()));
+      const empty = family.filter((prefix) => !populated.has(prefix));
+      expect(empty).toEqual(["1", "2", "6", "7", "8", "9", "f"]);
+      for (const prefix of empty) {
+        expect(readJson(path.join(dir, shardName(prefix)))).toEqual({});
+      }
+    });
+  }, 30_000);
+
+  it("routes an uppercase oracle id to the shard of its lowercase prefix", () => {
+    withTempDir((dir) => {
+      const result = generateFrom(dir, shardBulk());
+      expect(result.status, result.log).toBe(0);
+
+      const shard = readJson(path.join(dir, shardName(delverOracle.slice(0, width))));
+      expect(Object.keys(shard)).toEqual([delverUpper]);
+      expect(shard[delverUpper]).toHaveLength(2);
+    });
+  }, 30_000);
+
+  it("re-projects a mis-routed shard from the current catalog without the bulk source", () => {
+    withTempDir((dir) => {
+      expect(generateFrom(dir, shardBulk()).status).toBe(0);
+      const before = snapshot(dir);
+      const delverShard = shardName("e");
+      const otherShard = shardName("4");
+      const moved = readJson(path.join(dir, delverShard));
+      const target = readJson(path.join(dir, otherShard));
+      target[delverUpper] = moved[delverUpper];
+      delete moved[delverUpper];
+      writeFileSync(path.join(dir, delverShard), JSON.stringify(moved));
+      writeFileSync(path.join(dir, otherShard), JSON.stringify(target));
+      expect(readdirSync(dir).filter((name) => name.startsWith("scryfall-printings-shard-"))).toHaveLength(16);
+
+      const curl = stubCurl(dir);
+      const absentBulk = path.join(dir, "absent-bulk.json");
+      const result = generate(dir, absentBulk, curl.env, dir);
+
+      expect(result.status, result.log).toBe(0);
+      expect(result.log).toContain("Projecting");
+      expect(result.log).not.toContain("Skipping");
+      expect(result.log).not.toContain("Generating");
+      expect(existsSync(curl.marker)).toBe(false);
+      expect(existsSync(absentBulk)).toBe(false);
+      for (const [name, bytes] of before) {
+        expect(readFileSync(path.join(dir, name)).equals(bytes), name).toBe(true);
+      }
+    });
+  }, 30_000);
+
+  it("re-projects a deleted shard from the current catalog without the bulk source", () => {
+    withTempDir((dir) => {
+      expect(generateFrom(dir, shardBulk()).status).toBe(0);
+      const before = snapshot(dir);
+      const deleted = shardName("3");
+      expect(Object.keys(readJson(path.join(dir, deleted))).length).toBeGreaterThan(0);
+      rmSync(path.join(dir, deleted));
+
+      const curl = stubCurl(dir);
+      const absentBulk = path.join(dir, "absent-bulk.json");
+      const result = generate(dir, absentBulk, curl.env, dir);
+
+      expect(result.status, result.log).toBe(0);
+      expect(result.log).toContain("Projecting");
+      expect(result.log).not.toContain("Skipping");
+      expect(result.log).not.toContain("Generating");
+      expect(existsSync(curl.marker)).toBe(false);
+      expect(existsSync(absentBulk)).toBe(false);
+      for (const [name, bytes] of before) {
+        expect(readFileSync(path.join(dir, name)).equals(bytes), name).toBe(true);
+      }
+    });
+  }, 30_000);
+
+  it("fails and publishes nothing when a catalog key has no shard in data-files.json", () => {
+    withTempDir((dir) => {
+      // A corrupted real id (hostile input, not a card).
+      const result = generateFrom(dir, shardBulk("zdd531b9-f615-4399-8c8c-1c5e18c4acbf"));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("has no shard in data-files.json");
+      expect(readdirSync(dir)).toEqual(["default-cards.json"]);
+    });
+  }, 30_000);
+
+  it("re-projects a full regeneration from the new candidate, not the replaced catalog", () => {
+    withTempDir((dir) => {
+      expect(generateFrom(dir, shardBulk()).status).toBe(0);
+      const output = path.join(dir, "scryfall-printings.json");
+      const legacy = Object.fromEntries(Object.entries(readJson(output)).map(([key, list]) => [
+        key,
+        list.map((printing) => {
+          const { frame: _frame, ...rest } = printing as Record<string, unknown>;
+          return rest;
+        }),
+      ]));
+      writeFileSync(output, JSON.stringify(legacy));
+
+      const result = generate(dir, path.join(dir, "default-cards.json"));
+      expect(result.status, result.log).toBe(0);
+      expect(result.log).toContain("Generating");
+      expect(result.log).toContain("Projecting");
+      expectPartition(dir);
+      const delverRows = readJson(path.join(dir, shardName("e")))[delverUpper];
+      expect(delverRows.length).toBeGreaterThan(0);
+      for (const row of delverRows) {
+        expect(Object.hasOwn(row as object, "frame")).toBe(true);
+      }
+    });
+  }, 30_000);
+
+  it("publishes no shards when the renderer validation fails", () => {
+    withTempDir((dir) => {
+      const bulk = shardBulk() as Array<{ image_uris?: Record<string, string> }>;
+      delete bulk[0].image_uris!.normal;
+      const result = generateFrom(dir, bulk);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("unusable faces[0].normal URL");
+      expect(readdirSync(dir)).toEqual(["default-cards.json"]);
+    });
+  }, 30_000);
+
+  it("skips when the catalog, singletons and every shard are current", () => {
+    withTempDir((dir) => {
+      expect(generateFrom(dir, shardBulk()).status).toBe(0);
+      const before = snapshot(dir);
+      const unreadable = path.join(dir, "unreadable-bulk.json");
+      writeFileSync(unreadable, "invalid JSON");
+
+      const result = generate(dir, unreadable);
+      expect(result.status, result.log).toBe(0);
+      expect(result.log).toContain("Skipping generation");
+      expect(before.size).toBe(18);
+      for (const [name, bytes] of before) {
+        expect(readFileSync(path.join(dir, name)).equals(bytes), name).toBe(true);
+      }
+    });
+  }, 30_000);
+});
+
+describe("per-oracle printings shard loader", () => {
+  // Real oracle ids (MTGJSON scryfallOracleId). Witness and Hare share shard
+  // `3`; Bolt is in `4`; Wastes is in `0`, where single-printing Seedship
+  // Agrarian is absent; Reaper King is in `7`, which this map leaves empty.
+  const WITNESS = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const BOLT = "4457ed35-7c10-48c8-9776-456485fdf070";
+  const HARE = hareOracle;
+  const WASTES = "05d24b0c-904a-46b6-b42a-96a4d91a0dd4";
+  const SEEDSHIP = "003d9c17-5d5c-469f-ad87-d78faf55e025";
+  const REAPER_KING = "70034860-5198-421f-871d-7c1676337b6e";
+  // Hostile: no printed card has an uppercase oracle id; stored uppercase here.
+  const DELVER_UPPER = delverOracle.toUpperCase();
+
+  const printing = (id: string, set: string): PrintingEntry => ({ ...validPrintingEntry(), id, set });
+  const w = [printing("witness-mh2", "mh2"), printing("witness-5dn", "5dn")];
+  const b = [printing("bolt-2xm", "2xm"), printing("bolt-lea", "lea")];
+  const h = [printing("hare-woe", "woe"), printing("hare-wot", "wot")];
+  const wastes = [printing("wastes-ogw-183", "ogw"), printing("wastes-ogw-184", "ogw")];
+  const d = [printing("delver-isd", "isd"), printing("delver-mid", "mid")];
+  const catalog = { [WITNESS]: w, [BOLT]: b, [HARE]: h, [WASTES]: wastes, [DELVER_UPPER]: d };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubCatalogFetch(map: Record<string, readonly unknown[]> = catalog) {
+    const fetchMock = vi.fn(printingsFixtureFetch(map));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  const calledUrls = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls.map(([url]) => String(url));
+
+  it("returns an oracle's list from its shard and never fetches the full catalog", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(WITNESS)).resolves.toEqual(w);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3")]);
+    expect(calledUrls(fetchMock)).not.toContain(__SCRYFALL_PRINTINGS_URL__);
+  });
+
+  it("neither reads nor refetches a resident full catalog", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, loadPrintingsData, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadPrintingsData()).resolves.not.toBeNull();
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual(b);
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__, printingsShardUrl("4")]);
+  });
+
+  it("loads a shard once for concurrent requests", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardKey: shardKey } = await loadScryfallModule();
+    expect(shardKey(HARE)).toBe(shardKey(WITNESS));
+
+    const results = await Promise.all([
+      loadOraclePrintings(HARE),
+      loadOraclePrintings(WITNESS),
+      loadOraclePrintings(WITNESS),
+    ]);
+    expect(results).toEqual([h, w, w]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains requested lists, including [] for an oracle its loaded shard lacks", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(SEEDSHIP)).resolves.toEqual([]);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("0")]);
+    await expect(loadOraclePrintings(WITNESS)).resolves.toEqual(w);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(loadOraclePrintings(SEEDSHIP)).resolves.toEqual([]);
+    await expect(loadOraclePrintings(WITNESS)).resolves.toEqual(w);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("releases a parsed shard once its waiting callers have read it", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(HARE)).resolves.toEqual(h);
+    await expect(loadOraclePrintings(WITNESS)).resolves.toEqual(w);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3"), printingsShardUrl("3")]);
+  });
+
+  it("runs at most two shard loads at once", async () => {
+    const responders = new Map<string, () => void>();
+    const fetchMock = vi.fn((url: string) => new Promise<Response>((resolve) => {
+      responders.set(url, () => resolve(printingsFixtureResponse(catalog, url)!));
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    const loads = [loadOraclePrintings(HARE), loadOraclePrintings(BOLT), loadOraclePrintings(DELVER_UPPER)];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3"), printingsShardUrl("4")]);
+
+    responders.get(printingsShardUrl("3"))!();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(calledUrls(fetchMock)[2]).toBe(printingsShardUrl("e"));
+    responders.get(printingsShardUrl("4"))!();
+    responders.get(printingsShardUrl("e"))!();
+    await expect(Promise.all(loads)).resolves.toEqual([h, b, d]);
+  });
+
+  it("yields [] without retaining anything for a failed or invalid shard, and retries", async () => {
+    const entry = validPrintingEntry();
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(rejectedJsonResponse())
+      .mockResolvedValueOnce(jsonResponse({}, 503))
+      .mockResolvedValueOnce(jsonResponse(null))
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: [] }))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: [{ ...entry, full_art: "false" }] }))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: [entry], [HARE]: [entry] }))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: b }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      await expect(loadOraclePrintings(BOLT)).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(attempt);
+    }
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual(b);
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual(b);
+    expect(fetchMock).toHaveBeenCalledTimes(9);
+    expect(new Set(calledUrls(fetchMock))).toEqual(new Set([printingsShardUrl("4")]));
+  });
+
+  it("treats an empty shard as valid, not as a failure", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(REAPER_KING)).resolves.toEqual([]);
+    await expect(loadOraclePrintings(REAPER_KING)).resolves.toEqual([]);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("7")]);
+  });
+
+  it("fetches nothing for an id no shard can hold, and looks up the exact requested key", async () => {
+    const fetchMock = stubCatalogFetch();
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    for (const id of ["", "zdd531b9-f615-4399-8c8c-1c5e18c4acbf", "-"]) {
+      await expect(loadOraclePrintings(id)).resolves.toEqual([]);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await expect(loadOraclePrintings("constructor")).resolves.toEqual([]);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("c")]);
+
+    await expect(loadOraclePrintings(DELVER_UPPER)).resolves.toEqual(d);
+    expect(calledUrls(fetchMock)[1]).toBe(printingsShardUrl("e"));
+    // Exact-key lookup, as `residentOraclePrintings` does.
+    await expect(loadOraclePrintings(delverOracle)).resolves.toEqual([]);
+  });
+
+  it("serves one printings map as the full catalog and as every family shard", async () => {
+    const prefixes = Array.from({ length: 16 }, (_, i) => i.toString(16));
+    expect(printingsFixtureBody(catalog, "scryfall-printings.json", 1)).toBe(catalog);
+
+    const union: Record<string, unknown> = {};
+    for (const prefix of prefixes) {
+      const shard = printingsFixtureBody(catalog, `scryfall-printings-shard-${prefix}.json`, 1) as Record<string, unknown>;
+      for (const key of Object.keys(shard)) expect(printingsShardKey(key, 1)).toBe(prefix);
+      Object.assign(union, shard);
+    }
+    expect(union).toEqual(catalog);
+    expect(Object.keys(printingsFixtureBody(catalog, "scryfall-printings-shard-3.json", 1) as object).sort())
+      .toEqual([HARE, WITNESS].sort());
+
+    for (const fileName of ["scryfall-data.json", "scryfall-printings-shard-g.json", "scryfall-printings-shard-00.json"]) {
+      expect(printingsFixtureBody(catalog, fileName, 1)).toBeUndefined();
+    }
+    const fakeKey = { "lightning-bolt": b };
+    expect(() => printingsFixtureBody(fakeKey, "scryfall-printings.json", 1)).toThrow(/has no shard/);
+    expect(() => printingsFixtureBody(fakeKey, "scryfall-printings-shard-3.json", 1)).toThrow(/has no shard/);
+
+    // Width-generic: at width 2 the family is the 256 two-digit prefixes.
+    for (let i = 0; i < 256; i++) {
+      const fileName = `scryfall-printings-shard-${i.toString(16).padStart(2, "0")}.json`;
+      expect(printingsFixtureBody(catalog, fileName, 2)).toBeDefined();
+    }
+    expect(printingsFixtureBody(catalog, "scryfall-printings-shard-30.json", 2)).toEqual({ [WITNESS]: w });
+    expect(printingsFixtureBody(catalog, "scryfall-printings-shard-3.json", 2)).toBeUndefined();
+
+    const { printingsShardUrl } = await loadScryfallModule();
+    const response = printingsFixtureResponse(catalog, printingsShardUrl("3"));
+    await expect(response!.json()).resolves.toEqual(printingsFixtureBody(catalog, "scryfall-printings-shard-3.json", 1));
+    const manifest = JSON.parse(readFileSync(path.join(REPO_ROOT, "data-files.json"), "utf8")) as string[];
+    expect(printingsFixtureWidth(manifest)).toBe(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__);
+  });
+
+  it("keeps the shard key module and the printings fixture importable outside a Vite build", () => {
+    const servicesDir = path.join(REPO_ROOT, "client/src/services");
+    const helper = readFileSync(path.join(servicesDir, "__tests__/printingsFixture.ts"), "utf8");
+    const keyModule = readFileSync(path.join(servicesDir, "printingsShard.ts"), "utf8");
+    const specifiers = (source: string) =>
+      [...source.matchAll(/\bfrom\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']|^\s*import\s+["']([^"']+)["']/gm)]
+        .map((match) => match[1] ?? match[2] ?? match[3]);
+
+    expect(specifiers(helper)).toEqual(["../printingsShard.ts"]);
+    expect(specifiers(keyModule)).toEqual([]);
+    expect(helper).not.toContain("__SCRYFALL_");
+    const defineReads = keyModule.split("\n").filter((line) => line.includes("__SCRYFALL_")).map((line) => line.trim());
+    expect(defineReads).toEqual([
+      "declare const __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: number;",
+      "return __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__;",
+    ]);
+  });
+});
+
+describe("per-oracle printings accessor", () => {
+  const witnessCatalog = { [WITNESS_ORACLE]: WITNESS_ROWS };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const calledUrls = (fetchMock: { mock: { calls: unknown[][] } }) =>
+    fetchMock.mock.calls.map(([url]) => String(url));
+
+  function stubFetch(fallback?: (url: string) => Response | Promise<Response>) {
+    const fetchMock = vi.fn(printingsFixtureFetch(witnessCatalog, fallback));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  // The client targets ES2020, which does not expose Promise.withResolvers.
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  it("reads a cold oracle from its shard alone, never the full catalog", async () => {
+    const fetchMock = stubFetch();
+    const { getCardPrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3")]);
+  });
+
+  it("reads a resident full catalog without refetching it, and an oracle it lacks as [] without a shard", async () => {
+    const fetchMock = stubFetch();
+    const { getCardPrintings, loadPrintingsData } = await loadScryfallModule();
+
+    await expect(loadPrintingsData()).resolves.not.toBeNull();
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    await expect(getCardPrintings(SEEDSHIP_ORACLE)).resolves.toEqual([]);
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__]);
+  });
+
+  it("never falls back to the full catalog when a shard fails, and retries the shard", async () => {
+    const { getCardPrintings, printingsShardUrl } = await loadScryfallModule();
+    let failShard = true;
+    const served = printingsFixtureFetch(witnessCatalog);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (failShard && url === printingsShardUrl("3")) {
+        failShard = false;
+        return new Response(null, { status: 503 });
+      }
+      return served(url);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual([]);
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3"), printingsShardUrl("3")]);
+    expect(calledUrls(fetchMock)).not.toContain(__SCRYFALL_PRINTINGS_URL__);
+  });
+
+  it("joins a full-catalog load already in flight instead of fetching the shard", async () => {
+    const gate = deferred();
+    const served = printingsFixtureFetch(witnessCatalog);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === __SCRYFALL_PRINTINGS_URL__) await gate.promise;
+      return served(url);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { getCardPrintings, loadPrintingsData } = await loadScryfallModule();
+
+    void loadPrintingsData();
+    const read = getCardPrintings(WITNESS_ORACLE);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__]);
+
+    gate.resolve();
+    await expect(read).resolves.toEqual(WITNESS_ROWS);
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__]);
+  });
+
+  it("reads the shard when the joined full-catalog load fails", async () => {
+    const served = printingsFixtureFetch(witnessCatalog);
+    const fetchMock = vi.fn(async (url: string) =>
+      url === __SCRYFALL_PRINTINGS_URL__ ? new Response(null, { status: 503 }) : served(url));
+    vi.stubGlobal("fetch", fetchMock);
+    const { getCardPrintings, loadPrintingsData, printingsShardUrl } = await loadScryfallModule();
+
+    void loadPrintingsData();
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    expect(calledUrls(fetchMock)).toEqual([__SCRYFALL_PRINTINGS_URL__, printingsShardUrl("3")]);
+  });
+
+  it("answers the alternates predicate from the retained per-oracle list, and never loads", async () => {
+    const fetchMock = stubFetch();
+    const { hasAlternatePrintingsSync, loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    expect(hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(false);
+    expect(hasAlternatePrintingsSync(SEEDSHIP_ORACLE)).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await loadOraclePrintings(WITNESS_ORACLE);
+    await loadOraclePrintings(SEEDSHIP_ORACLE);
+    expect(hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(true);
+    expect(hasAlternatePrintingsSync(SEEDSHIP_ORACLE)).toBe(false);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3"), printingsShardUrl("0")]);
+
+    const residentFetch = stubFetch();
+    const resident = await loadScryfallModule();
+    await expect(resident.loadPrintingsData()).resolves.not.toBeNull();
+    expect(resident.hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(true);
+    expect(resident.hasAlternatePrintingsSync(SEEDSHIP_ORACLE)).toBe(false);
+    expect(calledUrls(residentFetch)).toEqual([__SCRYFALL_PRINTINGS_URL__]);
+  });
+
+  it("makes the alternates predicate current as soon as the accessor settles", async () => {
+    const fetchMock = stubFetch();
+    const { getCardPrintings, hasAlternatePrintingsSync, printingsShardUrl } = await loadScryfallModule();
+
+    await getCardPrintings(WITNESS_ORACLE);
+    expect(hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(true);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3")]);
+  });
+});
+
+describe("printings shard warm-up", () => {
+  const FAMILY = Array.from({ length: 16 }, (_, i) => i.toString(16));
+  const witnessCatalog = { [WITNESS_ORACLE]: WITNESS_ROWS };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const calledUrls = (fetchMock: { mock: { calls: unknown[][] } }) =>
+    fetchMock.mock.calls.map(([url]) => String(url));
+
+  /**
+   * Wraps each served response so a test can see how it was consumed: the body
+   * is a stream that records its URL once read to the end, and `json`, `text`,
+   * `arrayBuffer` and `blob` record the call and throw.
+   */
+  function drainRecorder() {
+    const drained: string[] = [];
+    const parsed: string[] = [];
+    function wrap(url: string, response: Response): Response {
+      const reader = response.body!.getReader();
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const { done, value } = await reader.read();
+          if (done) {
+            drained.push(url);
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        },
+      });
+      const wrapped = new Response(stream, { status: response.status });
+      for (const method of ["json", "text", "arrayBuffer", "blob"] as const) {
+        Object.defineProperty(wrapped, method, {
+          value: () => {
+            parsed.push(`${method} ${url}`);
+            throw new Error(`parsed ${url}`);
+          },
+        });
+      }
+      return wrapped;
+    }
+    return { drained, parsed, wrap };
+  }
+
+  /** A fresh module whose fetch answers each family shard with `statusOf(key)`
+   *  (200 serves the shard's fixture body) and anything else with 404. */
+  async function loadWithShardStatuses(statusOf: (shardKey: string) => number) {
+    const scryfall = await loadScryfallModule();
+    const shardKeyOfUrl = new Map(FAMILY.map((key) => [scryfall.printingsShardUrl(key), key]));
+    const fetchMock = vi.fn(async (url: string) => {
+      const key = shardKeyOfUrl.get(url);
+      const status = key === undefined ? 404 : statusOf(key);
+      return status === 200 ? printingsFixtureResponse(witnessCatalog, url)! : new Response(null, { status });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { ...scryfall, fetchMock };
+  }
+
+  it("reads every shard of the family to the end, parses and retains nothing, and runs once per tab", async () => {
+    const recorder = drainRecorder();
+    const fetchMock = vi.fn(async (url: string) => recorder.wrap(url, printingsFixtureResponse(witnessCatalog, url)!));
+    vi.stubGlobal("fetch", fetchMock);
+    const { getCardPrintings, hasAlternatePrintingsSync, isCardDataResident, printingsShardUrl, warmPrintingsShards } =
+      await loadScryfallModule();
+    const familyUrls = FAMILY.map(printingsShardUrl);
+
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(calledUrls(fetchMock).sort()).toEqual(familyUrls);
+    expect(calledUrls(fetchMock)).not.toContain(__SCRYFALL_PRINTINGS_URL__);
+    expect([...recorder.drained].sort()).toEqual(familyUrls);
+    expect(recorder.parsed).toEqual([]);
+    expect(hasAlternatePrintingsSync(WITNESS_ORACLE)).toBe(false);
+    expect(isCardDataResident()).toBe(false);
+
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    // The warm-up retained no shard, so the accessor fetches its own (the
+    // recorder makes that read's parse throw, so the call is what is asserted).
+    await getCardPrintings(WITNESS_ORACLE);
+    expect(calledUrls(fetchMock).slice(16)).toEqual([printingsShardUrl("3")]);
+  });
+
+  it("reports a transient shard failure as failed and retries the family on the next call", async () => {
+    let unavailable: string | null = null;
+    const fetchMock = vi.fn(async (url: string) =>
+      url === unavailable ? new Response(null, { status: 503 }) : printingsFixtureResponse(witnessCatalog, url)!);
+    vi.stubGlobal("fetch", fetchMock);
+    const { printingsShardUrl, warmPrintingsShards } = await loadScryfallModule();
+    unavailable = printingsShardUrl("a");
+
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    unavailable = null;
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+
+    const rejecting = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    vi.stubGlobal("fetch", rejecting);
+    const offline = await loadScryfallModule();
+    await expect(offline.warmPrintingsShards()).resolves.toBe("failed");
+    expect(rejecting).toHaveBeenCalledTimes(16);
+  });
+
+  it("reports a shard body that errors partway through the drain as failed, and retries the family on the next call", async () => {
+    let erroring: string | null = null;
+    const fetchMock = vi.fn(async (url: string) => {
+      const served = printingsFixtureResponse(witnessCatalog, url)!;
+      if (url !== erroring) return served;
+      const reader = served.body!.getReader();
+      let chunks = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (chunks === 0) {
+            const { done, value } = await reader.read();
+            if (!done) {
+              chunks += 1;
+              controller.enqueue(value);
+              return;
+            }
+          }
+          controller.error(new TypeError("network error"));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { printingsShardUrl, warmPrintingsShards } = await loadScryfallModule();
+    erroring = printingsShardUrl("a");
+
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    erroring = null;
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+  });
+
+  it.each([404, 410, 403])("reports a family whose every shard answers %i as not served, and keeps that answer", async (status) => {
+    const { fetchMock, getCardPrintings, printingsShardUrl, warmPrintingsShards } =
+      await loadWithShardStatuses(() => status);
+
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    // Online reads [] where the family is not served, as offline does.
+    await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual([]);
+    expect(calledUrls(fetchMock).slice(16)).toEqual([printingsShardUrl("3")]);
+  });
+
+  it.each([503, 500, 408, 429])("reports a family whose every shard answers %i as failed, and retries it", async (status) => {
+    const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses(() => status);
+
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+  });
+
+  it("reports a family with unserved shards beside ok ones as not served, and keeps that answer", async () => {
+    const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses((key) => (key === "a" || key === "b" ? 404 : 200));
+
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+  });
+
+  it("lets a transient failure outrank an unserved shard, and settles once it clears", async () => {
+    let shardBStatus = 503;
+    const { fetchMock, warmPrintingsShards } = await loadWithShardStatuses((key) =>
+      key === "a" ? 404 : key === "b" ? shardBStatus : 200);
+
+    await expect(warmPrintingsShards()).resolves.toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    shardBStatus = 200;
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
+    await expect(warmPrintingsShards()).resolves.toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(32);
   });
 });
 
@@ -1622,7 +2707,7 @@ describe("Scryfall generation scripts — scheme layouts (Archenemy)", () => {
         ]),
       );
 
-      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      execFileSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
@@ -1641,7 +2726,7 @@ describe("Scryfall generation scripts — scheme layouts (Archenemy)", () => {
       expect(generated.bolt).toBeUndefined();
       expect(generated.saproling).toBeUndefined();
     });
-  });
+  }, 30_000);
 });
 
 describe("Scryfall generation scripts — planar layouts (Planechase)", () => {
@@ -1810,7 +2895,7 @@ describe("Scryfall generation scripts — planar layouts (Planechase)", () => {
         ]),
       );
 
-      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
+      execFileSync(printingsGeneratorBash(), [path.join(REPO_ROOT, "scripts/gen-scryfall-printings.sh")], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
@@ -1829,7 +2914,7 @@ describe("Scryfall generation scripts — planar layouts (Planechase)", () => {
       expect(generated.bolt).toBeUndefined();
       expect(generated.saproling).toBeUndefined();
     });
-  });
+  }, 30_000);
 });
 describe("fetchTokenImageUrl — ability-aware printing selection (issue #502)", () => {
   beforeEach(() => {

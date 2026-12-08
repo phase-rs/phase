@@ -2099,13 +2099,19 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     if state.priority_passing_mode(mode_owner) == PriorityPassingMode::SkipLowUseWindows {
         // CR 117.3a + CR 503.1 + CR 504.2 + CR 513.1: the active player gets
         // the ordinary priority window in these steps after turn-based actions
-        // and beginning-of-step triggers have been handled. This opt-in mode is
-        // opt-in pre-commitment to pass these empty-stack windows even when a
-        // meaningful instant-speed action exists. CR 117.3d/117.4 remain
-        // authoritative because the frontend still submits PassPriority.
-        if state.stack.is_empty()
-            && on_own_turn
-            && matches!(state.phase, Phase::Upkeep | Phase::Draw | Phase::End)
+        // and beginning-of-step triggers have been handled. CR 117.3d governs
+        // individual passing. CR 117.6 + CR 805.5b govern shared-team priority.
+        // This opt-in mode is a pre-commitment to pass these empty-stack windows
+        // even when a meaningful instant-speed action exists, on ANY turn: the
+        // seat's own team turn (CR 805.4) and an opponent's turn alike, so an
+        // opponent's end step no longer holds a flash or instant window. The
+        // turn scope is deliberately not read (`on_own_turn` is not consulted).
+        // Everything above this rung still outranks it: phase stops (of every
+        // scope, including `OpponentsTurns`) and the standing Full Control /
+        // yield rungs. A non-empty stack is never skipped by this rung; the
+        // other rungs decide that window.
+        // The ordinary priority pipeline still handles each submitted PassPriority.
+        if state.stack.is_empty() && matches!(state.phase, Phase::Upkeep | Phase::Draw | Phase::End)
         {
             return true;
         }
@@ -3720,7 +3726,7 @@ mod tests {
     }
 
     #[test]
-    fn low_use_window_mode_fast_passes_only_own_empty_upkeep_draw_and_end() {
+    fn low_use_window_mode_fast_passes_only_empty_upkeep_draw_and_end_on_any_turn() {
         for phase in [Phase::Upkeep, Phase::Draw, Phase::End] {
             let mut state = setup_priority();
             state.phase = phase;
@@ -3749,12 +3755,30 @@ mod tests {
             &meaningful_priority_actions()
         ));
 
-        let mut opponent_turn = setup_opponent_priority(Phase::End);
-        opponent_turn
+        // CR 117.3d: the same three windows pass on an opponent's turn, with the
+        // meaningful action held by Standard on that turn first (reach guard).
+        for phase in [Phase::Upkeep, Phase::Draw, Phase::End] {
+            let mut opponent_turn = setup_opponent_priority(phase);
+            assert!(
+                !super::auto_pass_recommended(&opponent_turn, &meaningful_priority_actions()),
+                "Standard must hold the meaningful action on an opponent's {phase:?}"
+            );
+            opponent_turn
+                .priority_passing_modes
+                .insert(PlayerId(0), PriorityPassingMode::SkipLowUseWindows);
+            assert!(
+                super::auto_pass_recommended(&opponent_turn, &meaningful_priority_actions()),
+                "the low-use-window mode should pass an opponent's empty {phase:?} window"
+            );
+        }
+
+        // Other phases of an opponent's turn are still held.
+        let mut opponent_main = setup_opponent_priority(Phase::PreCombatMain);
+        opponent_main
             .priority_passing_modes
             .insert(PlayerId(0), PriorityPassingMode::SkipLowUseWindows);
         assert!(!super::auto_pass_recommended(
-            &opponent_turn,
+            &opponent_main,
             &meaningful_priority_actions()
         ));
 
@@ -5777,6 +5801,35 @@ mod tests {
             !super::auto_pass_recommended(&state, &flat),
             "a non-mana TapsForMana trigger makes tapping the land a meaningful priority action"
         );
+    }
+
+    #[test]
+    fn auto_pass_passes_when_a_land_tap_sets_off_a_mixed_triggered_mana_ability() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        const OVERABUNDANCE: &str = "Whenever a player taps a land for mana, that player adds one mana of any type that land produced, and this enchantment deals 1 damage to the player.";
+        const MANABARBS: &str =
+            "Whenever a player taps a land for mana, this enchantment deals 1 damage to that player.";
+        for (name, oracle, expected) in [
+            ("Overabundance", OVERABUNDANCE, true),
+            ("Manabarbs", MANABARBS, false),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.add_enchantment_from_oracle(P0, name, oracle);
+            scenario.add_basic_land(P1, ManaColor::Red);
+            let mut runner = scenario.build();
+            runner.act(GameAction::PassPriority).unwrap();
+            let state = runner.state();
+            // CR 605.1b + CR 605.4a: Overabundance's tap trigger is a triggered
+            // mana ability that resolves without the stack, so tapping creates
+            // no priority window to hold for; CR 605.5a: Manabarbs's cannot add
+            // mana and uses the stack.
+            assert_eq!(
+                super::auto_pass_recommended(state, &super::flat_priority_actions(state)),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     #[test]

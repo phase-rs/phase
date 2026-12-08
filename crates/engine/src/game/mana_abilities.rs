@@ -19,7 +19,7 @@ use crate::types::game_state::{
     ManaAbilityResume, ManaAmountComposition, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
     ManaColorChoiceResume, ManaTriggerFixedPointResume, PausedCounterCostRemoval, PayCostKind,
     PayableResource, PendingCostMoveResume, PendingCounterRemoval, PendingManaAbility,
-    ProductionOverride, WaitingFor,
+    ProductionOverride, TapsForManaOccurrence, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::{
@@ -34,7 +34,7 @@ use crate::types::triggers::trigger_mode_observes_mana_event;
 use crate::types::zones::Zone;
 use std::collections::HashSet;
 
-use super::casting::activated_ability_granting_object;
+use super::casting::{activated_ability_granting_object, DiscardCostRoute, DiscardCostSelection};
 use super::cost_payability::{eligible_exile_cost_objects, exile_cost_effective_zone};
 use super::effects::mana::resolve_restrictions;
 use super::engine::EngineError;
@@ -213,12 +213,13 @@ pub fn is_mana_source_ability(ability_def: &AbilityDefinition) -> bool {
 ///
 /// `trigger_event` is the event that caused the trigger to fire (CR 603.7c).
 ///
-/// Criterion (c) requires that **every** reachable link in the resolution graph
-/// (the `sub_ability` chain and the `else_ability` branch at each link, per
-/// CR 608.2c) is `Effect::Mana`. Inline resolution runs the full chain without
-/// giving any player priority — so a mixed chain like "add {G}, then draw a
-/// card" must use the stack, not route inline. "Any link adds mana" is too
-/// permissive: it would skip priority on the draw.
+/// Criterion (c) holds when **any** reachable link in the resolution graph (the
+/// `sub_ability` chain and the `else_ability` branch at each link, per
+/// CR 608.2c) could add mana. CR 605.1 makes such an ability a mana ability
+/// regardless of what other effects it may generate: its non-mana links
+/// (Overabundance's damage, Winter's Night's "doesn't untap" effect) resolve
+/// inside immediate resolution with the mana (CR 605.4a), as an activated mana
+/// ability's painland damage already does.
 ///
 /// Criterion (b) accepts `TappedForMana` (CR 106.12a) — the per-resolution
 /// event emitted whenever a `{T}`-cost mana ability resolves and produces mana,
@@ -242,10 +243,10 @@ pub fn is_triggered_mana_ability(
     ability: &ResolvedAbility,
     trigger_event: Option<&GameEvent>,
 ) -> bool {
-    // (c) Every reachable link must produce mana. A mixed chain (Mana + Draw,
-    // Mana + Damage, …) cannot route inline because non-mana effects in the
-    // chain require stack resolution to give players priority.
-    if !chain_is_all_mana(ability) {
+    // CR 605.1 + CR 605.1b: a triggered ability is a mana ability if it could
+    // add mana when it resolves, regardless of what other effects it may
+    // generate.
+    if !visit_links_any(ability, &|link| link.effect.adds_mana_on_resolution()) {
         return false;
     }
     // (a) No target anywhere in the reachable resolution graph — mirrors the
@@ -280,9 +281,8 @@ pub fn is_triggered_mana_ability(
 /// purity rule.
 ///
 /// Relationship to the sibling: the event-bound [`is_triggered_mana_ability`]
-/// ROUTES occurrences (it needs a `ResolvedAbility` + the triggering event and
-/// additionally requires an all-mana chain, since inline resolution skips
-/// priority); this CLASSIFIES definitions (per CR 605.1/605.1b, ignoring other
+/// ROUTES occurrences (it additionally needs the `ResolvedAbility` and the
+/// firing event); this CLASSIFIES definitions (per CR 605.1/605.1b, ignoring other
 /// effects and taking no event) for characteristic queries like
 /// `HasManaAbility`.
 pub fn is_triggered_mana_ability_definition(def: &TriggerDefinition) -> bool {
@@ -373,10 +373,11 @@ pub(crate) fn is_resolving_triggered_mana(state: &GameState, ability: &ResolvedA
 
 /// True iff every reachable link (via `sub_ability` and `else_ability` per
 /// CR 608.2c) adds mana ([`Effect::adds_mana_on_resolution`]: `Effect::Mana` or a
-/// CR 701.10f pool doubling). The "every link is mana" rule is the
-/// conservative reading of CR 605.1b(c) — inline resolution skips priority,
-/// so any non-mana effect reachable during resolution forces stack use.
-fn chain_is_all_mana(ability: &ResolvedAbility) -> bool {
+/// CR 701.10f pool doubling). A triggered mana ability whose chain fails this
+/// does more than add mana when it resolves (CR 605.1: it stays a mana ability
+/// regardless of its other effects), which an undo of the tap that set it off
+/// cannot reverse (`mana_sources::record_undoable_mana_tap`).
+pub(super) fn chain_is_all_mana(ability: &ResolvedAbility) -> bool {
     visit_links_all(ability, &|link| link.effect.adds_mana_on_resolution())
 }
 
@@ -2034,6 +2035,7 @@ pub fn handle_choose_mana_color(
         state,
         events,
         choice_action_start,
+        pending.source_id,
         &pending.selected_taps_for_mana,
     );
 
@@ -3064,16 +3066,33 @@ pub(super) fn advance_mana_ability_activation(
                     "Not enough cards in hand to discard for mana ability".to_string(),
                 ));
             }
-            return Ok(WaitingFor::PayCost {
-                player: pending.player,
-                kind: PayCostKind::Discard,
-                choices: cards,
+            return match DiscardCostSelection::new(
+                state,
+                pending.player,
+                pending.source_id,
                 count,
-                min_count: 0,
-                resume: CostResume::ManaAbility {
-                    mana_ability: Box::new(pending),
-                },
-            });
+                cards,
+                DiscardCostRoute::ManaAbilityCost,
+            ) {
+                // CR 701.9b + CR 404.3 + CR 605.3b: no choice and nothing to arrange. Record
+                // the selection the prompt's answer would record and continue, as
+                // `route_pool_payment_plans` does for a single plan.
+                DiscardCostSelection::Forced(cards) => {
+                    let mut updated = pending;
+                    updated.chosen_discards = cards;
+                    advance_mana_ability_activation(state, updated, events)
+                }
+                DiscardCostSelection::Prompt { count, eligible } => Ok(WaitingFor::PayCost {
+                    player: pending.player,
+                    kind: PayCostKind::Discard,
+                    choices: eligible,
+                    count,
+                    min_count: 0,
+                    resume: CostResume::ManaAbility {
+                        mana_ability: Box::new(pending),
+                    },
+                }),
+            };
         }
     }
 
@@ -3339,6 +3358,7 @@ pub(super) fn advance_mana_ability_activation(
                         pending.player,
                         Some(pending.source_id),
                         Some(&activation_ctx),
+                        super::mana_sources::ManualManaAbilityScope::AnyManual,
                     ) {
                         return Err(EngineError::ActionNotAllowed(
                             "Cannot pay mana cost for mana ability".to_string(),
@@ -3669,6 +3689,23 @@ fn pause_mana_ability_cost_payment_for_echo_choice(
         pending: Box::new(pending),
         cursor,
     });
+}
+
+/// CR 605.3b + CR 605.4a: auto-tap was pre-funding this prepared
+/// activation's mana sub-cost when a triggered mana ability set off inside
+/// that pre-fund paused (an order question for Overabundance's damage). Park
+/// the activation at its cursor, exactly like a sub-cost echo pause: the
+/// carrier's Parent resume continues it once that occurrence finishes. The
+/// pre-fund's boundary already settled and claimed its own events, so no
+/// unscanned event travels with the cursor.
+pub(super) fn park_prepared_mana_ability_for_triggered_mana(
+    state: &mut GameState,
+    prepared: PreparedManaAbility,
+) {
+    let PreparedManaAbility {
+        pending, cursor, ..
+    } = prepared;
+    pause_mana_ability_cost_payment_for_echo_choice(state, pending, cursor, &[]);
 }
 
 fn mana_ability_cursor_after_current_component(
@@ -4276,10 +4313,17 @@ fn pay_mana_ability_cost_component(
 /// CR 106.3 + CR 605.4a: publish only the completed producer's choices at its
 /// own immediate-trigger boundary. Cost payment and production subchains must
 /// never consume another, still-unproduced activation's selected Aura tail.
+///
+/// CR 608.2d: each selection is keyed by the source this activation tapped.
+/// The inline pass consumes the ones it uses; a selection for an occurrence
+/// it leaves (a mixed chain, Overabundance's damage) stays for the owner that
+/// settles this activation's events, beside the enclosing entries, which are
+/// keyed by other taps.
 fn settle_selected_tap_mana_triggers(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     start: usize,
+    tapped_source: ObjectId,
     selected: &[TapsForManaSelection],
 ) {
     let enclosing = std::mem::take(&mut state.pending_taps_for_mana_overrides);
@@ -4287,15 +4331,18 @@ fn settle_selected_tap_mana_triggers(
         .pending_taps_for_mana_overrides
         .extend(selected.iter().map(|selection| {
             (
-                crate::types::ability::TriggerDefinitionRef {
-                    source: selection.source,
-                    occurrence: selection.occurrence.clone(),
+                TapsForManaOccurrence {
+                    definition: crate::types::ability::TriggerDefinitionRef {
+                        source: selection.source,
+                        occurrence: selection.occurrence.clone(),
+                    },
+                    tapped_source,
                 },
                 selection.production_override.clone(),
             )
         }));
     super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
-    state.pending_taps_for_mana_overrides = enclosing;
+    state.pending_taps_for_mana_overrides.extend(enclosing);
 }
 
 fn finish_mana_ability_cost_payment(
@@ -4311,16 +4358,17 @@ fn finish_mana_ability_cost_payment(
     );
     let has_deferred_cost_events = !cursor.deferred_cost_events.is_empty();
     let is_ultimate_root = cursor.parent.is_none();
-    // CR 605.3b + CR 605.4a: The `AutoResolved` direct resolver
-    // (`resolve_mana_ability_excluding`) is not an action's completed root mana
-    // frame — it is the synchronous auto-tap/probe entry, whose events belong to
-    // the OUTER cost owner already on the Rust call stack and whose caller
-    // restores its own `waiting_for`. It keeps its historical default-output
-    // semantics: with an empty durable ledger it performs no collection at all,
-    // exactly as baseline. Only a frame that already owns replacement-paused
-    // events settles from this path.
-    let settles_completed_frame =
-        is_ultimate_root && (has_deferred_cost_events || !resolves_automatically);
+    // CR 605.3b + CR 605.4a: an `AutoResolved` frame still resuming to
+    // `Priority` completes on its auto-tap caller's stack, and that caller
+    // settles its events (the loop's activation boundary) and restores its own
+    // `waiting_for`; with an empty durable ledger it performs no collection
+    // here. A parked frame's `resume` was promoted to the outer root, its
+    // caller's frame is gone, and it settles like any completed root before
+    // resuming into that root. A frame that already owns replacement-paused
+    // events settles here too.
+    let parked_under_outer_root = !matches!(pending.resume, ManaAbilityResume::Priority);
+    let settles_completed_frame = is_ultimate_root
+        && (has_deferred_cost_events || !resolves_automatically || parked_under_outer_root);
     if matches!(
         cursor.parent.as_deref(),
         Some(ManaAbilityCostParent {
@@ -4591,6 +4639,7 @@ fn finish_mana_ability_cost_payment(
         state,
         events,
         production_events_start,
+        pending.source_id,
         &pending.selected_taps_for_mana,
     );
     if let Some(parent) = parent {
@@ -4983,7 +5032,7 @@ fn resume_mana_ability_root_payment(
             )
         }
         ManaAbilityResume::FinalizePendingManaPayment { player } => {
-            super::casting_costs::finalize_automatic_mana_payment(state, player, events)
+            super::casting_costs::resume_pending_automatic_mana_payment(state, player, events)
         }
         ManaAbilityResume::CompanionToHand { player, cost } => {
             super::companion::resume_companion_to_hand_payment(state, player, cost, events)
@@ -6889,8 +6938,9 @@ pub(crate) fn sacrifice_cost_choice(
 
 /// CR 601.2g + CR 605.3a: Whether paying this mana ability's cost asks the
 /// player to choose an object (a card to discard, a creature to tap, a card to
-/// exile, a permanent to sacrifice, evidence to collect), exactly the prompts
-/// `advance_mana_ability_activation` raises. Auto-tap never makes these choices.
+/// exile, a permanent to sacrifice, evidence to collect): the object choices
+/// `advance_mana_ability_activation` makes, a forced discard included. Auto-tap
+/// never makes these choices, so it never spends a card.
 pub(crate) fn cost_requires_object_choice(
     state: &GameState,
     player: PlayerId,
@@ -7566,6 +7616,9 @@ mod tests {
             up_to: false,
             unless_filter: None,
             discard_frame: None,
+            occurrence_owner: Some(
+                crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+            ),
         };
         state.waiting_for = live_prompt.clone();
 
@@ -13298,9 +13351,8 @@ mod tests {
 
     #[test]
     fn classifier_accepts_all_mana_chain() {
-        // CR 605.1b criterion (c): every reachable link must be mana. A chain
-        // with head + sub both producing mana (e.g., "add G, then add G") is
-        // inline-safe.
+        // CR 605.1b criterion (c): a chain with head + sub both producing
+        // mana (e.g., "add G, then add G") could add mana.
         let mut head = mana_producing_resolved();
         head.sub_ability = Some(Box::new(mana_producing_resolved()));
         assert!(is_triggered_mana_ability(
@@ -13310,14 +13362,14 @@ mod tests {
     }
 
     #[test]
-    fn classifier_rejects_mixed_mana_plus_non_mana_chain() {
-        // CR 605.1b criterion (c): "every link is mana" — a chain with mana
-        // at the head but a non-mana sub (e.g., draw a card) MUST use the
-        // stack. Routing such a chain inline would silently perform the
-        // non-mana effect without giving players priority.
+    fn classifier_accepts_mixed_mana_plus_non_mana_chain() {
+        // CR 605.1 + CR 605.1b criterion (c): a chain with mana at the head
+        // and a non-mana sub (e.g., draw a card) could add mana, so it is a
+        // mana ability regardless of its other effects and resolves inline
+        // (Overabundance's damage, Winter's Night's "doesn't untap").
         let mut head = mana_producing_resolved();
         head.sub_ability = Some(Box::new(draw_resolved()));
-        assert!(!is_triggered_mana_ability(
+        assert!(is_triggered_mana_ability(
             &head,
             Some(&tapped_for_mana_event())
         ));
@@ -13367,12 +13419,23 @@ mod tests {
     fn classifier_walks_else_ability_for_criterion_c() {
         // CR 608.2c: `else_ability` is the "Otherwise" branch of a
         // conditional ability. A mana head with a non-mana `else_ability`
-        // (e.g. "if X, add G; otherwise draw a card") must still use the
-        // stack — inline resolution of the else branch would skip priority
-        // on the draw.
+        // (e.g. "if X, add G; otherwise draw a card") could add mana
+        // (CR 605.1b), so it is a mana ability.
         let mut head = mana_producing_resolved();
         head.else_ability = Some(Box::new(draw_resolved()));
-        assert!(!is_triggered_mana_ability(
+        assert!(is_triggered_mana_ability(
+            &head,
+            Some(&tapped_for_mana_event())
+        ));
+    }
+
+    #[test]
+    fn classifier_accepts_mana_only_in_else_branch() {
+        // CR 605.1b criterion (c) + CR 608.2c: a draw head whose "Otherwise"
+        // branch adds mana could add mana when it resolves.
+        let mut head = draw_resolved();
+        head.else_ability = Some(Box::new(mana_producing_resolved()));
+        assert!(is_triggered_mana_ability(
             &head,
             Some(&tapped_for_mana_event())
         ));
