@@ -31426,7 +31426,7 @@ mod tests {
         const RUNED_STALACTITE_ORACLE: &str =
             "Equipped creature gets +1/+1 and is every creature type.\nEquip {2}";
         const AMORPHOUS_AXE_ORACLE: &str =
-            "Equipped creature gets +3/+0 and is every creature type.\nEquip {3}";
+            "Equipped creature gets +3/+0 and is every creature type.\nEquip {3} ({3}: Attach to target creature you control. Equip only as a sorcery.)";
         const NATURES_REVOLT_ORACLE: &str = "All lands are 2/2 creatures that are still lands.";
 
         let mut scenario = GameScenario::new();
@@ -31672,13 +31672,16 @@ mod tests {
         ));
     }
 
-    /// CR 301.5f + CR 303.4 + CR 613.8a: "equipped creature" / "enchanted
+    /// CR 301.5f + CR 303.4m + CR 613.8a: "equipped creature" / "enchanted
     /// creature" is read from the effect's own source. From an attached
     /// source it is the object the source is attached to, an identity no type
     /// change moves, so a grant of every creature type can change neither
     /// side's selection through it; the gate opens only through the Creature
     /// card type the filter also reads. From an unattached source the matcher
-    /// reads an Aura / Equipment subtype, which the grant writes.
+    /// reads the source's Aura / Equipment subtype (CR 205.3h / CR 205.3g). The
+    /// grant writes creature subtypes (CR 205.3m); both are classified under
+    /// the same coarse `SUBTYPES` characteristic, so the gate conservatively
+    /// treats them as overlapping.
     #[test]
     fn attachment_referent_reads_follow_the_effect_source() {
         let mut state = setup();
