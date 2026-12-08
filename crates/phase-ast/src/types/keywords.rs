@@ -3890,6 +3890,10 @@ impl FromStr for Keyword {
             "forestwalk" => Ok(Keyword::Landwalk("Forest".to_string())),
             "mountainwalk" => Ok(Keyword::Landwalk("Mountain".to_string())),
             "plainswalk" => Ok(Keyword::Landwalk("Plains".to_string())),
+            // CR 702.14a: "[type]walk" names the land type qualified; Desert is
+            // a land subtype (not one of the five basics), so the qualifier is
+            // carried verbatim for `is_landwalk_unblockable` to match.
+            "desertwalk" => Ok(Keyword::Landwalk("Desert".to_string())),
             // CR 702.14: Non-basic landwalk variants using supertypes/properties.
             "legendarylandwalk" => Ok(Keyword::Landwalk("Legendary".to_string())),
             "nonbasiclandwalk" => Ok(Keyword::Landwalk("Nonbasic".to_string())),
