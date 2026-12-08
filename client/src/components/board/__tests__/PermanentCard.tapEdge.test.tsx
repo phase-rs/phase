@@ -182,7 +182,7 @@ afterEach(() => {
 });
 
 describe("PermanentCard tap edges", () => {
-  it.each(["classic", "mtga"] as const)("turns and flashes on tap and untap without changing the %s resting angle", (tapRotation) => {
+  it.each(["classic", "mtga"] as const)("turns and flashes on tap and untap without changing the %s resting angle", async (tapRotation) => {
     usePreferencesStore.setState({ tapRotation });
     const angle = tapRotation === "classic" ? 90 : 17;
     const overshoot = Math.min(5, reservedOvershoot(angle));
@@ -198,7 +198,7 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.flash.transition).toMatchObject({ duration: 0.3 });
     expect(drawn.flash.animate).toEqual({ opacity: 0 });
 
-    act(() => vi.advanceTimersByTime(300));
+    await advanceMotionTime(300);
     expect(container.querySelector("[data-tap-flash]")).toBeNull();
     expect(drawn.card.animate?.rotate).toBe(angle);
     act(() => seed(false));
@@ -253,7 +253,7 @@ describe("PermanentCard tap edges", () => {
     }
   });
 
-  it.each([false, true])("animates a fresh member merging into a tapped=%s collapsed pile once", (tapped) => {
+  it.each([false, true])("animates a fresh member merging into a tapped=%s collapsed pile once", async (tapped) => {
     seedCollapsedLands(false);
     const objects = Object.values(useGameStore.getState().gameState!.objects)
       .map((obj) => ({ ...obj, tapped: obj.id === 11 ? !tapped : tapped }));
@@ -271,7 +271,7 @@ describe("PermanentCard tap edges", () => {
     expect(container.querySelector('[data-permanent-card="11"]')).toBeNull();
     expect(representative?.getAttribute("data-test-rotate")).toBe(JSON.stringify(tapped ? [0, 95, 90] : [90, -5, 0]));
     expect(representative?.querySelector("[data-tap-flash]")).not.toBeNull();
-    act(() => vi.advanceTimersByTime(300));
+    await advanceMotionTime(300);
     expect(representative?.querySelector("[data-tap-flash]")).toBeNull();
     act(() => publish(objects.map((obj) => ({ ...obj, tapped })), []));
     expect(representative?.getAttribute("data-test-rotate")).toBe(tapped ? "90" : "0");
@@ -484,6 +484,83 @@ describe("PermanentCard tap edges", () => {
       expect(drawn.rotationStarts.filter((element) => element === card)).toEqual([card]);
       expect(drawn.flashes.filter((element) => element === card).length).to.equal(1);
     }
+  });
+
+  it.each([
+    { initiallyTapped: false, elapsed: 100 },
+    { initiallyTapped: true, elapsed: 100 },
+    { initiallyTapped: false, elapsed: 250 },
+    { initiallyTapped: true, elapsed: 250 },
+  ])("settles an eventless reversal after $elapsed ms, initiallyTapped=$initiallyTapped", async ({ initiallyTapped, elapsed }) => {
+    seed(initiallyTapped);
+    const { container } = render(<PermanentCard objectId={7} />);
+    const card = container.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
+    await advanceMotionTime(1000);
+    drawn.rotationStarts = [];
+    act(() => seed(!initiallyTapped));
+    await advanceMotionTime(elapsed);
+
+    act(() => seed(initiallyTapped, 1, false, []));
+    expect(card.querySelector("[data-tap-flash]")).toBeNull();
+    await advanceMotionTime(1000);
+
+    const rotate = visualElementStore.get(card)!.getValue("rotate")!;
+    expect(rotate.get()).toBe(initiallyTapped ? 90 : 0);
+    expect(rotate.isAnimating()).toBe(false);
+    expect(card.style.transform).toBe(initiallyTapped ? "rotate(90deg)" : "none");
+    expect(drawn.rotationStarts).toEqual([card, card]);
+  });
+
+  it.each([false, true])("finishes exactly one turn at fastest positive pacing before any frame, initiallyTapped=%s", async (initiallyTapped) => {
+    seed(initiallyTapped);
+    usePreferencesStore.setState({
+      animationSpeedMultiplier: 0.05, pacingMultipliers: { effects: 0.05, combat: 1, banners: 1 },
+    });
+    const { container } = render(<PermanentCard objectId={7} />);
+    const card = container.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
+    await advanceMotionTime(1000);
+    drawn.rotationStarts = [];
+    act(() => seed(!initiallyTapped));
+    expect(drawn.rotationStarts).toEqual([card]);
+
+    // Expire the 0.75 ms flash without letting Motion process its first frame.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(card.querySelector("[data-tap-flash]")).toBeNull();
+    expect(visualElementStore.get(card)!.getValue("rotate")!.isAnimating()).toBe(true);
+    await advanceMotionTime(1000);
+
+    expect(visualElementStore.get(card)!.getValue("rotate")!.get()).toBe(initiallyTapped ? 0 : 90);
+    expect(card.style.transform).toBe(initiallyTapped ? "none" : "rotate(90deg)");
+    expect(drawn.rotationStarts).toEqual([card]);
+  });
+
+  it.each([false, true])("supersedes a moving edge with a published opposite edge at fastest pacing, initiallyTapped=%s", async (initiallyTapped) => {
+    seed(initiallyTapped);
+    const { container } = render(<PermanentCard objectId={7} />);
+    const card = container.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
+    await advanceMotionTime(1000);
+    drawn.rotationStarts = [];
+    act(() => seed(!initiallyTapped));
+    await advanceMotionTime(100);
+    const rotate = visualElementStore.get(card)!.getValue("rotate")!;
+    expect(rotate.get()).not.toBe(initiallyTapped ? 0 : 90);
+
+    act(() => {
+      usePreferencesStore.setState({
+        animationSpeedMultiplier: 0.05, pacingMultipliers: { effects: 0.05, combat: 1, banners: 1 },
+      });
+      seed(initiallyTapped);
+    });
+    expect(drawn.rotationStarts).toEqual([card, card]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(card.querySelector("[data-tap-flash]")).toBeNull();
+    expect(rotate.isAnimating()).toBe(true);
+    await advanceMotionTime(1000);
+
+    expect(rotate.get()).toBe(initiallyTapped ? 90 : 0);
+    expect(rotate.isAnimating()).toBe(false);
+    expect(card.style.transform).toBe(initiallyTapped ? "rotate(90deg)" : "none");
+    expect(drawn.rotationStarts).toEqual([card, card]);
   });
 
   it("does not replay a stale tap when the crowded creature drawer opens later", () => {
