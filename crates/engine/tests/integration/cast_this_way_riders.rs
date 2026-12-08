@@ -1089,3 +1089,17 @@ fn rejecting_an_illegal_target_after_a_gearhulk_face_election_leaves_no_rider() 
         .is_empty());
     cancel_gearhulk_split_cast(&mut runner, split);
 }
+
+#[test]
+fn a_gearhulk_granted_split_face_resolves_into_exile() {
+    let (mut runner, split, _, bears) = gearhulk_split_offer();
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .expect("target Bears with Ice");
+    runner.advance_until_stack_empty();
+    // CR 614.1a: the granted Ice resolves, and the rider sends it to exile.
+    assert!(runner.state().objects[&bears].tapped);
+    assert_eq!(runner.state().objects[&split].zone, Zone::Exile);
+}
