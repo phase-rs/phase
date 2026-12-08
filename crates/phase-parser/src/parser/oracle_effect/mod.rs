@@ -24868,24 +24868,7 @@ fn refine_put_at_library_position(
             // The source-linked "all cards exiled with this enchantment"
             // wording does not enter this branch.
             if random_order && ctx.chain_prior_exile_until_match.is_some() {
-                clause.effect = Effect::ChangeZoneAll {
-                    actor: crate::types::ability::LibraryInstructionActor::Controller,
-                    origin: Some(Zone::Exile),
-                    destination: Zone::Library,
-                    target: TargetFilter::TrackedSet {
-                        id: TrackedSetId(0),
-                    },
-                    enters_under: None,
-                    enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                    enters_attacking: false,
-                    enter_with_counters: vec![],
-                    conditional_enter_with_counters: vec![],
-                    face_down_profile: None,
-                    library_position: Some(LibraryPosition::Bottom),
-                    library_shuffle: Default::default(),
-                    random_order,
-                    host_restriction: None,
-                };
+                clause.effect = lower::exiled_batch_random_bottom_cleanup();
             } else {
                 *target = TargetFilter::ExiledBySource;
                 *count = QuantityExpr::Fixed { value: 0 };
