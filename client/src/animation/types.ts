@@ -205,8 +205,10 @@ export function impactDelayMsForAnimationEvent(
  * A life change is presented by whatever hit caused it — a card slam or damage
  * cause for direct player damage, the flurry for a collapsed swarm — so the delay comes from that
  * impact event: a hit's own loss (`isLossOfHit`) takes that hit's delay, and any
- * other change waits for the seat's first hit in the step. It is zero when the
- * step has no hit on the seat (a drain, a paid cost). The displayed total, its
+ * other change waits for the seat's first hit in the step. A seat the step does
+ * not hit waits for the last damage in it to land, whatever it hits: lifelink's
+ * gain (CR 120.3f) belongs to a seat other than the one damaged. It is zero when
+ * the step has no damage (a drain, a paid cost). The displayed total, its
  * flash, and the impact VFX must land together, so every one of them resolves the
  * delay here rather than each picking its own impact event out of the step.
  */
@@ -219,13 +221,25 @@ export function lifeChangeImpactDelayMs(
   const playerDamageEffect =
     effects.find((effect) => isLossOfHit(lifeEffect.event, effect.event))
     ?? effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId));
-  const groupedDamageEffect = lifeEffect.displayOnly
-    ? effects.find((effect) => effect.event.type === "GroupedDamageFlurry")
-    : undefined;
-  const impactEvent = playerDamageEffect?.event ?? groupedDamageEffect?.event;
-  return impactEvent
-    ? impactDelayMsForAnimationEvent(impactEvent, causeState, playerDamageEffect?.strikeBand)
-    : 0;
+  if (playerDamageEffect) {
+    return impactDelayMsForAnimationEvent(
+      playerDamageEffect.event, causeState, playerDamageEffect.strikeBand,
+    );
+  }
+  // A hit asks this too, for its own reduced-motion clock; it never waits for
+  // damage to someone else.
+  if (lifeEffect.event.type !== "LifeChanged") return 0;
+  return Math.max(0, ...effects.map((effect) => damageLandingMs(effect, causeState)));
+}
+
+/** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
+ *  A struck permanent with no combat band still takes a card's slam to reach. */
+function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
+  const { event, strikeBand } = effect;
+  if (event.type === "DamageDealt" && !("Player" in event.data.target)) {
+    return strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS;
+  }
+  return impactDelayMsForAnimationEvent(event, causeState, strikeBand);
 }
 
 /** Base "your turn / opponent's turn" banner display duration, before any
