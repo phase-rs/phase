@@ -215,7 +215,8 @@ export function impactDelayMsForAnimationEvent(
  * impact event: a hit's own loss (`isLossOfHit`) takes that hit's delay, and any
  * other change waits for the seat's first hit in the step. A seat the step does
  * not hit waits for the last damage in it to land, whatever it hits: lifelink's
- * gain (CR 120.3f) belongs to a seat other than the one damaged. It is zero when
+ * gain (CR 120.3f) goes to the source's controller, which the step need not hit
+ * (and which may also be the seat damaged). It is zero when
  * the step has no damage (a drain, a paid cost). The displayed total, its
  * flash, and the impact VFX must land together, so every one of them resolves the
  * delay here rather than each picking its own impact event out of the step.
