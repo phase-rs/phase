@@ -13762,9 +13762,10 @@ pub struct PendingCast {
     pub additional_cost_payment_mode: Option<ConvokeMode>,
     /// CR 601.2b + CR 700.2a: Modal spells with kicker-dependent mode caps
     /// announce kicker intent before choosing modes, but pay those costs later
-    /// in the normal cost-payment step.
+    /// in the normal cost-payment step. Box this rarely populated payload to
+    /// keep PendingCast within its stack budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deferred_modal_choice: Option<ModalChoice>,
+    pub deferred_modal_choice: Option<Box<ModalChoice>>,
     /// CR 601.2b/c + CR 702.33g: Spells with kicker-dependent target sets
     /// announce kicker intent before targets, then pay declared kicker costs
     /// during the normal cost-payment step after targets are chosen.
@@ -15992,8 +15993,10 @@ pub enum ManaAbilityResume {
     },
     /// CR 601.2h + CR 602.2b + CR 605.3b + CR 616.1: An automatic cast or
     /// mana-leg activation paused while an auto-tapped source paid a cost.
-    /// The live `PendingCast` is the authoritative root; retry its shared
-    /// finalizer rather than returning to priority or opening a manual window.
+    /// The live `PendingCast` is the authoritative root; retry that cast's
+    /// payment as its payment mode decides (the shared finalizer, or for an
+    /// `AutoExceptSacrificialMana` spell cast that mode's own leg) rather
+    /// than returning to priority or opening a manual window.
     FinalizePendingManaPayment {
         player: PlayerId,
     },
@@ -16016,6 +16019,8 @@ pub enum ManaAbilityResume {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -16420,6 +16425,18 @@ pub enum ProductionOverride {
     /// The caller picked one complete mana sequence; the ability produces
     /// exactly these mana types in order.
     Combination(Vec<ManaType>),
+}
+
+/// CR 605.4a + CR 608.2d: one occurrence of a triggered mana ability set off
+/// by tapping a source for mana: the trigger definition (Overabundance's
+/// "Whenever a player taps a land for mana") and the source whose tap set it
+/// off. The key of `GameState::pending_taps_for_mana_overrides`, so a
+/// selection made for one land's tap is never read for another land's tap of
+/// the same definition.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TapsForManaOccurrence {
+    pub definition: TriggerDefinitionRef,
+    pub tapped_source: ObjectId,
 }
 
 /// CR 608.2d + CR 605.3b: The shape of the prompt surfaced via
@@ -17808,10 +17825,10 @@ pub(crate) enum TriggeredManaStage {
 pub(crate) struct TriggeredManaResume {
     /// The complete accepted work item currently executing.
     pub current: Box<crate::game::triggers::PendingTriggerContext>,
-    /// The occurrence-local production override captured by the auto-tap
-    /// planner for this exact `TapsForMana` occurrence, if any. The transient
-    /// override map is cleared before an interactive trigger can resume, so it
-    /// must travel with the occurrence.
+    /// The production selected for this exact `TapsForMana` occurrence (by the
+    /// auto-tap planner or the offered `TapLandForMana` row), if any. The
+    /// transient selection map is released with its tap's event range when the
+    /// occurrence pauses, so the selection must travel with the occurrence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_override: Option<ProductionOverride>,
     /// CR 605.4a: The one `RulesExecutionNodeKind::TriggeredMana` node for this
@@ -27718,6 +27735,12 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        /// Engine-provided display name of the ability's source. A triggered
+        /// ability exists independently of its source (CR 113.7a). The prompt
+        /// can use the recorded name when the live object changes.
+        /// Display-only. Rules equality and AI keys ignore it.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         /// Human-readable description of the effect (e.g. "draw a card").
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -27776,6 +27799,10 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        /// Engine-provided display name of the ability's source, as
+        /// `OptionalEffectChoice` carries it.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        source_display_name: DisplayOnly<Option<String>>,
         /// Human-readable description of the effect.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -30895,7 +30922,39 @@ pub enum AutoPassRequest {
     UntilTurnBoundary {
         #[serde(default)]
         until: TurnBoundary,
+        /// Whether the install also passes the first priority window
+        /// unconditionally. The wire key is the Rust field name `first_pass`
+        /// (this enum carries no `rename_all`); an absent key means
+        /// `Unconditional`, and an `Unconditional` value is not serialized, so
+        /// existing requests, action logs and replays are byte-identical.
+        #[serde(default, skip_serializing_if = "FirstPass::is_unconditional")]
+        first_pass: FirstPass,
     },
+}
+
+/// How a turn-boundary auto-pass request treats its own first priority window.
+///
+/// CR 117.3d + CR 117.4: a player who may respond holds priority until they
+/// pass; this only selects whether the request passes that first window
+/// without regard to a possible response (`Unconditional`, the historical
+/// behaviour) or holds it when the requesting seat can respond
+/// (`UnlessResponse`). `UnlessResponse` is the request's own intent, fixed when
+/// it is armed: neither the seat's priority-passing mode at install nor a later
+/// mode write reinterprets it as `Unconditional`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub enum FirstPass {
+    #[default]
+    Unconditional,
+    UnlessResponse,
+}
+
+impl FirstPass {
+    /// `skip_serializing_if` predicate: the default is never written.
+    pub fn is_unconditional(&self) -> bool {
+        matches!(self, Self::Unconditional)
+    }
 }
 
 /// Per-window continuation rule for a stack-resolution session.
@@ -31235,6 +31294,162 @@ pub struct StackResolutionSession {
     #[serde(default)]
     pub policy: StackResolutionPolicy,
     pub auto_pass_overlay: StackResolutionAutoPassOverlay,
+}
+
+/// An opposing trigger a Pass turn has passed, kept to recognise a recurring one
+/// (CR 732.2a covers shortcuts through loops; the rules give no identity test,
+/// so this is the engine's): the same ability text, from a source of the same
+/// name, under the same controller. A source that left and returned (a new
+/// object, CR 400.7) or a fresh token copy counts as the same. It is held from
+/// the [`PassedTrigger::HOLD_FROM_ROUND`]th round: a round is a pass over one put
+/// on the stack since the last counted pass, so triggers put there together are
+/// one round. Once the rounds are spent, each round is handed back once: the
+/// seat's pass over it acknowledges every matching entry already on the stack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedTrigger {
+    pub controller: PlayerId,
+    pub source_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The id allocator at the last counted pass: a stack entry numbered from
+    /// here on went on the stack afterwards, so triggers that were put there
+    /// together are not repeats of one another.
+    pub later_from: u64,
+    /// Rounds passed so far, no further than one short of the hold.
+    #[serde(default)]
+    pub rounds: u8,
+    /// Comparison-only: `None` on every live record. A CR 104.4b loop snapshot
+    /// replaces the allocator-valued `later_from` with the number of matching
+    /// stack entries at or above it (`later_from` is then zero). Matching
+    /// triggered entries are allocated immediately before they are appended to
+    /// the stack, so on a given stack the entries at or above the cutoff are
+    /// always the topmost matching ones, and their number names exactly which.
+    #[serde(skip)]
+    pub loop_eligible_entries: Option<usize>,
+}
+
+impl PassedTrigger {
+    /// The round on which the window is handed back instead of passed.
+    pub const HOLD_FROM_ROUND: u8 = 5;
+
+    /// Whether `entry`, whose trigger reads as `seen`, is this one come round.
+    pub fn came_round(&self, seen: &PassedTrigger, entry: ObjectId) -> bool {
+        debug_assert!(
+            self.loop_eligible_entries.is_none(),
+            "a loop-comparison record never decides a live window"
+        );
+        self.same_trigger(seen) && entry.0 >= self.later_from
+    }
+
+    /// Whether the next round of this one is handed back.
+    pub fn rounds_spent(&self) -> bool {
+        self.rounds >= Self::HOLD_FROM_ROUND - 1
+    }
+
+    /// Counts a pass over `entry` and acknowledges every entry already on the
+    /// stack (CR 117.3d: the seat passed this window). The rounds stop at one
+    /// short of the hold; past that, the cutoff still moves, so a round already
+    /// handed back is not handed back again for a sibling put on the stack with
+    /// it (CR 603.3b), while a later round still is.
+    pub fn count_pass(&mut self, entry: ObjectId, next_object_id: u64) {
+        debug_assert!(
+            self.loop_eligible_entries.is_none(),
+            "a loop-comparison record never counts a live pass"
+        );
+        if entry.0 < self.later_from {
+            return;
+        }
+        if !self.rounds_spent() {
+            self.rounds += 1;
+        }
+        self.later_from = next_object_id;
+    }
+
+    pub fn same_trigger(&self, other: &PassedTrigger) -> bool {
+        self.controller == other.controller
+            && self.source_name == other.source_name
+            && self.description == other.description
+    }
+
+    /// Whether the stack entry `entry` is this trigger: an ability with the
+    /// same text, from a source of the same name, under the same controller.
+    pub fn reads_as(&self, entry: &StackEntry) -> bool {
+        match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                source_name,
+                description,
+                ..
+            } => {
+                entry.controller == self.controller
+                    && *source_name == self.source_name
+                    && *description == self.description
+            }
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => false,
+        }
+    }
+
+    /// CR 104.4b + CR 732.2a: this record's comparison-only form against
+    /// `stack`. The allocator value `later_from` is monotone history, but which
+    /// stacked matching entries it leaves eligible is position; keep that as a
+    /// count (see [`Self::loop_eligible_entries`]) and zero the raw cutoff. An
+    /// already-normalized record is left unchanged.
+    fn normalize_for_loop(&mut self, stack: &im::Vector<StackEntry>) {
+        if self.loop_eligible_entries.is_some() {
+            return;
+        }
+        let eligible = stack
+            .iter()
+            .filter(|entry| self.reads_as(entry) && entry.id.0 >= self.later_from)
+            .count();
+        self.loop_eligible_entries = Some(eligible);
+        self.later_from = 0;
+    }
+}
+
+/// The record behind a "Pass turn" request armed with
+/// [`FirstPass::UnlessResponse`].
+///
+/// It lives beside `GameState::auto_pass` rather than inside [`AutoPassMode`]
+/// so the stored mode, and every consumer that matches on it, is unchanged.
+/// The record is honoured only while the seat's live `auto_pass` entry still
+/// equals `mode`; anything else reads as no record at all. Its reaction-aware
+/// meaning is latched for the request's lifetime: a later priority-passing
+/// mode write does not downgrade it. A standing Auto-pass still passes over it
+/// (response holds and recurring-trigger hand-backs alike), and Full Control
+/// still takes every window.
+/// The exception is a record with `released_window`: it has no `auto_pass`
+/// entry and is honoured in any mode, for that one window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassTurnShortcut {
+    /// The authorized submitter that installed the request (CR 723.5: the
+    /// controller, while another player's turn is controlled).
+    pub installer: PlayerId,
+    /// The `auto_pass` entry stored when this record was written.
+    pub mode: AutoPassMode,
+    /// The phase whose stop already held once this step, so it is not hit a
+    /// second time before the step changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_step: Option<Phase>,
+    /// CR 117.3d + CR 605.3a: the stack entry whose window the seat kept and
+    /// began preparing mana in. That window stays the seat's until it passes,
+    /// even if the mana it produced leaves no response. CR 400.7: keyed on the
+    /// object's incarnation, so the same card cast again is a new entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_for: Option<ObjectIncarnationRef>,
+    /// The opposing triggers this request has already passed, so one that comes
+    /// round again can be told from one seen for the first time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed_triggers: Vec<PassedTrigger>,
+    /// CR 117.3d: set only on a record kept after its request was cancelled at a
+    /// window published as held. The ordinary ladder does not pass that stack
+    /// entry for the seat until the seat passes it; a stack-resolution session,
+    /// including another player's Resolve All, still does. Such a record has no
+    /// `auto_pass` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_window: Option<ObjectIncarnationRef>,
 }
 
 /// What the engine stores for auto-pass (includes captured state).
@@ -34131,6 +34346,13 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub priority_passing_interrupted: BTreeSet<PlayerId>,
 
+    /// Per-seat records of "Pass turn" requests armed with
+    /// [`FirstPass::UnlessResponse`] (see [`PassTurnShortcut`]). Private to the
+    /// seat and to the installer, like `auto_pass`; absent means base behaviour.
+    /// It also holds the window kept after such a request was stopped.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pass_turn_shortcuts: BTreeMap<PlayerId, PassTurnShortcut>,
+
     /// CR 605.3: Lands manually tapped for mana via TapLandForMana this priority window.
     /// Per-player map enables multiplayer correctness (e.g., UnlessPayment opponent tapping).
     /// Cleared on priority pass, cast, non-mana action, or phase transition.
@@ -36168,16 +36390,20 @@ declare_game_state! {
     #[serde(skip)]
     pub cost_payment_failed_flag: bool,
 
-    /// Transient auto-tap aura overrides. Before `resolve_tap_mana_triggers_inline`,
-    /// `auto_tap_mana_sources_inner` inserts one entry per aura whose `TapsForMana`
-    /// trigger is about to fire. Keyed by its exact `TriggerDefinitionRef`; value is the
-    /// color that the auto-tap planner chose for that live trigger occurrence. Consumed by
-    /// `resolve_triggered_mana_ability_inline`; cleared immediately after inline
-    /// trigger resolution. Never serialized — it is only valid within the synchronous
-    /// auto-tap call and must always be empty in any persisted snapshot.
+    /// Transient selections for triggered mana abilities set off by one tap
+    /// (CR 608.2d): the production the auto-tap planner or the offered
+    /// `TapLandForMana` row chose for each occurrence, keyed by the trigger
+    /// definition and the tapped source. An entry is written for one tap (by
+    /// the intrinsic-land writers or `settle_selected_tap_mana_triggers`) and
+    /// lives until the owner that settles that tap's event range in the same
+    /// synchronous frame consumes it (the inline pass or the fixed point
+    /// takes the occurrence's entry) or releases it with the range
+    /// (`triggers::release_tap_selections`). So the map is empty at every
+    /// public boundary; a paused occurrence carries its own entry in
+    /// `TriggeredManaResume::current_override`. Never serialized.
     #[serde(skip)]
     pub pending_taps_for_mana_overrides:
-        std::collections::HashMap<TriggerDefinitionRef, ProductionOverride>,
+        std::collections::HashMap<TapsForManaOccurrence, ProductionOverride>,
 
     /// Transient color override forwarded to the currently resolving triggered mana
     /// ability (via `resolve_triggered_mana_ability_inline`). Set from
@@ -45992,6 +46218,7 @@ impl GameState {
             phase_stops: HashMap::new(),
             priority_passing_modes: HashMap::new(),
             priority_passing_interrupted: BTreeSet::new(),
+            pass_turn_shortcuts: BTreeMap::new(),
             lands_tapped_for_mana: HashMap::new(),
             prepaid_mulligan_bottoms: HashMap::new(),
             match_config: MatchConfig::default(),
@@ -47616,6 +47843,14 @@ impl GameState {
         // Private shortcut capabilities are live interaction state, never part
         // of a CR 104.4b position sample.
         clone.precast_shortcut_runtime = PrecastShortcutRuntime::default();
+        // CR 104.4b + CR 732.2a: a Pass turn record's recurring-trigger cutoff is
+        // an allocator value; compare which stacked entries it leaves eligible.
+        // Read against the raw stack ids, before any identity pass renames them.
+        for record in clone.pass_turn_shortcuts.values_mut() {
+            for passed in record.passed_triggers.iter_mut() {
+                passed.normalize_for_loop(&clone.stack);
+            }
+        }
         // CR 700.2 + CR 104.4b: the mode-boundary edge latch is resolution-scoped
         // and is cleared only at depth-0 chain ENTRY, so between resolutions it
         // holds the LAST resolved mode's ordinal as pure residue. Two otherwise
@@ -50238,6 +50473,7 @@ impl GameState {
             phase_stops: _,
             priority_passing_modes: _,
             priority_passing_interrupted: _,
+            pass_turn_shortcuts: _,
             lands_tapped_for_mana: _,
             prepaid_mulligan_bottoms: _,
             debug_mode: _,
@@ -51897,6 +52133,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         phase_stops: _,
         priority_passing_modes: _,
         priority_passing_interrupted: _,
+        pass_turn_shortcuts: _,
         lands_tapped_for_mana: _,
         prepaid_mulligan_bottoms: _,
         debug_mode: _,
@@ -52649,6 +52886,7 @@ impl PartialEq for GameState {
             && self.phase_stops == other.phase_stops
             && self.priority_passing_modes == other.priority_passing_modes
             && self.priority_passing_interrupted == other.priority_passing_interrupted
+            && self.pass_turn_shortcuts == other.pass_turn_shortcuts
             && self.lands_tapped_for_mana == other.lands_tapped_for_mana
             && self.match_config == other.match_config
             && self.match_phase == other.match_phase
@@ -63373,8 +63611,90 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<AutoPassRequest>(r#"{"type":"UntilEndOfTurn"}"#).unwrap(),
             AutoPassRequest::UntilTurnBoundary {
-                until: TurnBoundary::EndOfCurrentTurn
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
             }
+        );
+    }
+
+    /// A request written before `first_pass` existed carries no such key and
+    /// means `Unconditional`.
+    #[test]
+    fn auto_pass_request_without_first_pass_is_unconditional() {
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(
+                r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn"}"#
+            )
+            .unwrap(),
+            AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(r#"{"type":"UntilTurnBoundary"}"#).unwrap(),
+            AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            }
+        );
+    }
+
+    /// The wire key is `first_pass`; `UnlessResponse` arms it.
+    #[test]
+    fn auto_pass_request_first_pass_unless_response_arms() {
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(
+                r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn","first_pass":"UnlessResponse"}"#
+            )
+            .unwrap(),
+            AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::UnlessResponse,
+            }
+        );
+    }
+
+    /// The camelCase spelling is an unknown key and must not arm the request.
+    #[test]
+    fn auto_pass_request_camel_case_first_pass_does_not_arm() {
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(
+                r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn","firstPass":"UnlessResponse"}"#
+            )
+            .unwrap(),
+            AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            }
+        );
+    }
+
+    /// An `Unconditional` request serializes exactly as before the field
+    /// existed (replays and action logs stay byte-identical); `UnlessResponse`
+    /// is written and round-trips.
+    #[test]
+    fn auto_pass_request_serializes_first_pass_only_when_armed() {
+        let plain = AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: FirstPass::Unconditional,
+        };
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn"}"#
+        );
+        let armed = AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: FirstPass::UnlessResponse,
+        };
+        let json = serde_json::to_string(&armed).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn","first_pass":"UnlessResponse"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(&json).unwrap(),
+            armed
         );
     }
 
@@ -80140,6 +80460,7 @@ mod restored_exact_attack_authority_tests {
                     state.waiting_for = WaitingFor::OptionalEffectChoice {
                         player: P0,
                         source_id: entry.source_id,
+                        source_display_name: Default::default(),
                         decision_subject_id: None,
                         description: None,
                         may_trigger_key: None,
@@ -80411,6 +80732,7 @@ mod restored_exact_attack_authority_tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
             source_id,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: Some("test".to_string()),
             may_trigger_key: None,
@@ -80492,6 +80814,7 @@ mod restored_exact_attack_authority_tests {
             state.waiting_for = WaitingFor::OptionalEffectChoice {
                 player: P0,
                 source_id: attacker,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -82451,6 +82774,7 @@ mod announcement_in_flight_recipient_tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: None,
                 same_card_may_trigger_choice_available: false,
@@ -82459,6 +82783,7 @@ mod announcement_in_flight_recipient_tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 description: None,
                 remaining: Vec::new(),
             },
@@ -82495,6 +82820,7 @@ mod announcement_in_flight_recipient_tests {
             player: P1,
             decision_subject_id: None,
             source_id: ObjectId(1),
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -82539,6 +82865,7 @@ mod announcement_in_flight_recipient_tests {
             player: P1,
             decision_subject_id: None,
             source_id: ObjectId(1),
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -83303,6 +83630,249 @@ mod legacy_damage_each_player_source_restore_tests {
         assert!(
             raw_err.to_string().contains("target_incarnation authority"),
             "unexpected error: {raw_err}"
+        );
+    }
+}
+
+/// CR 104.4b + CR 117.3d + CR 603.3b: a Pass turn's recurring-trigger record
+/// acknowledges a spent round once, and loop comparison reads which stacked
+/// entries its cutoff leaves eligible, never the raw allocator value.
+#[cfg(test)]
+pub(crate) mod pass_turn_recurrence_loop_tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::actions::GameAction;
+    use crate::types::mana::ManaColor;
+    use crate::types::phase::Phase;
+
+    const WARDEN_TEXT: &str = "Whenever another creature enters, you gain 1 life.";
+
+    /// A settled Priority sample: Soul Warden ("Whenever another creature
+    /// enters, you gain 1 life.") and Raise the Alarm ("Create two 1/1 white
+    /// Soldier creature tokens.") leave two Warden triggers on the stack,
+    /// put there together. Returns the sample and the bottom and top entries.
+    ///
+    /// CR 603.3b: the two triggers share one source and a fixed "gain 1 life"
+    /// that reads neither its event nor anything the other changes, so their
+    /// order is unobservable and the engine places them without an ordering
+    /// prompt; any prompt here fails the fixture. Each was put on the stack by
+    /// its own allocation, so their entry ids still run bottom to top, one per
+    /// token. The player-chosen, non-identity witness of the same allocation
+    /// order is the Verdant Force/Fountain of Renewal upkeep in
+    /// `pass_turn_reaction_gate`.
+    pub(crate) fn two_warden_triggers() -> (GameState, ObjectId, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P1, ManaColor::White);
+        scenario.add_basic_land(P1, ManaColor::White);
+        scenario.add_creature_from_oracle(P1, "Soul Warden", 1, 1, WARDEN_TEXT);
+        let alarm = scenario
+            .add_spell_to_hand_from_oracle(
+                P1,
+                "Raise the Alarm",
+                true,
+                "Create two 1/1 white Soldier creature tokens.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        {
+            let state = runner.state_mut();
+            state.active_player = P1;
+            state.priority_player = P1;
+            state.waiting_for = WaitingFor::Priority { player: P1 };
+            state.priority_passes.clear();
+            state.priority_pass_count = 0;
+        }
+        drop(runner.cast(alarm).commit());
+        for _ in 0..8 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::Priority { .. } if runner.state().stack.len() == 2 => break,
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("Raise the Alarm resolves through passes");
+                }
+                other => panic!("unexpected prompt {other:?}"),
+            }
+        }
+        let state = runner.state().clone();
+        assert_eq!(state.stack.len(), 2, "REACH: both Warden triggers stacked");
+        assert!(
+            state.is_loop_comparable(),
+            "REACH: a settled Priority sample"
+        );
+        let events: Vec<_> = state
+            .stack
+            .iter()
+            .map(|entry| match &entry.kind {
+                StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event.clone(),
+                other => panic!("REACH: only Warden triggers are stacked, got {other:?}"),
+            })
+            .collect();
+        assert_ne!(
+            events[0], events[1],
+            "REACH: each trigger saw its own token enter"
+        );
+        let (bottom, top) = (state.stack[0].id, state.stack[1].id);
+        assert!(bottom.0 < top.0, "REACH: the top entry was allocated last");
+        (state, bottom, top)
+    }
+
+    /// `base` with P0 holding a live reaction-aware Pass turn whose record has
+    /// spent its rounds on the Warden trigger, with the cutoff at `later_from`.
+    pub(crate) fn with_spent_record(base: &GameState, later_from: u64) -> GameState {
+        let mut state = base.clone();
+        let Some(StackEntryKind::TriggeredAbility {
+            source_name,
+            description,
+            ..
+        }) = state.stack.back().map(|top| top.kind.clone())
+        else {
+            panic!("the top entry is the Warden trigger");
+        };
+        let mode = AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        };
+        state.auto_pass.insert(P0, mode);
+        state.pass_turn_shortcuts.insert(
+            P0,
+            PassTurnShortcut {
+                installer: P0,
+                mode,
+                consumed_step: None,
+                held_for: None,
+                passed_triggers: vec![PassedTrigger {
+                    controller: P1,
+                    source_name,
+                    description,
+                    later_from,
+                    rounds: PassedTrigger::HOLD_FROM_ROUND - 1,
+                    loop_eligible_entries: None,
+                }],
+                released_window: None,
+            },
+        );
+        state
+    }
+
+    /// The single remembered trigger of P0's record.
+    pub(crate) fn passed(state: &GameState) -> &PassedTrigger {
+        &state.pass_turn_shortcuts[&P0].passed_triggers[0]
+    }
+
+    fn spent_warden(later_from: u64) -> PassedTrigger {
+        PassedTrigger {
+            controller: P1,
+            source_name: "Soul Warden".to_string(),
+            description: Some(WARDEN_TEXT.to_string()),
+            later_from,
+            rounds: PassedTrigger::HOLD_FROM_ROUND - 1,
+            loop_eligible_entries: None,
+        }
+    }
+
+    /// CR 117.3d + CR 603.3b: before the rounds are spent, a pass over a round
+    /// counts it; once they are spent, the pass still acknowledges every entry
+    /// already allocated, so a sibling put on the stack with it is not that
+    /// trigger come round, while an entry allocated afterwards still is.
+    #[test]
+    fn count_pass_acknowledges_the_spent_round_and_not_the_next() {
+        let seen = spent_warden(0);
+        let mut counting = PassedTrigger {
+            rounds: 1,
+            ..spent_warden(10)
+        };
+        counting.count_pass(ObjectId(12), 15);
+        assert_eq!((counting.rounds, counting.later_from), (2, 15));
+        counting.count_pass(ObjectId(14), 20);
+        assert_eq!(
+            (counting.rounds, counting.later_from),
+            (2, 15),
+            "a sibling below the cutoff is not another round"
+        );
+
+        let mut spent = spent_warden(10);
+        // Round five: two siblings, 12 and 13; the seat passes the top one.
+        assert!(spent.came_round(&seen, ObjectId(13)) && spent.rounds_spent());
+        spent.count_pass(ObjectId(13), 14);
+        assert_eq!(
+            spent.rounds,
+            PassedTrigger::HOLD_FROM_ROUND - 1,
+            "the rounds stay one short of the hold"
+        );
+        assert_eq!(spent.later_from, 14, "the pass acknowledged the round");
+        assert!(
+            !spent.came_round(&seen, ObjectId(12)),
+            "the sibling stacked with it is not handed back again"
+        );
+        assert!(
+            spent.came_round(&seen, ObjectId(14)),
+            "an entry allocated after the pass is the next round"
+        );
+        spent.count_pass(ObjectId(12), 30);
+        assert_eq!(spent.later_from, 14, "a pass below the cutoff is no round");
+    }
+
+    /// CR 104.4b: two raw cutoffs that leave the same stacked entries eligible
+    /// are the same position, through the strict comparison.
+    #[test]
+    fn spent_record_cutoffs_with_equal_partitions_compare_equal() {
+        let (base, bottom, top) = two_warden_triggers();
+        let past_all = base.next_object_id.max(top.0 + 1);
+        for (left, right, eligible) in [(bottom.0, bottom.0 - 1, 2), (top.0 + 1, past_all + 3, 0)] {
+            let a = with_spent_record(&base, left);
+            let b = with_spent_record(&base, right);
+            assert_ne!(a, b, "REACH: the raw cutoffs differ ({left} vs {right})");
+            assert_eq!(a.stack, b.stack, "REACH: the same stack");
+            let (a, b) = (a.normalize_for_loop(), b.normalize_for_loop());
+            assert_eq!(passed(&a).loop_eligible_entries, Some(eligible));
+            assert_eq!(passed(&b).loop_eligible_entries, Some(eligible));
+            assert!(
+                loop_states_equal(&a, &b),
+                "cutoffs {left} and {right} leave the same {eligible} entries eligible"
+            );
+        }
+    }
+
+    /// CR 104.4b + CR 603.3b: on the identical stack, moving the cutoff across
+    /// one matching entry changes which window is handed back next, so the
+    /// positions differ.
+    #[test]
+    fn spent_record_cutoff_across_a_matching_entry_compares_unequal() {
+        let (base, bottom, top) = two_warden_triggers();
+        let both = with_spent_record(&base, bottom.0);
+        let top_only = with_spent_record(&base, top.0);
+        assert_eq!(both.stack, top_only.stack, "REACH: the same stack");
+
+        let (both, top_only) = (both.normalize_for_loop(), top_only.normalize_for_loop());
+        assert_eq!(passed(&both).loop_eligible_entries, Some(2));
+        assert_eq!(passed(&top_only).loop_eligible_entries, Some(1));
+        assert!(!loop_states_equal(&both, &top_only));
+    }
+
+    /// The comparison form keeps every other field of the record, zeroes only
+    /// the cutoff, and normalizing again changes nothing.
+    #[test]
+    fn pass_turn_record_normalization_is_idempotent_and_field_preserving() {
+        let (base, _bottom, top) = two_warden_triggers();
+        let live = with_spent_record(&base, top.0);
+        let once = live.normalize_for_loop();
+        let twice = once.normalize_for_loop();
+
+        let (raw, normalized) = (passed(&live), passed(&once));
+        assert_eq!(
+            raw.loop_eligible_entries, None,
+            "a live record holds no mask"
+        );
+        assert_eq!(normalized.loop_eligible_entries, Some(1));
+        assert_eq!(normalized.later_from, 0);
+        assert!(normalized.same_trigger(raw));
+        assert_eq!(normalized.rounds, raw.rounds);
+        assert_eq!(once.pass_turn_shortcuts, twice.pass_turn_shortcuts);
+        assert!(loop_states_equal(&once, &twice));
+        assert!(
+            loop_states_equal(&once, &live.normalize_for_loop_sample()),
+            "the sample form carries the same eligibility"
         );
     }
 }

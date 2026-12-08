@@ -6244,6 +6244,7 @@ mod tests {
         let prepared = prepared_for(WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(1),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: Some("Draw a card?".to_string()),
             may_trigger_key: None,

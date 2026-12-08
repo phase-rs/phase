@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { usePreferencesStore, type FlexScaleKey } from "../../stores/preferencesStore.ts";
 
@@ -26,15 +26,25 @@ export function ResizeHandle({
   // Live scale shown in a readout badge while dragging (null = not dragging).
   const [liveScale, setLiveScale] = useState<number | null>(null);
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Claim the press before Framer's native pointerdown on the widget can
-    // start a drag as well as the resize.
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const scale = usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1;
-    start.current = { x: e.clientX, y: e.clientY, scale };
-    setLiveScale(scale);
-  };
+  const gripRef = useRef<HTMLDivElement>(null);
+
+  // The press is handled by a native listener on the grip, not by `onPointerDown`.
+  // The widget around it is draggable, and Framer starts that drag from a native
+  // listener of its own, which has already run by the time React dispatches a
+  // synthetic event. Only stopping the native event keeps the widget still.
+  useEffect(() => {
+    const grip = gripRef.current;
+    if (!grip) return;
+    const press = (e: PointerEvent) => {
+      e.stopPropagation();
+      (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+      const scale = usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1;
+      start.current = { x: e.clientX, y: e.clientY, scale };
+      setLiveScale(scale);
+    };
+    grip.addEventListener("pointerdown", press);
+    return () => grip.removeEventListener("pointerdown", press);
+  }, [scaleKey]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const s = start.current;
@@ -68,9 +78,9 @@ export function ResizeHandle({
     // smaller inner span. Decoupling the two keeps the grip compact while the
     // finger target stays comfortable on mobile.
     <div
+      ref={gripRef}
       role="slider"
       aria-label="Resize"
-      onPointerDownCapture={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}

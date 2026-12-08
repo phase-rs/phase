@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Serialize the boundary of controller-relative next-turn delayed trigger expiry"
+}
