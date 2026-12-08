@@ -1423,8 +1423,9 @@ fn bind_labeled_card_type_consumer(
                     .iter()
                     .all(|branch| chosen_type_tap_population(branch).is_some()) =>
         {
-            // CR 115.1a + CR 608.2c: A player named by a population is the
-            // spell's target. The branch choice happens after the type choice.
+            // CR 115.1a: An explicit "target player" in the population declares
+            // the spell's player target. The card type and tap-or-untap choice
+            // are made during resolution (CR 608.2d).
             let mut declarations = branches.iter().enumerate().filter_map(|(index, branch)| {
                 chosen_type_tap_population(branch)
                     .is_some_and(|filter| filter.controller == Some(ControllerRef::TargetPlayer))

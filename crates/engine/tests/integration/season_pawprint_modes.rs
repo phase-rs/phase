@@ -94,7 +94,8 @@ fn gathering_enchantment_choice_destroys_enchantment_creatures_too() {
     assert_gathering_choice(&runner);
     answer(&mut runner, "Enchantment");
     assert_resolved(&runner);
-    // CR 205.2a + CR 608.2d: Membership includes permanents with multiple card types.
+    // CR 205.2b: Objects with more than one card type satisfy the criteria for
+    // any effect that applies to any of their card types.
     for id in [enchantment, enchantment_creature] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
     }
@@ -119,7 +120,8 @@ fn gathering_repeated_sweep_uses_each_occurrences_answer() {
     let land = scenario.add_land(P1, "Land").id();
     let mut runner = scenario.build();
 
-    // CR 700.2d + CR 700.2i: Two selections of the two-pawprint mode cost four.
+    // CR 700.2i + CR 107.18: Two selections of the two-pawprint mode total four
+    // pawprints; the pawprint symbol does not represent a cost.
     runner.cast(spell).modes(&[1, 1]).resolve();
     assert_gathering_choice(&runner);
     answer(&mut runner, "Artifact");
