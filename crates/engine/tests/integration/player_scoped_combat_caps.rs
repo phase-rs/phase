@@ -1,8 +1,9 @@
 use crate::support::shared_card_db;
-use std::time::{Duration, Instant};
 
 use engine::game::combat::{complete_blocker_proposal, AttackTarget, CombatTaxPosture};
+use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -11,9 +12,9 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -306,20 +307,21 @@ fn mirri_caps_ochran_assassin_on_a_wide_board() {
     resolve_mirri(&mut runner, mirri, &[P1]);
     reach_blockers(&mut runner, P1, &blockers);
 
-    let start = Instant::now();
+    perf_counters::reset();
     let GameAction::DeclareBlockers { assignments } =
         complete_blocker_proposal(runner.state(), P1, &[], CombatTaxPosture::Refuse)
     else {
         panic!("expected a completed blocker proposal");
     };
+    let nodes = perf_counters::blocker_requirement_search_nodes();
+    // The proposal checks the empty declaration's score and searches again for a witness.
+    assert!(
+        (1..256).contains(&nodes),
+        "blocker search visited {nodes} nodes"
+    );
     // CR 509.1b + CR 509.1c: Exactly one block is legal and obeys a requirement.
     assert_eq!(assignments, [(blockers[0], assassin)]);
     block(&mut runner, &assignments);
-    let elapsed = start.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(750),
-        "blocker search took {elapsed:?}"
-    );
 }
 
 #[test]
@@ -625,16 +627,18 @@ fn vow_of_malice_and_spectral_grasp_protect_the_auras_current_controller() {
 #[test]
 fn sphinxs_decree_preserves_each_opponents_next_turn_expiry() {
     let mut scenario = table(3);
-    let decree = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Sphinx's Decree",
-            false,
-            "Each opponent can't cast instant or sorcery spells during that player's next turn.",
-        )
-        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
-        .id();
-    lands(&mut scenario, P0, ManaColor::White, 2);
+    let decree = printed(&mut scenario, P0, "Sphinx's Decree", Zone::Hand);
+    for _ in 0..2 {
+        printed(&mut scenario, P0, "Plains", Zone::Battlefield);
+    }
+    let [p1_ritual, p2_ritual] = [P1, P2].map(|player| {
+        printed(&mut scenario, player, "Swamp", Zone::Battlefield);
+        printed(&mut scenario, player, "Dark Ritual", Zone::Hand)
+    });
+    printed(&mut scenario, P0, "Plains", Zone::Library);
+    for player in [P1, P2] {
+        printed(&mut scenario, player, "Swamp", Zone::Library);
+    }
     let mut runner = scenario.build();
     runner
         .cast(decree)
@@ -661,4 +665,52 @@ fn sphinxs_decree_preserves_each_opponents_next_turn_expiry() {
         })
         .collect();
     assert_eq!(restrictions, [(P1, P1), (P2, P2)]);
+
+    for (opponent, ritual) in [(P1, p1_ritual), (P2, p2_ritual)] {
+        runner.advance_to_end_step();
+        assert_eq!(runner.state().phase, Phase::End);
+        runner.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(runner.state().phase, Phase::PreCombatMain);
+        assert_eq!(runner.state().active_player, opponent);
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: opponent }
+        );
+        let err = runner
+            .act(GameAction::CastSpell {
+                object_id: ritual,
+                card_id: runner.state().objects[&ritual].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect_err("Decree must prevent the cast on this opponent's turn");
+        assert!(
+            matches!(
+                err,
+                EngineError::ActionNotAllowed(ref reason)
+                    if reason == "A temporary effect prevents you from casting spells this turn"
+            ),
+            "{err:?}"
+        );
+        assert_eq!(runner.state().objects[&ritual].zone, Zone::Hand);
+    }
+
+    pass_to(&mut runner, P1);
+    runner
+        .cast(p1_ritual)
+        .resolve()
+        .assert_zone(&[p1_ritual], Zone::Graveyard);
+    assert_priority(&runner);
+
+    runner.advance_to_end_step();
+    assert_eq!(runner.state().phase, Phase::End);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    pass_to(&mut runner, P2);
+    runner
+        .cast(p2_ritual)
+        .resolve()
+        .assert_zone(&[p2_ritual], Zone::Graveyard);
+    assert_priority(&runner);
 }

@@ -3705,6 +3705,9 @@ impl BlockDeclarationConstraints {
         best: &mut (Vec<(ObjectId, ObjectId)>, u32),
         upper_bound_memo: &mut HashMap<(usize, Vec<bool>), u32>,
     ) {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_blocker_requirement_search_node();
+
         // CR 509.1b: Each nonempty choice uses one distinct blocker. Once the
         // cap is filled, the only remaining legal choices are empty.
         let complete = index == self.choices.len() || remaining_blockers == 0;
