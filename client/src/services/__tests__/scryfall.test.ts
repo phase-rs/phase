@@ -2170,7 +2170,7 @@ describe("per-oracle printings shard loader", () => {
 
     await expect(loadOraclePrintings(DELVER_UPPER)).resolves.toEqual(d);
     expect(calledUrls(fetchMock)[1]).toBe(printingsShardUrl("e"));
-    // Exact-key lookup, as `printingsForOracle` does.
+    // Exact-key lookup, as `residentOraclePrintings` does.
     await expect(loadOraclePrintings(delverOracle)).resolves.toEqual([]);
   });
 

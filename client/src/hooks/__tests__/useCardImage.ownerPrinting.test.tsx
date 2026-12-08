@@ -557,7 +557,7 @@ describe("owner printing non-gating overlay", () => {
     env.installPrinting(P, "/viewer.jpg");
     env.installPrinting(O1, "/owner-a.jpg");
     vi.stubGlobal("caches", {
-      match: vi.fn(async (url: string) => json(url.includes("printings") ? env.data.catalog : env.data.main)),
+      match: vi.fn(async (url: string) => (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main))),
     });
     const hook = renderHook(() => env.useCardImage("Alpha", { oracleId: A, ownerPrinting: owner }));
     await waitFor(() => expect(hook.result.current.src).toBe("/owner-a.jpg"));
@@ -577,7 +577,7 @@ describe("owner printing non-gating overlay", () => {
     env.installPrinting(O1, "/owner-a.jpg");
     env.installPrinting(O1, "/owner-art.jpg", 0, "art_crop");
     vi.stubGlobal("caches", {
-      match: vi.fn(async (url: string) => json(url.includes("printings") ? env.data.catalog : env.data.main)),
+      match: vi.fn(async (url: string) => (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main))),
     });
     const preview = renderHook(() => env.useCardImage("Alpha", { oracleId: A, ownerPrinting: owner }));
     const tile = renderHook(() => env.useCardImage("Alpha", { oracleId: A, ownerPrinting: owner, size: "art_crop" }));
@@ -618,7 +618,7 @@ describe("owner printing non-gating overlay", () => {
     const env = await setup({ offline: true });
     env.installPrinting(P, "/viewer.jpg");
     vi.stubGlobal("caches", {
-      match: vi.fn(async (url: string) => json(url.includes("printings") ? env.data.catalog : env.data.main)),
+      match: vi.fn(async (url: string) => (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main))),
     });
     const hook = renderHook(() => env.useCardImage("Alpha", { oracleId: A, ownerPrinting: owner }));
 
@@ -721,7 +721,7 @@ describe("isolated owner catalog authority", () => {
     expect(env.service.resolveOracleIdSync("Alpha")).toBeNull();
     expect(env.service.isCardDataResident()).toBe(false);
     expect(env.fetcher.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.cache])).toEqual([
-      ["/scryfall-data.json", "no-store"], ["/scryfall-printings.json", "no-store"],
+      ["/scryfall-data.json", "no-store"], ["/scryfall-printings-shard-a.json", "no-store"],
     ]);
     expect(env.fetcher.mock.calls.every(([url]) => new URL(String(url)).searchParams.get("phase-owner-art") === "1")).toBe(true);
     expect(cache.open).not.toHaveBeenCalled();
@@ -742,7 +742,7 @@ describe("isolated owner catalog authority", () => {
     const env = await setup({ offline: true });
     env.installPrinting(P, "/viewer.jpg");
     env.installPrinting(O1, "/owner.jpg");
-    const cache = { match: vi.fn(async (url: string) => json(url.includes("printings") ? env.data.catalog : env.data.main)) };
+    const cache = { match: vi.fn(async (url: string) => (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main))) };
     vi.stubGlobal("caches", cache);
     const hook = renderHook(({ ref }: { ref?: PrintedRef }) =>
       env.useCardImage("Alpha", { ownerPrinting: owner, ownerPrintedRef: ref }), { initialProps: {} });
@@ -752,7 +752,7 @@ describe("isolated owner catalog authority", () => {
     hook.rerender({ ref: { oracle_id: A, face_name: "Alpha" } });
     await waitFor(() => expect(hook.result.current.src).toBe("/owner.jpg"));
     expect(env.fetcher).not.toHaveBeenCalled();
-    expect(cache.match.mock.calls.map(([url]) => url)).toEqual(["/scryfall-data.json", "/scryfall-printings.json"]);
+    expect(cache.match.mock.calls.map(([url]) => url)).toEqual(["/scryfall-data.json", "/scryfall-printings-shard-a.json"]);
   });
 
   it.each(["main", "catalog", "locale"] as const)("isolates throwing and rejecting readiness observers from canonical %s success", async (resource) => {
@@ -821,7 +821,7 @@ describe("normal history and admission boundary", () => {
             ? new Response(null, { status: 503 }) : json(catalogs().main),
         });
         const cachedRead = vi.fn(async (url: string) =>
-          url.includes("printings") ? env.gate.promise : json(env.data.main));
+          url.includes("printings") ? env.gate.promise.then(() => printingsFixtureResponse(env.data.catalog, url)!) : json(env.data.main));
         if (mode === "offline") vi.stubGlobal("caches", { match: cachedRead });
         env.preferences.setState({ artOverrides: {} });
         env.install(encodeCandidateKey("name_face", ["alpha", "alpha", "full_card", "normal"]), "/name.jpg", "TkFNRQ", "deck_library");
@@ -858,7 +858,7 @@ describe("normal history and admission boundary", () => {
         if (withOwner) {
           await waitFor(() => expect(mode === "offline"
             ? cachedRead.mock.calls.some(([url]) => url.includes("printings"))
-            : env.fetcher.mock.calls.some(([url]) => String(url).includes("scryfall-printings.json")))
+            : env.fetcher.mock.calls.some(([url]) => String(url).includes("scryfall-printings-shard-a.json")))
             .toBe(true));
           expect(env.ownerCalls()).toEqual([]);
         }
@@ -890,7 +890,7 @@ describe("normal history and admission boundary", () => {
       const env = await setup({ offline: true });
       env.preferences.setState({ artOverrides: {} });
       const cachedRead = vi.fn(async (url: string) =>
-        url.includes("printings") ? env.gate.promise : json(env.data.main));
+        url.includes("printings") ? env.gate.promise.then(() => printingsFixtureResponse(env.data.catalog, url)!) : json(env.data.main));
       vi.stubGlobal("caches", { match: cachedRead });
       const publications: unknown[] = [];
       env.install(encodeCandidateKey("name_face", ["alpha", "alpha", "full_card", "normal"]), "/name.jpg", "TkFNRQ", "deck_library");
@@ -1082,7 +1082,7 @@ describe("owner authority invalidation", () => {
   it("keeps ordinary art during a pending exact lookup and discards a superseded provenance lookup", async () => {
     const env = await setup({ offline: true });
     vi.stubGlobal("caches", { match: vi.fn(async (url: string) =>
-      json(url.includes("printings") ? env.data.catalog : env.data.main)) });
+      (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main))) });
     env.installPrinting(P, "/viewer.jpg");
     const entered = deferred<void>();
     const release = deferred<void>();
@@ -1131,7 +1131,7 @@ describe("owner authority invalidation", () => {
   it("returns ordinary failure and reload behavior after automatic exact art exhausts offline", async () => {
     const env = await setup({ offline: true });
     vi.stubGlobal("caches", { match: vi.fn(async (url: string) =>
-      json(url.includes("printings") ? env.data.catalog : env.data.main)) });
+      (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main))) });
     env.installPrinting(P, "/viewer.jpg");
     env.installPrinting(O1, "/exact.jpg");
     const hook = renderHook(() => env.useCardImage("Alpha", {
@@ -1153,7 +1153,7 @@ describe("owner authority invalidation", () => {
   it("shows the CardImage placeholder after one error on shared automatic and viewer art", async () => {
     const env = await setup({ offline: true });
     vi.stubGlobal("caches", { match: vi.fn(async (url: string) =>
-      json(url.includes("printings") ? env.data.catalog : env.data.main)) });
+      (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main))) });
     env.preferences.setState({
       artOverrides: { [A]: { scryfallId: O1, setCode: "own", collectorNumber: "01" } },
     });
@@ -1266,7 +1266,7 @@ describe("owner authority invalidation", () => {
     env.preferences.setState({ artOverrides: {} });
     env.install(encodeCandidateKey("name_face", ["alpha", "alpha", "full_card", "normal"]), "/normal.jpg", "TkFNRQ", "deck_library");
     env.installPrinting(O1, "/owner.jpg");
-    vi.stubGlobal("caches", { match: vi.fn(async (url: string) => json(url.includes("printings") ? env.data.catalog : env.data.main)) });
+    vi.stubGlobal("caches", { match: vi.fn(async (url: string) => (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main))) });
     const hook = renderHook(({ identified }) => env.useCardImage("Alpha", {
       ownerPrinting: owner,
       ownerPrintedRef: identified ? { oracle_id: A, face_name: "Alpha" } : undefined,
@@ -1347,7 +1347,7 @@ describe("owner acquisition policy transitions", () => {
     await waitFor(() => expect(hooks.every((hook) => hook.result.current.src === "/owner.jpg")).toBe(true));
     const requests = env.fetcher.mock.calls.filter(([url]) => String(url).includes("phase-owner-art"));
     expect(requests.map(([url, init]) => [new URL(String(url)).pathname, init?.cache]).sort()).toEqual([
-      ["/scryfall-data.json", "no-store"], ["/scryfall-printings.json", "no-store"],
+      ["/scryfall-data.json", "no-store"], ["/scryfall-printings-shard-a.json", "no-store"],
     ]);
     expect(env.service.resolveOracleIdSync("Alpha")).toBeNull();
     expect(env.service.isCardDataResident()).toBe(false);
@@ -1458,7 +1458,7 @@ describe("owner private resource retention", () => {
     const original = env.fetcher.getMockImplementation()!;
     let catalogsRequested = 0;
     env.fetcher.mockImplementation(async (input, init) => {
-      if (String(input).includes("scryfall-printings") && ++catalogsRequested > 1) return json(env.data.catalog);
+      if (String(input).includes("scryfall-printings") && ++catalogsRequested > 1) return printingsFixtureResponse(env.data.catalog, String(input))!;
       return original(input, init);
     });
     vi.useFakeTimers();
@@ -1524,7 +1524,7 @@ it("releases private resources when carrier identity withdraws admission without
   env.install(encodeCandidateKey("name_face", ["alpha", "alpha", "full_card", "normal"]), "/normal.jpg", "Tk9STUFM", "deck_library");
   env.installPrinting(O1, "/owner.jpg");
   const cache = vi.fn(async (url: string) => cache.mock.calls.length <= 2
-    ? json(url.includes("printings") ? env.data.catalog : env.data.main) : undefined);
+    ? (printingsFixtureResponse(env.data.catalog, url) ?? json(env.data.main)) : undefined);
   vi.stubGlobal("caches", { match: cache });
   vi.useFakeTimers();
   const hook = renderHook(({ identified }) => env.useCardImage("Alpha", {
@@ -1549,3 +1549,31 @@ it("releases private resources when carrier identity withdraws admission without
   reader.release();
 });
 
+describe("owner printing canonical arrival", () => {
+  it("a canonical list arriving after a private admission does not change the image", async () => {
+    const env = await setup();
+    env.preferences.setState({ artOverrides: {}, artChain: [] });
+    env.installPrinting(O1, "/owner.jpg");
+    const seen: Array<string | null> = [];
+    const hook = renderHook(() => {
+      const value = env.useCardImage("Alpha", { oracleId: A, ownerPrinting: owner });
+      if (seen[seen.length - 1] !== value.src) seen.push(value.src);
+      return value;
+    });
+    await waitFor(() => expect(hook.result.current.src).toBe("/owner.jpg"));
+    const before = seen.length;
+    let list: PrintingEntry[] = [];
+    await act(async () => { list = await env.service.getCardPrintings(A); });
+    await settle();
+    hook.rerender();
+    await settle();
+    // Reach guard: the canonical shard read happened and its list holds the owner's printing.
+    expect(env.fetcher.mock.calls.some(([url]) => {
+      const u = new URL(String(url), "http://localhost/");
+      return u.pathname === "/scryfall-printings-shard-a.json" && !u.searchParams.has("phase-owner-art");
+    })).toBe(true);
+    expect(list.map((p) => p.id)).toContain(O1);
+    expect(seen.slice(before).every((src) => src === "/owner.jpg")).toBe(true);
+    expect(hook.result.current.src).toBe("/owner.jpg");
+  });
+});

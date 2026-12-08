@@ -338,8 +338,9 @@ export function loadPrintingsData(): Promise<PrintingsDataMap | null> {
  *    the visual-pack membership planners (`planCuratedPack`, `planMembership`).
  *    Per-card printing decisions never make it resident: they read one oracle's
  *    list through `getCardPrintings`, which is that oracle's shard unless a
- *    planner has made the catalog resident (owner-art admission fetches a
- *    private copy that never becomes resident).
+ *    planner has made the catalog resident. Owner-art admission reads the same
+ *    resident data, and otherwise a private copy of the oracle's list from its
+ *    shard, which never becomes resident.
  *
  * So a user who has not selected a visual pack can play a whole game, with any
  * art preferences, and still have the printings map unloaded — and this stays
@@ -498,10 +499,6 @@ export function hasAlternatePrintingsSync(oracleId: string): boolean {
   return selectablePrintings(residentOraclePrintings(oracleId) ?? []).length > 1;
 }
 
-function printingsForOracle(data: PrintingsDataMap | null, oracleId: string): PrintingEntry[] {
-  return selectablePrintings(data?.[oracleId] ?? []);
-}
-
 /**
  * One oracle's selectable printings: the single per-oracle authority for every
  * per-card printing decision. Reads the resident list (see
@@ -524,15 +521,42 @@ export function printingsShardUrl(shardKey: string): string {
 type PrintingsShard = Record<string, PrintingEntry[]>;
 
 /**
- * The fixed bound on parsed shards held at once (shard loads in flight). At
- * prefix width 1 the largest shard peaks at about 12 MB while it parses.
+ * The fixed bound on parsed shards held at once (shard reads in flight). One
+ * slot pool (`printingsShardSlots`) serves both the canonical shard loader and
+ * the owner-art reader's private shard reads, so together they read at most
+ * this many shards at once. At prefix width 1 the largest shard peaks at about
+ * 12 MB while it parses.
  */
 const PRINTINGS_SHARD_LOAD_LIMIT = 2;
 
+/** A fixed number of concurrent shard reads; a waiter takes the next free slot, first come first served. */
+interface ShardSlots {
+  acquire(): Promise<void>;
+  release(): void;
+}
+
+function shardSlots(limit: number): ShardSlots {
+  let running = 0;
+  const queue: Array<() => void> = [];
+  return {
+    acquire() {
+      if (running < limit) {
+        running += 1;
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => queue.push(resolve));
+    },
+    release() {
+      const next = queue.shift();
+      if (next) next();
+      else running -= 1;
+    },
+  };
+}
+
 const oraclePrintingsResolved = new Map<string, PrintingEntry[]>();
 const printingsShardLoads = new Map<string, Promise<PrintingsShard | null>>();
-let printingsShardLoadsRunning = 0;
-const printingsShardLoadQueue: Array<() => void> = [];
+const printingsShardSlots = shardSlots(PRINTINGS_SHARD_LOAD_LIMIT);
 
 /** A shard: an object (empty allowed) whose every key belongs to `shardKey`. */
 function isPrintingsShard(value: unknown, shardKey: string): value is PrintingsShard {
@@ -541,32 +565,18 @@ function isPrintingsShard(value: unknown, shardKey: string): value is PrintingsS
       printingsShardKey(oracleId) === shardKey && isPrintingsList(printings));
 }
 
-function acquirePrintingsShardSlot(): Promise<void> {
-  if (printingsShardLoadsRunning < PRINTINGS_SHARD_LOAD_LIMIT) {
-    printingsShardLoadsRunning += 1;
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => printingsShardLoadQueue.push(resolve));
-}
-
-function releasePrintingsShardSlot(): void {
-  const next = printingsShardLoadQueue.shift();
-  if (next) next();
-  else printingsShardLoadsRunning -= 1;
-}
-
 function loadPrintingsShard(shardKey: string): Promise<PrintingsShard | null> {
   const loading = printingsShardLoads.get(shardKey);
   if (loading) return loading;
   const pending = (async () => {
-    await acquirePrintingsShardSlot();
+    await printingsShardSlots.acquire();
     try {
       const response = await fetch(printingsShardUrl(shardKey));
       if (!response.ok) return null;
       const data: unknown = await response.json();
       return isPrintingsShard(data, shardKey) ? data : null;
     } finally {
-      releasePrintingsShardSlot();
+      printingsShardSlots.release();
     }
   })()
     .catch(() => null);
@@ -600,6 +610,8 @@ export async function loadOraclePrintings(oracleId: string): Promise<PrintingEnt
   if (!shard) return [];
   const printings = Object.hasOwn(shard, oracleId) ? shard[oracleId] : [];
   oraclePrintingsResolved.set(oracleId, printings);
+  // Owner-art readers prefer a retained list to their private copy.
+  notifyOwnerArtReadiness();
   return printings;
 }
 
@@ -1756,7 +1768,9 @@ function notifyOwnerArtReadiness(): void {
     ownerIndexedMain = null;
     ownerFoldedIndex = null;
   }
-  if (printingsDataResolved) ownerPrintings.snapshot = null;
+  if (printingsDataResolved) {
+    for (const shard of ownerPrintingsShards.values()) shard.resource.snapshot = null;
+  }
   if (singletonPrintingsResolved) ownerSingletons.snapshot = null;
   if (localeArtResolved) {
     const resource = ownerLocales.get(localeArtResolved.lang);
@@ -1788,7 +1802,41 @@ function emptyOwnerResource<T>(): OwnerResource<T> {
 }
 
 const ownerMain = emptyOwnerResource<ScryfallDataMap>();
-const ownerPrintings = emptyOwnerResource<PrintingsDataMap>();
+
+/**
+ * One private printings resource per printings shard. Its snapshot keeps only
+ * the lists of the oracles admitted through it (`wanted`), each as the shard
+ * stores it (`[]` for an oracle the shard lacks); the parsed shard is dropped
+ * once those lists are taken. An admitted list keeps its identity when later
+ * oracles join the snapshot.
+ */
+interface OwnerPrintingsShard {
+  resource: OwnerResource<ReadonlyMap<string, PrintingEntry[]>>;
+  wanted: Set<string>;
+}
+
+const ownerPrintingsShards = new Map<string, OwnerPrintingsShard>();
+
+function ownerShardSnapshot(owner: OwnerPrintingsShard, shard: PrintingsShard): ReadonlyMap<string, PrintingEntry[]> {
+  const lists = new Map(owner.resource.snapshot ?? []);
+  for (const oracleId of owner.wanted) {
+    if (!lists.has(oracleId)) lists.set(oracleId, Object.hasOwn(shard, oracleId) ? shard[oracleId] : []);
+  }
+  return lists;
+}
+
+/**
+ * The oracle's printings list for owner admission: resident canonical data
+ * (`residentOraclePrintings`) supersedes the private shard snapshot. `[]` when
+ * no shard can hold the id; `undefined` while nothing holds the list.
+ */
+function ownerOraclePrintings(oracleId: string): PrintingEntry[] | undefined {
+  const resident = residentOraclePrintings(oracleId);
+  if (resident) return resident;
+  const shardKey = printingsShardKey(oracleId);
+  if (shardKey === null) return [];
+  return ownerPrintingsShards.get(shardKey)?.resource.snapshot?.get(oracleId);
+}
 const ownerSingletons = emptyOwnerResource<Record<string, unknown>>();
 const ownerLocales = new Map<string, OwnerResource<Map<string, LocalizedArtEntry>>>();
 const ownerSnapshotIds = new WeakMap<object, number>();
@@ -1835,60 +1883,47 @@ function retainOwnerResource<T>(
   };
 }
 
+interface OwnerAcquisitionOptions<T> {
+  /** Whether a snapshot answers this caller; by default any snapshot does. */
+  covers?: (snapshot: T) => boolean;
+  /** The slot pool this acquisition holds while it reads and parses. */
+  slots?: ShardSlots;
+}
+
 async function prepareOwnerResource<T>(
   resource: OwnerResource<T>,
   url: string,
   offline: boolean,
-  resident: () => T | null,
+  resident: () => boolean,
   parse: (value: unknown) => T | null,
+  options: OwnerAcquisitionOptions<T> = {},
 ): Promise<void> {
   if (resident()) {
     resource.snapshot = null;
     return;
   }
-  if (resource.snapshot || resource.consumers.size === 0) return;
+  const { covers = () => true, slots } = options;
+  const covered = () => resource.snapshot !== null && covers(resource.snapshot);
+  if (covered() || resource.consumers.size === 0) return;
   if (resource.pending) {
     const outcome = await resource.pending;
     if (
       (outcome === "cache-only" && !offline && hasOnlineOwnerConsumer(resource)
-        || outcome === "discarded" && resource.consumers.size > 0)
-      && !resource.snapshot && !resident()
+        || outcome === "discarded" && resource.consumers.size > 0
+        || outcome === "ready")
+      && !covered() && !resident()
     ) {
-      await prepareOwnerResource(resource, url, offline, resident, parse);
+      await prepareOwnerResource(resource, url, offline, resident, parse, options);
     }
     return;
   }
   const pending = (async (): Promise<OwnerAcquisitionOutcome> => {
-    let snapshot: T | null = null;
-    let networkAttempted = false;
+    await slots?.acquire();
     try {
-      const cached = await globalThis.caches?.match(url);
-      if (resource.consumers.size === 0) return "discarded";
-      if (cached?.ok) snapshot = parse(await cached.json());
-    } catch {
-      // CacheStorage may be unavailable or denied. Reads never create a bucket.
+      return await acquireOwnerSnapshot(resource, url, offline, resident, parse);
+    } finally {
+      slots?.release();
     }
-    if (!snapshot && !offline && hasOnlineOwnerConsumer(resource) && !resident()) {
-      networkAttempted = true;
-      try {
-        const privateUrl = new URL(url, globalThis.location?.href ?? "http://localhost/");
-        privateUrl.searchParams.set("phase-owner-art", "1");
-        const response = await fetch(privateUrl.href, { cache: "no-store" });
-        if (resource.consumers.size === 0) return "discarded";
-        if (response.ok) snapshot = parse(await response.json());
-      } catch {
-        // A failed online attempt is retryable only on a new meaningful attempt.
-      }
-    }
-    if (resident()) {
-      resource.snapshot = null;
-      return "ready";
-    }
-    if (resource.consumers.size === 0) return "discarded";
-    if (!snapshot) return networkAttempted ? "unavailable" : "cache-only";
-    resource.snapshot = snapshot;
-    notifyOwnerArtReadiness();
-    return "ready";
   })();
   resource.pending = pending;
   try {
@@ -1898,16 +1933,63 @@ async function prepareOwnerResource<T>(
   }
 }
 
+async function acquireOwnerSnapshot<T>(
+  resource: OwnerResource<T>,
+  url: string,
+  offline: boolean,
+  resident: () => boolean,
+  parse: (value: unknown) => T | null,
+): Promise<OwnerAcquisitionOutcome> {
+  let snapshot: T | null = null;
+  let networkAttempted = false;
+  try {
+    const cached = await globalThis.caches?.match(url);
+    if (resource.consumers.size === 0) return "discarded";
+    if (cached?.ok) snapshot = parse(await cached.json());
+  } catch {
+    // CacheStorage may be unavailable or denied. Reads never create a bucket.
+  }
+  if (!snapshot && !offline && hasOnlineOwnerConsumer(resource) && !resident()) {
+    networkAttempted = true;
+    try {
+      const privateUrl = new URL(url, globalThis.location?.href ?? "http://localhost/");
+      privateUrl.searchParams.set("phase-owner-art", "1");
+      const response = await fetch(privateUrl.href, { cache: "no-store" });
+      if (resource.consumers.size === 0) return "discarded";
+      if (response.ok) snapshot = parse(await response.json());
+    } catch {
+      // A failed online attempt is retryable only on a new meaningful attempt.
+    }
+  }
+  if (resident()) {
+    resource.snapshot = null;
+    return "ready";
+  }
+  if (resource.consumers.size === 0) return "discarded";
+  if (!snapshot) return networkAttempted ? "unavailable" : "cache-only";
+  resource.snapshot = snapshot;
+  notifyOwnerArtReadiness();
+  return "ready";
+}
+
 /**
  * Owner admission reads resident canonical snapshots or isolated private snapshots.
  * It never starts/joins canonical loaders, writes their caches, or revalidates
  * persistent metadata. Cold online resources use a query-separated no-store URL;
- * offline resources use CacheStorage.match only. One private resource is shared
- * across mounts; canonical readiness supersedes and releases private duplicates.
+ * offline resources use CacheStorage.match only. Each private resource
+ * (scryfall-data, singletons, one per locale, one per printings shard) is shared
+ * across mounts; resident canonical data supersedes it, and a resident full
+ * catalog, scryfall-data map, singletons map or locale map also drops its
+ * snapshot. Printings are read per oracle: a resident list
+ * (`residentOraclePrintings`) first, otherwise the private resource of the
+ * oracle's shard, which keeps only the lists admitted through it and reads its
+ * shard in a slot of the pool it shares with the canonical shard loader
+ * (`PRINTINGS_SHARD_LOAD_LIMIT`); a reader leases one shard resource at a time.
  * Each reader retains its prepared resources until release(); its current locale
  * replaces the previous locale lease. Last-consumer release keeps settled data
  * for 2000 ms to cover rapid remounts/toggles, then drops snapshots, name indexes
- * and unused locale entries. In-flight completions with no consumers are discarded.
+ * and unused locale and printings-shard entries. In-flight completions with no
+ * consumers are discarded.
  * Online callers joining a cache-only miss coalesce one online acquisition;
  * failed online attempts do not automatically retry. Network permission is checked
  * against live consumers immediately before fetch, including caller connectivity.
@@ -1917,6 +1999,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
   const leases = new Map<object, () => void>();
   let offline = true;
   let localeLease: object | null = null;
+  let printingsLease: object | null = null;
   const retain = <T>(resource: OwnerResource<T>, onIdle: () => void) => {
     if (!leases.has(resource)) {
       leases.set(resource, retainOwnerResource(resource, consumer, () => !offline && canFetchNetwork(), onIdle));
@@ -1931,9 +2014,41 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
     }
     return ownerMain.snapshot;
   };
-  const catalogSnapshot = () => {
-    if (printingsDataResolved) ownerPrintings.snapshot = null;
-    return printingsDataResolved ?? ownerPrintings.snapshot;
+  const lookupOracle = (input: OwnerArtLookup, main: ScryfallDataMap | null): string | null => {
+    if (input.oracleId) return input.oracleId.toLowerCase();
+    let index = scryfallFoldedNameIndex;
+    if (main && main !== scryfallDataResolved) {
+      if (ownerIndexedMain !== main) {
+        ownerIndexedMain = main;
+        ownerFoldedIndex = buildFoldedNameIndex(main);
+      }
+      index = ownerFoldedIndex;
+    }
+    return lookupEntryByName(input.cardName, main, index)?.oracle_id.toLowerCase() ?? null;
+  };
+  const preparePrintings = async (oracleId: string, effectiveOffline: boolean) => {
+    const shardKey = residentOraclePrintings(oracleId) === undefined ? printingsShardKey(oracleId) : null;
+    let shard = shardKey === null ? undefined : ownerPrintingsShards.get(shardKey);
+    if (shardKey !== null && !shard) {
+      shard = { resource: emptyOwnerResource(), wanted: new Set() };
+      ownerPrintingsShards.set(shardKey, shard);
+    }
+    if (printingsLease && printingsLease !== shard?.resource) {
+      leases.get(printingsLease)?.();
+      leases.delete(printingsLease);
+      printingsLease = null;
+    }
+    if (shardKey === null || !shard) return;
+    const current = shard;
+    current.wanted.add(oracleId);
+    printingsLease = current.resource;
+    retain(current.resource, () => {
+      if (ownerPrintingsShards.get(shardKey) === current) ownerPrintingsShards.delete(shardKey);
+    });
+    await prepareOwnerResource(current.resource, printingsShardUrl(shardKey), effectiveOffline,
+      () => printingsDataResolved !== null,
+      (value) => isPrintingsShard(value, shardKey) ? ownerShardSnapshot(current, value) : null,
+      { covers: (lists) => lists.has(oracleId), slots: printingsShardSlots });
   };
   const localeSnapshot = (language: string) => {
     if (language === "en") return null;
@@ -1948,18 +2063,8 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
   return {
     read(input) {
       const main = mainSnapshot();
-      const catalog = catalogSnapshot();
-      let index = scryfallFoldedNameIndex;
-      if (!input.oracleId && main && main !== scryfallDataResolved) {
-        if (ownerIndexedMain !== main) {
-          ownerIndexedMain = main;
-          ownerFoldedIndex = buildFoldedNameIndex(main);
-        }
-        index = ownerFoldedIndex;
-      }
-      const oracleId = input.oracleId
-        ? input.oracleId.toLowerCase()
-        : lookupEntryByName(input.cardName, main, index)?.oracle_id.toLowerCase() ?? null;
+      const oracleId = lookupOracle(input, main);
+      const printings = oracleId ? ownerOraclePrintings(oracleId) : undefined;
       const entry = oracleId ? main?.[oracleId] : undefined;
       const namedFace = input.faceName ? entry?.face_names.indexOf(input.faceName.toLowerCase()) : undefined;
       const faceIndex = namedFace !== undefined && namedFace >= 0 ? namedFace : input.faceIndex;
@@ -1967,12 +2072,12 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
         ? singletonPrinting(singletonPrintingsResolved ?? ownerSingletons.snapshot, oracleId)
         : undefined;
       return {
-        key: JSON.stringify([oracleId, faceIndex, ownerSnapshotId(main), ownerSnapshotId(catalog),
+        key: JSON.stringify([oracleId, faceIndex, ownerSnapshotId(main), ownerSnapshotId(printingsDataResolved),
           ownerSnapshotId(localeSnapshot(input.language ?? "en")), ownerSnapshotId(singleton ?? null)]),
         singleton,
         oracleId,
         faceIndex,
-        printings: oracleId && catalog ? printingsForOracle(catalog, oracleId) : null,
+        printings: printings === undefined ? null : selectablePrintings(printings),
         isRotated: entry ? isSidewaysFace(entry, faceIndex) : false,
         isFlip: isFlipLayout(entry?.layout),
       };
@@ -1983,21 +2088,23 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
         ownerIndexedMain = null;
         ownerFoldedIndex = null;
       });
-      retain(ownerPrintings, () => {});
+      const requested = input.oracleId ? input.oracleId.toLowerCase() : null;
       await Promise.all([
         prepareOwnerResource(ownerMain, __SCRYFALL_DATA_URL__, input.offline,
-          () => scryfallDataResolved, admitScryfallDataMap),
-        prepareOwnerResource(ownerPrintings, __SCRYFALL_PRINTINGS_URL__, input.offline,
-          () => printingsDataResolved, (value) => isPrintingsDataMap(value) ? value : null),
+          () => scryfallDataResolved !== null, admitScryfallDataMap),
+        requested === null ? undefined : preparePrintings(requested, input.offline),
       ]);
+      // A name-only lookup learns its oracle from scryfall-data.
+      const resolved = requested ?? lookupOracle(input, mainSnapshot());
+      if (resolved !== null && resolved !== requested) await preparePrintings(resolved, input.offline);
       const source = input.finishedPrinting;
-      if (!source || printingsForOracle(catalogSnapshot(), input.oracleId?.toLowerCase() ?? "").some(
+      if (!source || selectablePrintings(ownerOraclePrintings(input.oracleId?.toLowerCase() ?? "") ?? []).some(
         (printing) => printing.set === source.setCode && printing.collector_number === source.collectorNumber,
       )) return;
       if (!leases.has(ownerMain)) return;
       retain(ownerSingletons, () => {});
       await prepareOwnerResource(ownerSingletons, __SCRYFALL_PRINTINGS_SINGLETONS_URL__, input.offline,
-        () => singletonPrintingsResolved, (value) => isNonEmptyRecord(value) ? value : null);
+        () => singletonPrintingsResolved !== null, (value) => isNonEmptyRecord(value) ? value : null);
     },
     async prepareLocale(language, effectiveOffline) {
       offline = effectiveOffline;
@@ -2020,7 +2127,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
       });
       await prepareOwnerResource(resource,
         __SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__.replace("{lng}", language), effectiveOffline,
-        () => localeArtResolved?.lang === language ? localeArtResolved.map : null,
+        () => localeArtResolved?.lang === language,
         (value) => value && typeof value === "object" && !Array.isArray(value) ? parseLocalizedArtMap(value) : null);
     },
     imageUrl(printing, faceIndex, size, language) {
@@ -2037,6 +2144,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
       for (const release of leases.values()) release();
       leases.clear();
       localeLease = null;
+      printingsLease = null;
     },
   };
 }
