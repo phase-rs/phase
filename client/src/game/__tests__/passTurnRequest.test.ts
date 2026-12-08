@@ -4,7 +4,7 @@ import type { InteractionSubmission, PriorityPassingMode } from "../../adapter/t
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
-import { dispatchAction, dispatchInteraction } from "../dispatch";
+import { dispatchAction, dispatchPassTurnInteraction } from "../dispatch";
 import { dispatchPassTurn } from "../passTurnRequest";
 
 // The request every mode sent before the reaction-aware Pass turn existed.
@@ -17,7 +17,7 @@ const OFFER = {
 
 vi.mock("../dispatch", () => ({
   dispatchAction: vi.fn(),
-  dispatchInteraction: vi.fn(async () => ({ status: "applied" })),
+  dispatchPassTurnInteraction: vi.fn(async () => undefined),
 }));
 
 const initialMode = usePreferencesStore.getState().priorityPassingMode;
@@ -33,12 +33,12 @@ async function press(mode: PriorityPassingMode) {
   const state = gameStateFactory.withPlayers(0, 1).priority(0).build();
   useGameStore.setState({ gameState: { ...state, derived: { ...state.derived, pass_turn_submission: OFFER } } });
   vi.mocked(dispatchAction).mockClear();
-  vi.mocked(dispatchInteraction).mockClear();
+  vi.mocked(dispatchPassTurnInteraction).mockClear();
   usePreferencesStore.setState({ priorityPassingMode: mode });
   await dispatchPassTurn();
   return {
     actions: vi.mocked(dispatchAction).mock.calls.map((call) => call[0]),
-    submissions: vi.mocked(dispatchInteraction).mock.calls.map((call) => call[0]),
+    submissions: vi.mocked(dispatchPassTurnInteraction).mock.calls.map((call) => call[0]),
   };
 }
 
@@ -90,18 +90,18 @@ describe("the Pass turn request each mode sends", () => {
     const modes: PriorityPassingMode[] = ["Standard", "FullControl", "SkipLowUseWindows", "AutoPass"];
     for (const mode of modes) {
       vi.mocked(dispatchAction).mockClear();
-      vi.mocked(dispatchInteraction).mockClear();
+      vi.mocked(dispatchPassTurnInteraction).mockClear();
       usePreferencesStore.setState({ priorityPassingMode: mode });
       await dispatchPassTurn();
       if (mode === "SkipLowUseWindows") {
         // Fewer stops echoes the engine's own submission; no raw request.
-        expect(vi.mocked(dispatchInteraction).mock.calls.map((call) => call[0])).toEqual([OFFER]);
+        expect(vi.mocked(dispatchPassTurnInteraction).mock.calls.map((call) => call[0])).toEqual([OFFER]);
         expect(dispatchAction).not.toHaveBeenCalled();
       } else {
         expect(vi.mocked(dispatchAction).mock.calls.map((call) => call[0])).toEqual(
           [{ type: "SetAutoPass", data: { mode: BASE_REQUEST } }],
         );
-        expect(dispatchInteraction).not.toHaveBeenCalled();
+        expect(dispatchPassTurnInteraction).not.toHaveBeenCalled();
       }
     }
   });

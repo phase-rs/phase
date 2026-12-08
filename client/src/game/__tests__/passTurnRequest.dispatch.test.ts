@@ -229,24 +229,25 @@ describe("dispatchPassTurn on Fewer stops", () => {
   });
 
   it("does not rebind the press to a new window that an action queued ahead of its admission opens", async () => {
-    // Another action reaches the engine while the press is on its way, and its
-    // board is a new window with its own offer.
-    let windows = 0;
-    const { interactions, actions, release } = seed(clicked, {
-      held: true,
-      refuse: STALE,
-      after: () => newerBoard({ derived: { priority_window_identity: windows } }),
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const change = newerBoard({ derived: { priority_window_identity: 3 } });
+    const { adapter, interactions, actions } = seed(clicked, { after: () => change });
+    vi.mocked(adapter.submitAction).mockImplementation(async (action) => {
+      actions.push(action);
+      await gate;
+      return { events: [] };
     });
+    const preference = dispatchAction({ type: "SetPhaseStops", data: { stops: [] } });
     const sent = dispatchPassTurn();
     await flush();
-    windows = 3;
-    await dispatchAction({ type: "SetPhaseStops", data: { stops: [] } });
-    expect(useGameStore.getState().gameState?.derived?.priority_window_identity).toBe(3);
+    expect(interactions).toEqual([]);
     release();
+    await preference;
     await expect(sent).resolves.toBeUndefined();
 
     expect(actions.map((action) => action.type)).toEqual(["SetPhaseStops"]);
-    expect(interactions).toEqual([OFFER]);
+    expect(interactions).toEqual([]);
     expect(useGameStore.getState().gameState?.derived?.priority_window_identity).toBe(3);
     expect(useAppNotificationStore.getState().notification).toBeNull();
     expect(isAutomaticPassHeld()).toBe(false);
@@ -260,7 +261,7 @@ describe("dispatchPassTurn on Fewer stops", () => {
     release();
     await expect(sent).resolves.toBeUndefined();
 
-    // A non-stale refusal is reported by `dispatchInteraction`, not swallowed.
+    // A non-stale refusal is reported by the queued dispatch, not swallowed.
     expect(useAppNotificationStore.getState().notification).toMatchObject({ description: "refused" });
     expect(useGameStore.getState().gameState).toBe(clicked);
     expect(interactions).toEqual([OFFER]);

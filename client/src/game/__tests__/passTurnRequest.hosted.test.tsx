@@ -1,0 +1,222 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createRef } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { GameEvent, GameState, InteractionSubmission } from "../../adapter/types";
+import { PROTOCOL_VERSION, WebSocketAdapter } from "../../adapter/ws-adapter";
+import * as choreography from "../../animation/choreography";
+import { AnimationOverlay } from "../../components/animation/AnimationOverlay";
+import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
+import { useAnimationStore } from "../../stores/animationStore";
+import { useAppNotificationStore } from "../../stores/appToastStore";
+import { useGameStore } from "../../stores/gameStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useUiStore } from "../../stores/uiStore";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
+import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { resetStackThroughput } from "../../utils/stackThroughput";
+import { isAutomaticPassHeld } from "../automaticPassHold";
+import { abandonPendingDispatches, dispatchActionForGameSession, isDispatchIdle } from "../dispatch";
+import { dispatchPassTurn } from "../passTurnRequest";
+
+vi.mock("idb-keyval", () => ({
+  createStore: vi.fn(() => ({})),
+  del: vi.fn().mockResolvedValue(undefined),
+  get: vi.fn().mockResolvedValue(undefined),
+  set: vi.fn().mockResolvedValue(undefined),
+}));
+
+// Only the socket is simulated: the production adapter owns its real single
+// submission slot, acknowledgment handling and suppression of self stateChanged.
+class HostedSocket extends EventTarget {
+  static OPEN = 1;
+  static CLOSED = 3;
+  static last: HostedSocket;
+  readyState = HostedSocket.OPEN;
+  binaryType = "blob";
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  send = vi.fn();
+  close = vi.fn();
+
+  constructor() {
+    super();
+    HostedSocket.last = this;
+  }
+
+  deliver(frame: unknown) {
+    const data = JSON.stringify(frame);
+    const handler = this.onmessage;
+    this.onmessage = null;
+    this.dispatchEvent(new MessageEvent("message", { data }));
+    this.onmessage = handler;
+    handler?.({ data });
+  }
+}
+
+const OFFER = {
+  interactionId: "pass-turn.0.1" as InteractionSubmission["interactionId"],
+  response: { type: "choose", data: { choiceId: "pass-turn.0.1.pass-turn" } },
+} as InteractionSubmission;
+const REPLACEMENT = {
+  interactionId: "pass-turn.0.2" as InteractionSubmission["interactionId"],
+  response: { type: "choose", data: { choiceId: "pass-turn.0.2.pass-turn" } },
+} as InteractionSubmission;
+const bolt = gameObjectFactory.instant().named("Lightning Bolt").ownedBy(1).withId(91).build({ zone: "Stack" });
+const board = gameStateFactory.withPlayers(0, 1).withObjects(bolt)
+  .withStack(buildStackEntry({ id: 501, source_id: bolt.id, controller: 1 }))
+  .activePlayer(1).priority(0).onTurn(3).build();
+const offered: GameState = { ...board, derived: { ...board.derived, pass_turn_submission: OFFER } };
+const resolved = gameStateFactory.withPlayers({ id: 0, life: 17 }, { id: 1, graveyard: [bolt.id] })
+  .withObjects(gameObjectFactory.instant().named("Lightning Bolt").ownedBy(1).withId(bolt.id).inGraveyard().build())
+  .activePlayer(1).priority(0).onTurn(3).build();
+const resolution: GameEvent[] = [
+  { type: "DamageDealt", data: { source_id: bolt.id, target: { Player: 0 }, amount: 3, is_combat: false } },
+  { type: "LifeChanged", data: { player_id: 0, amount: -3 } },
+  { type: "ZoneChanged", data: { object_id: bolt.id, from: "Stack", to: "Graveyard" } },
+];
+
+async function flush() {
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+}
+
+function Keyboard() {
+  useKeyboardShortcuts();
+  return null;
+}
+
+let adapter: WebSocketAdapter | undefined;
+const initialPreferences = usePreferencesStore.getState();
+
+async function host() {
+  adapter = new WebSocketAdapter("wss://localhost:9374/ws", "join",
+    { main_deck: [], sideboard: [] }, "GAME01", undefined, undefined, undefined,
+    { stateCodecSessionProvider: null });
+  const initialized = adapter.initialize();
+  await flush();
+  const socket = HostedSocket.last;
+  socket.deliver({ type: "ServerHello", data: {
+    server_version: "0.0.0-test", build_commit: "test", protocol_version: PROTOCOL_VERSION, mode: "Full",
+  } });
+  await flush();
+  socket.deliver({ type: "GameStarted", data: { state_revision: 1, state: offered, your_player: 0 } });
+  await initialized;
+  useGameStore.setState({ adapter, gameMode: "online", gameId: null, pendingUndoId: null });
+  useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
+  const selfUpdates = vi.fn();
+  adapter.onEvent((event) => { if (event.type === "stateChanged") selfUpdates(event); });
+  const submit = vi.spyOn(adapter, "submitInteraction");
+  return { adapter, socket, selfUpdates, submit };
+}
+
+function acknowledge(socket: HostedSocket, state: GameState, revision: number, events: GameEvent[] = []) {
+  socket.deliver({ type: "StateUpdate", data: { state_revision: revision, state, events, legal_actions: [] } });
+}
+
+function submissions(socket: HostedSocket) {
+  return socket.send.mock.calls.map(([raw]) => JSON.parse(raw as string) as {
+    type: string; data: { submission?: InteractionSubmission };
+  }).filter((frame) => frame.type === "Action" || frame.type === "Interaction");
+}
+
+beforeEach(() => {
+  vi.stubGlobal("WebSocket", HostedSocket);
+  abandonPendingDispatches();
+  useGameStore.getState().reset();
+  useAppNotificationStore.setState({ notification: null, expiresAt: 0 });
+  useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false, actionPending: false });
+  useUiStore.setState({ pendingAbilityChoice: null, helpSheetOpen: false });
+  usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows", animationSpeedMultiplier: 1,
+    cardAnimationStyle: "classic", vfxQuality: "minimal" });
+  resetStackThroughput();
+});
+
+afterEach(() => {
+  cleanup();
+  abandonPendingDispatches();
+  adapter?.dispose();
+  adapter = undefined;
+  useGameStore.getState().reset();
+  usePreferencesStore.setState(initialPreferences);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("hosted Pass turn", () => {
+  it.each([false, true])("F2: Enter queues behind a preference write (replacement=%s)", async (replace) => {
+    const { adapter, socket, submit, selfUpdates } = await host();
+    render(<Keyboard />);
+    const preference = dispatchActionForGameSession({ type: "SetPriorityPassingMode", data: { mode: "Standard" } },
+      adapter, useGameStore.getState().gameSessionGeneration, 0);
+    await flush();
+    expect(submissions(socket).map((frame) => frame.type)).toEqual(["Action"]);
+    const captured = useGameStore.getState().gameState?.derived?.pass_turn_submission;
+
+    fireEvent.keyDown(document.body, { key: "Enter", code: "Enter" });
+    await flush();
+    expect(submit).not.toHaveBeenCalled();
+    expect(isAutomaticPassHeld()).toBe(true);
+    expect(useAppNotificationStore.getState().notification).toBeNull();
+
+    const afterPreference = replace
+      ? { ...offered, derived: { ...offered.derived, pass_turn_submission: REPLACEMENT } }
+      : { ...offered, priority_passing_modes: { 0: "Standard" as const } };
+    acknowledge(socket, afterPreference, 2);
+    await preference;
+    await flush();
+    if (replace) {
+      expect(submit).not.toHaveBeenCalled();
+      expect(submissions(socket).map((frame) => frame.type)).toEqual(["Action"]);
+      expect(useGameStore.getState().gameState?.derived?.pass_turn_submission).toEqual(REPLACEMENT);
+      expect(useGameStore.getState().gameState?.stack).toEqual(offered.stack);
+      expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+    } else {
+      expect(submit).toHaveBeenCalledExactlyOnceWith(OFFER, 0);
+      // The adapter receives the captured object itself, not a rebuilt equivalent.
+      expect(submit.mock.calls[0][0]).toBe(captured);
+      expect(submissions(socket).map((frame) => frame.type)).toEqual(["Action", "Interaction"]);
+      expect(submissions(socket)[1].data.submission).toEqual(OFFER);
+      acknowledge(socket, afterPreference, 3);
+      await flush();
+    }
+    expect(isDispatchIdle()).toBe(true);
+    expect(isAutomaticPassHeld()).toBe(false);
+    expect(selfUpdates).not.toHaveBeenCalled();
+    expect(useAppNotificationStore.getState().notification).toBeNull();
+  });
+
+  it("F3: a bound Pass turn presents Lightning Bolt damage once before committing its board", async () => {
+    const { socket, submit, selfUpdates } = await host();
+    vi.useFakeTimers();
+    const present = vi.spyOn(choreography, "presentEffect");
+    render(<AnimationOverlay containerRef={createRef<HTMLDivElement>()} />);
+    let pressed!: Promise<void>;
+    await act(async () => {
+      pressed = dispatchPassTurn();
+      await flush();
+      acknowledge(socket, resolved, 2, resolution);
+      await flush();
+    });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(OFFER, 0);
+    expect(present.mock.calls.filter(([effect]) => effect.event.type === "DamageDealt")
+      .map(([effect]) => effect.event)).toEqual([resolution[0]]);
+    expect(screen.getAllByText("-3")).toHaveLength(1);
+    expect(useAnimationStore.getState().activeStep).not.toBeNull();
+    expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+    expect(useGameStore.getState().gameState?.stack).toEqual(offered.stack);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await pressed;
+    expect(useGameStore.getState().gameState?.players[0].life).toBe(17);
+    expect(useGameStore.getState().gameState?.stack).toEqual([]);
+    expect(useGameStore.getState().gameState?.objects[bolt.id].zone).toBe("Graveyard");
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+    expect(present.mock.calls.filter(([effect]) => effect.event.type === "DamageDealt")).toHaveLength(1);
+    expect(useGameStore.getState().eventHistory.filter((event) => event.type === "DamageDealt")).toEqual([resolution[0]]);
+    expect(submissions(socket).map((frame) => frame.type)).toEqual(["Interaction"]);
+    expect(selfUpdates).not.toHaveBeenCalled();
+  });
+});

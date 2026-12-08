@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
-import { dispatchAction, dispatchInteraction } from "../../game/dispatch";
+import { dispatchAction, dispatchPassTurnInteraction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -26,8 +26,8 @@ vi.mock("../../game/dispatch", async (importOriginal) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
   });
-  const dispatchInteraction = vi.fn(async () => ({ status: "applied" }) as const);
-  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchInteraction };
+  const dispatchPassTurnInteraction = vi.fn(async () => undefined);
+  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchPassTurnInteraction };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
@@ -41,7 +41,7 @@ const PASS_TURN = {
 /** The actions sent, in order. */
 const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action);
 /** The interaction submissions sent, in order. */
-const submitted = () => vi.mocked(dispatchInteraction).mock.calls.map((call) => call[0]);
+const submitted = () => vi.mocked(dispatchPassTurnInteraction).mock.calls.map((call) => call[0]);
 
 function Harness() {
   useKeyboardShortcuts();
@@ -92,7 +92,7 @@ function mountSeat(seat: number, state: GameState, view: ViewerInteraction | nul
 
 beforeEach(() => {
   vi.mocked(dispatchAction).mockClear();
-  vi.mocked(dispatchInteraction).mockClear();
+  vi.mocked(dispatchPassTurnInteraction).mockClear();
 });
 
 afterEach(() => {

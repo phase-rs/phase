@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, InteractionSubmission, PriorityPassingMode } from "../../../adapter/types";
-import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
+import { dispatchAction, dispatchPassTurnInteraction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -25,8 +25,8 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
   });
-  const dispatchInteraction = vi.fn(async () => ({ status: "applied" }) as const);
-  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchInteraction, dispatchResolveAll: vi.fn() };
+  const dispatchPassTurnInteraction = vi.fn(async () => undefined);
+  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchPassTurnInteraction, dispatchResolveAll: vi.fn() };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
@@ -66,7 +66,7 @@ function seatLocalPlayer(seat: number, state: GameState) {
 
 beforeEach(() => {
   vi.mocked(dispatchAction).mockClear();
-  vi.mocked(dispatchInteraction).mockClear();
+  vi.mocked(dispatchPassTurnInteraction).mockClear();
 });
 
 afterEach(() => {
@@ -78,7 +78,7 @@ afterEach(() => {
 /** The actions sent, in order. */
 const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action);
 /** The interaction submissions sent, in order. */
-const submitted = () => vi.mocked(dispatchInteraction).mock.calls.map((call) => call[0]);
+const submitted = () => vi.mocked(dispatchPassTurnInteraction).mock.calls.map((call) => call[0]);
 
 describe("ActionButton secondary Pass sends the shared Pass-turn request", () => {
   it.each(["Standard", "FullControl", "AutoPass"] as PriorityPassingMode[])("%s sends the unchanged raw request", async (mode) => {
