@@ -777,6 +777,22 @@ test("1440x900 8 seats split: the lands and support summaries stay on one line",
   for (const [lands, support] of tops) expect(support, "support summary top").toBeLessThanOrEqual(lands + 24);
 });
 
+// A column showing only its lands summary keeps the summary's width: the support cards beside it must not be drawn over it.
+for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
+  test(`8 seats split ${width}x${height}: no support card lies over a lands summary`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 8, layout: "split", display: "full_card", tapRotation: "mtga", creatures: 2, tapped: "none", extras: { moreLands: 4, moreArtifacts: 1, commander: true } });
+    await page.waitForTimeout(3000);
+    const covered = await page.evaluate(() => Array.from(document.querySelectorAll('[data-testid^="player-area-"]:not([data-testid="player-area-0"]) [data-debug-label="Middle Row"]'), (row) => {
+      const summary = row.querySelector(':scope > [data-debug-label="Lands"] [data-zone-summary] button')!.getBoundingClientRect();
+      return Array.from(row.querySelectorAll(':scope > [data-debug-label="Support"] [data-permanent-card]'), (card) => card.getBoundingClientRect())
+        .reduce((most, card) => Math.max(most, Math.min(summary.right, card.right) - Math.max(summary.left, card.left)), 0);
+    }));
+    expect(covered, "one lands summary per opponent").toHaveLength(7);
+    expect(Math.max(...covered), "px of a summary under a support card").toBeLessThanOrEqual(0.5);
+  });
+}
+
 // Hit areas are unchanged by the tilt reserve: a tapped (tilted) card is hit anywhere inside its rotated rectangle, by mouse and by
 // touch, and the point just outside a corner (inside the old bounding box) is not that card. The probe points are derived from the
 // painted box and the tap angle, as in measureSeats.

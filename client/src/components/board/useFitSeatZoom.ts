@@ -74,7 +74,7 @@ const layoutPreferences = () => {
 const SETTLE_MS = 900;
 
 /** The data attributes styles select a seat's insides by; the still copy of a seat keeps these and no other. */
-const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface)/;
+const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface|zone-summary)/;
 /** What the first-run hint counts as something painted (useNudgeYieldsToOpponentRows); in the copy each is marked as a surface. */
 const COPIED_SURFACES = "[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock]";
 

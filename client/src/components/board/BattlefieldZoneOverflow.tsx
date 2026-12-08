@@ -520,6 +520,7 @@ function ZoneSummaryTile({
     // handle outside the scaled node would stay at the unscaled corner.)
     <span
       data-board-surface=""
+      data-zone-summary=""
       className={`relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
       style={
         summaryScale !== 1

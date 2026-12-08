@@ -390,13 +390,14 @@ export function PlayerArea({
   );
 
   // A split pane's lands and support cells never go narrower than one of their cards, so neither paints into the other, and they stay
-  // side by side: stacking them would take the creatures' height. A cell showing its summary button shares the width as when focused.
+  // side by side: stacking them would take the creatures' height. A cell showing its summary button shares the width as when focused, and never gets less than that button
+  // takes (which a zoomed seat does not shrink), up to half the row: the other cell's cards would lie over it.
   // A phone's pane has no width for both, so there they keep their content width and support wraps below the lands.
   const stacksMiddleRow = splitOverview && isPhone;
   const middleCellWidth = stacksMiddleRow
     ? "min-w-fit basis-auto"
     : splitOverview
-      ? "min-w-0 basis-0 has-[[data-battlefield-row]]:min-w-min has-[[data-battlefield-row]]:basis-auto"
+      ? "min-w-0 basis-0 has-[[data-battlefield-row]]:min-w-min has-[[data-battlefield-row]]:basis-auto has-[[data-zone-summary]]:min-w-[min(calc(7rem/var(--seat-zoom,1)),50%)]"
       : "min-w-0 basis-0";
 
   // Many seats on a small screen: a split pane (or the viewer's area beside them) that does not fit is zoomed until it does.
