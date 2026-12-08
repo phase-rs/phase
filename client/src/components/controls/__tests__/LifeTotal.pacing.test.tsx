@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type * as FramerMotion from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent } from "../../../adapter/types.ts";
+import type { GameEvent, GameObject } from "../../../adapter/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
 import { director } from "../../../animation/director.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
@@ -121,7 +121,41 @@ function lifeTotal() {
   return total!;
 }
 
-function playCombatHit() {
+function playCombatBatch(
+  objects: GameObject[],
+  events: GameEvent[],
+  newLife: number,
+  source: "rendered" | "missing" = "rendered",
+) {
+  // Exercise the real DOM slam at exact contact, independently of the host's
+  // frame cadence. Its frame loop, impact callback and floating number are real.
+  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+    window.setTimeout(() => callback(performance.now()), 1));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id));
+  const before = buildGameState({ objects: buildObjectMap(...objects) });
+  const after = { ...before, players: before.players.map(
+    (player) => player.id === 0 ? { ...player, life: newLife } : player,
+  ) };
+  useGameStore.setState({ gameState: before });
+  const steps = normalizeEvents(events, {
+    preEventState: before,
+    pacingMultipliers: usePreferencesStore.getState().pacingMultipliers,
+  });
+  render(<>
+    {source === "rendered" && objects.map((object) =>
+      <div key={object.id} data-object-id={object.id} data-testid={`strike-${object.id}`} />,
+    )}
+    <AnimationOverlay containerRef={{ current: null }} />
+    <LifeTotal playerId={0} />
+  </>);
+  let playback!: Promise<void>;
+  act(() => { playback = director.play({ steps, snapshotSeq: 1, state: after }); });
+  expect(useAnimationStore.getState().pace).toBe(1);
+  return { steps, playback };
+}
+
+function playCombatHit(source: "rendered" | "missing" = "missing") {
   // Phantom Monster is a 3/3 Illusion with printed text "Flying".
   const attacker = gameObjectFactory.withId(11).named("Phantom Monster")
     .creature(3, 3).ownedBy(1).params({
@@ -129,32 +163,147 @@ function playCombatHit() {
       base_keywords: ["Flying"],
       card_types: { subtypes: ["Illusion"] },
     }).build();
-  const before = buildGameState({ objects: buildObjectMap(attacker) });
-  const after = { ...before, players: before.players.map(
-    (player) => player.id === 0 ? { ...player, life: 17 } : player,
-  ) };
-  useGameStore.setState({ gameState: before });
   // deal_damage.rs applies the life loss (life.rs) before emitting the hit.
   const events: GameEvent[] = [
     { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: 17 } },
     { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 3, is_combat: true } },
     { type: "CombatDamageDealtToPlayer", data: { player_id: 0, source_amounts: [[11, 3]], total_damage: 3 } },
   ];
-  const steps = normalizeEvents(events, {
-    preEventState: before,
-    pacingMultipliers: usePreferencesStore.getState().pacingMultipliers,
-  });
-  render(<>
-    <AnimationOverlay containerRef={{ current: null }} />
-    <LifeTotal playerId={0} />
-  </>);
-  let playback!: Promise<void>;
-  act(() => { playback = director.play({ steps, snapshotSeq: 1, state: after }); });
-  expect(useAnimationStore.getState().pace).toBe(1);
-  return { impactDelay: COMBAT_STRIKE_BANDS.medium.flightMs, playback };
+  return {
+    ...playCombatBatch([attacker], events, 17, source),
+    impactDelay: COMBAT_STRIKE_BANDS.medium.flightMs,
+  };
 }
 
 describe("LifeTotal effects pacing", () => {
+  describe("normalized combat hit attribution", () => {
+    it.each(["infect first", "ordinary first"] as const)(
+      "keeps Glistener Elf's poison hit free of Phantom Monster's life cue with %s",
+      async (order) => {
+        // Glistener Elf (1/1): "Infect (This creature deals damage to creatures
+        // in the form of -1/-1 counters and to players in the form of poison counters.)"
+        // Phantom Monster (3/3): "Flying".
+        const elf = gameObjectFactory.withId(12).named("Glistener Elf")
+          .creature(1, 1).ownedBy(1).params({ keywords: ["Infect"], base_keywords: ["Infect"] }).build();
+        const monster = gameObjectFactory.withId(11).named("Phantom Monster")
+          .creature(3, 3).ownedBy(1).params({ keywords: ["Flying"], base_keywords: ["Flying"] }).build();
+        const infect: GameEvent[] = [
+          { type: "PlayerCounterChanged", data: { player: 0, counter_kind: "Poison", delta: 1 } },
+          { type: "DamageDealt", data: { source_id: 12, target: { Player: 0 }, amount: 1, is_combat: true } },
+        ];
+        const ordinary: GameEvent[] = [
+          { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: 17 } },
+          { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 3, is_combat: true } },
+        ];
+        const attackers = order === "infect first" ? [elf, monster] : [monster, elf];
+        const events: GameEvent[] = [
+          ...(order === "infect first" ? [...infect, ...ordinary] : [...ordinary, ...infect]),
+          { type: "CombatDamageDealtToPlayer", data: {
+            player_id: 0, source_amounts: attackers.map((card) => [card.id, card.power!]), total_damage: 4,
+          } },
+        ];
+        const { playback } = playCombatBatch(attackers, events, 17);
+        let shownLife = "20";
+        for (const attacker of attackers) {
+          const isInfect = attacker.id === elf.id;
+          const flight = isInfect ? COMBAT_STRIKE_BANDS.light.flightMs : COMBAT_STRIKE_BANDS.medium.flightMs;
+          const duration = useAnimationStore.getState().activeStep!.duration;
+          expect(screen.getByText(shownLife).classList.contains("bg-red-500/30")).toBe(false);
+          expect(screen.queryByText(isInfect ? "-1" : "-3")).toBeNull();
+          act(() => vi.advanceTimersByTime(flight - 1));
+          expect(screen.queryByText(isInfect ? "-1" : "-3")).toBeNull();
+          expect(screen.getByText(shownLife).classList.contains("bg-red-500/30")).toBe(false);
+          act(() => vi.advanceTimersByTime(1));
+          expect(screen.queryByText(isInfect ? "-1" : "-3")).not.toBeNull();
+          if (!isInfect) shownLife = "17";
+          expect(screen.getByText(shownLife).classList.contains("bg-red-500/30")).toBe(!isInfect);
+          expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+          act(() => vi.advanceTimersByTime(duration - flight));
+        }
+        await playback;
+      },
+    );
+
+    it("lands Bilious Skulldweller's life cue with its hit through Vorinclex's counter replacement", async () => {
+      // Bilious Skulldweller (1/1): "Deathtouch" and
+      // "Toxic 1 (Players dealt combat damage by this creature also get a poison counter.)"
+      // Vorinclex, Monstrous Raider: "If you would put one or more counters on a
+      // permanent or player, put twice that many of each of those kinds of counters
+      // on that permanent or player instead."
+      const skulldweller = gameObjectFactory.withId(13).named("Bilious Skulldweller")
+        .creature(1, 1).ownedBy(1).build();
+      const vorinclex = gameObjectFactory.withId(14).named("Vorinclex, Monstrous Raider")
+        .creature(6, 6).ownedBy(1).build();
+      const events: GameEvent[] = [
+        { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: 19 } },
+        { type: "ReplacementApplied", data: { source_id: 14, event_type: "AddCounter" } },
+        { type: "PlayerCounterChanged", data: { player: 0, counter_kind: "Poison", delta: 2 } },
+        { type: "DamageDealt", data: { source_id: 13, target: { Player: 0 }, amount: 1, is_combat: true } },
+        { type: "CombatDamageDealtToPlayer", data: { player_id: 0, source_amounts: [[13, 1]], total_damage: 1 } },
+      ];
+      const { playback } = playCombatBatch([skulldweller, vorinclex], events, 19);
+      const duration = useAnimationStore.getState().activeStep!.duration;
+      expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+      expect(screen.queryByText("-1")).toBeNull();
+      act(() => vi.advanceTimersByTime(COMBAT_STRIKE_BANDS.light.flightMs - 1));
+      expect(screen.queryByText("19")).toBeNull();
+      expect(screen.queryByText("-1")).toBeNull();
+      expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.queryByText("-1")).not.toBeNull();
+      expect(screen.getByText("19").classList.contains("bg-red-500/30")).toBe(true);
+      expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+      act(() => vi.advanceTimersByTime(duration - COMBAT_STRIKE_BANDS.light.flightMs));
+      await playback;
+    });
+  });
+
+  describe("visible combat hit timing", () => {
+    it.each([
+      { name: "Minimal VFX", quality: "minimal", source: "rendered", startsAtZero: false },
+      { name: "a rendered slam", quality: "full", source: "rendered", startsAtZero: false },
+      { name: "a missing source card", quality: "full", source: "missing", startsAtZero: false },
+      { name: "Minimal VFX after Effects rises from zero", quality: "minimal", source: "rendered", startsAtZero: true },
+      { name: "a rendered slam after Effects rises from zero", quality: "full", source: "rendered", startsAtZero: true },
+    ] as const)("lands the damage number, total and flash together with $name", async ({ quality, source, startsAtZero }) => {
+      usePreferencesStore.setState({
+        vfxQuality: quality,
+        pacingMultipliers: { ...preferences.pacingMultipliers, effects: startsAtZero ? 0 : 1 },
+      });
+      const { impactDelay, playback } = playCombatHit(source);
+      const duration = useAnimationStore.getState().activeStep!.duration;
+      expect(screen.queryByText("-3")).toBeNull();
+      expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+      act(() => vi.advanceTimersByTime(impactDelay / 2));
+      if (quality === "full" && source === "rendered") {
+        // Prove this is the real slam, not the no-element fallback fixture.
+        expect(screen.getByTestId("strike-11").style.translate).not.toBe("");
+      } else if (source === "rendered") {
+        expect(screen.getByTestId("strike-11").style.translate).toBe("");
+      }
+      if (startsAtZero) {
+        act(() => usePreferencesStore.setState({
+          pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 },
+        }));
+      }
+      act(() => vi.advanceTimersByTime(impactDelay / 2 - 1));
+      expect(screen.queryByText("-3")).toBeNull();
+      expect(screen.queryByText("17")).toBeNull();
+      expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.queryByText("-3")).not.toBeNull();
+      expect(screen.getByText("17").classList.contains("bg-red-500/30")).toBe(true);
+      expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
+      const flashMs = startsAtZero ? 800 : 400;
+      act(() => vi.advanceTimersByTime(flashMs - 1));
+      expect(screen.getByText("17").classList.contains("bg-red-500/30")).toBe(true);
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByText("17").classList.contains("bg-transparent")).toBe(true);
+      act(() => vi.advanceTimersByTime(Math.max(0, duration - impactDelay - flashMs)));
+      await playback;
+    });
+  });
+
   it.each([
     { name: "normal", speed: 1, effects: 1, reduced: false, duration: 0.2, colorMs: 400 },
     { name: "slow effects", speed: 1, effects: 2, reduced: false, duration: 0.4, colorMs: 800 },

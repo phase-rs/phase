@@ -21,13 +21,15 @@ vi.mock("../ParticleCanvas.tsx", () => ({ ParticleCanvas: () => null }));
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
 /** One attacker connecting with a player: the engine's event pair for that hit. */
+// The engine reports a hit's life loss before its DamageDealt
+// (crates/engine/src/game/effects/deal_damage.rs).
 function combatHit(sourceId: number, playerId: number, amount: number, newTotal: number): GameEvent[] {
   return [
+    { type: "LifeChanged", data: { player_id: playerId, amount: -amount, new_total: newTotal } },
     {
       type: "DamageDealt",
       data: { source_id: sourceId, target: { Player: playerId }, amount, is_combat: true },
     },
-    { type: "LifeChanged", data: { player_id: playerId, amount: -amount, new_total: newTotal } },
   ];
 }
 
