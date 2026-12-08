@@ -182,3 +182,109 @@ describe("DiceRollOverlay centres the starting-player roll on the board", () => 
     expect(screen.getByRole("status").classList.contains("inset-0")).toBe(true);
   });
 });
+
+/** Contact Other Plane ("Roll a d20.") with four Pixie Guides and a level-one
+ *  Barbarian Class: each replacement adds a die and ignores the lowest roll, so
+ *  the engine shows five ignored dice beside the one that counts. */
+const SIX_DICE: DiceRollPayload = {
+  kind: "die",
+  sides: 20,
+  context: "ability",
+  rolls: [7, 13, 4, 1, 11, 16].map((value, index) => ({ playerId: 0, value, ignored: index !== 5 })),
+};
+
+/** Lays the dice row's column out `width()` px wide (happy-dom has no layout),
+ *  and tells the row's observers when it changes. */
+function rowWidth(width: () => number) {
+  const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    private entry: { callback: ResizeObserverCallback; targets: Set<Element> };
+    constructor(callback: ResizeObserverCallback) {
+      this.entry = { callback, targets: new Set() };
+      observers.push(this.entry);
+    }
+    observe(target: Element) { this.entry.targets.add(target); }
+    unobserve(target: Element) { this.entry.targets.delete(target); }
+    disconnect() { this.entry.targets.clear(); }
+  });
+  const isRowColumn = (element: Element) =>
+    Array.from(element.children).some((child) => child.getAttribute("data-testid") === "dice-row");
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return isRowColumn(this) ? width() : 0;
+  });
+  return async () => {
+    await act(async () => {
+      for (const { callback, targets } of observers) {
+        if (Array.from(targets).some(isRowColumn)) callback([], {} as ResizeObserver);
+      }
+    });
+  };
+}
+
+/** The edge length of each die the row shows, from DieFace's sized box. */
+function dieSizes(): number[] {
+  const row = screen.getByTestId("dice-row");
+  return Array.from(row.children).map((die) => {
+    const box = Array.from(die.querySelectorAll<HTMLElement>("*")).find((element) => element.style.width !== "");
+    return Number.parseFloat(box!.style.width);
+  });
+}
+
+describe("DiceRollOverlay fits a wide roll inside the board", () => {
+  it("shrinks six in-game dice to fit a 1024 px board with the log docked, all six results shown", async () => {
+    setViewport(1024, 768);
+    // 1024 - 320 px docked log = 704 px board, less the 12 px gutters each side.
+    rowWidth(() => 680);
+    const { ref } = boardColumn(() => window.innerWidth - DOCKED_LOG_PX);
+    render(<DiceRollOverlay boardRef={ref} />);
+    await act(async () => { useUiStore.setState({ diceRoll: SIX_DICE }); });
+
+    const sizes = dieSizes();
+    expect(sizes).toHaveLength(6);
+    // Six dice and five 40 px gaps fill the row without passing its edges.
+    expect(sizes).toEqual(Array(6).fill(80));
+    expect(6 * sizes[0] + 5 * 40).toBeLessThanOrEqual(680);
+    // Each die keeps its result.
+    expect(Array.from(screen.getByTestId("dice-row").children).map((die) => die.textContent))
+      .toEqual(["7", "13", "4", "1", "11", "16"].map((value) => expect.stringContaining(value)));
+    expect(rollCentre().x).toBe(352);
+  });
+
+  it("keeps full-size dice whenever the row fits", async () => {
+    setViewport(1920, 1080);
+    rowWidth(() => 1576);
+    const { ref } = boardColumn(() => window.innerWidth - DOCKED_LOG_PX);
+    render(<DiceRollOverlay boardRef={ref} />);
+    await act(async () => { useUiStore.setState({ diceRoll: SIX_DICE }); });
+    expect(dieSizes()).toEqual(Array(6).fill(132));
+  });
+
+  it("refits when the board narrows while the roll is up", async () => {
+    setViewport(1366, 1024);
+    let width = 1342;
+    const resize = rowWidth(() => width);
+    const { ref } = boardColumn(() => window.innerWidth);
+    render(<DiceRollOverlay boardRef={ref} />);
+    await act(async () => { useUiStore.setState({ diceRoll: SIX_DICE }); });
+    expect(dieSizes()).toEqual(Array(6).fill(132));
+
+    // Still room for full-size dice: (1022 - 5 x 40) / 6 is over 132.
+    width = 1022;
+    await resize();
+    expect(dieSizes()).toEqual(Array(6).fill(132));
+    // The log docks at 1024 px: 704 px of board, less 24 px of gutters.
+    width = 680;
+    await resize();
+    expect(dieSizes()).toEqual(Array(6).fill(80));
+  });
+
+  it("fits the starting-player dice to a narrow board", async () => {
+    setViewport(568, 320);
+    rowWidth(() => 200);
+    const { ref } = boardColumn(() => window.innerWidth);
+    render(<DiceRollOverlay boardRef={ref} />);
+    await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });
+    // Two dice and one 32 px gap in 200 px.
+    expect(dieSizes()).toEqual([84, 84]);
+  });
+});
