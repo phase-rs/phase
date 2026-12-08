@@ -2051,6 +2051,166 @@ fn teammate_unlimited_own_begin_is_own_until_stack_empty() {
     );
 }
 
+/// CR 805.5b + CR 117.1 + CR 805.5a: a Full Control teammate's Resolve All is
+/// a seat-local request, not the team's stack-resolution run, and Full
+/// Control ends it at once. P0 (Standard) holds the team window over the
+/// Bolt; P1 sets Full Control and begins Resolve All. Neither seat has a run
+/// or is published a run pause: each gets the ordinary Resolve, and their two
+/// passes resolve the Bolt.
+#[test]
+fn full_control_teammate_resolve_all_publishes_no_run_pause() {
+    use engine::game::derived_views::{derive_filtered_views, PassDestination};
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::game_state::PriorityPassingMode;
+
+    let (mut runner, _) = bolt_setup();
+    game_engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P1 may choose Full Control");
+    game_engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("P1 begins Own");
+    assert!(
+        runner.state().stack_resolution_session.is_none(),
+        "reach guard: a teammate's Own entry installs no team run"
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    let snapshot = |runner: &GameRunner, seat: PlayerId| {
+        let filtered = filter_state_for_viewer(runner.state(), seat);
+        derive_filtered_views(runner.state(), &filtered, Some(seat))
+    };
+    assert!(
+        !runner.state().auto_pass.contains_key(&P1),
+        "Full Control ends P1's own request"
+    );
+    for seat in [P0, P1] {
+        let views = snapshot(&runner, seat);
+        assert_eq!(views.stack_run_pause, None);
+        assert_eq!(views.pass_destination, Some(PassDestination::Resolve));
+    }
+
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("P0 passes the team window");
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    let teammate = snapshot(&runner, P1);
+    assert_eq!(teammate.stack_run_pause, None);
+    assert_eq!(teammate.pass_destination, Some(PassDestination::Resolve));
+    game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        runner.stack_names().is_empty(),
+        "the Bolt resolves once both teammates have passed"
+    );
+}
+
+/// CR 805.5b + CR 117.1 + CR 117.4: the team's representative owns the run. P0
+/// (the representative, on Full Control) begins Own Resolve All over the Bolt
+/// and is published the pause with the Resolve offered. Its teammate and both
+/// opponents are published none. The wire carries `stack_run_pause` as the bare
+/// string "FullControl" for P0 and omits the key for another viewer. Passing
+/// through resolves the Bolt and clears the field and the overlay.
+#[test]
+fn full_control_representative_run_publishes_the_pause_to_its_seat_only() {
+    use engine::game::derived_views::{
+        derive_filtered_views, ClientGameStateRef, PassDestination, StackRunPause,
+    };
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::game_state::{AutoPassMode, PriorityPassingMode};
+
+    let (mut runner, _) = bolt_setup();
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 may choose Full Control");
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("the representative begins Own");
+    assert!(
+        runner.state().stack_resolution_session.is_some(),
+        "reach guard: the representative's run is installed"
+    );
+    assert!(
+        matches!(
+            runner.state().auto_pass.get(&P0),
+            Some(AutoPassMode::UntilStackEmpty { .. })
+        ),
+        "reach guard: P0 carries the run's overlay"
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P0
+    ));
+
+    let snapshot = |runner: &GameRunner, seat: PlayerId| {
+        let filtered = filter_state_for_viewer(runner.state(), seat);
+        let views = derive_filtered_views(runner.state(), &filtered, Some(seat));
+        let wire = serde_json::to_value(ClientGameStateRef::wrap_filtered(
+            runner.state(),
+            &filtered,
+            Some(seat),
+        ))
+        .expect("the client envelope serializes");
+        (views, wire)
+    };
+    let (own, own_wire) = snapshot(&runner, P0);
+    assert_eq!(own.stack_run_pause, Some(StackRunPause::FullControl));
+    assert_eq!(own.pass_destination, Some(PassDestination::Resolve));
+    assert_eq!(
+        own_wire["derived"]["stack_run_pause"],
+        serde_json::json!("FullControl")
+    );
+    for seat in [P1, P2, P3] {
+        let (views, wire) = snapshot(&runner, seat);
+        assert_eq!(views.stack_run_pause, None, "seat {seat:?} gets no pause");
+        assert!(
+            wire["derived"].get("stack_run_pause").is_none(),
+            "seat {seat:?}: the key is absent on the wire"
+        );
+    }
+
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    for seat in [P1, P2, P3] {
+        assert_eq!(snapshot(&runner, seat).0.stack_run_pause, None);
+    }
+    if !runner.stack_names().is_empty() {
+        game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority)
+            .expect("the teammate passes");
+    }
+    assert!(
+        runner.stack_names().is_empty(),
+        "the Bolt resolves once the team has passed"
+    );
+    let (after, after_wire) = snapshot(&runner, P0);
+    assert_eq!(after.stack_run_pause, None, "the pause ends with the stack");
+    assert!(after_wire["derived"].get("stack_run_pause").is_none());
+    assert!(
+        !runner.state().auto_pass.contains_key(&P0),
+        "the overlay ends with the stack"
+    );
+    assert!(runner.state().stack_resolution_session.is_none());
+}
+
 /// VM-B2/B3 (F3/D2.6): a teammate's Shared or limited Resolve All is refused
 /// before any mutation; the window is left healthy enough to finish the
 /// round. CR 805.5b: one seat never binds another's passes.
