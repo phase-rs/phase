@@ -90,6 +90,7 @@ function renderOverflow(options: {
   selectableSacrificeObjectIds?: Set<number>;
   validTargetObjectIds?: Set<number>;
   committedAttackerIds?: Set<number>;
+  showActivationRings?: boolean;
   zone?: "lands" | "support" | "creatures";
 } = {}) {
   const groups = options.groups ?? makeGroups(9);
@@ -108,7 +109,7 @@ function renderOverflow(options: {
         manaTappableObjectIds: new Set([1]),
         selectableSacrificeObjectIds: options.selectableSacrificeObjectIds ?? new Set(),
         selectableManaCostCreatureIds: new Set(),
-        showActivationRings: true,
+        showActivationRings: options.showActivationRings ?? true,
         undoableTapObjectIds: new Set(),
         validAttackerIds: new Set(),
         validTargetObjectIds: options.validTargetObjectIds ?? new Set(),
@@ -232,6 +233,25 @@ describe("BattlefieldZoneOverflow", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: "Close" })[1]);
     expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps active prompt cues and drawer access while passive summary cues are paused", () => {
+    renderOverflow({
+      showActivationRings: false,
+      activatableObjectIds: new Set([1]),
+      boardChoiceObjectIds: new Set([1, 2]),
+      selectableSacrificeObjectIds: new Set([1]),
+      validTargetObjectIds: new Set([2]),
+    });
+    const summary = screen.getByRole("button", { name: /open lands drawer/i });
+    expect(summary.classList.contains("ring-cyan-300/40")).toBe(true);
+    expect(summary.querySelector(".bg-cyan-400")).toBeNull();
+    expect(summary.querySelector(".bg-indigo-400")).toBeNull();
+    expect(summary.querySelector(".bg-lime-300")).not.toBeNull();
+    expect(summary.querySelector(".bg-red-500")).not.toBeNull();
+    expect(summary.querySelector(".bg-sky-400")).not.toBeNull();
+    fireEvent.click(summary);
+    expect(screen.queryByRole("dialog")).not.toBeNull();
   });
 
   describe("global activation boundary", () => {

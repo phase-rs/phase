@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
@@ -12,6 +12,8 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
 import { OWN_PRIORITY_PAUSE_MS } from "../../../viewmodel/stateDisplay.ts";
+import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
+import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
 import { PlayerHand } from "../../hand/PlayerHand.tsx";
 import { MobileHandDrawer } from "../../hand/MobileHandDrawer.tsx";
 import { CommanderCardZone } from "../../zone/CommanderCardZone.tsx";
@@ -96,6 +98,11 @@ function glows(container: HTMLElement) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
   vi.setSystemTime(0);
   resetPriorityPauseClock();
   useGameStore.getState().reset();
@@ -113,6 +120,7 @@ afterEach(() => {
   resetPriorityPauseClock();
   useGameStore.getState().reset();
   usePreferencesStore.setState(usePreferencesStore.getInitialState());
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -146,6 +154,54 @@ describe("priority affordance pause", () => {
     expect(drawerGlow(container)).toBe(false);
     act(() => vi.advanceTimersByTime(1));
     expect(drawerGlow(container)).toBe(true);
+  });
+
+  it("keeps collapsed summary cues quiet through quick passes, lights a parked window, and opens drawers throughout", () => {
+    seed(4);
+    const source = gameObjectFactory.artifact().onBattlefield().withId(11).named("Activated permanent").build();
+    const activate: GameAction = { type: "ActivateAbility", data: { source_id: 11, ability_index: 0 } };
+    useGameStore.setState((state) => ({
+      gameState: {
+        ...state.gameState!, objects: { ...state.gameState!.objects, 11: source }, battlefield: [7, 11],
+      },
+      legalActions: [...state.legalActions, activate],
+      legalActionsByObject: { ...state.legalActionsByObject, 11: [activate] },
+    }));
+    usePreferencesStore.setState({ collapseLands: "on", collapseSupport: "on" });
+    const view = buildPlayerBattlefieldView(useGameStore.getState().gameState, 0, false);
+    render(<GameBoard effectiveMultiplayerBoardLayout="focused" playerHud={<>
+      <BattlefieldZoneOverflow groups={view.lands} zone="lands" side="left" />
+      <BattlefieldZoneOverflow groups={view.support} zone="support" side="right" />
+    </>} />);
+    const lands = screen.getByRole("button", { name: /open lands drawer/i });
+    const support = screen.getByRole("button", { name: /open support drawer/i });
+    function expectCues(lit: boolean) {
+      expect(lands.classList.contains("ring-cyan-300/40")).toBe(lit);
+      expect(support.classList.contains("ring-cyan-300/40")).toBe(lit);
+      expect(lands.querySelector(".bg-cyan-400") !== null).toBe(lit);
+      expect(support.querySelector(".bg-indigo-400") !== null).toBe(lit);
+    }
+    function openDrawers() {
+      for (const summary of [lands, support]) {
+        fireEvent.click(summary);
+        expect(screen.queryByRole("dialog")).not.toBeNull();
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByRole("dialog")).toBeNull();
+      }
+    }
+    expectCues(false);
+    openDrawers();
+    for (const player of [1, 0, 2, 0, 3, 0]) {
+      act(() => useGameStore.setState({ waitingFor: buildPriorityWaitingFor({ data: { player } }) }));
+      act(() => vi.advanceTimersByTime(260));
+      expectCues(false);
+      openDrawers();
+    }
+    act(() => vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS - 260 - 1));
+    expectCues(false);
+    act(() => vi.advanceTimersByTime(1));
+    expectCues(true);
+    openDrawers();
   });
 
   it("keeps the drawer playable and its chooser ring visible before the glow pause", () => {
