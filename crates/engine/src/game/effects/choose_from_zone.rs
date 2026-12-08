@@ -1968,8 +1968,10 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
         cursor
             .deferred_substitutes
             .retain(|&seat, _| player_in_iteration_scope(state, &ability, scope, seat));
-        // CR 101.4b: every unanswered seat acts in the order anchored on
-        // the live controller, including seats whose substitute is pending.
+        // The resolving instruction supplies this order ("starting with the
+        // next opponent in turn order"): every unanswered seat acts in it,
+        // anchored on the live controller, including seats whose substitute
+        // is pending.
         cursor.remaining = per_player_iteration_population(
             state,
             &ability,
