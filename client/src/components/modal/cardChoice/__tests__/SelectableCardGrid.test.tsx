@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GameObject, ObjectId } from "../../../../adapter/types.ts";
 import { buildGameObjectWithCoreTypes } from "../../../../test/factories/gameObjectFactory.ts";
 import SelectableCardGrid from "../SelectableCardGrid.tsx";
+import { fitGridCardWidth } from "../gridSizing.ts";
 
 function obj(id: number, name: string): GameObject {
   return buildGameObjectWithCoreTypes(["Creature"], {
@@ -48,11 +49,11 @@ afterEach(cleanup);
 
 describe("SelectableCardGrid tile size", () => {
   it.each([
-    [7, "max(92px, min(calc(170px * var(--screen-scale)), 28vw, var(--grid-card-max-w, 100vw)))"],
-    [12, "max(92px, min(calc(170px * var(--screen-scale)), 28vw, var(--grid-card-max-w, 100vw)))"],
-    [13, "max(92px, min(calc(116px * var(--screen-scale)), 24vw, var(--grid-card-max-w, 100vw)))"],
-    [30, "max(92px, min(calc(116px * var(--screen-scale)), 24vw, var(--grid-card-max-w, 100vw)))"],
-  ])("sizes a set of %i cards to grow with the screen and fit its mobile scrollport", (count, width) => {
+    [7, "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"],
+    [12, "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"],
+    [13, "max(92px, min(calc(116px * var(--screen-scale)), 24vw))"],
+    [30, "max(92px, min(calc(116px * var(--screen-scale)), 24vw))"],
+  ])("preserves the nominal width for %i cards until layout needs a fit", (count, width) => {
     const ids = Array.from({ length: count }, (_, index) => index + 1);
     const bears = Object.fromEntries(ids.map((id) => [id, obj(id, "Grizzly Bears")]));
     render(
@@ -69,9 +70,40 @@ describe("SelectableCardGrid tile size", () => {
       />,
     );
     const scroller = screen.getByRole("status").parentElement!.lastElementChild as HTMLElement;
-    expect(scroller.style.getPropertyValue("--card-w")).toBe(width);
+    expect(scroller.style.getPropertyValue("--grid-card-nominal-w")).toBe(width);
     expect(scroller.style.getPropertyValue("--card-h")).toBe("calc(var(--card-w) * 1.4)");
-    expect(scroller).toHaveClass("max-lg:[container-type:size]", "max-lg:[--grid-card-max-w:calc(100cqh/1.4)]");
+    expect(scroller).not.toHaveClass("max-lg:[container-type:size]");
+  });
+
+  it.each([
+    // A second row fits, but not at the nominal width.
+    [1040, 460, 170, 4, 158.5625],
+    // One row wins over a smaller two-row solution.
+    [1000, 230, 170, 4, 136],
+    // Even the floor needs scrolling; do not make the cards smaller.
+    [580, 160, 170, 0, 92],
+    // Existing desktop and 4K sizes already fit.
+    [1040, 520, 170, 4, 170],
+    [2160, 1200, 340, 4, 340],
+  ])("fits seven cards in %ipx by %ipx at the largest width", (width, height, nominal, tileExtraHeight, expected) => {
+    expect(fitGridCardWidth({
+      width, height, nominal, tileExtraHeight,
+      columnGap: 8, rowGap: 8, sectionGap: 12,
+      sections: [{ count: 7, headerHeight: 0 }],
+    })).toBe(expected);
+  });
+
+  it("accounts for each group's header and the gap between groups", () => {
+    const dimensions = {
+      width: 1000, height: 460, nominal: 170, tileExtraHeight: 4,
+      columnGap: 8, rowGap: 8, sectionGap: 12,
+    };
+    expect(fitGridCardWidth({
+      ...dimensions, sections: [{ count: 7, headerHeight: 0 }],
+    })).toBe(158.5625);
+    expect(fitGridCardWidth({
+      ...dimensions, sections: [{ count: 4, headerHeight: 20 }, { count: 3, headerHeight: 20 }],
+    })).toBe(142.84375);
   });
 });
 

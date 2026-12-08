@@ -2,9 +2,10 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-import type { GameObject } from "../src/adapter/types.ts";
+import type { FormatMetadata, GameAction, GameState } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
+import * as engine from "../src/wasm/engine_wasm.js";
 
 // The discard choice, restored through the shipped Load Game State UI and real
 // WASM adapter, so the tiles are measured as the browser lays them out.
@@ -16,18 +17,86 @@ if (!envelope || typeof envelope !== "object" || !("data" in envelope)
 }
 const contractState = envelope.data.state;
 const BASICS = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
-// The committed engine export supplies the complete runtime card definition.
-const packRatFixture = JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/p.jsonl", import.meta.url), "utf8")
-  .split("\n").find((line) => line.startsWith('{"key":"pack rat",'))!) as {
-    card: {
-      name: string;
-      mana_cost: GameObject["mana_cost"];
-      card_type: GameObject["card_types"];
-      abilities: GameObject["abilities"];
-      static_abilities: GameObject["static_definitions"];
+// Load the actual parsed card definitions, including Mountain's mana ability
+// and Faithless Looting's "Draw two cards, then discard two cards."
+const database = Object.fromEntries([...BASICS, "Faithless Looting"].map((name) => {
+  const key = name.toLowerCase();
+  const entry = JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+    .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!) as {
+      card: { name: string; oracle_text: string | null };
     };
+  return [key, entry.card];
+}));
+
+let legalSevenCardSave: string;
+test.beforeAll(async () => {
+  // Generate the save using the shipped engine, not a hand-authored waiting
+  // state. Node and the browser each load their own WASM instance.
+  await engine.default({ module_or_path: readFileSync(new URL("../src/wasm/engine_wasm_bg.wasm", import.meta.url)) });
+  engine.load_card_database(JSON.stringify(database));
+  const formats = engine.getFormatRegistry() as FormatMetadata[];
+  const legacy = formats.find((format) => format.format === "Legacy");
+  expect(legacy).toBeDefined();
+  const deck = {
+    main_deck: [...Array<string>(56).fill("Mountain"), ...Array<string>(4).fill("Faithless Looting")],
+    sideboard: [], commander: [],
   };
-const packRat = packRatFixture.card;
+  const initial = engine.initialize_game({ player: deck, opponent: deck, ai_decks: [] }, 5, legacy!.default_config, { match_type: "Bo1" }, 2, 0) as { error?: boolean };
+  expect(initial.error).not.toBe(true);
+  const readState = () => {
+    const envelope = JSON.parse(engine.export_game_state_json()) as { state: GameState };
+    return envelope.state;
+  };
+  const submit = (actor: number, action: GameAction) => {
+    const outcome = engine.submit_action(actor, action) as { status?: string };
+    expect(outcome.status, JSON.stringify(action)).toBe("applied");
+  };
+  for (const seat of [0, 1]) {
+    const opening = readState();
+    expect(opening.waiting_for).toMatchObject({
+      type: "MulliganDecision",
+      data: { pending: expect.arrayContaining([expect.objectContaining({ player: seat, phase: { type: "Declare" } })]) },
+    });
+    expect(opening.players[seat].hand).toHaveLength(7);
+    submit(seat, { type: "MulliganDecision", data: { choice: { type: "Keep" } } });
+  }
+  for (let step = 0; readState().phase !== "PreCombatMain" && step < 16; step += 1) {
+    const state = readState();
+    if (state.waiting_for.type !== "Priority") throw new Error(`Unexpected opening prompt: ${state.waiting_for.type}`);
+    submit(state.waiting_for.data.player, { type: "PassPriority" });
+  }
+  const kept = readState();
+  expect(kept.phase).toBe("PreCombatMain");
+  expect(kept.active_player).toBe(0);
+  expect(kept.players[0].hand).toHaveLength(7);
+  const landActions = engine.get_legal_actions_js() as { actions: GameAction[] };
+  const land = landActions.actions.find((action) =>
+    action.type === "PlayLand" && kept.objects[action.data.object_id]?.name === "Mountain",
+  );
+  expect(land).toBeDefined();
+  submit(0, land!);
+  const afterLand = readState();
+  const castActions = engine.get_legal_actions_js() as { actions: GameAction[] };
+  const cast = castActions.actions.find((action) =>
+    action.type === "CastSpell" && afterLand.objects[action.data.object_id]?.name === "Faithless Looting",
+  );
+  expect(cast).toBeDefined();
+  submit(0, cast!);
+  const beforeDraw = readState();
+  expect(beforeDraw.players[0].hand).toHaveLength(5);
+  for (let step = 0; readState().waiting_for.type === "Priority" && step < 4; step += 1) {
+    const waiting = readState().waiting_for;
+    if (waiting.type === "Priority") submit(waiting.data.player, { type: "PassPriority" });
+  }
+  const paused = readState();
+  expect(paused.waiting_for).toMatchObject({ type: "DiscardChoice", data: { player: 0, count: 2, cards: expect.any(Array) } });
+  if (paused.waiting_for.type !== "DiscardChoice") throw new Error("Faithless Looting did not reach its discard instruction");
+  expect(paused.waiting_for.data.cards).toHaveLength(7);
+  expect(paused.players[0].hand).toEqual(paused.waiting_for.data.cards);
+  expect(paused.players[0].library).toHaveLength(beforeDraw.players[0].library.length - 2);
+  expect(paused.objects[paused.waiting_for.data.source_id!]).toMatchObject({ name: "Faithless Looting", zone: "Stack" });
+  legalSevenCardSave = engine.export_game_state_json();
+});
 
 function discardPrompt(count: number) {
   const cards = Array.from({ length: count }, (_, index) => {
@@ -37,34 +106,19 @@ function discardPrompt(count: number) {
     }).build();
   });
   const ids = cards.map((card) => card.id);
-  // A synthetic resolution-cost discard snapshot (DiscardChoice with
-  // effect_kind PayCost) sourced from Pack Rat. Pack Rat's own activation
-  // ("{2}{B}, Discard a card: ...") pays through WaitingFor::PayCost and the
-  // additional-cost modal instead; this snapshot only exercises the shared
-  // SelectableCardGrid layout. Keep PayCost: cleanup only accepts a hand over
-  // seven, and an effect discard must identify the resolving occurrence.
-  const source = gameObjectFactory.creature(1, 1).onBattlefield().ownedBy(0).named(packRat.name).withId(100).params({
-    card_types: packRat.card_type, mana_cost: packRat.mana_cost,
-    abilities: packRat.abilities, static_definitions: packRat.static_abilities,
-  }).build();
+  // Larger sets only exercise grid density; the seven-card regressions below
+  // always restore the engine-produced Faithless Looting save instead.
   return {
     ...contractState,
     ...gameStateFactory.withPlayers({ id: 0, hand: ids }, 1)
-      .withObjects(...cards, source)
-      .waitingFor({ type: "DiscardChoice", data: { player: 0, count: 1, cards: ids, source_id: source.id, effect_kind: "PayCost" } })
+      .withObjects(...cards)
+      .params({ phase: "Cleanup" })
+      .waitingFor({ type: "DiscardToHandSize", data: { player: 0, count: count - 7, cards: ids } })
       .build(),
   };
 }
 
 async function loadDiscard(page: Page, count: number) {
-  const database = {
-    ...Object.fromEntries(BASICS.map((name) => [name.toLowerCase(), {
-      name, mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
-      power: null, toughness: null, loyalty: null, defense: null, oracle_text: null,
-      abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
-    }])),
-    [packRat.name.toLowerCase()]: packRat,
-  };
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -77,7 +131,7 @@ async function loadDiscard(page: Page, count: number) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(discardPrompt(count)));
+  await page.getByRole("textbox").fill(count === 7 ? legalSevenCardSave : JSON.stringify(discardPrompt(count)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   const tiles = page.getByRole("dialog").locator(".grid > button");
   await expect(tiles).toHaveCount(count);
@@ -131,26 +185,58 @@ test("a thirty-card choice keeps compact cards and never scrolls sideways", asyn
   expect(sideways).toBeLessThanOrEqual(0);
 });
 
-test("a seven-card discard fits complete tiles in a 640x360 landscape scrollport", async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 360 });
-  const tiles = await loadDiscard(page, 7);
-  // Let the entrance finish before testing painted, rather than layout, bounds.
-  await expect.poll(() => tiles.first().evaluate((tile) =>
-    new DOMMatrix(getComputedStyle(tile).transform).isIdentity,
-  )).toBe(true);
-  for (const tile of await tiles.all()) {
-    await tile.scrollIntoViewIfNeeded();
-    await expect.poll(() => tile.evaluate((element) => {
-      const scroller = element.closest(".overflow-y-auto") as HTMLElement;
-      const card = element.getBoundingClientRect();
-      const port = scroller.getBoundingClientRect();
-      return card.width >= 91.99
-        && card.height <= scroller.clientHeight + 0.01
-        && card.top >= port.top - 0.01 && card.bottom <= port.top + scroller.clientHeight + 0.01
-        && card.left >= port.left - 0.01 && card.right <= port.left + scroller.clientWidth + 0.01;
-    })).toBe(true);
-  }
-});
+for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 768 }, { width: 640, height: 360 }, { width: 1024, height: 360 }]) {
+  test(`legal Faithless Looting discard fits complete cards or the 92px fallback at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewportSize(viewport);
+    const tiles = await loadDiscard(page, 7);
+    // Check regrouping and the keep counter as well as the initial layout.
+    for (const mode of ["initial", "grouped", "keep", "ungrouped"] as const) {
+      if (mode === "grouped") await page.getByRole("combobox", { name: "Group", exact: true }).selectOption("type");
+      if (mode === "keep") await page.getByRole("button", { name: "Keep instead", exact: true }).click();
+      if (mode === "ungrouped") {
+        await page.getByRole("combobox", { name: "Sort", exact: true }).selectOption("name");
+        await page.getByRole("combobox", { name: "Group", exact: true }).selectOption("none");
+      }
+      await expect.poll(() => tiles.first().evaluate((tile) =>
+        new DOMMatrix(getComputedStyle(tile).transform).isIdentity,
+      )).toBe(true);
+      await expect.poll(() => tiles.evaluateAll((elements) => {
+        const scroller = elements[0].closest(".overflow-y-auto") as HTMLElement;
+        const body = scroller.closest(".thin-scrollbar") as HTMLElement;
+        const port = scroller.getBoundingClientRect();
+        const outer = body.getBoundingClientRect();
+        const fits = elements.every((element) => {
+          const card = element.getBoundingClientRect();
+          return card.left >= port.left && card.right <= port.left + scroller.clientWidth + 0.01
+            && card.top >= Math.max(port.top, outer.top) - 0.01
+            && card.bottom <= Math.min(port.top + scroller.clientHeight, outer.top + body.clientHeight) + 0.01;
+        });
+        const noScroll = [scroller, body].every((element) =>
+          element.scrollHeight <= element.clientHeight && element.scrollWidth <= element.clientWidth,
+        );
+        const floor = elements.every((element) => Math.abs((element as HTMLElement).offsetWidth - 92) < 0.01);
+        return window.innerHeight === 360 ? (fits && noScroll) || floor : fits && noScroll;
+      })).toBe(true);
+    }
+    expect(errors).toEqual([]);
+    if (viewport.height === 360) {
+      // At either side of lg, a short screen must admit a complete card even
+      // when fitting the whole set requires falling back to 92px and scrolling.
+      for (const tile of await tiles.all()) {
+        await tile.scrollIntoViewIfNeeded();
+        await expect.poll(() => tile.evaluate((element) => {
+          const scroller = element.closest(".overflow-y-auto") as HTMLElement;
+          const card = element.getBoundingClientRect();
+          const port = scroller.getBoundingClientRect();
+          return card.top >= port.top - 0.01 && card.bottom <= port.top + scroller.clientHeight + 0.01
+            && card.left >= port.left - 0.01 && card.right <= port.left + scroller.clientWidth + 0.01;
+        })).toBe(true);
+      }
+    }
+  });
+}
 
 for (const count of [7, 13]) {
   test(`a ${count}-card choice keeps a 92px floor at 320px without horizontal scrolling`, async ({ page }) => {
