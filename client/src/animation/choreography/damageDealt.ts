@@ -10,6 +10,7 @@ import {
   lifeChangeImpactDelayMs,
   type StepEffect,
 } from "../types.ts";
+import { FIXED_SLAM } from "../combatStrike.ts";
 import type { Choreography } from "../presenters/types.ts";
 import { captureDamageLifeImpact } from "./lifeChanged.ts";
 import { visiblePreEventSnapshot } from "./snapshots.ts";
@@ -171,6 +172,14 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           effect.strikeBand,
         )
       : false;
+    if (slammed && landLife) {
+      // A swing can end without contact: its card or lifted copy leaves the
+      // page, or the tab was hidden past the swing. The total still lands when
+      // the swing would have ended, inside its step, not at the snapshot.
+      const band = effect.strikeBand ?? FIXED_SLAM;
+      const swingEndMs = (band.flightMs + band.returnMs) * pace;
+      if (swingEndMs < owningStepMs) classic.scheduleStepTimeout(landLife, swingEndMs);
+    }
     if (slammed) {
       landBlow = cardVfx.presentBlow(
         {

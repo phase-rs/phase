@@ -33,7 +33,12 @@ export function captureDamageLifeImpact(damage: StepEffect, context: Choreograph
       || !stepEffects.some(({ event }) => event.type === "LifeChanged"
         && event.data.player_id === playerId && event.data.new_total !== undefined)) return;
   const publish = captureLifeTotal(context, playerId);
+  // Once only: a slam's contact and its fallback (a swing that ends without
+  // contact) may both call it.
+  let landed = false;
   return () => {
+    if (landed) return;
+    landed = true;
     for (const { event, sourceEventOrder } of stepEffects) {
       if (event.type === "LifeChanged" && event.data.player_id === playerId && event.data.new_total !== undefined) {
         publish(event.data.new_total, sourceEventOrder);
