@@ -30,6 +30,7 @@ import { audioManager } from "../../audio/AudioManager";
 import { useAnimationStore } from "../../stores/animationStore";
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { getPlayerId } from "../../hooks/usePlayerId";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
@@ -138,6 +139,39 @@ describe("processRemoteUpdate queue coalescing", () => {
     setDocumentHidden(false);
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("drops a hidden spectator's deferred banner after an eventless takeback snapshot", async () => {
+    const multiplayer = useMultiplayerStore.getState();
+    const preferences = usePreferencesStore.getState();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      useGameStore.setState({ gameMode: "spectate" });
+      useMultiplayerStore.setState({ isSpectator: true });
+      usePreferencesStore.setState({
+        pacingMultipliers: { ...preferences.pacingMultipliers, banners: 1 },
+      });
+      setDocumentHidden(true);
+      const nextTurn = snapshot(2);
+      nextTurn.state.active_player = 1;
+      await processRemoteUpdate(nextTurn, [turnStarted(1)], []);
+      expect(useGameStore.getState().gameState?.turn_number).toBe(2);
+      expect(useUiStore.getState().showTurnBanner).toBe(false);
+
+      const takeback = snapshot(1);
+      takeback.state.active_player = 0;
+      await processRemoteUpdate(takeback, [], []);
+      expect(useGameStore.getState().gameState).toBe(takeback.state);
+      setDocumentHidden(false);
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(useUiStore.getState().showTurnBanner).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      useUiStore.getState().resetTurnBanner();
+      useMultiplayerStore.setState({ isSpectator: multiplayer.isSpectator });
+      usePreferencesStore.setState({ pacingMultipliers: preferences.pacingMultipliers });
+    }
   });
 
   it("(a) coalesces 50 background updates behind an in-flight animation", async () => {

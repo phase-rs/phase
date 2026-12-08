@@ -5,6 +5,7 @@ import { Reorder, useDragControls } from "framer-motion";
 import type { ReplacementCandidateSummary } from "../../adapter/types.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { renderDescription } from "../../utils/description.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 
@@ -124,9 +125,15 @@ export function ReplacementModal() {
   if (!isReplacementChoice || candidateCount === 0) return null;
 
   const indices = Array.from({ length: candidateCount }, (_, i) => i);
-  const labelFor = (index: number) =>
-    candidates[index]?.description ||
-    t("replacement.candidateFallback", { number: index + 1 });
+  const labelFor = (index: number) => {
+    const candidate = candidates[index];
+    if (!candidate?.description) {
+      return t("replacement.candidateFallback", { number: index + 1 });
+    }
+    return candidate.source_name
+      ? renderDescription(candidate.description, candidate.source_name)
+      : candidate.description;
+  };
 
   if (!isOrdering) {
     return (

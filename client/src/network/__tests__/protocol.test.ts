@@ -14,7 +14,8 @@ import type {
   PendingCast,
   TakebackEvent,
 } from "../../adapter/types";
-import { buildGameState } from "../../test/factories/gameStateFactory";
+import { buildGameState, recommendedPassView } from "../../test/factories/gameStateFactory";
+import { passTurnEnvelopes } from "../../test/factories/passTurnEnvelopes";
 import {
   WIRE_PROTOCOL_VERSION,
   decodeWireMessage,
@@ -164,6 +165,28 @@ describe("encodeWireMessage / decodeWireMessage", () => {
   // `undefined` (the store applies its own `?? {}` default) rather than throwing.
   it("hydrates an absent activation-block read-out without crashing", () => {
     expect(legalActionsFromWire({ legalActions: [] }).activationBlockReasons).toBeUndefined();
+  });
+
+  // The reaction-aware Pass turn facts ride inside `viewerInteraction`. Both are
+  // optional, so `type-check` stays green if a hop drops them; this is the P2P
+  // host->guest instrument (an encoded JSON message, as on the wire).
+  it("round-trips the Pass turn hold and cancel facts host->guest", () => {
+    // The controller's real held envelope: reason and the controlled seat to cancel.
+    const { viewerInteraction } = passTurnEnvelopes.delegatedController;
+
+    const wire = legalActionsToWire({ actions: [], autoPassRecommended: false, viewerInteraction });
+    const hydrated = legalActionsFromWire(JSON.parse(JSON.stringify(wire)));
+
+    expect(viewerInteraction.passTurnResponseTo).toBeDefined();
+    expect(hydrated.viewerInteraction).toEqual(viewerInteraction);
+  });
+
+  it("keeps the Pass turn facts absent when the host published none", () => {
+    const wire = legalActionsToWire({ actions: [], autoPassRecommended: false, viewerInteraction: recommendedPassView("t") });
+    const hydrated = legalActionsFromWire(JSON.parse(JSON.stringify(wire)));
+
+    expect(hydrated.viewerInteraction?.passTurnResponseTo).toBeUndefined();
+    expect(hydrated.viewerInteraction?.passTurnCancelSeats).toBeUndefined();
   });
 
   it("preserves the engine-authored pay-to-end offer order and display payload", () => {
