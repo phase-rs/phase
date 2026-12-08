@@ -276,7 +276,10 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     return () => {
       unsubscribeAnimation();
       unsubscribeGame();
-      cancel();
+      // Unmounting ends this overlay's presentation, not the step's landing
+      // reports: a remounted overlay presents it again and the HUD keeps waiting.
+      presentationLifetimeRef.current?.abort();
+      presentationLifetimeRef.current = null;
     };
   }, []);
 
@@ -302,9 +305,6 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     if (!activeStep) return;
     const { context, classicPresenter } = latestPresentation.current;
     presentationLifetimeRef.current ??= new AbortController();
-    const landings = stepLandings(activeStep.effects);
-    const cancelLandings = () => landings.cancel();
-    presentationLifetimeRef.current.signal.addEventListener("abort", cancelLandings, { once: true });
     const capturedContext = {
       ...context,
       presentationLifetime: presentationLifetimeRef.current.signal,
@@ -316,8 +316,6 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     director.presented(activeStep);
 
     return () => {
-      presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);
-      landings.cancel();
       for (const stepTimeout of stepTimeoutsRef.current) clearTimeout(stepTimeout);
       stepTimeoutsRef.current = [];
       classicPresenter.clearVignette();

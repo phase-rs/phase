@@ -82,10 +82,6 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
     }
   }, [activeStep, playerId, reducedMotion, popsAmount]);
 
-  useEffect(() => () => {
-    clearTimeout(flashTimerRef.current);
-  }, []);
-
   const colorClass = model?.numberColorHex ? "" : lifeTierClass(readout);
   const numberColor = model?.numberColorHex ?? null;
   const title = lifeReadoutTitle(t, readout);
