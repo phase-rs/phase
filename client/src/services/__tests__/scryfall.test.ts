@@ -16,7 +16,14 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { printingsShardKey } from "../printingsShard.ts";
+import {
+  localeArtShardFamilies,
+  oracleShardKey,
+  printingsShardFamilyWidth,
+  printingsShardKey,
+  shardFamilyPrefixes,
+  shardFamilyWidth,
+} from "../printingsShard.ts";
 import type { PrintingEntry } from "../scryfall.ts";
 import {
   printingsFixtureBody,
@@ -2016,6 +2023,78 @@ describe("Scryfall generation scripts — per-oracle printings shards", () => {
   }, 30_000);
 });
 
+describe("shard family building blocks", () => {
+  // Real oracle id (MTGJSON scryfallOracleId) of Lightning Bolt; `delverOracle`
+  // above is Delver of Secrets // Insectile Aberration.
+  const BOLT = "4457ed35-7c10-48c8-9776-456485fdf070";
+  const manifest = JSON.parse(readFileSync(path.join(REPO_ROOT, "data-files.json"), "utf8")) as string[];
+  const localeShardFile = /^scryfall-images\.v2\.[a-z]{2}\.shard-/;
+
+  it("keys an oracle id at any width, with the printings key delegating at the printings width", () => {
+    expect(oracleShardKey(BOLT, 1)).toBe("4");
+    expect(oracleShardKey(BOLT, 2)).toBe("44");
+    expect(oracleShardKey(BOLT.toUpperCase(), 2)).toBe("44");
+    for (const id of [BOLT, delverOracle.toUpperCase(), "", "-", "zdd531b9-f615-4399-8c8c-1c5e18c4acbf"]) {
+      expect(printingsShardKey(id)).toBe(oracleShardKey(id, __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__));
+    }
+    expect(oracleShardKey(delverOracle.toUpperCase(), 1)).toBe("e");
+    expect(oracleShardKey("", 1)).toBeNull();
+    expect(oracleShardKey("-", 1)).toBeNull();
+    expect(oracleShardKey("zdd531b9-f615-4399-8c8c-1c5e18c4acbf", 1)).toBeNull();
+    expect(oracleShardKey("4", 2)).toBeNull();
+  });
+
+  it("enumerates a family's prefixes and accepts only a complete family of one width", () => {
+    const width1 = shardFamilyPrefixes(1);
+    const width2 = shardFamilyPrefixes(2);
+    expect(width1).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]);
+    expect(width2).toHaveLength(256);
+    expect(width2[0]).toBe("00");
+    expect(width2[255]).toBe("ff");
+    expect([...width2].sort()).toEqual(width2);
+
+    expect(shardFamilyWidth([...width1].reverse())).toBe(1);
+    expect(shardFamilyWidth(width2)).toBe(2);
+
+    expect(shardFamilyWidth(width1.filter((prefix) => prefix !== "a"))).toBeNull();
+    expect(shardFamilyWidth([...width1, "a"])).toBeNull();
+    expect(shardFamilyWidth([...width1, "00"])).toBeNull();
+    expect(shardFamilyWidth([])).toBeNull();
+    expect(shardFamilyWidth(width1.map((prefix) => (prefix === "a" ? "A" : prefix)))).toBeNull();
+  });
+
+  it("derives each family's width from data-files.json and refuses an incomplete family", () => {
+    const contentLocales = manifest.flatMap((f) => /^card-data\.([a-z]{2})\.json$/.exec(f)?.[1] ?? []).sort();
+    expect(contentLocales.length).toBeGreaterThan(0);
+    expect(printingsShardFamilyWidth(manifest)).toBe(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__);
+    expect(localeArtShardFamilies(manifest)).toEqual({
+      locales: contentLocales,
+      width: __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__,
+    });
+
+    expect(localeArtShardFamilies(manifest.filter((f) => f !== "scryfall-images.v2.de.shard-a.json"))).toBeNull();
+    expect(printingsShardFamilyWidth(manifest.filter((f) => f !== "scryfall-printings-shard-a.json"))).toBeNull();
+    const zhAtWidth2 = manifest
+      .filter((f) => !f.startsWith("scryfall-images.v2.zh.shard-"))
+      .concat(shardFamilyPrefixes(2).map((p) => `scryfall-images.v2.zh.shard-${p}.json`));
+    expect(localeArtShardFamilies(zhAtWidth2)).toBeNull();
+    // Only the whole per-locale maps: no shard family. The filter removed only
+    // locale shards, since the printings family is still complete.
+    const wholeMapsOnly = manifest.filter((f) => !localeShardFile.test(f));
+    expect(localeArtShardFamilies(wholeMapsOnly)).toBeNull();
+    expect(printingsShardFamilyWidth(wholeMapsOnly)).toBe(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__);
+
+    const everyLocaleAtWidth2 = ["de", "fr"].flatMap((l) =>
+      shardFamilyPrefixes(2).map((p) => `scryfall-images.v2.${l}.shard-${p}.json`));
+    expect(localeArtShardFamilies(everyLocaleAtWidth2)).toEqual({ locales: ["de", "fr"], width: 2 });
+  });
+
+  it("matches the test defines to data-files.json", () => {
+    expect(__SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__).toBe("/scryfall-images.v2.{lng}.shard-{prefix}.json");
+    expect(localeArtShardFamilies(manifest)?.width).toBe(__SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__);
+  });
+});
+
 describe("per-oracle printings shard loader", () => {
   // Real oracle ids (MTGJSON scryfallOracleId). Witness and Hare share shard
   // `3`; Bolt is in `4`; Wastes is in `0`, where single-printing Seedship
@@ -2147,6 +2226,18 @@ describe("per-oracle printings shard loader", () => {
     expect(new Set(calledUrls(fetchMock))).toEqual(new Set([printingsShardUrl("4")]));
   });
 
+  it("yields [] without retaining anything for a shard the server does not serve, and asks again", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({}, 404))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: b }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual([]);
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual(b);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("4"), printingsShardUrl("4")]);
+  });
+
   it("treats an empty shard as valid, not as a failure", async () => {
     const fetchMock = stubCatalogFetch();
     const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
@@ -2224,7 +2315,9 @@ describe("per-oracle printings shard loader", () => {
     const defineReads = keyModule.split("\n").filter((line) => line.includes("__SCRYFALL_")).map((line) => line.trim());
     expect(defineReads).toEqual([
       "declare const __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: number;",
+      "declare const __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__: number;",
       "return __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__;",
+      "return __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__;",
     ]);
   });
 });
@@ -2353,7 +2446,7 @@ describe("per-oracle printings accessor", () => {
   });
 });
 
-describe("printings shard warm-up", () => {
+describe("shard family warm-up", () => {
   const FAMILY = Array.from({ length: 16 }, (_, i) => i.toString(16));
   const witnessCatalog = { [WITNESS_ORACLE]: WITNESS_ROWS };
 
@@ -2538,6 +2631,61 @@ describe("printings shard warm-up", () => {
     expect(fetchMock).toHaveBeenCalledTimes(32);
     await expect(warmPrintingsShards()).resolves.toBe("not-served");
     expect(fetchMock).toHaveBeenCalledTimes(32);
+  });
+
+  it("drains every shard of a language's art family, parses nothing, and keeps each family's warm-up apart", async () => {
+    const recorder = drainRecorder();
+    const fetchMock = vi.fn(async (url: string) =>
+      recorder.wrap(url, printingsFixtureResponse(witnessCatalog, url) ?? new Response("{}")));
+    vi.stubGlobal("fetch", fetchMock);
+    const { localeArtShardUrl, printingsShardUrl, warmLocaleArtShards, warmPrintingsShards } = await loadScryfallModule();
+    const german = FAMILY.map((key) => localeArtShardUrl("de", key));
+    expect(localeArtShardUrl("de", "a")).toBe("/scryfall-images.v2.de.shard-a.json");
+
+    await expect(warmLocaleArtShards("de")).resolves.toBe("warmed");
+    expect(calledUrls(fetchMock).sort()).toEqual([...german].sort());
+    expect([...recorder.drained].sort()).toEqual([...german].sort());
+    expect(recorder.parsed).toEqual([]);
+    await expect(warmLocaleArtShards("de")).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    await expect(warmLocaleArtShards("fr")).resolves.toBe("warmed");
+    expect(calledUrls(fetchMock).slice(16).sort()).toEqual(
+      [...FAMILY.map(printingsShardUrl), ...FAMILY.map((key) => localeArtShardUrl("fr", key))].sort());
+    await Promise.all([warmLocaleArtShards("de"), warmPrintingsShards(), warmLocaleArtShards("fr")]);
+    expect(fetchMock).toHaveBeenCalledTimes(48);
+  });
+
+  it("keeps each language's warm-up outcome apart, retrying only the language that failed", async () => {
+    const statusOf: Record<string, number> = { de: 503, es: 404, fr: 200 };
+    const fetchMock = vi.fn(async (url: string) => {
+      const lang = /scryfall-images\.v2\.(de|es|fr)\.shard-/.exec(url)?.[1];
+      const status = lang === undefined ? 404 : statusOf[lang];
+      return status === 200 ? new Response("{}") : new Response(null, { status });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { localeArtShardUrl, warmLocaleArtShards } = await loadScryfallModule();
+    const warmAll = () => Promise.all(["de", "es", "fr"].map(warmLocaleArtShards));
+
+    await expect(warmAll()).resolves.toEqual(["failed", "not-served", "warmed"]);
+    expect(fetchMock).toHaveBeenCalledTimes(48);
+    statusOf.de = 200;
+    await expect(warmAll()).resolves.toEqual(["warmed", "not-served", "warmed"]);
+    expect(calledUrls(fetchMock).slice(48).sort()).toEqual(FAMILY.map((key) => localeArtShardUrl("de", key)).sort());
+    await expect(warmAll()).resolves.toEqual(["warmed", "not-served", "warmed"]);
+    expect(fetchMock).toHaveBeenCalledTimes(64);
+  });
+
+  it("answers English with not-served and no fetch, unlike a language with a family", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    const { warmLocaleArtShards } = await loadScryfallModule();
+
+    await expect(warmLocaleArtShards("en")).resolves.toBe("not-served");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(warmLocaleArtShards("de")).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
   });
 });
 

@@ -42,6 +42,8 @@ interface Window {
 declare const __CARD_DATA_URL__: string;
 declare const __CARD_DATA_LOCALE_URL_TEMPLATE__: string;
 declare const __SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__: string;
+declare const __SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__: string;
+declare const __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__: number;
 declare const __SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__: string;
 declare const __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: number;
 // Manifest-driven data file URLs. Keep this block in sync with data-files.json.

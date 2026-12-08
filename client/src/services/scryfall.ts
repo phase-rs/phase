@@ -1,7 +1,7 @@
 import type { GameFormat, TokenImageRef } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
 import type { CardImageSource, ImageRungs } from "./visualPacks/types.ts";
-import { printingsShardKey, printingsShardPrefixWidth } from "./printingsShard.ts";
+import { localeArtShardPrefixWidth, printingsShardKey, printingsShardPrefixWidth, shardFamilyPrefixes } from "./printingsShard.ts";
 
 export { printingsShardKey };
 
@@ -515,21 +515,45 @@ export async function getCardPrintings(oracleId: string): Promise<PrintingEntry[
   return selectablePrintings(residentOraclePrintings(oracleId) ?? await loadOraclePrintings(oracleId));
 }
 
+/** A per-oracle shard family: its URL template (`{prefix}` still to fill with a shard key) and its prefix width. */
+interface ShardFamily {
+  template: string;
+  width: number;
+}
+
+function shardUrl(family: ShardFamily, shardKey: string): string {
+  return family.template.replace("{prefix}", shardKey);
+}
+
+function printingsShards(): ShardFamily {
+  return { template: __SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__, width: printingsShardPrefixWidth() };
+}
+
+/** One locale's card-art shard family; English has none (English art is the absence of locale art). */
+function localeArtShards(lang: string): ShardFamily {
+  return { template: __SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__.replace("{lng}", lang), width: localeArtShardPrefixWidth() };
+}
+
 /** URL of the printings shard named by `shardKey` (see `printingsShardKey`). */
 export function printingsShardUrl(shardKey: string): string {
-  return __SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__.replace("{prefix}", shardKey);
+  return shardUrl(printingsShards(), shardKey);
+}
+
+/** URL of `lang`'s card-art shard named by `shardKey`: the per-oracle partition of that locale's art (`scryfall-images.v2.<lng>.shard-<prefix>.json`). */
+export function localeArtShardUrl(lang: string, shardKey: string): string {
+  return shardUrl(localeArtShards(lang), shardKey);
 }
 
 type PrintingsShard = Record<string, PrintingEntry[]>;
 
 /**
- * The fixed bound on parsed shards held at once (shard reads in flight). One
- * slot pool (`printingsShardSlots`) serves both the canonical shard loader and
- * the owner-art reader's private shard reads, so together they read at most
- * this many shards at once. At prefix width 1 the largest shard peaks at about
- * 12 MB while it parses.
+ * The fixed bound on parsed shards held at once (shard reads in flight), across
+ * every shard family. One slot pool (`parsedShardSlots`) serves the shared
+ * shard reader (`readShard`) and the owner-art reader's private shard reads,
+ * so together they read and parse at most this many shards at once. At prefix
+ * width 1 the largest printings shard peaks at about 12 MB while it parses.
  */
-const PRINTINGS_SHARD_LOAD_LIMIT = 2;
+const PARSED_SHARD_LIMIT = 2;
 
 /** A fixed number of concurrent shard reads; a waiter takes the next free slot, first come first served. */
 interface ShardSlots {
@@ -557,8 +581,8 @@ function shardSlots(limit: number): ShardSlots {
 }
 
 const oraclePrintingsResolved = new Map<string, PrintingEntry[]>();
-const printingsShardLoads = new Map<string, Promise<PrintingsShard | null>>();
-const printingsShardSlots = shardSlots(PRINTINGS_SHARD_LOAD_LIMIT);
+const printingsShardLoads = new Map<string, Promise<ShardRead<PrintingsShard>>>();
+const parsedShardSlots = shardSlots(PARSED_SHARD_LIMIT);
 
 /** A shard: an object (empty allowed) whose every key belongs to `shardKey`. */
 function isPrintingsShard(value: unknown, shardKey: string): value is PrintingsShard {
@@ -567,26 +591,49 @@ function isPrintingsShard(value: unknown, shardKey: string): value is PrintingsS
       printingsShardKey(oracleId) === shardKey && isPrintingsList(printings));
 }
 
-function loadPrintingsShard(shardKey: string): Promise<PrintingsShard | null> {
-  const loading = printingsShardLoads.get(shardKey);
+/**
+ * How a shard read ended.
+ * - `loaded`: the server answered ok and the body is a valid shard.
+ * - `not-served`: the server answered a status a retry will not change
+ *   (`shardStatusOutcome`).
+ * - `failed`: the fetch rejected, the body did not parse or is not a valid
+ *   shard, or the status is transient. Whether the shard is served is unknown.
+ */
+type ShardRead<S> = { kind: "loaded"; shard: S } | { kind: "not-served" } | { kind: "failed" };
+
+/** The one status classification of a non-ok shard answer, for reads and warm-ups alike. */
+function shardStatusOutcome(status: number): "not-served" | "failed" {
+  return status === 408 || status === 429 || status >= 500 ? "failed" : "not-served";
+}
+
+/**
+ * Reads and parses one shard of a family in a slot of `parsedShardSlots`.
+ * Single-flight per URL: concurrent callers share one read through the
+ * family's `loads`. The entry is dropped on settle, which releases the parsed
+ * shard once its waiting callers have read it and lets the next request read
+ * again; whether to remember an outcome is the caller's decision.
+ */
+function readShard<S>(
+  loads: Map<string, Promise<ShardRead<S>>>,
+  url: string,
+  admit: (value: unknown) => value is S,
+): Promise<ShardRead<S>> {
+  const loading = loads.get(url);
   if (loading) return loading;
-  const pending = (async () => {
-    await printingsShardSlots.acquire();
+  const pending = (async (): Promise<ShardRead<S>> => {
+    await parsedShardSlots.acquire();
     try {
-      const response = await fetch(printingsShardUrl(shardKey));
-      if (!response.ok) return null;
+      const response = await fetch(url);
+      if (!response.ok) return { kind: shardStatusOutcome(response.status) };
       const data: unknown = await response.json();
-      return isPrintingsShard(data, shardKey) ? data : null;
+      return admit(data) ? { kind: "loaded", shard: data } : { kind: "failed" };
     } finally {
-      printingsShardSlots.release();
+      parsedShardSlots.release();
     }
-  })()
-    .catch(() => null);
-  printingsShardLoads.set(shardKey, pending);
-  // Dropping the entry on settle releases the parsed shard once its waiting
-  // callers have read it, and lets a failed shard retry on the next request.
+  })().catch((): ShardRead<S> => ({ kind: "failed" }));
+  loads.set(url, pending);
   void pending.then(() => {
-    if (printingsShardLoads.get(shardKey) === pending) printingsShardLoads.delete(shardKey);
+    if (loads.get(url) === pending) loads.delete(url);
   });
   return pending;
 }
@@ -599,30 +646,29 @@ function loadPrintingsShard(shardKey: string): Promise<PrintingsShard | null> {
  * - Never fetches or reads the full catalog.
  * - Retains every requested oracle's list, `[]` for an oracle its loaded shard
  *   lacks, so residency is bounded by the oracles requested plus
- *   `PRINTINGS_SHARD_LOAD_LIMIT` shards.
- * - Yields `[]` and retains nothing on a failed or invalid shard, so a later
- *   request retries, as `loadPrintingsData` does.
+ *   `PARSED_SHARD_LIMIT` shards.
+ * - Yields `[]` and retains nothing when the shard is not served, failed or
+ *   invalid, so a later request asks again, as `loadPrintingsData` does.
  */
 export async function loadOraclePrintings(oracleId: string): Promise<PrintingEntry[]> {
   const retained = oraclePrintingsResolved.get(oracleId);
   if (retained) return retained;
   const shardKey = printingsShardKey(oracleId);
   if (shardKey === null) return [];
-  const shard = await loadPrintingsShard(shardKey);
-  if (!shard) return [];
-  const printings = Object.hasOwn(shard, oracleId) ? shard[oracleId] : [];
-  oraclePrintingsResolved.set(oracleId, printings);
-  // Owner-art readers prefer a retained list to their private copy.
-  notifyOwnerArtReadiness();
-  return printings;
-}
-
-/** Every prefix of the per-oracle printings shard family: the `16 ** width`
- *  lowercase hex strings of the build's declared width, which data-files.json
- *  lists exactly (vite.config.ts fails the build otherwise). */
-function printingsShardFamily(): string[] {
-  const width = printingsShardPrefixWidth();
-  return Array.from({ length: 16 ** width }, (_, index) => index.toString(16).padStart(width, "0"));
+  const read = await readShard(printingsShardLoads, printingsShardUrl(shardKey),
+    (value): value is PrintingsShard => isPrintingsShard(value, shardKey));
+  switch (read.kind) {
+    case "not-served":
+    case "failed":
+      return [];
+    case "loaded": {
+      const printings = Object.hasOwn(read.shard, oracleId) ? read.shard[oracleId] : [];
+      oraclePrintingsResolved.set(oracleId, printings);
+      // Owner-art readers prefer a retained list to their private copy.
+      notifyOwnerArtReadiness();
+      return printings;
+    }
+  }
 }
 
 /**
@@ -630,25 +676,21 @@ function printingsShardFamily(): string[] {
  * - `"warmed"`: every shard answered ok and its body was read to the end.
  * - `"not-served"`: no shard failed transiently, and at least one answered a
  *   status a retry will not change (404, 410, any other 4xx but 408 and 429).
- *   The server does not serve it; online reads `[]` for its oracles too.
+ *   The server does not serve it; online reads find nothing for its oracles either.
  * - `"failed"`: a fetch rejected, a body read threw, or the answer was 5xx,
  *   408 or 429. Whether the shard is served is unknown, so retry.
  */
-export type PrintingsWarmOutcome = "warmed" | "not-served" | "failed";
+export type ShardWarmOutcome = "warmed" | "not-served" | "failed";
 
 /** Which outcome a family reports when its shards disagree: a transient
  *  failure over a shard the server does not serve over a shard that arrived. */
-const WARM_OUTCOME_SEVERITY = { warmed: 0, "not-served": 1, failed: 2 } as const satisfies Record<PrintingsWarmOutcome, number>;
-
-function warmOutcomeForStatus(status: number): "not-served" | "failed" {
-  return status === 408 || status === 429 || status >= 500 ? "failed" : "not-served";
-}
+const WARM_OUTCOME_SEVERITY = { warmed: 0, "not-served": 1, failed: 2 } as const satisfies Record<ShardWarmOutcome, number>;
 
 /** Fetches one shard and reads its body to the end, discarding each chunk. */
-async function warmPrintingsShard(shardKey: string): Promise<PrintingsWarmOutcome> {
+async function warmShard(url: string): Promise<ShardWarmOutcome> {
   try {
-    const response = await fetch(printingsShardUrl(shardKey));
-    if (!response.ok) return warmOutcomeForStatus(response.status);
+    const response = await fetch(url);
+    if (!response.ok) return shardStatusOutcome(response.status);
     const reader = response.body?.getReader();
     if (reader) while (!(await reader.read()).done) { /* discard */ }
     return "warmed";
@@ -657,39 +699,56 @@ async function warmPrintingsShard(shardKey: string): Promise<PrintingsWarmOutcom
   }
 }
 
-let printingsShardWarmPromise: Promise<PrintingsWarmOutcome> | null = null;
+/** Each family's warm-up in this tab, keyed by the family's template. */
+const shardFamilyWarms = new Map<string, Promise<ShardWarmOutcome>>();
 
 /**
- * Fetches every printings shard in full so the service worker's runtime cache
- * for the family holds all of them, for sessions that later run offline.
- * Nothing is parsed or retained here: each body is drained chunk by chunk.
- * The service worker stores its own copy of the response, so draining only
- * makes this settle after every byte has arrived.
+ * Fetches every shard of `family` in full so the service worker's runtime
+ * cache for the family holds all of them, for sessions that later run
+ * offline. Nothing is parsed, retained or slot-bounded: each body is drained
+ * chunk by chunk, and the service worker stores its own copy of the
+ * response, so draining only makes this settle after every byte has arrived.
  *
- * Offline, `getCardPrintings` can read only shards that cache holds. Pack
- * planning calls this beside `loadPrintingsData`, because planning is where
- * the full catalog used to reach the cache for a user with installed art.
- * Where the server does not serve a shard, online reads `[]` for its oracles
- * too, so `"not-served"` is not a planning failure; only `"failed"` is.
- *
- * Single-flight per tab, like `loadPrintingsData`. `"warmed"` and
- * `"not-served"` are kept for the tab (a data host that later gains the family
- * is warmed after a reload); a `"failed"` attempt is dropped so the
- * next call retries the family. The family's outcome is its worst shard's.
+ * Single-flight per family per tab. `"warmed"` and `"not-served"` are kept
+ * for the tab (a data host that later gains the family is warmed after a
+ * reload); a `"failed"` attempt is dropped so the next call retries that
+ * family. The family's outcome is its worst shard's.
  */
-export function warmPrintingsShards(): Promise<PrintingsWarmOutcome> {
-  if (!printingsShardWarmPromise) {
-    const pending = Promise.all(printingsShardFamily().map(warmPrintingsShard)).then((outcomes) =>
-      outcomes.reduce<PrintingsWarmOutcome>(
-        (worst, outcome) => (WARM_OUTCOME_SEVERITY[outcome] > WARM_OUTCOME_SEVERITY[worst] ? outcome : worst),
-        "warmed",
-      ));
-    printingsShardWarmPromise = pending;
-    void pending.then((outcome) => {
-      if (outcome === "failed" && printingsShardWarmPromise === pending) printingsShardWarmPromise = null;
-    });
-  }
-  return printingsShardWarmPromise;
+function warmShardFamily(family: ShardFamily): Promise<ShardWarmOutcome> {
+  const warming = shardFamilyWarms.get(family.template);
+  if (warming) return warming;
+  const pending = Promise.all(shardFamilyPrefixes(family.width).map((prefix) => warmShard(shardUrl(family, prefix))))
+    .then((outcomes) => outcomes.reduce<ShardWarmOutcome>(
+      (worst, outcome) => (WARM_OUTCOME_SEVERITY[outcome] > WARM_OUTCOME_SEVERITY[worst] ? outcome : worst),
+      "warmed",
+    ));
+  shardFamilyWarms.set(family.template, pending);
+  void pending.then((outcome) => {
+    if (outcome === "failed" && shardFamilyWarms.get(family.template) === pending) shardFamilyWarms.delete(family.template);
+  });
+  return pending;
+}
+
+/**
+ * Warms the printings shard family (`warmShardFamily`). Offline,
+ * `getCardPrintings` can read only shards that cache holds. Pack planning
+ * calls this beside `loadPrintingsData`, because planning is where the full
+ * catalog used to reach the cache for a user with installed art. Where the
+ * server does not serve a shard, online reads `[]` for its oracles too, so
+ * `"not-served"` is not a planning failure; only `"failed"` is.
+ */
+export function warmPrintingsShards(): Promise<ShardWarmOutcome> {
+  return warmShardFamily(printingsShards());
+}
+
+/**
+ * Warms `lang`'s card-art shard family (`warmShardFamily`), so its localized
+ * art is available offline. English has no locale art family: it answers
+ * `"not-served"` and fetches nothing.
+ */
+export function warmLocaleArtShards(lang: string): Promise<ShardWarmOutcome> {
+  if (lang === "en") return Promise.resolve("not-served");
+  return warmShardFamily(localeArtShards(lang));
 }
 
 let singletonPrintingsPromise: Promise<Record<string, unknown> | null> | undefined;
@@ -1986,7 +2045,7 @@ async function acquireOwnerSnapshot<T>(
  * (`residentOraclePrintings`) first, otherwise the private resource of the
  * oracle's shard, which keeps only the lists of the oracles requested through it
  * and reads its shard in a slot of the pool it shares with the canonical shard
- * loader (`PRINTINGS_SHARD_LOAD_LIMIT`); a reader leases one shard resource at a
+ * reader (`PARSED_SHARD_LIMIT`); a reader leases one shard resource at a
  * time. Each reader retains its prepared resources until release(); its current
  * locale replaces the previous locale lease. A prepare that release() or a newer
  * prepare superseded while it awaited leases nothing further. Last-consumer
@@ -2053,7 +2112,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
     await prepareOwnerResource(current.resource, printingsShardUrl(shardKey), effectiveOffline,
       () => printingsDataResolved !== null,
       (value) => isPrintingsShard(value, shardKey) ? ownerShardSnapshot(current, value) : null,
-      { covers: (lists) => lists.has(oracleId), slots: printingsShardSlots });
+      { covers: (lists) => lists.has(oracleId), slots: parsedShardSlots });
   };
   const localeSnapshot = (language: string) => {
     if (language === "en") return null;
