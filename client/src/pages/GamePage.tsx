@@ -2717,7 +2717,15 @@ function MulliganDecisionPrompt({
   // Buttons show once the last card lands, or at once for an empty hand.
   const [dealtHand, setDealtHand] = useState<string | null>(null);
   const handKey = player?.hand.join(",") ?? "";
-  const buttonsVisible = dealtHand === handKey || (player?.hand.length ?? 0) === 0;
+  // Each new hand key remounts the cards and replays the deal, so a completion
+  // recorded for an earlier generation of the same key (A → B → A) is dropped.
+  const [dealGeneration, setDealGeneration] = useState(handKey);
+  if (dealGeneration !== handKey) {
+    setDealGeneration(handKey);
+    setDealtHand(null);
+  }
+  const buttonsVisible = (dealGeneration === handKey && dealtHand === handKey)
+    || (player?.hand.length ?? 0) === 0;
 
   // Engine rule (CR 103.5 + 103.5c): bottom_count_on_keep = mulligan_count - (free_first ? 1 : 0).
   // The *next* mulligan is "free" iff applying that formula at mulligan_count + 1 yields 0.
@@ -3020,12 +3028,12 @@ function MulliganBottomCardsPrompt({
   const cycleSelectedCard = useUiStore((s) => s.cycleSelectedCard);
   const clearSelectedCards = useUiStore((s) => s.clearSelectedCards);
   const hoverProps = useInspectHoverProps();
-  // Cards whose deal animation has finished, by id, for the hand they were
-  // dealt in. Tracking ids rather than the last display index keeps the lock
-  // order-independent: a card dragged to the end mid-deal cannot strand it.
-  const [landed, setLanded] = useState<{ handKey: string; ids: ReadonlySet<number> }>(
-    () => ({ handKey: "", ids: new Set() }),
-  );
+  // Cards whose deal animation has finished, by id. Tracking ids rather than
+  // the last display index keeps the lock order-independent: a card dragged to
+  // the end mid-deal cannot strand it. A card stays landed while it stays in
+  // hand (its element is kept, so it never deals again); a card that joins the
+  // hand, as a sandbox draw can, must land before the prompt unlocks.
+  const [landedIds, setLandedIds] = useState<ReadonlySet<number>>(() => new Set());
 
   // Issue #1546: `selectedCardIds` is a single store array shared with targeting,
   // convoke, and tap-for-mana overlays. If a prior overlay left a stale selection
@@ -3047,18 +3055,15 @@ function MulliganBottomCardsPrompt({
     .filter((id) => id !== excludedCardId)
     .map((id) => objects[id])
     .filter(Boolean);
-  // This prompt never redeals, so the key ignores order: reordering the hand
-  // while the panel is peeked must not lock the cards again.
-  const handKey = handObjects.map((obj) => obj.id).sort((a, b) => a - b).join(",");
-  const landedIds = landed.handKey === handKey ? landed.ids : null;
-  const buttonsVisible = handObjects.every((obj) => landedIds?.has(obj.id) === true);
+  // A card that leaves the hand forgets its landing, so if it returns (and
+  // remounts) it must land again.
+  const inHand = new Set(handObjects.map((obj) => obj.id));
+  if ([...landedIds].some((id) => !inHand.has(id))) {
+    setLandedIds(new Set([...landedIds].filter((id) => inHand.has(id))));
+  }
+  const buttonsVisible = handObjects.every((obj) => landedIds.has(obj.id));
   const markLanded = (id: number) => {
-    setLanded((prev) => {
-      if (prev.handKey === handKey && prev.ids.has(id)) return prev;
-      const ids = new Set(prev.handKey === handKey ? prev.ids : []);
-      ids.add(id);
-      return { handKey, ids };
-    });
+    setLandedIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
   };
   const isReady = buttonsVisible && selectedCardIds.length === count;
 
