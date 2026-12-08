@@ -712,8 +712,18 @@ export const PermanentCard = memo(function PermanentCard({
     if (!tapEdge) return;
     // The flash keeps the pace its edge started with, as the turn does: a pace
     // change mid-flash must not cut it short or stretch it.
-    const timer = window.setTimeout(() => setExpiredTapFlash(tapEdge.sequence), 300 * tapEdge.pace);
-    return () => window.clearTimeout(timer);
+    const { sequence } = tapEdge;
+    const timer = window.setTimeout(() => setExpiredTapFlash(sequence), 300 * tapEdge.pace);
+    // A hidden page spends the flash, even after its turn has settled (a layout
+    // change settles the turn and removes the turn's own visibility listener).
+    const expireIfHidden = () => {
+      if (document.visibilityState === "hidden") setExpiredTapFlash(sequence);
+    };
+    document.addEventListener("visibilitychange", expireIfHidden);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expireIfHidden);
+    };
   }, [tapEdge]);
   const seenAttack = useRef<{ generation: number; attacking: boolean } | null>(null);
 
