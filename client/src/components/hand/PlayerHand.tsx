@@ -1133,6 +1133,10 @@ const HandCard = memo(function HandCard({
       }}
       {...longPressHandlers}
       onPointerEnter={hover.handlers.onPointerEnter}
+      onPointerDown={(event) => {
+        longPressHandlers.onPointerDown(event);
+        hover.handlers.onPointerDown();
+      }}
       onPointerMove={(event) => {
         longPressHandlers.onPointerMove(event);
         hover.handlers.onPointerMove(event);
@@ -1347,6 +1351,10 @@ const ZoneFanCard = memo(function ZoneFanCard({
       style={{ marginLeft, zIndex: lifted ? GAME_Z.handActive : restingZ, visibility: flightHidden ? "hidden" : undefined }}
       {...longPressHandlers}
       onPointerEnter={hover.handlers.onPointerEnter}
+      onPointerDown={(event) => {
+        longPressHandlers.onPointerDown(event);
+        hover.handlers.onPointerDown();
+      }}
       onPointerMove={(event) => {
         longPressHandlers.onPointerMove(event);
         hover.handlers.onPointerMove(event);

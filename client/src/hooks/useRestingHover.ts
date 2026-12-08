@@ -51,6 +51,9 @@ export function useRestingHover(onRest: () => void) {
     else timer.current = window.setTimeout(settle, STOPPED_MS);
   };
 
+  // A press is a grab or a click, not a rest: drop the pending one.
+  const press = () => window.clearTimeout(timer.current);
+
   const leave = () => {
     window.clearTimeout(timer.current);
     pointing.current = false;
@@ -63,6 +66,6 @@ export function useRestingHover(onRest: () => void) {
     resting,
     pointing,
     visited,
-    handlers: { onPointerEnter: track, onPointerMove: track, onPointerLeave: leave },
+    handlers: { onPointerEnter: track, onPointerMove: track, onPointerDown: press, onPointerLeave: leave },
   };
 }
