@@ -5,7 +5,7 @@ import type {
   InteractionSubmission,
 } from "../adapter/generated/interaction";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
-import { clearAutomaticPassHolds } from "./automaticPassHold";
+import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
@@ -507,9 +507,12 @@ function waitingForActorMatches(
 
 function passStillApplies(pass: PassBinding, actor: number, automated: boolean): boolean {
   const store = useGameStore.getState();
+  // A press deciding this window may be queued behind an older automatic pass:
+  // the pass gives way, or it would take the press's decision first.
   if (
     automated &&
-    (!store.autoPassRecommended ||
+    (isAutomaticPassHeld() ||
+      !store.autoPassRecommended ||
       actor !== getPlayerId() ||
       holdsFullControl(usePreferencesStore.getState()))
   ) {

@@ -14,10 +14,10 @@ import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
-import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { buildStackEntry, gameStateFactory, recommendedPassView } from "../../test/factories/gameStateFactory";
 import { resetStackThroughput } from "../../utils/stackThroughput";
 import { isAutomaticPassHeld } from "../automaticPassHold";
-import { abandonPendingDispatches, dispatchActionForGameSession, isDispatchIdle } from "../dispatch";
+import { abandonPendingDispatches, dispatchAction, dispatchActionForGameSession, isDispatchIdle } from "../dispatch";
 import { dispatchPassTurn } from "../passTurnRequest";
 
 vi.mock("idb-keyval", () => ({
@@ -111,8 +111,14 @@ async function host() {
   return { adapter, socket, selfUpdates, submit };
 }
 
-function acknowledge(socket: HostedSocket, state: GameState, revision: number, events: GameEvent[] = []) {
-  socket.deliver({ type: "StateUpdate", data: { state_revision: revision, state, events, legal_actions: [] } });
+function acknowledge(
+  socket: HostedSocket,
+  state: GameState,
+  revision: number,
+  events: GameEvent[] = [],
+  extra: Record<string, unknown> = {},
+) {
+  socket.deliver({ type: "StateUpdate", data: { state_revision: revision, state, events, legal_actions: [], ...extra } });
 }
 
 function submissions(socket: HostedSocket) {
@@ -186,6 +192,45 @@ describe("hosted Pass turn", () => {
     expect(isAutomaticPassHeld()).toBe(false);
     expect(selfUpdates).not.toHaveBeenCalled();
     expect(useAppNotificationStore.getState().notification).toBeNull();
+  });
+
+  // The game loop's pass is queued behind a preference write before the press:
+  // first in line, it must still give way to the press.
+  it("an automatic pass already queued gives way to a Pass turn press", async () => {
+    const { adapter, socket, submit } = await host();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const view = recommendedPassView("t.0.1", 0);
+    const recommended = { auto_pass_recommended: true, viewer_interaction: view };
+    useGameStore.setState({ autoPassRecommended: true, viewerInteraction: view });
+    render(<Keyboard />);
+
+    const preference = dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } },
+      adapter, useGameStore.getState().gameSessionGeneration, 0);
+    await flush();
+    const automatic = dispatchAction({ type: "PassPriority" }, 0, { automated: true });
+    fireEvent.keyDown(document.body, { key: "Enter", code: "Enter" });
+    await flush();
+    expect(submit).not.toHaveBeenCalled();
+
+    acknowledge(socket, offered, 2, [], recommended);
+    await preference;
+    await flush();
+    expect(submit).toHaveBeenCalledExactlyOnceWith(OFFER, 0);
+    expect(submissions(socket).map((frame) => frame.type)).toEqual(["Action", "Interaction"]);
+
+    const armed: GameState = {
+      ...resolved,
+      auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
+    };
+    acknowledge(socket, armed, 3, resolution);
+    await flush();
+    await automatic;
+    expect(useGameStore.getState().gameState?.stack).toEqual([]);
+    expect(useGameStore.getState().gameState?.players[0].life).toBe(17);
+    expect(useGameStore.getState().gameState?.auto_pass?.[0]).toEqual(armed.auto_pass?.[0]);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(isDispatchIdle()).toBe(true);
+    expect(isAutomaticPassHeld()).toBe(false);
   });
 
   it("F3: a bound Pass turn presents Lightning Bolt damage once before committing its board", async () => {
