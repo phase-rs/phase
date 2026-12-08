@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Reaction-aware Pass turn: AutoPassRequest first_pass, GameState pass_turn_shortcuts, ViewerInteraction passTurnResponseTo and passTurnCancelSeats"
+}

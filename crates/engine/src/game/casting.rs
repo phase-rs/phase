@@ -1174,68 +1174,9 @@ fn restriction_scope_matches_player(
     affected_players: &RestrictionPlayerScope,
     caster: PlayerId,
 ) -> bool {
-    // CR 101.2: Restriction scope defines who is affected by the prohibition.
-    match affected_players {
-        RestrictionPlayerScope::AllPlayers => true,
-        RestrictionPlayerScope::SpecificPlayer(player) => *player == caster,
-        RestrictionPlayerScope::TargetedPlayer => {
-            debug_assert!(
-                false,
-                "TargetedPlayer should be resolved by add_restriction"
-            );
-            false
-        }
-        RestrictionPlayerScope::ParentTargetedPlayer => {
-            debug_assert!(
-                false,
-                "ParentTargetedPlayer should be resolved by add_restriction"
-            );
-            false
-        }
-        RestrictionPlayerScope::DefendingPlayer => {
-            // CR 508.5a: resolved to `SpecificPlayer` by `add_restriction` when
-            // the restriction is created. An unresolved scope here means the
-            // source was not attacking, so it restricts no one.
-            debug_assert!(
-                false,
-                "DefendingPlayer should be resolved by add_restriction"
-            );
-            false
-        }
-        RestrictionPlayerScope::ScopedPlayer => {
-            // CR 109.5: resolved to `SpecificPlayer` by `add_restriction` when
-            // the restriction is created, so an unresolved scope here is a bug.
-            debug_assert!(false, "ScopedPlayer should be resolved by add_restriction");
-            false
-        }
-        RestrictionPlayerScope::ParentObjectTarget { .. } => {
-            // CR 608.2h: add_restriction resolves the affected player from the
-            // referenced object. Without a referent the scope matches no player.
-            false
-        }
-        RestrictionPlayerScope::OpponentsOfSourceController => {
-            source_controller.is_some_and(|controller| controller != caster)
-        }
-        // CR 109.5 + CR 611.2a: the affected "you" ("you can't cast additional
-        // spells this turn" — Conduit of Worlds) is the player who activated the
-        // ability (CR 109.5: an activated ability's "you" is the activator), fixed
-        // at resolution, and the resulting continuous effect lasts until end of
-        // turn independent of its source (CR 611.2a). `add_restriction` lowers
-        // `SourceController` to `SpecificPlayer` at creation so the ban stays with
-        // the activator even after the source leaves play or changes controller —
-        // reading it live here would silently drop the ban when the source is
-        // gone (`source_controller == None`). An unresolved scope here is a bug:
-        // a corrupt/forged snapshot is scrubbed of it on restore by
-        // `GameState::drop_unresolved_source_controller_restrictions`, so a raw
-        // scope reaching this arm means the invariant was violated in a live state.
-        RestrictionPlayerScope::SourceController => {
-            debug_assert!(
-                false,
-                "SourceController should be resolved by add_restriction"
-            );
-            false
-        }
-    }
+    restrictions::restriction_scope_matches_player(affected_players, caster, || {
+        source_controller.is_some_and(|controller| controller != caster)
+    })
 }
 
 fn is_blocked_by_cast_only_from_zones(

@@ -17,6 +17,7 @@ import {
   buildTargetSelectionProgress,
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
+import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import japanese from "../../../i18n/locales/ja/game.json";
 import { StackEntry } from "../../stack/StackEntry.tsx";
 import { TriggerOrderModal } from "../TriggerOrderModal.tsx";
@@ -333,7 +334,11 @@ describe("global activation boundary", () => {
     fireEvent.keyDown(outside, { key: " " });
     fireEvent.keyDown(outside, { key: "Enter" });
     act(() => {
-      useGameStore.setState({ gameState: { ...gameState, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } } });
+      // The engine publishes that the viewer can cancel its own armed request.
+      useGameStore.setState({
+        gameState: { ...gameState, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
+        viewerInteraction: passTurnEnvelopes.plainOwnRequest.viewerInteraction,
+      });
     });
     fireEvent.keyDown(outside, { key: "Enter" });
 

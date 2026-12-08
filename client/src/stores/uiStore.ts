@@ -147,6 +147,20 @@ let diceRollAwaitingLanding: DiceRollPayload | null = null;
 let diceRollShownAt = 0;
 let scryOutcomeTimer: ReturnType<typeof setTimeout> | null = null;
 
+let turnBannerTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingTurnBanner: (() => void) | null = null;
+
+function cancelTurnBanner(): void {
+  if (turnBannerTimer !== null) {
+    clearTimeout(turnBannerTimer);
+    turnBannerTimer = null;
+  }
+  if (pendingTurnBanner !== null) {
+    document.removeEventListener("visibilitychange", pendingTurnBanner);
+    pendingTurnBanner = null;
+  }
+}
+
 // CR 103.1: the starting-player contest determines who's on the play — a moment
 // the player should acknowledge, not one that flashes by. It holds on screen
 // until the player dismisses it (backdrop tap / Escape, both via `skipDiceRoll`).
@@ -434,7 +448,9 @@ interface UiStoreActions {
   setCombatClickHandler: (handler: ((id: ObjectId) => void) | null) => void;
   setPreviewSticky: (sticky: boolean) => void;
   setDragging: (dragging: boolean) => void;
-  flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean) => void;
+  flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean, isCurrent?: () => boolean) => void;
+  /** Cancel visible and deferred banners at a game-session boundary. */
+  resetTurnBanner: () => void;
   /** Show the dice-roll / coin-flip overlay for the engine's already-known
    *  result. No-ops when animation speed is "instant" (0). */
   flashDiceRoll: (payload: DiceRollPayload) => void;
@@ -837,23 +853,50 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => set({ previewSticky: sticky }),
   setDragging: (dragging) => set({ isDragging: dragging }),
-  flashTurnBanner: (text, turnNumber, isYourTurn) => {
-    // Banner duration scales with both the global Animation Speed slider
-    // (animationSpeedMultiplier) and the per-category Banner Pacing slider
-    // (pacingMultipliers.banners). When animationSpeedMultiplier is 0
-    // ("instant"), skip the banner entirely so it never lingers.
-    const prefs = usePreferencesStore.getState();
-    const speed = prefs.animationSpeedMultiplier;
-    if (speed <= 0) return;
-    const banner = prefs.pacingMultipliers.banners;
-    const duration = TURN_BANNER_DURATION_MS * speed * banner;
-    set({
-      showTurnBanner: true,
-      turnBannerText: text,
-      turnBannerNumber: turnNumber,
-      turnBannerIsYours: isYourTurn,
-    });
-    setTimeout(() => set({ showTurnBanner: false }), duration);
+  flashTurnBanner: (text, turnNumber, isYourTurn, isCurrent) => {
+    // Only the latest turn matters when a background tab catches up. Replace
+    // both the previous hide timer and any deferred visibility listener.
+    cancelTurnBanner();
+    const deferred = typeof document !== "undefined" && document.visibilityState !== "visible";
+    const show = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      cancelTurnBanner();
+      // Deferred turns may have been undone by an authoritative snapshot.
+      // Visible calls run before the remote snapshot commits, so do not gate them.
+      if (deferred && isCurrent && !isCurrent()) {
+        set({ showTurnBanner: false });
+        return;
+      }
+      // Re-read pacing on return: switching to instant while hidden must not
+      // resurrect a banner. Its full duration starts when it can be seen.
+      const prefs = usePreferencesStore.getState();
+      const duration = TURN_BANNER_DURATION_MS * prefs.animationSpeedMultiplier * prefs.pacingMultipliers.banners;
+      if (duration <= 0) {
+        set({ showTurnBanner: false });
+        return;
+      }
+      set({
+        showTurnBanner: true,
+        turnBannerText: text,
+        turnBannerNumber: turnNumber,
+        turnBannerIsYours: isYourTurn,
+      });
+      turnBannerTimer = setTimeout(() => {
+        turnBannerTimer = null;
+        set({ showTurnBanner: false });
+      }, duration);
+    };
+    if (deferred) {
+      set({ showTurnBanner: false });
+      pendingTurnBanner = show;
+      document.addEventListener("visibilitychange", show);
+    } else {
+      show();
+    }
+  },
+  resetTurnBanner: () => {
+    cancelTurnBanner();
+    set({ showTurnBanner: false, turnBannerText: "", turnBannerNumber: null, turnBannerIsYours: false });
   },
   flashDiceRoll: (payload) => {
     // Instant speed (0) skips the overlay entirely. When a roll is already

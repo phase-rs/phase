@@ -191,6 +191,7 @@ export const GameBoard = memo(function GameBoard({
         incomingAttackerCounts,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds,
+        showActivationRings: stateDisplay.priorityPauseLit,
         undoableTapObjectIds,
         validAttackerIds,
         validTargetObjectIds,
@@ -205,11 +206,12 @@ export const GameBoard = memo(function GameBoard({
       incomingAttackerCounts,
       selectableSacrificeObjectIds,
       selectableManaCostCreatureIds,
+      showActivationRings: stateDisplay.priorityPauseLit,
       undoableTapObjectIds,
       validAttackerIds,
       validTargetObjectIds,
     };
-  }, [canActForWaitingState, gameState, legalActionsByObject, waitingFor]);
+  }, [canActForWaitingState, gameState, legalActionsByObject, stateDisplay.priorityPauseLit, waitingFor]);
 
   if (!gameState) {
     return (

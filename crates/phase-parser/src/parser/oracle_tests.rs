@@ -43251,3 +43251,106 @@ fn additional_cost_instead_nasty_end_checks_the_sacrificed_creature() {
         value: crate::types::card_type::Supertype::Legendary,
     }));
 }
+
+#[test]
+fn player_scoped_combat_caps_mirri_full_oracle() {
+    use crate::types::ability::{
+        GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
+    };
+    use crate::types::statics::AttackDefenderScope;
+
+    let parsed = parse(
+        "First strike\nWhenever Mirri attacks, each opponent can't block with more than one creature this combat.\nAs long as Mirri is tapped, no more than one creature can attack you each combat.",
+        "Mirri, Weatherlight Duelist",
+        &[Keyword::FirstStrike],
+        &["Creature"],
+        &["Cat", "Warrior"],
+    );
+    assert!(!parsed_has_unimplemented(&parsed));
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one attack trigger, got {:?}", parsed.triggers);
+    };
+    assert_eq!(trigger.mode, TriggerMode::Attacks);
+    let ability = trigger.execute.as_ref().expect("attack trigger has a body");
+    assert!(
+        matches!(
+            ability.effect.as_ref(),
+            Effect::AddRestriction {
+                restriction: GameRestriction::ProhibitActivity {
+                    affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
+                    expiry: RestrictionExpiry::EndOfCombat,
+                    activity: ProhibitedActivity::BlockWithMoreThan { max: 1 },
+                    ..
+                }
+            }
+        ),
+        "{ability:?}"
+    );
+    assert_eq!(ability.duration, Some(Duration::UntilEndOfCombat));
+    let [cap] = parsed.statics.as_slice() else {
+        panic!("expected one tap-gated cap, got {:?}", parsed.statics);
+    };
+    assert_eq!(
+        cap.mode,
+        StaticMode::MaxAttackersEachCombat {
+            max: 1,
+            defender: Some(AttackDefenderScope::Controller),
+        }
+    );
+    assert_eq!(cap.condition, Some(StaticCondition::SourceIsTapped));
+}
+
+#[test]
+fn player_scoped_combat_caps_preserve_printed_controls() {
+    use crate::types::statics::AttackDefenderScope;
+
+    let crawlspace = parse(
+        "No more than two creatures can attack you each combat.",
+        "Crawlspace",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+    let judoon = parse(
+        "Trample\nNo more than one creature can attack you each combat.\nSuspend 6—{1}{R}{W} (Rather than cast this card from your hand, you may pay {1}{R}{W} and exile it with six time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)",
+        "Judoon Enforcers", &[], &["Creature"], &["Alien", "Rhino", "Soldier"]
+    );
+    for (parsed, max) in [(crawlspace, 2), (judoon, 1)] {
+        assert!(
+            parsed.statics.iter().any(|cap| cap.condition.is_none()
+                && cap.mode
+                    == StaticMode::MaxAttackersEachCombat {
+                        max,
+                        defender: Some(AttackDefenderScope::Controller),
+                    }),
+            "{:?}",
+            parsed.statics
+        );
+    }
+
+    let arbiter = parse(
+        "No more than one creature can attack each combat.\nNo more than one creature can block each combat.",
+        "Silent Arbiter", &[], &["Artifact", "Creature"], &["Construct"]
+    );
+    assert_eq!(arbiter.statics.len(), 2);
+    assert_eq!(
+        arbiter.statics[0].mode,
+        StaticMode::MaxAttackersEachCombat {
+            max: 1,
+            defender: None
+        }
+    );
+    assert_eq!(
+        arbiter.statics[1].mode,
+        StaticMode::MaxBlockersEachCombat { max: 1 }
+    );
+    assert!(arbiter.statics.iter().all(|cap| cap.condition.is_none()));
+
+    let sivitri = parse(
+        "[+1]: Until your next turn, creatures can't attack you or planeswalkers you control unless their controller pays 2 life for each of those creatures.\n[−3]: Search your library for a Dragon card, reveal it, put it into your hand, then shuffle.\n[−7]: Destroy all non-Dragon creatures.\nSivitri, Dragon Master can be your commander.",
+        "Sivitri, Dragon Master", &[], &["Planeswalker"], &["Sivitri"]
+    );
+    assert!(sivitri.abilities.iter().any(|ability| matches!(
+        ability.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_quantity"
+    )), "{:?}", sivitri.abilities);
+}
