@@ -47,6 +47,45 @@ function setup(
 
 afterEach(cleanup);
 
+describe("SelectableCardGrid refit timing", () => {
+  it("fits a frame after a resize delivery, never during it", () => {
+    // Writing the card width inside the delivery raises "ResizeObserver loop"
+    // errors in a browser, which headless runs do not reliably reproduce.
+    const deliveries: ResizeObserverCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: ResizeObserverCallback) { deliveries.push(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    try {
+      render(
+        <div role="dialog">
+          <SelectableCardGrid
+            cards={cards}
+            objects={objects}
+            value={new Set()}
+            onChange={vi.fn()}
+            cap={1}
+            tone={tone}
+            badgeLabel="Discard"
+            counterText="Discard 0 of 1"
+            hoverProps={() => ({})}
+          />
+        </div>,
+      );
+      expect(deliveries.length).toBeGreaterThan(0);
+      frame.mockClear();
+      deliveries.at(-1)!([], {} as ResizeObserver);
+      expect(frame).toHaveBeenCalledTimes(1);
+    } finally {
+      frame.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("SelectableCardGrid tile size", () => {
   it.each([
     [7, "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"],
