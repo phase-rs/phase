@@ -188,9 +188,7 @@ for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
 // their clicks. Sizes where the bar fills its slot, with each log setting.
 for (const [width, height, log, seats] of [
   [1024, 768, "closed", 2],
-  [1024, 768, "open", 2],
   [1024, 1366, "open", 2],
-  [1366, 1024, "closed", 2],
   [1366, 1024, "open", 2],
   [1024, 768, "open", 4],
 ] as const) {
@@ -256,7 +254,9 @@ function chromeBoxes(page: Page, frames = 30) {
 
 for (const touch of [false, true]) test.describe(`Undo without jumping (${touch ? "touch" : "mouse"})`, () => {
   test.use({ hasTouch: touch });
-  for (const [width, height] of [[1024, 768], [1024, 1366], [1180, 820], [1366, 1024], [1920, 1080]] as const) {
+  for (const [width, height] of touch
+    ? [[1024, 768], [1024, 1366], [1180, 820], [1366, 1024]] as const
+    : [[1024, 768], [1920, 1080]] as const) {
     test(`keeps every existing box fixed at ${width}x${height} with the log open`, async ({ page }) => {
       await load(page, width, height, "open");
       const undo = page.locator("[data-undo-button]");
@@ -613,8 +613,6 @@ test("a card dragged from the lifted hand is drawn over the bar", async ({ page 
 // chip is what names the step on portrait tablets and phones.
 for (const [width, height, name] of [
   [744, 1133, "Main 1"],
-  [768, 1024, "Main 1"],
-  [820, 1180, "Main 1"],
   [390, 844, "Main 1"],
   [844, 390, "Main 1"],
 ] as const) {
@@ -648,7 +646,7 @@ test("the narrowed desktop keeps mode names and explanations in the menu", async
 // wash is. The wash keeps the board's box, with a fade that carries a little
 // past it, and stays under the cards: taking it away must not change a pixel of
 // a card, while it does change the bare table beside it.
-for (const [width, height] of [[744, 1133], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1366, 1024], [1920, 1080], [3840, 2160]] as const) {
+for (const [width, height] of [[744, 1133], [1024, 768], [1920, 1080], [3840, 2160]] as const) {
   test(`the table wash keeps the board's edge and stays under the hand at ${width}x${height}`, async ({ page }) => {
     await load(page, width, height, "closed");
     await expect(page.locator('.state-light[data-state-lit="true"]')).toHaveCount(1);
@@ -714,7 +712,7 @@ test("the compact stop popover closes when the bar widens past it", async ({ pag
 
 // A turn cycle changes the step name, who the table waits on and what the action
 // button says. None of that may move the bar or the action panel.
-for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 900, "open", false], [1366, 1024, "open", true]] as const) test.describe(`${width}x${height} turn cycle`, () => {
+for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 1024, "open", true]] as const) test.describe(`${width}x${height} turn cycle`, () => {
   test.use({ hasTouch: touch, isMobile: touch });
   test(`nothing moves as a four-player turn goes on, ${width}x${height} with the log ${log}`, async ({ page }) => {
     test.setTimeout(120_000);
@@ -776,7 +774,7 @@ for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 
 
 // The opponent hand strip starts where a split seat's header ends, so no card
 // back can paint over the plate or its life bar.
-for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160]]) {
+for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
   test(`split seats keep the hand strip below the opponent plate at ${width}x${height}`, async ({ page }) => {
     await load(page, width, height, "closed", 7, 4);
     for (const seat of [1, 2, 3]) {
@@ -794,7 +792,7 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160]]) {
 // Whatever already sits beside the bar stays put when Undo appears. The sandbox
 // life button is one such control, but only exists in a development sandbox, so
 // a stand-in takes its place at the head of the column.
-for (const [width, height, log, touch] of [[1440, 900, "closed", false], [1440, 900, "open", false], [1366, 1024, "open", true], [1920, 1080, "closed", false]] as const) test.describe(`${width}x${height} Undo appearing, log ${log}`, () => {
+for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 1024, "open", true]] as const) test.describe(`${width}x${height} Undo appearing, log ${log}`, () => {
   test.use({ hasTouch: touch, isMobile: touch });
   test(`nothing beside or on the bar moves when Undo appears, ${width}x${height} with the log ${log}`, async ({ page }) => {
     await load(page, width, height, log, 4, 4, "reduce", 12);

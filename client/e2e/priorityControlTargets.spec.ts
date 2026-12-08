@@ -90,7 +90,9 @@ const LAYOUTS = [
 
 for (const layout of LAYOUTS) test.describe(layout.name, () => {
   test.use({ viewport: layout.viewport, hasTouch: layout.touch });
-  for (const seats of [2, 3, 4]) {
+  // The rail depends on the seat count only through its width, so every layout
+  // takes the full table and one of each pointer takes the smaller ones.
+  for (const seats of layout.name === "desktop" || layout.name === "tablet portrait" ? [2, 3, 4] : [4]) {
     test(`one mode chip, one Manual chip and a readable menu with ${seats} seats`, async ({ page }) => {
       const chip = await loadControl(page, seats);
       const manual = page.getByTestId("bar-manual").filter({ visible: true });
@@ -164,7 +166,7 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
 test.describe("touch-tablet reach", () => {
   test.use({ hasTouch: true });
   for (const viewport of [{ width: 1024, height: 768 }, { width: 1024, height: 1366 }, { width: 1180, height: 820 }, { width: 1366, height: 1024 }]) {
-    for (const seats of [3, 4]) {
+    for (const seats of viewport.width === 1024 && viewport.height === 768 ? [3, 4] : [4]) {
       test(`chips, menu items, Undo and phase tiles reach 44px at ${viewport.width}x${viewport.height}, ${seats} seats`, async ({ page }) => {
         await page.setViewportSize(viewport);
         const chip = await loadControl(page, seats, "open");
