@@ -22,8 +22,14 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// and Contraption decks when starting the next game of a match.
 /// Version 7 preserves the remainder in fresh fixed-team starting-life deals.
 /// Versions 2–6 reconstruct the floor shares their writers actually dealt.
-/// Version 8 preserves the exact seat registrations used to load Limited decks.
-pub const REPLAY_FORMAT_VERSION: u32 = 8;
+/// Version 8 makes `PriorityPassingMode::AutoPass` pass over new opposing stack
+/// objects. Versions 2–7 stopped there, so `ReplayPlayer` rejects an older
+/// recording that selects Auto-pass instead of replaying it into other windows.
+/// Version 9 preserves the exact seat registrations used to load Limited decks.
+pub const REPLAY_FORMAT_VERSION: u32 = 9;
+
+/// First format version recorded with Auto-pass as a full pass.
+pub const FULL_AUTO_PASS_FORMAT_VERSION: u32 = 8;
 
 pub const STICKER_SELECTION_FORMAT_VERSION: u32 = 6;
 

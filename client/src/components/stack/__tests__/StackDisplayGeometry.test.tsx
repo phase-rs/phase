@@ -126,7 +126,8 @@ afterEach(() => {
 
 const cases = (["left", "right"] as const).flatMap((dock) =>
   [0.5, 1, 1.5, 2].flatMap((scale) =>
-    [320, 390, 640, 768, 900, 1024, 1440, 1700].flatMap((width, index) =>
+    // Phones, iPad widths in both orientations (744, 768, 820, 1024, 1180, 1366) and desktops.
+    [320, 390, 640, 744, 768, 820, 900, 1024, 1180, 1366, 1440, 1700].flatMap((width, index) =>
       [false, true].flatMap((log) => [0, 16].map((inset) => ({
         dock, scale, width, log, inset,
         // Pairwise mix/prompt coverage; the fit matrix itself is Cartesian.
@@ -175,9 +176,9 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
       const top = Number.parseFloat(row.style.top);
       const height = Number.parseFloat(row.style.height);
       const right = Number.parseFloat(row.style.left) + Number.parseFloat(row.style.width);
-      const railWidth = mix === 2 ? 0 : 48;
+      // No side rail: an ability's text and controls sit in a callout beside the panel.
       const padding = width < 768 ? 12 : 16;
-      expect(right + railWidth + padding * 2 + 2).toBeLessThanOrEqual(panel.width + 0.05);
+      expect(right + padding * 2 + 2).toBeLessThanOrEqual(panel.width + 0.05);
       if (index === rows.length - 1) continue;
       const nextTop = Number.parseFloat(rows[index + 1].style.top);
       // The parent-produced fan exposes the visible name pill (18px up to the
@@ -190,11 +191,8 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
       // The pill starts below the title text and below the printed title bar (about 12% of the card's height).
       const tagTop = Math.max(9 + Math.ceil((fontPx + 1) * 1.25) + 1, Math.ceil(height * 0.125) + 1);
       const pillStep = Math.ceil(Math.max(tagTop + pillHeight + 4, hitHeight + 4));
-      expect(nextTop - top).toBeGreaterThanOrEqual(pillStep);
-      // A spell that follows an ability row keeps its target below that card's overlap, clamped to 16–26px.
-      const followsAbility = index > 0 && rows[index - 1].dataset.kind !== "Spell";
-      if (row.dataset.kind === "Spell") expect(nextTop - top).toBe(followsAbility ? Math.max(pillStep, Math.min(26, Math.max(16, height - 144)) + hitHeight + 4) : pillStep);
-      if (row.dataset.kind !== "Spell") expect(nextTop - top).toBeGreaterThanOrEqual(144);
+      // Every covered row, spell or ability, shows its name strip and no more, so its art stays the card's.
+      expect(nextTop - top).toBe(pillStep);
     }
     const last = rows[rows.length - 1];
     const fullHeight = Number.parseFloat(last.style.top) + Number.parseFloat(last.style.height)
@@ -213,7 +211,7 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
   }
 });
 
-it("steps a spell under an ability by the overlap clamped to 16–26px, so its successor starts 74px below it at 170px", () => {
+it("steps every row by the name strip alone, whatever kind sits above it, at each card height from 156px to 210px", () => {
   safe = 0;
   prompt = false;
   const steps = new Map<number, number>();
@@ -240,18 +238,21 @@ it("steps a spell under an ability by the overlap clamped to 16–26px, so its s
     const rows = [...document.querySelectorAll<HTMLElement>("[data-stack-entry]")];
     expect(rows.map((row) => row.dataset.kind)).toEqual(["TriggeredAbility", "Spell", "Spell"]);
     const height = Number.parseFloat(rows[1].style.height);
+    const abilityStep = Number.parseFloat(rows[1].style.top) - Number.parseFloat(rows[0].style.top);
     const step = Number.parseFloat(rows[2].style.top) - Number.parseFloat(rows[1].style.top);
     const fontPx = Math.min(17, Math.max(11, Math.round(height * 0.036)));
     const pillHeight = Math.max(18, Math.round(1.6 * fontPx));
     const hitHeight = Math.max(44, pillHeight);
     const tagTop = Math.max(9 + Math.ceil((fontPx + 1) * 1.25) + 1, Math.ceil(height * 0.125) + 1);
     const pillStep = Math.ceil(Math.max(tagTop + pillHeight + 4, hitHeight + 4));
-    expect(step).toBe(Math.max(pillStep, Math.min(26, Math.max(16, height - 144)) + hitHeight + 4));
+    // The ability above no longer takes a tall row, and the spell under it needs no extra room.
+    expect(abilityStep).toBe(pillStep);
+    expect(step).toBe(pillStep);
     steps.set(height, step);
     cleanup();
   }
-  // At 170px the overlap is 26px, one below the pill's 25px top: 26 + 44 + 4.
-  expect(steps.get(170)).toBe(74);
+  // At 170px the pill (25px down, 18px tall, 4px clear: 47) fits inside the 44px hit strip's 48px step.
+  expect(steps.get(170)).toBe(48);
   // Every aimed height was rendered, so the cases between the pill's top and the clamp ran.
   expect([...steps.keys()].sort((a, b) => a - b)).toEqual(Array.from({ length: 55 }, (_, index) => 156 + index));
 });

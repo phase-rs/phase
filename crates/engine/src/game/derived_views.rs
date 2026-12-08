@@ -742,6 +742,17 @@ pub enum PassDestination {
     Unknown,
 }
 
+/// Why the viewer cannot arm an end-of-turn auto-pass from the published frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoPassRefusal {
+    /// CR 732.2c: a shortened shortcut obliges the window's holder to act
+    /// differently before passing, so the reducer rejects the request.
+    ShortenedShortcut,
+    /// The frame is an intermediate snapshot that carries no decision to answer.
+    /// Set by a transport, never by the rules.
+    NoDecision,
+}
+
 /// CR 810.9 + CR 810.9a: one displayed pool, retaining individual event attribution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedLifeView {
@@ -785,6 +796,11 @@ pub struct DerivedViews {
     /// The same opaque pass as the exact choice, even if that list was omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_submission: Option<InteractionSubmission>,
+    /// Why this viewer cannot arm an end-of-turn `SetAutoPass` on this frame. It
+    /// is not the manual pass: a teammate who already passed has no pass left
+    /// and may still arm the preference, so nothing is published for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_pass_refusal: Option<AutoPassRefusal>,
     /// Library pile keys for spells whose announcement starts before the card moves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stack_library_pile_seats: BTreeMap<ObjectId, PlayerId>,
@@ -1417,6 +1433,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
                 "firing",
                 "firing_classification",
                 "damage_delivery_owner",
+                "revealed_cards_by_player",
                 "trigger_firing",
                 "stack_trigger_firings",
                 "resolving_trigger_firing",
@@ -2058,6 +2075,8 @@ fn derive_views_with_authority(
         pass_submission: viewer
             .filter(|_| pass_destination.is_some())
             .and_then(|actor| super::interaction::pass_submission(authority, actor)),
+        auto_pass_refusal: viewer
+            .and_then(|actor| super::engine::end_turn_auto_pass_refusal(authority, actor)),
         scry_prompt_id: viewer
             .and_then(|viewer| crate::game::interaction::scry_prompt_id_for_viewer(state, viewer)),
         blocker_assignment_pairs: blocker_assignment_pairs(state),
@@ -7706,6 +7725,7 @@ mod tests {
                 keywords: Vec::new(),
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
+                departure_copy: None,
                 power: None,
                 toughness: None,
                 base_power: None,

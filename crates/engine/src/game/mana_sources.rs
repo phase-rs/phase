@@ -3413,17 +3413,30 @@ fn usable_mana_ability_net(
     Some(gross.saturating_sub(activation_cost))
 }
 
+/// Which of the mana abilities auto-tap cannot activate a payment query counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManualManaAbilityScope {
+    /// Every one: a non-tap cost, a tap cost that chooses an object, or a
+    /// payer-decided resolution (reveal-then-mana, inline preamble).
+    AnyManual,
+    /// CR 107.1c + CR 701.20a: only a reveal-then-mana ability (Metalworker),
+    /// which reads hand cards without moving them.
+    HandReveal,
+}
+
 /// CR 117.1d + CR 601.2g: True when cost payment can involve a currently
 /// activatable mana ability that auto-tap cannot activate for the player: a
 /// non-tap ability (Treasure/Spawn/KCI-style sacrifice mana, unrestricted
 /// discard mana, pay-life mana abilities, etc.), or a `{T}` ability whose cost
 /// asks the player to choose an object (Phyrexian Tower's sacrifice, Holdout
-/// Settlement's tapped creature).
+/// Settlement's tapped creature). `scope` narrows the set to reveal-then-mana
+/// abilities (CR 107.1c), which read hand cards without moving them.
 pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
     state: &GameState,
     controller: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
+    scope: ManualManaAbilityScope,
 ) -> bool {
     state.battlefield.iter().any(|&object_id| {
         if Some(object_id) == exclude {
@@ -3439,25 +3452,31 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
             if ability.kind != AbilityKind::Activated || !mana_abilities::is_mana_ability(ability) {
                 return false;
             }
-            // Choice-free tap-cost and unambiguous self-sacrifice abilities
-            // (Sol Ring, Gold, Treasure) are already covered by
-            // `is_active_tap_mana_ability` on the auto-tap path; a tap cost that
-            // chooses an object (CR 605.3a) belongs here with the ambiguous
-            // non-tap costs (KCI's "Sacrifice an artifact", discard, pay-life).
-            // A reveal-then-mana ability (Metalworker) is never auto-tapped: its
-            // reveal is the payer's choice at resolution (CR 107.1c), so it stays
-            // here even though its cost is a plain {T}. An inline-preamble ability
-            // (Empowered Autogenerator) likewise resolves its counter and colour
-            // choice live, which auto-tap does not drive.
-            let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
-                || crate::types::ability::inline_mana_preamble(ability).is_some();
-            if !payer_chooses_at_resolution
-                && ((has_tap_component(&ability.cost)
-                    && !mana_abilities::cost_requires_object_choice(
-                        state, controller, object_id, ability,
-                    ))
-                    || has_unambiguous_self_sacrifice_component(&ability.cost))
-            {
+            let in_scope = match scope {
+                ManualManaAbilityScope::HandReveal => reveal_then_mana_shape(ability).is_some(),
+                ManualManaAbilityScope::AnyManual => {
+                    // Choice-free tap-cost and unambiguous self-sacrifice abilities
+                    // (Sol Ring, Gold, Treasure) are already covered by
+                    // `is_active_tap_mana_ability` on the auto-tap path; a tap cost
+                    // that chooses an object (CR 605.3a) belongs here with the
+                    // ambiguous non-tap costs (KCI's "Sacrifice an artifact",
+                    // discard, pay-life). A reveal-then-mana ability (Metalworker) is
+                    // never auto-tapped: its reveal is the payer's choice at
+                    // resolution (CR 107.1c), so it stays here even though its cost
+                    // is a plain {T}. An inline-preamble ability (Empowered
+                    // Autogenerator) likewise resolves its counter and colour choice
+                    // live, which auto-tap does not drive.
+                    let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
+                        || crate::types::ability::inline_mana_preamble(ability).is_some();
+                    payer_chooses_at_resolution
+                        || !((has_tap_component(&ability.cost)
+                            && !mana_abilities::cost_requires_object_choice(
+                                state, controller, object_id, ability,
+                            ))
+                            || has_unambiguous_self_sacrifice_component(&ability.cost))
+                }
+            };
+            if !in_scope {
                 return false;
             }
             if !mana_abilities::can_activate_mana_ability_now(
