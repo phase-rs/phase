@@ -20550,34 +20550,60 @@ pub fn handle_play_face_down(
     card_id: CardId,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let obj = state.objects.get(&object_id).ok_or_else(|| {
-        EngineError::InvalidAction(format!("Object {:?} does not exist", object_id))
-    })?;
+    // CR 402.3 + CR 601.2a: Enforce existence, face-up status, coarse castable
+    // zone, and actor cast-zone authority BEFORE inspecting `obj.card_id` or
+    // effective face-down keywords, returning one uniform rejection so
+    // unauthorized callers cannot probe hidden zones for object existence,
+    // card IDs, or morph/disguise keywords (and so `apply_face_down_entry_profile`
+    // can never overwrite `back_face` on a permanent or stack object).
+    let unauthorized = || EngineError::InvalidAction("Card is not in a castable zone".to_string());
+    let obj = state.objects.get(&object_id).ok_or_else(unauthorized)?;
+    if obj.face_down {
+        return Err(unauthorized());
+    }
+    let coarse_zone_ok = match obj.zone {
+        Zone::Hand => true,
+        Zone::Command => state.format_config.command_zone && obj.uses_command_zone_rules(),
+        Zone::Exile | Zone::Graveyard | Zone::Library => true,
+        _ => false,
+    };
+    if !coarse_zone_ok {
+        return Err(unauthorized());
+    }
+    let actor_has_zone_authority = if obj.zone == Zone::Hand && obj.owner == player {
+        true
+    } else {
+        // Keyword-independent probe: blank with vanilla 2/2 regardless of the
+        // card's printed keywords so zone-cast authority cannot distinguish
+        // hidden cards by their face-down keyword or printed type.
+        let mut authority_probe = state.clone();
+        let probe_profile = crate::types::ability::FaceDownProfile::vanilla_2_2()
+            .caused_by(crate::types::ability::FaceDownCause::Morph);
+        super::zone_pipeline::apply_face_down_entry_profile(
+            &mut authority_probe,
+            object_id,
+            &probe_profile,
+        );
+        authority_probe
+            .objects
+            .get(&object_id)
+            .is_some_and(|probe_obj| {
+                castable_from_current_zone(
+                    &authority_probe,
+                    probe_obj,
+                    player,
+                    Some(CastingVariant::FaceDown),
+                )
+            })
+    };
+    if !actor_has_zone_authority {
+        return Err(unauthorized());
+    }
     if obj.card_id != card_id {
         return Err(EngineError::InvalidAction(format!(
             "Object {:?} does not match card_id {:?}",
             object_id, card_id
         )));
-    }
-    if obj.face_down {
-        return Err(EngineError::InvalidAction(format!(
-            "Object {:?} is already face down",
-            object_id
-        )));
-    }
-    // CR 601.2a: Reject non-castable zones before blanking the object in
-    // `continue_cast_face_down`, so `apply_face_down_entry_profile` cannot
-    // overwrite `back_face` on a permanent or stack object.
-    match obj.zone {
-        Zone::Hand => {}
-        Zone::Command if state.format_config.command_zone && obj.uses_command_zone_rules() => {}
-        Zone::Exile | Zone::Graveyard | Zone::Library => {}
-        zone => {
-            return Err(EngineError::InvalidAction(format!(
-                "Cannot cast {:?} from {:?} — not a castable zone",
-                object_id, zone,
-            )));
-        }
     }
     if !object_has_effective_face_down_keyword(state, object_id) {
         return Err(EngineError::ActionNotAllowed(

@@ -1104,6 +1104,7 @@ pub(crate) fn identity_projection_for_viewer(
                 }),
         )
         .chain(state.stack.iter().map(|entry| entry.id))
+        .chain(state.resolving_stack_entry.iter().map(|entry| entry.id))
         .filter(|obj_id| {
             state
                 .objects
@@ -1189,6 +1190,7 @@ pub(crate) fn identity_projection_for_unseated_viewer(
         .iter()
         .chain(state.command_zone.iter())
         .chain(state.stack.iter().map(|entry| &entry.id))
+        .chain(state.resolving_stack_entry.iter().map(|entry| &entry.id))
     {
         if state
             .objects
@@ -2387,6 +2389,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         )
     {
         redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+        redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
     }
     // CR 708.5: an entry held across answers records the card under a face-down entrant, which
@@ -2395,6 +2398,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .union(&face_down_observed_ids)
         .copied()
         .collect();
+    // CR 708.5: mask the printed card_id carried by a face-down or hidden spell's stack entry.
+    for entry in filtered
+        .stack
+        .iter_mut()
+        .chain(filtered.resolving_stack_entry.iter_mut())
+    {
+        if held_entry_hidden_ids.contains(&entry.id) {
+            if let StackEntryKind::Spell { card_id, .. } = &mut entry.kind {
+                *card_id = CardId(0);
+            }
+        }
+    }
     for event in filtered
         .deferred_entry_events
         .iter_mut()
@@ -2575,7 +2590,13 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .iter()
         .cloned()
         .map(|mut record| {
-            if hidden_zone_change_ids.contains(&record.object_id) {
+            let face_down_non_graveyard_entry = face_down_observed_ids.contains(&record.object_id)
+                && record.from_zone != Some(Zone::Graveyard)
+                && record
+                    .trigger_source_context
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.face_down);
+            if hidden_zone_change_ids.contains(&record.object_id) || face_down_non_graveyard_entry {
                 redact_zone_change_record(&mut record);
             } else {
                 redact_public_zone_change_record(&mut record, &hidden_zone_change_ids);
@@ -2597,6 +2618,33 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         parked.held_triggers.clear();
     }
     redact_hidden_identity_side_tables(&mut filtered, &hidden_zone_change_ids);
+    // CR 708.5: a face-down spell that departed the stack (e.g., resolved onto the battlefield
+    // face down) still carries its printed card_id and back_face in `departed_stack_spells`.
+    // Prune only face-down incarnations of observed face-down objects without touching the map
+    // when nothing matches, preserving `im::HashMap` structural sharing.
+    for id in &face_down_observed_ids {
+        let has_face_down_incarnation =
+            filtered
+                .departed_stack_spells
+                .get(id)
+                .is_some_and(|incarnations| {
+                    incarnations
+                        .values()
+                        .any(|departed| departed.object.face_down)
+                });
+        if has_face_down_incarnation {
+            let remove_outer =
+                if let Some(incarnations) = filtered.departed_stack_spells.get_mut(id) {
+                    incarnations.retain(|_, departed| !departed.object.face_down);
+                    incarnations.is_empty()
+                } else {
+                    false
+                };
+            if remove_outer {
+                filtered.departed_stack_spells.remove(id);
+            }
+        }
+    }
 
     // Source-bound named choices carry complete source contexts in authoritative
     // state. The client needs only the exact public prompt projection, never its
@@ -4259,22 +4307,25 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // face-down battlefield entrants.
     // The projected state also keeps cast causes independently of the event list.
     // Apply the same cast mask to retained events and rebuilt prompt copies.
-    let mut redact_cast = |event: &mut GameEvent| redact_spell_cast_event(event, state, viewer);
-    filtered.for_each_trigger_event_carrier_mut(&mut redact_cast);
+    let mut redact_retained_event = |event: &mut GameEvent| {
+        redact_spell_cast_event(event, state, viewer);
+        redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
+    };
+    filtered.for_each_trigger_event_carrier_mut(&mut redact_retained_event);
     for (_, entry) in filtered.departed_triggered_abilities.iter_mut() {
         if let StackEntryKind::TriggeredAbility {
             trigger_event: Some(event),
             ..
         } = &mut entry.kind
         {
-            redact_cast(event);
+            redact_retained_event(event);
         }
     }
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
             redact_ability_triggered_causes(event, &held_entry_hidden_ids);
-            redact_cast(event);
+            redact_retained_event(event);
         });
 
     redact_hidden_library_identity_carriers(&mut filtered, &hidden_library_ids);
@@ -4611,6 +4662,7 @@ pub fn filter_events_for_viewer(
                 | GameEvent::CreatureExploited { record, .. } => record.departure_copy = None,
                 _ => {}
             }
+            redact_face_down_zone_change_event(&mut event, state, viewer, spectator);
             redact_spell_cast_event(&mut event, state, Some(viewer));
             event
         })
@@ -5090,6 +5142,80 @@ fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
     obj.base_printing = DisplayOnly::default();
 }
 
+/// CR 702.168b + CR 708.5 + CR 708.9: a face-down spell resolving onto the
+/// battlefield remains face down. Keep the public `Stack -> Battlefield` move
+/// event while redacting its `ZoneChangeRecord` (which carries
+/// `trigger_source_context.card_id` and printed identity) for viewers who may
+/// not look at the face-down object.
+fn redact_face_down_zone_change_event(
+    event: &mut GameEvent,
+    state: &GameState,
+    viewer: PlayerId,
+    spectator: bool,
+) {
+    if let GameEvent::ZoneChanged {
+        object_id,
+        from: Some(Zone::Stack),
+        to: Zone::Battlefield,
+        record,
+    } = event
+    {
+        let was_face_down = record
+            .trigger_source_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.face_down)
+            || state
+                .objects
+                .get(object_id)
+                .is_some_and(|obj| obj.face_down);
+        if was_face_down {
+            let controller = state
+                .objects
+                .get(object_id)
+                .map_or(record.arrival.controller, |obj| obj.controller);
+            let may_see = matches!(state.waiting_for, WaitingFor::GameOver { .. })
+                || (!spectator
+                    && (viewer_has_private_access_to_player(state, viewer, controller)
+                        || viewer_may_look_at_face_down(state, *object_id, &|p| {
+                            viewer_has_private_access_to_player(state, viewer, p)
+                        })));
+            if !may_see {
+                redact_zone_change_record(record);
+            }
+        }
+    }
+}
+
+/// CR 702.168b + CR 708.5: redact a retained face-down `Stack -> Battlefield`
+/// `ZoneChanged` event in state trigger carriers when this viewer observes the
+/// permanent face down.
+fn redact_observed_face_down_stack_to_battlefield_event(
+    event: &mut GameEvent,
+    face_down_observed_ids: &HashSet<ObjectId>,
+) {
+    match event {
+        GameEvent::ZoneChanged {
+            object_id,
+            from: Some(Zone::Stack),
+            to: Zone::Battlefield,
+            record,
+        } if face_down_observed_ids.contains(object_id)
+            && record
+                .trigger_source_context
+                .as_ref()
+                .is_some_and(|ctx| ctx.face_down) =>
+        {
+            redact_zone_change_record(record);
+        }
+        GameEvent::AbilityTriggered { causes, .. } => {
+            for cause in causes {
+                redact_observed_face_down_stack_to_battlefield_event(cause, face_down_observed_ids);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// CR 400.2 + CR 708.5: projected casts keep their public stack references.
 /// A viewer without private access cannot see the stable card ID or associated
 /// cast facts for a face-down spell. Spectators receive the same mask on all casts.
@@ -5118,6 +5244,28 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
                 *cast_mana_value = None;
                 *cast_mana_spent = None;
                 *cast_incarnation = None;
+            }
+        }
+        GameEvent::SpellCopied {
+            card_id,
+            controller,
+            object_id,
+            original_id,
+        } => {
+            if !viewer.is_some_and(|viewer| {
+                viewer_has_private_access_to_player(state, viewer, *controller)
+            }) && (viewer
+                .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
+                || state
+                    .objects
+                    .get(object_id)
+                    .is_some_and(|object| object.face_down)
+                || state
+                    .objects
+                    .get(original_id)
+                    .is_some_and(|object| object.face_down))
+            {
+                *card_id = CardId(0);
             }
         }
         GameEvent::LandPlayed { linked_exile, .. } => linked_exile.clear(),
