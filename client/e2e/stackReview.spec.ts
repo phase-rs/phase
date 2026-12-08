@@ -2203,6 +2203,11 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, 
       expect(reach.height).toBeGreaterThanOrEqual(44);
       expect(reach.misses).toEqual([]);
       expect(overlaps(targetsBox, await rectangle(bolt))).toBe(false);
+      // Paid chips start below the targets row, beside the bolt's lower corners. They must
+      // stay clear geometrically too, rather than relying on a stand-in covering their text.
+      const paidChips = await shock.getByTestId("stack-paid-chip").all();
+      expect(paidChips.length).toBeGreaterThan(0);
+      for (const paid of paidChips) expect(overlaps(await rectangle(paid), await rectangle(bolt))).toBe(false);
       // However long its chip, the targets button never reaches the bolt's box: the row it sits
       // in ends short of it (docked left) or starts past it (docked right).
       const row = await targets.evaluate((element) => {
@@ -2304,6 +2309,55 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }])
       }
     });
   }
+}
+
+// Focus can scroll the board despite its hidden overflow. The bubble's containing block
+// moves with that scroll on both axes; its panel gap and card anchor must stay unchanged.
+for (const dock of ["left", "right"] as const) {
+  test(`bolt tab: the bubble stays beside the panel on a scrolled board, docked ${dock}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await loadBoard(page, { dock, scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+    const panel = page.getByTestId("stack-panel");
+    await waitForStill(panel);
+    const callout = page.locator("[data-stack-callout]");
+    await expect(callout).toHaveCount(1);
+    const top = page.locator('[data-stack-entry="202"]');
+    // Scroll both axes; make room if the board has none.
+    const scrolled = await panel.evaluate((element) => {
+      const board = element.closest<HTMLElement>(".contain-paint")!;
+      if (board.scrollWidth <= board.clientWidth + 16 || board.scrollHeight <= board.clientHeight + 32) {
+        const room = document.createElement("div");
+        room.style.cssText = "position:absolute;left:0;top:0;width:calc(100% + 64px);height:calc(100% + 64px);pointer-events:none";
+        board.appendChild(room);
+      }
+      board.scrollLeft = 16;
+      board.scrollTop = 32;
+      return { left: board.scrollLeft, top: board.scrollTop };
+    });
+    // Reach guard: both requested scrolls really took.
+    expect(scrolled).toEqual({ left: 16, top: 32 });
+    await waitForStill(panel);
+    await waitForStill(callout);
+    await expect.poll(async () => {
+      const [bubble, box] = [await rectangle(callout), await rectangle(panel)];
+      const gap = dock === "left" ? bubble.x - (box.x + box.width) : box.x - (bubble.x + bubble.width);
+      // StackCallout uses the same 10px gap on either side, rounded to whole pixels.
+      return Math.abs(gap - 10);
+    }).toBeLessThanOrEqual(0.75);
+    await expect(top).toHaveAttribute("aria-describedby", await callout.getAttribute("id") ?? "");
+    const area = await top.evaluate((element) => {
+      const board = element.closest<HTMLElement>(".contain-paint")!.getBoundingClientRect();
+      return { top: Math.max(8, board.top + 8), bottom: Math.min(innerHeight, board.bottom) - 8 };
+    });
+    const [bubble, card] = [await rectangle(callout), await rectangle(top)];
+    // The top card anchors at round(height / 4); the bubble starts 14 + 8px above that.
+    const expectedTop = Math.round(card.y + Math.round(card.height / 4) - 14 - 8);
+    // No board/viewport clamp, even for the 32px-upward scrollTop regression.
+    expect(expectedTop - scrolled.top).toBeGreaterThan(area.top + 1);
+    expect(expectedTop + bubble.height).toBeLessThan(area.bottom - 1);
+    expect(Math.abs(bubble.y - expectedTop)).toBeLessThanOrEqual(0.75);
+    expect((await boltReach(top.getByTestId("stack-callout-toggle"), 202)).misses).toEqual([]);
+  });
 }
 
 // The room rule is for touch screens up to an iPad's width only. A mouse, at a width the touch
