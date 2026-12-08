@@ -3042,7 +3042,9 @@ function MulliganBottomCardsPrompt({
     .filter((id) => id !== excludedCardId)
     .map((id) => objects[id])
     .filter(Boolean);
-  const handKey = handObjects.map((obj) => obj.id).join(",");
+  // This prompt never redeals, so the key ignores order: reordering the hand
+  // while the panel is peeked must not lock the cards again.
+  const handKey = handObjects.map((obj) => obj.id).sort((a, b) => a - b).join(",");
   const buttonsVisible = dealtHand === handKey || handObjects.length === 0;
   const isReady = buttonsVisible && selectedCardIds.length === count;
 
