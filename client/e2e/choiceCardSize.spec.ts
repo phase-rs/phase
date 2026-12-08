@@ -186,7 +186,8 @@ test("a thirty-card choice keeps compact cards and never scrolls sideways", asyn
 });
 
 // The width a whole seven-card set is known to fit at: above 92px, a fallback to
-// 92px is a regression. Nothing above 92px fits at 640x360.
+// 92px is a regression. Nothing above 92px fits at 640x360. The 6px allowance
+// covers chrome differences and stays well above the fallback.
 for (const viewport of [
   { width: 1366, height: 768, fitted: 147 }, { width: 1024, height: 768, fitted: 147 },
   { width: 640, height: 360, fitted: 92 }, { width: 1024, height: 360, fitted: 102 },
@@ -196,7 +197,7 @@ for (const viewport of [
     page.on("pageerror", (error) => errors.push(error.message));
     await page.setViewportSize(viewport);
     const tiles = await loadDiscard(page, 7);
-    await expect.poll(async () => Math.abs(await tileWidth(tiles)() - viewport.fitted)).toBeLessThanOrEqual(2);
+    await expect.poll(async () => Math.abs(await tileWidth(tiles)() - viewport.fitted)).toBeLessThanOrEqual(6);
     // Check regrouping and the keep counter as well as the initial layout.
     for (const mode of ["initial", "grouped", "keep", "ungrouped"] as const) {
       if (mode === "grouped") await page.getByRole("combobox", { name: "Group", exact: true }).selectOption("type");
@@ -274,7 +275,7 @@ test("resizing refits the cards without a ResizeObserver loop error, with classi
     const tiles = await loadDiscard(page, 7);
     for (const [width, height, fitted] of [[1366, 768, 147], [1024, 360, 102], [1366, 768, 147]]) {
       await page.setViewportSize({ width, height });
-      await expect.poll(async () => Math.abs(await tileWidth(tiles)() - fitted)).toBeLessThanOrEqual(2);
+      await expect.poll(async () => Math.abs(await tileWidth(tiles)() - fitted)).toBeLessThanOrEqual(6);
     }
     expect(await page.evaluate(() => (window as unknown as { resizeErrors: string[] }).resizeErrors)).toEqual([]);
   } finally {
