@@ -653,6 +653,35 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.rotationStarts).toEqual([card]);
   });
 
+  it.each([
+    { effects: 0.2, label: "faster" },
+    { effects: 3, label: "slower" },
+  ])("keeps the flash for its original 300 ms when effects pacing turns $label mid-flash", async ({ effects }) => {
+    seed(false);
+    const { container } = render(<PermanentCard objectId={7} />);
+    const card = container.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
+    await advanceMotionTime(1000);
+    act(() => seed(true));
+    await advanceMotionTime(100);
+    expect(card.querySelector("[data-tap-flash]")).not.toBeNull();
+
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { effects, combat: 1, banners: 1 },
+    }));
+    await advanceMotionTime(190);
+    expect(card.querySelector("[data-tap-flash]")).not.toBeNull();
+    await advanceMotionTime(10);
+    expect(card.querySelector("[data-tap-flash]")).toBeNull();
+
+    // The next edge takes the new pace.
+    await advanceMotionTime(5000);
+    act(() => seed(false));
+    await advanceMotionTime(300 * effects - 1);
+    expect(card.querySelector("[data-tap-flash]")).not.toBeNull();
+    await advanceMotionTime(1);
+    expect(card.querySelector("[data-tap-flash]")).toBeNull();
+  });
+
   it.each([false, true])("supersedes a moving edge with a published opposite edge at fastest pacing, initiallyTapped=%s", async (initiallyTapped) => {
     seed(initiallyTapped);
     const { container } = render(<PermanentCard objectId={7} />);
