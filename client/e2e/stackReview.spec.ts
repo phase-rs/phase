@@ -1320,15 +1320,17 @@ for (const { label, viewport, scale, cardHeight } of [
 }
 
 test("third review F4: a tap in the top-left corner of a x2 row's name button reaches the button", async ({ page }) => {
-  const row = await castOptPair(page, { viewport: { width: 390, height: 740 } });
+  const row = await castOptPair(page, { viewport: { width: 390, height: 660 } });
   // Both engine-cast Opts are in this one row.
   await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
   const badge = row.getByTestId("stack-group-count");
   await expect(badge).toHaveText("\u00D72");
   const tag = row.getByTestId("stack-controller-name");
-  // With the mode buttons gone from the action rail the panel holds this row
-  // whole: the button starts in view.
-  await expectReachableInPile(page, tag, { clippedAtStart: false });
+  // This short screen leaves the panel shorter than the row, so the pile
+  // scroller shows the pile's end (#11119) and the button can sit above the
+  // scroller's visible area: bring it into view first, as a player scrolling
+  // the pile would.
+  await expectReachableInPile(page, tag, { clippedAtStart: true });
   const tagBox = await rectangle(tag);
   const badgeRect = asRect(await rectangle(badge));
   // Premise: the badge really covers part of the button's top-left corner.

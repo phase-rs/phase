@@ -74,6 +74,8 @@ interface PopoverMenuProps {
   renderTrigger?: (args: PopoverMenuTriggerArgs) => ReactNode;
   /** Drawn in the default trigger button in place of the kebab. */
   triggerIcon?: ReactNode;
+  /** Tooltip, and so accessible description, of the default trigger button. */
+  triggerTitle?: string;
   /** Notified when the menu opens/closes — e.g. to dismiss a hover preview
    *  that would otherwise sit behind the portaled menu. */
   onOpenChange?: (open: boolean) => void;
@@ -104,6 +106,7 @@ export function PopoverMenu({
   triggerClassName,
   renderTrigger,
   triggerIcon,
+  triggerTitle,
   onOpenChange,
   dismissed = false,
   returnFocus,
@@ -336,6 +339,7 @@ export function PopoverMenu({
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label={ariaLabel}
+          title={triggerTitle}
           onClick={toggle}
           onKeyDown={ownsActivationKeys ? keepActivationKeys : undefined}
           className={

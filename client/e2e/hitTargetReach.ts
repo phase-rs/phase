@@ -49,12 +49,23 @@ export function installReach(): void {
     const [x0, x1] = extent(rects.filter((r) => r.top <= cy && r.bottom > cy).map((r) => [r.left, r.right]), cx);
     const [y0, y1] = extent(rects.filter((r) => r.left <= cx && r.right > cx).map((r) => [r.top, r.bottom]), cy);
     // Chromium hit-tests a 1x1px area, so a press a quarter pixel inside an end
-    // can land on a neighbour that only touches it. That neighbour covers nothing:
-    // accept one that lies wholly past the end, or the button's own container
-    // behind it, and reject one that reaches inside.
+    // can land on a neighbour that only touches it, or on the container behind.
+    // Neither covers anything: accept the container, or a neighbour wholly past
+    // the end, and reject one that reaches inside. The same area hides a pixel
+    // lost to an ancestor's clip, so clipping is read from the boxes instead.
     const past = (x: number, y: number, outside: (other: DOMRect) => boolean) => {
       const hit = document.elementFromPoint(x, y);
       return !!hit && (hit.contains(button) || button.contains(hit) || outside(hit.getBoundingClientRect()));
+    };
+    const clipped = (axis: "x" | "y", from: number, to: number) => {
+      for (let node = button.parentElement; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if ((axis === "x" ? style.overflowX : style.overflowY) === "visible") continue;
+        const box = node.getBoundingClientRect();
+        const [start, end] = axis === "x" ? [box.left, box.right] : [box.top, box.bottom];
+        if (from < start - 0.5 || to > end + 0.5) return true;
+      }
+      return false;
     };
     const clear = (from: number, to: number, at: (point: number) => boolean) => {
       for (let point = from + 1; point <= to - 1; point += 1) if (!at(point)) return false;
@@ -62,9 +73,9 @@ export function installReach(): void {
     };
     return {
       centre: lands(cx, cy),
-      wide: x1 - x0 >= 44 && clear(x0, x1, (x) => lands(x, cy))
+      wide: x1 - x0 >= 44 && !clipped("x", x0, x1) && clear(x0, x1, (x) => lands(x, cy))
         && past(x0 + 0.25, cy, (o) => o.right <= x0 + 0.01) && past(x1 - 0.25, cy, (o) => o.left >= x1 - 0.01),
-      tall: y1 - y0 >= 44 && clear(y0, y1, (y) => lands(cx, y))
+      tall: y1 - y0 >= 44 && !clipped("y", y0, y1) && clear(y0, y1, (y) => lands(cx, y))
         && past(cx, y0 + 0.25, (o) => o.bottom <= y0 + 0.01) && past(cx, y1 - 0.25, (o) => o.top >= y1 - 0.01),
     };
   };

@@ -208,7 +208,7 @@ export function PlayerBar({
   const refocusMoreRef = useRef(false);
   // The control matching `focused` on the bar, else the current step's.
   const shownPhaseControl = (focused?: Element) => {
-    const shown = Array.from(contentRef.current?.querySelectorAll<HTMLElement>("button[aria-pressed]") ?? [])
+    const shown = Array.from(contentRef.current?.querySelectorAll<HTMLElement>('button[aria-pressed]:not([data-testid="bar-manual"])') ?? [])
       .filter((tile) => tile.getClientRects().length > 0);
     const name = focused?.getAttribute("aria-label");
     return shown.find((tile) => tile.getAttribute("aria-label") === name)
@@ -523,11 +523,13 @@ export function PlayerBar({
         {layout === "collapsed" ? (
           <PopoverMenu
             ariaLabel={t("playerBar.moreAria")}
+            // The trigger's description names the step its glyph may stand for.
+            triggerTitle={step.step}
             menuWidthPx={248}
             triggerIcon={hasTile && step.phase != null ? (
               <>
                 <span className="@max-[264px]:hidden">⋯</span>
-                <span data-bar-step-icon={step.phase} title={step.step} className="hidden text-white @max-[264px]:flex">
+                <span data-bar-step-icon={step.phase} className="hidden text-white @max-[264px]:flex">
                   <PhaseIconFor phase={step.phase} className="h-4 w-4" />
                 </span>
               </>
