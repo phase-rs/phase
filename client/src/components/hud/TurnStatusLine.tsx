@@ -32,11 +32,13 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
   const waitingSeatColor = useSeatColor(waitingSeatId);
   const attentionClass = usePriorityAttentionClass(canIActNow);
   const pulseBorder = usePreferencesStore((s) => s.priorityAlertVisual);
-  // A Pass turn is running or held for a response: the line says so, since the
-  // corner's control only says how to stop it.
+  // Passing only describes priority windows, never a decision the viewer must
+  // answer while the turn-boundary request remains armed.
   const { autoPass } = useStateDisplay();
+  const waitingFor = useGameStore((s) => s.waitingFor);
   const heldForResponse = useGameStore((s) => s.viewerInteraction?.passTurnResponseTo != null);
-  const passingTurn = autoPass === "turnBoundary" || heldForResponse;
+  const passingTurn = (autoPass === "turnBoundary" || heldForResponse)
+    && (!canIActNow || waitingFor?.type === "Priority");
 
   // Nothing pending to narrate (between turns, mid-animation, game over).
   if (waitingSeatId == null) return null;
