@@ -387,13 +387,16 @@ interface UiStoreActions {
   selectObject: (id: ObjectId | null) => void;
   hoverObject: (id: ObjectId | null) => void;
   /** `timing` defaults to "hover" (subject to the configurable preview latency);
-   *  "immediate" bypasses the delay for explicit-intent triggers (long-press). */
+   *  "immediate" bypasses the delay for explicit-intent triggers (long-press).
+   *  `minimumHoverDelayMs` also gates retargeting an open preview, for surfaces
+   *  whose cards must not react while the pointer is just passing through. */
   inspectObject: (
     id: ObjectId | null,
     faceIndex?: number,
     timing?: "hover" | "immediate",
     placement?: PreviewPlacement,
     source?: PreviewSource,
+    minimumHoverDelayMs?: number,
   ) => void;
   /** Whether a card preview is shown, or asked for and waiting out the hover delay. */
   isPreviewShownOrPending: () => boolean;
@@ -562,7 +565,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setShiftHeld: (held) => set({ shiftHeld: held }),
   isPreviewShownOrPending: () => get().inspectedObjectId != null || pendingShow != null,
   previewRequestMark: () => previewRequestCount,
-  inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source) => {
+  inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source, minimumHoverDelayMs = 0) => {
     if (id != null) {
       previewRequestCount += 1;
       // Setting a new inspection target: cancel any pending clear, and drop a
@@ -596,13 +599,18 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         typeof window !== "undefined" &&
         typeof window.matchMedia === "function" &&
         window.matchMedia("(hover: hover)").matches;
-      const delay =
+      const preferenceDelay =
         canHover &&
         timing !== "immediate" &&
         prefs.cardPreviewMode !== "shift" &&
         get().inspectedObjectId == null
           ? prefs.cardPreviewHoverDelayMs
           : 0;
+      // A surface's hover intent is a floor, not time to subtract from the
+      // preference: that preference is bypassed when a preview is already open.
+      const delay = timing === "immediate"
+        ? 0
+        : Math.max(preferenceDelay, minimumHoverDelayMs);
       if (delay > 0) {
         set({ previewSource: source ?? null });
         const show: PendingPreviewShow = {

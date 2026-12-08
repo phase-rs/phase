@@ -17,20 +17,28 @@ const forest = {
   power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {G}.)",
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 };
+const island = {
+  ...forest, name: "Island",
+  card_type: { ...forest.card_type, subtypes: ["Island"] },
+  oracle_text: "({T}: Add {U}.)",
+};
 
 function stateWithHand(cards: number, seats = 2, libraryCards = 0) {
   const ids = Array.from({ length: cards }, (_, index) => index + 1);
   // Cards to draw, so a game that is played on does not end at the first draw.
   const libraries = Array.from({ length: seats }, (_, seat) => Array.from({ length: libraryCards }, (_, index) => cards + 1 + seat * libraryCards + index));
-  const objects = Object.fromEntries([...ids.map((id) => [id, 0, "Hand"] as const), ...libraries.flatMap((library, seat) => library.map((id) => [id, seat, "Library"] as const))].map(([id, owner, zone]) => [id, {
-    id, card_id: id, owner, controller: owner, zone, tapped: false, face_down: false,
-    flipped: false, transformed: false, damage_marked: 0, dealt_deathtouch_damage: false,
-    attached_to: null, attachments: [], counters: {}, name: forest.name, power: null,
-    toughness: null, loyalty: null, card_types: forest.card_type, mana_cost: forest.mana_cost,
-    keywords: [], abilities: [], trigger_definitions: [], replacement_definitions: [],
-    static_definitions: [], color: [], base_power: null, base_toughness: null,
-    base_keywords: [], base_color: [], timestamp: id, entered_battlefield_turn: null,
-  }]));
+  const objects = Object.fromEntries([...ids.map((id) => [id, 0, "Hand"] as const), ...libraries.flatMap((library, seat) => library.map((id) => [id, seat, "Library"] as const))].map(([id, owner, zone]) => {
+    const card = id % 2 === 0 ? island : forest;
+    return [id, {
+      id, card_id: id, owner, controller: owner, zone, tapped: false, face_down: false,
+      flipped: false, transformed: false, damage_marked: 0, dealt_deathtouch_damage: false,
+      attached_to: null, attachments: [], counters: {}, name: card.name, power: null,
+      toughness: null, loyalty: null, card_types: card.card_type, mana_cost: card.mana_cost,
+      keywords: [], abilities: [], trigger_definitions: [], replacement_definitions: [],
+      static_definitions: [], color: [], base_power: null, base_toughness: null,
+      base_keywords: [], base_color: [], timestamp: id, entered_battlefield_turn: null,
+    }];
+  }));
   return {
     ...native,
     objects, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: cards + seats * libraryCards + 1,
@@ -43,23 +51,24 @@ function stateWithHand(cards: number, seats = 2, libraryCards = 0) {
 }
 
 
-async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0) {
+async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0, previewDelayMs = 0) {
   await page.setViewportSize({ width, height });
   await page.emulateMedia({ reducedMotion: motion });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript((logPanelLastChoice) => {
+  await page.addInitScript(({ logPanelLastChoice, cardPreviewHoverDelayMs }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", animationSpeedMultiplier: 0, boardBackground: "none", nativeEngineEnabled: false,
         logPanelLastChoice, priorityPassingMode: "FullControl",
+        cardPreviewHoverDelayMs,
         dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true,
       },
     }));
-  }, log);
+  }, { logPanelLastChoice: log, cardPreviewHoverDelayMs: previewDelayMs });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats, libraryCards)));
@@ -202,24 +211,47 @@ test.describe("on a touch tablet", () => {
 });
 
 test("the boxes around the bar take no pointer at its rounded corners", async ({ page }) => {
-  await load(page, 1920, 1080, "closed");
-  const taken = await page.locator("[data-hud-plate]").last().evaluate((plate) => {
-    const box = plate.getBoundingClientRect();
-    return [[box.left + 1, box.top + 1], [box.right - 1, box.top + 1], [box.left + 1, box.bottom - 1], [box.right - 1, box.bottom - 1]]
-      // A button's own tap area may reach a corner; a box around the bar may not.
-      .map(([x, y]) => {
-        const hit = document.elementFromPoint(x, y);
-        return hit?.closest('[data-flex-zone="playerHud"]') != null && hit.closest("button") == null;
-      });
-  });
-  expect(taken).toEqual([false, false, false, false]);
+  await load(page, 1920, 1080, "closed", 1);
+  const card = page.locator("[data-hand-card]");
+  const bar = page.locator("[data-player-bar-layout]");
+  await page.waitForTimeout(600);
+  const resting = (await card.boundingBox())!;
+  // Reposition the real bar so its top-left rounded cutout exposes the middle
+  // of a real card, not empty board. No styles or hit-test layers are altered.
+  const point = { x: resting.x + resting.width / 2, y: resting.y + 40 };
+  await page.keyboard.press("Control+Shift+L");
+  const home = (await bar.boundingBox())!;
+  const grip = { x: home.x + home.width / 2, y: home.y + 2 };
+  await page.mouse.move(grip.x, grip.y);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + point.x - home.x - 1, grip.y + point.y - home.y - 1, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Control+Shift+L");
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(600);
+  const moved = (await bar.boundingBox())!;
+  const corner = { x: moved.x + 1, y: moved.y + 1 };
+  expect(Math.abs(corner.x - point.x)).toBeLessThan(3);
+  expect(Math.abs(corner.y - point.y)).toBeLessThan(3);
+  // Positive evidence: this precise cutout must expose this card. Reverting
+  // GamePage's HUD DraggableWidget pointer-events-none fails here.
+  expect(await page.evaluate(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest("[data-hand-card]")?.getAttribute("data-object-id"),
+  corner)).toBe("1");
+  await page.mouse.click(corner.x, corner.y);
+  await page.mouse.move(10, 10);
+  // A tap selects and raises the card, even after hover has ended. Merely
+  // hitting the board, an overlay or a HUD wrapper cannot cause this response.
+  await expect.poll(async () => resting.y - (await card.boundingBox())!.y).toBeGreaterThan(16);
+  await page.waitForTimeout(600);
+  expect(resting.y - (await card.boundingBox())!.y).toBeGreaterThan(16);
 });
 
-test("a hand card lifts and previews only once the pointer rests on it", async ({ page }) => {
-  await load(page, 1440, 900, "closed", 7, 2, "no-preference");
+for (const previewDelayMs of [0, 300]) test(`a hand card lifts and previews only once the pointer rests on it (${previewDelayMs}ms preference)`, async ({ page }) => {
+  await load(page, 1440, 900, "closed", 7, 2, "no-preference", 0, previewDelayMs);
   // The fan eases in; measure from rest.
   await page.waitForTimeout(1000);
-  const card = page.locator("[data-hand-card]").nth(3);
+  const card = page.locator("[data-hand-card]").nth(3); // Island
   // Sampled in the page, so a slow host cannot stretch the early reading.
   await card.evaluate((node) => {
     const rest = node.getBoundingClientRect().top;
@@ -236,6 +268,28 @@ test("a hand card lifts and previews only once the pointer rests on it", async (
   await page.mouse.move(box.x + box.width / 2, box.y + 20);
   await expect(page.locator("body")).toHaveAttribute("data-rested", "true true");
   await expect(page.locator("body")).toHaveAttribute("data-early", "false false");
+
+  const next = page.locator("[data-hand-card]").last(); // Forest
+  await next.evaluate((node) => {
+    const rest = node.getBoundingClientRect().top;
+    node.addEventListener("pointerenter", () => {
+      const read = (key: string) => {
+        const preview = document.querySelector("[data-card-preview]");
+        const previewText = [
+          preview?.textContent ?? "",
+          ...Array.from(preview?.querySelectorAll("img") ?? [], (image) => image.alt),
+        ].join(" ");
+        document.body.dataset[key] = `${rest - node.getBoundingClientRect().top > 4} ${previewText.includes("Island")} ${previewText.includes("Forest")}`;
+      };
+      setTimeout(() => read("retargetEarly"), 60);
+      setTimeout(() => read("retargetRested"), 900);
+    }, { once: true });
+  });
+  const nextBox = (await next.boundingBox())!;
+  // The outermost card has an exposed centre, clear of the lifted Island.
+  await page.mouse.move(nextBox.x + nextBox.width / 2, nextBox.y + 80);
+  await expect(page.locator("body")).toHaveAttribute("data-retargetEarly", "false true false");
+  await expect(page.locator("body")).toHaveAttribute("data-retargetRested", "true false true");
 });
 
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {

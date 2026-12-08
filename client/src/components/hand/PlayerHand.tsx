@@ -527,15 +527,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     [consumeHandScrubClick, isMobile, setMobileHandOpen],
   );
 
-  const hoverTimerRef = useRef<number | null>(null);
-  const cancelHoverIntent = useCallback(() => {
-    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
-    hoverTimerRef.current = null;
-  }, []);
-  useEffect(() => cancelHoverIntent, [cancelHoverIntent]);
   const handleDragStart = useCallback(
     (id: number) => {
-      cancelHoverIntent();
       setDraggingCardId(id);
       previewManaPayment(id);
       // Measure the rendered card geometry once per drag (stable while dragging)
@@ -559,7 +552,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         if (Number.isFinite(cardHeightPx)) cardHeightMV.set(cardHeightPx);
       }
     },
-    [gapPxMV, cardHeightMV, previewManaPayment, cancelHoverIntent],
+    [gapPxMV, cardHeightMV, previewManaPayment],
   );
   const handleDragStop = useCallback(() => {
     manaPaymentPreviewRequestId.current += 1;
@@ -571,17 +564,11 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     draggingIndexMV.set(-1);
   }, [arrowOpacity, arrowRotateRaw, insertionSlotMV, draggingIndexMV]);
   const handleMouseEnter = useCallback((id: number) => {
-    cancelHoverIntent();
-    const preview = () => inspectObject(id, undefined, "hover", "cursor", "playerHand");
-    // The player's own preview delay counts toward the wait.
-    const wait = slimBar ? HOVER_INTENT_MS - usePreferencesStore.getState().cardPreviewHoverDelayMs : 0;
-    if (wait > 0) hoverTimerRef.current = window.setTimeout(preview, wait);
-    else preview();
-  }, [cancelHoverIntent, inspectObject, slimBar]);
+    inspectObject(id, undefined, "hover", "cursor", "playerHand", slimBar ? HOVER_INTENT_MS : 0);
+  }, [inspectObject, slimBar]);
   const handleMouseLeave = useCallback(() => {
-    cancelHoverIntent();
     inspectObject(null);
-  }, [cancelHoverIntent, inspectObject]);
+  }, [inspectObject]);
 
   if (!player || !objects) return null;
 
