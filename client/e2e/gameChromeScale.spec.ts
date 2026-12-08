@@ -356,20 +356,20 @@ for (const layout of ["focused", "split"] as const) {
   test(`${layout}: painted board scales on resize at every Card Size without changing saved bands`, async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await loadBoard(page, { layout, cardSize: "small", bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } } });
-    for (const mode of ["small", "medium", "large", "saved large reload"] as const) {
-      const cardSize = mode === "saved large reload" ? "large" : mode;
+    for (const mode of ["small", "medium", "saved medium reload", "large", "saved large reload"] as const) {
+      const cardSize = mode === "saved medium reload" ? "medium" : mode === "saved large reload" ? "large" : mode;
       await test.step(`${layout}, ${mode}`, async () => {
         await page.setViewportSize({ width: 1920, height: 1080 });
-        // The preceding case left the game for Main Menu. Reload that page once
-        // before restoring the board, without choosing the saved size again.
-        if (mode === "saved large reload") await page.reload();
+        // The preceding case left the game for Main Menu. Reload before
+        // restoring the board, without choosing the saved size again.
+        if (mode === "saved medium reload" || mode === "saved large reload") await page.reload();
         if (mode !== "small") {
           await page.getByRole("button", { name: "Load Game State", exact: true }).click();
           await page.getByRole("textbox").fill(JSON.stringify(boardState()));
           await page.getByRole("button", { name: "Load", exact: true }).click();
           await expect(page.getByTestId("player-area-0")).toBeVisible();
         }
-        if (mode === "saved large reload") await expectSavedCardSize(page, cardSize);
+        if (mode === "small" || mode === "saved medium reload" || mode === "saved large reload") await expectSavedCardSize(page, cardSize);
         else await changeCardSize(page, cardSize);
         const area = page.getByTestId("player-area-0");
         await expect(area).toBeVisible();
@@ -2335,27 +2335,31 @@ for (const seats of [2, 4] as const) {
       seats, cardSize: "small",
       bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
     });
-    let mediumLandWidth = 0;
-    let mediumSupportWidth = 0;
-    for (const { viewport, source } of [
-      { viewport: { width: 1920, height: 1080 }, source: "Settings" },
-      { viewport: { width: 3840, height: 2160 }, source: "Settings" },
-      { viewport: { width: 3840, height: 2160 }, source: "saved large reload" },
-    ] as const) {
-      await test.step(`${viewport.width}px wide, ${source}`, async () => {
+    for (const viewport of [
+      { width: 1920, height: 1080 },
+      { width: 3840, height: 2160 },
+    ]) {
+      await test.step(`${viewport.width}px wide`, async () => {
         await page.setViewportSize(viewport);
-        if (source === "saved large reload") await page.reload();
         const area = page.getByTestId("player-area-1");
         const middle = area.locator('[data-debug-label="Middle Row"]').locator("../..");
         const land = area.locator('[data-permanent-card="111"]');
         const support = area.locator('[data-permanent-card="121"]');
-        let previousLandWidth = source === "saved large reload" ? mediumLandWidth : 0;
-        let previousSupportWidth = source === "saved large reload" ? mediumSupportWidth : 0;
-        const sizes = source === "saved large reload" ? ["large"] as const : ["small", "medium", "large"] as const;
-        for (const cardSize of sizes) {
-          await test.step(cardSize, async () => {
-            if (source === "saved large reload") await expectSavedCardSize(page, cardSize);
+        const landWidths = { small: 0, medium: 0, large: 0 };
+        const supportWidths = { small: 0, medium: 0, large: 0 };
+        for (const mode of ["small", "medium", "saved medium reload", "large", "saved large reload"] as const) {
+          const cardSize = mode === "saved medium reload" ? "medium" : mode === "saved large reload" ? "large" : mode;
+          await test.step(mode === "small" ? `saved small ${viewport.width === 1920 ? "load" : "reload"}` : mode, async () => {
+            if (mode === "small" && viewport.width !== 1920) {
+              // Return from Large at the preceding width, then prove Small
+              // hydrates at this width without choosing it after the reload.
+              await changeCardSize(page, cardSize);
+              await page.reload();
+            } else if (mode === "saved medium reload" || mode === "saved large reload") await page.reload();
+            if (mode === "small" || mode === "saved medium reload" || mode === "saved large reload") await expectSavedCardSize(page, cardSize);
             else await changeCardSize(page, cardSize);
+            const previousLandWidth = cardSize === "small" ? 0 : landWidths[cardSize === "medium" ? "small" : "medium"];
+            const previousSupportWidth = cardSize === "small" ? 0 : supportWidths[cardSize === "medium" ? "small" : "medium"];
             await expect(land).toBeVisible();
             await expect(support).toBeVisible();
             // Strict painted growth, not merely an inherited CSS token. The
@@ -2368,12 +2372,8 @@ for (const seats of [2, 4] as const) {
             // This fixture must be unconstrained: neither face is clipped/scrolled.
             expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
             expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);
-            if (cardSize === "medium") {
-              mediumLandWidth = landBox.width;
-              mediumSupportWidth = supportBox.width;
-            }
-            previousLandWidth = landBox.width;
-            previousSupportWidth = supportBox.width;
+            landWidths[cardSize] = landBox.width;
+            supportWidths[cardSize] = supportBox.width;
           });
         }
       });
@@ -2382,7 +2382,7 @@ for (const seats of [2, 4] as const) {
   for (const bands of [undefined, { top: { pct: 30, pxCap: 1000 }, bottom: { pct: 30, pxCap: 1000 } }]) {
     test(`${seats} seats: ${bands ? "constrained" : "default-band"} 4K focused opponent retains a usable creature lane with a Battle`, async ({ page }) => {
       await page.setViewportSize({ width: 3840, height: 2160 });
-      await loadBoard(page, { seats, bands, withBattle: true });
+      await loadBoard(page, { seats, cardSize: "small", bands, withBattle: true });
       const area = page.getByTestId("player-area-1");
       const lane = area.locator('[data-debug-label="Opp Creatures"]');
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
@@ -2391,20 +2391,23 @@ for (const seats of [2, 4] as const) {
       const creature = area.locator('[data-permanent-card="102"]');
       const creatureFace = creature.locator('[class*="h-[var(--card-h)]"]').first();
       let previousBattleWidth = 0;
+      let smallBattleWidth = 0;
       let mediumBattleWidth = 0;
-      for (const mode of ["small", "medium", "large", "saved large reload"] as const) {
-        const cardSize = mode === "saved large reload" ? "large" : mode;
+      for (const mode of ["small", "medium", "saved medium reload", "large", "saved large reload"] as const) {
+        const cardSize = mode === "saved medium reload" ? "medium" : mode === "saved large reload" ? "large" : mode;
         await test.step(mode, async () => {
-          if (mode === "saved large reload") {
+          if (mode === "saved medium reload" || mode === "saved large reload") {
             await page.reload();
-            await expectSavedCardSize(page, cardSize);
-            previousBattleWidth = mediumBattleWidth;
-          } else await changeCardSize(page, cardSize);
+            previousBattleWidth = mode === "saved medium reload" ? smallBattleWidth : mediumBattleWidth;
+          }
+          if (mode === "small" || mode === "saved medium reload" || mode === "saved large reload") await expectSavedCardSize(page, cardSize);
+          else await changeCardSize(page, cardSize);
           await battle.scrollIntoViewIfNeeded();
           await expect(battle).toBeInViewport();
           // Scrolling, not shrinking: the other-row permanent keeps Card Size.
           await expect.poll(async () => (await battle.boundingBox())?.width ?? 0).toBeGreaterThan(previousBattleWidth * 1.2);
           previousBattleWidth = (await battle.boundingBox())!.width;
+          if (cardSize === "small") smallBattleWidth = previousBattleWidth;
           if (cardSize === "medium") mediumBattleWidth = previousBattleWidth;
           await support.scrollIntoViewIfNeeded();
           await expect(support).toBeInViewport();
