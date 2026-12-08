@@ -91,7 +91,7 @@ describe("PriorityModeChip", () => {
     for (const row of rows) {
       expect(row).toHaveAccessibleDescription();
     }
-    expect(rows[2]).toHaveTextContent("Your phase stops still apply.");
+    expect(rows[2]).toHaveTextContent("Phase stops still apply.");
     expect(rows[3]).toHaveTextContent("until an opponent adds a spell or ability");
   });
 

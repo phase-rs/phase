@@ -100,7 +100,9 @@ export function PriorityModeChip() {
               keepActivationKeys(event);
               navigateModes(event);
               if (event.key === "Tab") {
-                // Return to the trigger before native Tab moves to its neighbour.
+                // Return to the trigger before native Tab moves to its neighbour,
+                // and keep the menu's own Tab handling from pulling focus back in.
+                event.stopPropagation();
                 close();
                 focusTrigger();
               }
