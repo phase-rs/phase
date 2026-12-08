@@ -58740,6 +58740,41 @@ fn labeled_choice_ternary_artifact_creature_land() {
     );
 }
 
+#[test]
+fn chosen_type_tap_branches_read_the_same_declared_player() {
+    for controller_phrase in ["that player controls", "they control"] {
+        let def = parse_effect_chain(
+            &format!(
+                "Choose artifact, creature, or land. Tap all untapped permanents of the chosen type target player controls, or untap all tapped permanents of that type {controller_phrase}."
+            ),
+            AbilityKind::Spell,
+        );
+        assert!(matches!(
+            def.effect.as_ref(),
+            Effect::TargetOnly {
+                target: TargetFilter::Player
+            }
+        ));
+        let group = def
+            .declares_chosen_group
+            .expect("player target declaration");
+        let chooser = def.sub_ability.as_deref().expect("card type choice");
+        let consumer = chooser.sub_ability.as_deref().expect("tap state choice");
+        let Effect::ChooseOneOf { branches, .. } = consumer.effect.as_ref() else {
+            panic!("expected the tap and untap alternatives: {consumer:?}");
+        };
+        assert_eq!(branches.len(), 2);
+        for branch in branches {
+            let filter =
+                sequence::chosen_type_tap_population(branch).expect("typed tap population");
+            assert_eq!(
+                filter.controller,
+                Some(ControllerRef::DeclaredPlayer { group })
+            );
+        }
+    }
+}
+
 /// CR 205.2a: bare lists remain labels; only the proven as-enters/static
 /// relation promotes Cloud Key and Archon later in document lowering.
 #[test]

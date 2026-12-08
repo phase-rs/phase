@@ -35,14 +35,14 @@ use crate::parser::oracle_quantity::{
 };
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
-    CastingPermission, ChoiceAssignmentSide, ChoiceType, Chooser, ContinuousModification,
-    ControllerRef, CopyRetargetPermission, CounterSourceRider, DigRestOrder, DigRestRemainder,
-    DigSecondKeep, DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment,
-    FaceDownBody, FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition,
-    ManaSpendRestriction, MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue,
-    QuantityExpr, QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement,
-    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause,
-    TokenAttackDestination, TypeFilter, TypedFilter,
+    CastingPermission, ChoiceAssignmentSide, ChoiceType, Chooser, ChosenGroupId,
+    ContinuousModification, ControllerRef, CopyRetargetPermission, CounterSourceRider,
+    DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource, Duration, Effect, EffectScope,
+    ExcessRecipient, ExileConcealment, FaceDownBody, FaceDownProfile, FilterProp,
+    ForEachCategoryAction, LibraryPosition, ManaSpendRestriction, MultiTargetSpec, ObjectScope,
+    PermissionGrantee, PlayerFilter, PtValue, QuantityExpr, QuantityRef, RevealUntilDisposition,
+    SpellStackToGraveyardReplacement, StaticDefinition, SubAbilityLink, TargetChoiceTiming,
+    TargetFilter, ThisWayCause, TokenAttackDestination, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -1337,9 +1337,10 @@ pub(super) fn bind_labeled_card_type_sequence(def: &mut AbilityDefinition) {
     if let Some(sub) = def.sub_ability.as_deref_mut() {
         let target = bind_labeled_card_type_consumer(def.effect.as_mut(), sub);
         bind_labeled_card_type_sequence(sub);
-        if let Some(target) = target {
+        if let Some((target, group)) = target {
             let mut declaration = AbilityDefinition::new(def.kind, Effect::TargetOnly { target });
             declaration.description = def.description.clone();
+            declaration.declares_chosen_group = group;
             let chooser = std::mem::replace(def, declaration);
             def.sub_ability = Some(Box::new(chooser));
             def.sub_link = SubAbilityLink::SequentialSibling;
@@ -1354,7 +1355,7 @@ pub(super) fn bind_labeled_card_type_sequence(def: &mut AbilityDefinition) {
 fn bind_labeled_card_type_consumer(
     chooser: &mut Effect,
     consumer: &mut AbilityDefinition,
-) -> Option<TargetFilter> {
+) -> Option<(TargetFilter, Option<ChosenGroupId>)> {
     use crate::types::ability::InstructionCardTypeReader;
 
     let Effect::Choose {
@@ -1396,25 +1397,9 @@ fn bind_labeled_card_type_consumer(
             if declarations.next().is_some() {
                 return None;
             }
+            let group =
+                declared_player.and_then(|index| branches[index].declares_chosen_group.take());
             for (index, branch) in branches.iter_mut().enumerate() {
-                let reads_target_player = declared_player.is_some_and(|declared| declared < index)
-                    && branch.description.as_deref().is_some_and(|text| {
-                        use crate::parser::oracle_nom::target::ControllerPhrase;
-                        nom_primitives::scan_at_word_boundaries(
-                            &text.to_ascii_lowercase(),
-                            |input| {
-                                terminated(
-                                    controller_phrase_among(&[
-                                        ControllerPhrase::THAT_PLAYER_CONTROLS,
-                                        ControllerPhrase::THEY_CONTROL,
-                                    ]),
-                                    eof,
-                                )
-                                .parse(input)
-                            },
-                        )
-                        .is_some()
-                    });
                 let Effect::SetTapState {
                     target: TargetFilter::Typed(filter),
                     ..
@@ -1422,8 +1407,8 @@ fn bind_labeled_card_type_consumer(
                 else {
                     unreachable!("all branches were checked for a typed tap population");
                 };
-                if reads_target_player {
-                    filter.controller = Some(ControllerRef::TargetPlayer);
+                if let Some(group) = group.filter(|_| declared_player == Some(index)) {
+                    filter.controller = Some(ControllerRef::DeclaredPlayer { group });
                 }
                 if let Some(prop) = filter
                     .properties
@@ -1436,13 +1421,13 @@ fn bind_labeled_card_type_consumer(
             }
             *persist = false;
             consumer.reads_instruction_card_type = Some(InstructionCardTypeReader {});
-            declared_player.map(|_| TargetFilter::Player)
+            declared_player.map(|_| (TargetFilter::Player, group))
         }
         _ => None,
     }
 }
 
-fn chosen_type_tap_population(branch: &AbilityDefinition) -> Option<&TypedFilter> {
+pub(super) fn chosen_type_tap_population(branch: &AbilityDefinition) -> Option<&TypedFilter> {
     let Effect::SetTapState {
         target: TargetFilter::Typed(filter),
         scope: EffectScope::All,
