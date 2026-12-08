@@ -80,6 +80,11 @@ supabase_project_url() {
       host=${authority%:*}
       port=${authority##*:}
       case $port in "" | *[!0-9]*) return 1 ;; esac
+      # 0-65535, the range the client's URL parser and the chart's address
+      # check accept. Leading zeros are dropped first, so a long run of
+      # digits is refused by its length before it can overflow the test.
+      port=${port#"${port%%[!0]*}"}
+      [ "${#port}" -le 5 ] && [ "${port:-0}" -le 65535 ] || return 1
       ;;
     *) host=$authority ;;
   esac

@@ -205,6 +205,10 @@ supabase_case() {
   # shellcheck disable=SC2086
   want=$(expect_written $expected)
   [ "$written" = "$want" ] || fail "$label: config.js reads as $written, expected $want"
+  # Only the script's own messages, which name variables and never values. A
+  # shell error (say, a test on an over-long number) would echo part of one.
+  ! grep -v '^40-phase-web-config\.sh: ' <<<"$warnings" | grep -q . ||
+    fail "$label: the start log has a line that is not the script's own: $warnings"
   if [ "$warns" = yes ]; then
     grep -qF "$pair_warning" <<<"$warnings" || fail "$label: no warning that the client ignores a lone Supabase key"
   else
@@ -227,7 +231,9 @@ grep -qF "ignoring PHASE_SUPABASE_URL: it contains a line break" <<<"$warnings" 
 
 # Self-hosted projects sit at any http(s) host, port and path.
 for url in http://localhost:8000 https://supabase.example.test/ \
-  https://supabase.example.test:8443/api/v1 https://abcdefghijklmnopqrst.supabase.co; do
+  https://supabase.example.test:8443/api/v1 https://abcdefghijklmnopqrst.supabase.co \
+  https://supabase.example.test:65535 https://supabase.example.test:0 \
+  https://supabase.example.test:0008000; do
   supabase_case "project URL $url" "supabaseUrl=$url supabaseAnonKey=$supabase_key" no \
     "PHASE_SUPABASE_URL=$url" "PHASE_SUPABASE_ANON_KEY=$supabase_key"
 done
@@ -275,6 +281,8 @@ for value in "$secret_key" "$service_role_jwt" \
   https://user:password:8000 https://supabase.example.test:80:80 \
   "https://supabase.example.test/$secret_key%" ftp://supabase.example.test https:// \
   https://:8000 https://supabase.example.test: https://supabase.example.test:80a \
+  https://supabase.example.test:65536 https://supabase.example.test:99999/api \
+  https://supabase.example.test:0000065536 https://supabase.example.test:123456789012345678901 \
   "https://supabase example.test" https://-supabase.example.test "javascript:alert(1)"; do
   refused_case PHASE_SUPABASE_URL "$value" "PHASE_SUPABASE_ANON_KEY=$supabase_key" "supabaseAnonKey=$supabase_key"
 done
