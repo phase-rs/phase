@@ -341,6 +341,8 @@ class Generator(unittest.TestCase):
         bulk = self.root / "all-cards.json"
         bulk.write_text(json.dumps([record("en-print", "en", "en")] + [
             record(f"{locale}-print", lang, locale) for locale, (_language, lang) in LANGUAGES.items()]))
+        # Whole maps and the marker an earlier generator published are no family member: a cold run must remove them too.
+        self.write_maps(stamped=False, into=self.output)
         status, log, _stderr = self.generate(bulk=bulk, sets=sets)
         self.assertEqual(status, 0, log)
         self.assertTrue(self.curl_marker.exists())

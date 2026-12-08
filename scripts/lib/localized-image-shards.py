@@ -13,8 +13,8 @@ data-files.json declares the family and its one width for every locale, as
 `scryfall-printings-shard-<prefix>.json` declares the printings family.  A
 publish replaces no shard unless every locale projects and validates; `--check`
 reports whether every published shard already equals its projection and no
-shard file outside the declared family remains; a missing declared shard
-answers without reading the maps.  A publish removes such files
+shard file outside the declared family remains (a missing declared shard
+answers without reading the maps).  A publish removes such undeclared files
 after the replacements land, so a width change is a manifest edit alone and the
 output directory holds exactly the declared family.
 

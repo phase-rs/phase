@@ -175,7 +175,7 @@ it.each([
 }, 30_000);
 
 // The retired whole-map template's env variable, as an older deploy script or a self-hoster may still export it: no define may read it.
-const WHOLE_MAP_TEMPLATE_OVERRIDE ="https://r2.example.test/scryfall-images.v2.{lng}.json";
+const WHOLE_MAP_TEMPLATE_OVERRIDE = "https://r2.example.test/scryfall-images.v2.{lng}.json";
 
 it.each([
   "https://data.example.test/releases/fall-2026",
