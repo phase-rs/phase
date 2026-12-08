@@ -4292,13 +4292,16 @@ describe("localized card art", () => {
     const fr1 = mod.localeArtShardUrl("fr", "1")!;
     const art = (lang: string): LocaleArtFixture => ({ [CATHAR]: { [EN_ID]: localizedArt(lang === "fr" ? FR_ID : DE_ID) } });
     const answer = (url: string) => localeArtFixtureResponse(art, url) ?? new Response(null, { status: 404 });
-    const { release } = holdingFetch(answer, [de1, fr1]);
+    const { fetchMock, release } = holdingFetch(answer, [de1, fr1]);
 
     const de = mod.loadLocaleArt("de", CATHAR);
     const fr = mod.loadLocaleArt("fr", CATHAR);
     await tick();
     release(de1);
     await de;
+    await tick();
+    // A read superseded by a later language must not warm its family: only the de1 read went out.
+    expect(calledUrls(fetchMock).filter((u) => u.includes(".de.")).length).toBe(1);
     expect(mod.isLocaleArtReady("de", CATHAR)).toBe(false);
     expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).not.toBe(cardUrl(DE_ID));
     release(fr1);
