@@ -8056,7 +8056,9 @@ fn pass_turn_shared_team_probes_a_teammates_object_per_member() {
                 });
         }
         let mut state = scenario.build().state().clone();
-        // P1 is on "Fewer stops"; its teammate P0 is on Standard.
+        // P1 is on "Fewer stops"; its teammate P0 stands on Standard. Below,
+        // each member still arms its own explicit reaction-aware request, so
+        // P0 holds a record of its own whatever its standing mode.
         state
             .priority_passing_modes
             .insert(P1, PriorityPassingMode::SkipLowUseWindows);
@@ -8496,23 +8498,24 @@ const RECURRING_TRIGGER_TEXT: &str =
 
 fn push_opposing_recurring_trigger(
     state: &mut GameState,
+    controller: PlayerId,
     entry_id: u64,
     source_name: &str,
 ) -> ObjectId {
     // A real source object, so response probing sees a settled board rather
     // than a dangling stack entry.
-    let source_id = add_untapped_creature(state, PlayerId(1), entry_id);
+    let source_id = add_untapped_creature(state, controller, entry_id);
     state.stack.push_back(StackEntry {
         id: ObjectId(entry_id),
         source_id,
-        controller: PlayerId(1),
+        controller,
         kind: StackEntryKind::TriggeredAbility {
             source_id,
             ability: Box::new(ResolvedAbility::new(
                 insect_token_effect(),
                 Vec::new(),
                 source_id,
-                PlayerId(1),
+                controller,
             )),
             condition: None,
             trigger_event: None,
@@ -8530,6 +8533,7 @@ fn push_opposing_recurring_trigger(
 fn arm_spent_recurring_record(
     state: &mut GameState,
     seat: PlayerId,
+    trigger_controller: PlayerId,
     source_name: &str,
     rounds: u8,
 ) {
@@ -8540,7 +8544,7 @@ fn arm_spent_recurring_record(
         .expect("the armed request left a record")
         .passed_triggers
         .push(crate::types::game_state::PassedTrigger {
-            controller: PlayerId(1),
+            controller: trigger_controller,
             source_name: source_name.to_string(),
             description: Some(RECURRING_TRIGGER_TEXT.to_string()),
             later_from: 1,
@@ -8558,8 +8562,8 @@ fn standing_auto_pass_overrides_a_spent_recurring_hand_back() {
     for mode in [PriorityPassingMode::Standard, PriorityPassingMode::AutoPass] {
         let mut state = priority_state();
         state.priority_passing_modes.insert(PlayerId(0), mode);
-        arm_spent_recurring_record(&mut state, PlayerId(0), "Soul Warden", 4);
-        let entry = push_opposing_recurring_trigger(&mut state, 10_000, "Soul Warden");
+        arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(1), "Soul Warden", 4);
+        let entry = push_opposing_recurring_trigger(&mut state, PlayerId(1), 10_000, "Soul Warden");
 
         assert!(
             is_pass(&auto_pass_decision_detail(&state, PlayerId(0)).0),
@@ -8605,8 +8609,8 @@ fn full_control_keeps_the_window_with_an_armed_record() {
     state
         .priority_passing_modes
         .insert(PlayerId(0), PriorityPassingMode::FullControl);
-    arm_spent_recurring_record(&mut state, PlayerId(0), "Soul Warden", 4);
-    push_opposing_recurring_trigger(&mut state, 10_000, "Soul Warden");
+    arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(1), "Soul Warden", 4);
+    push_opposing_recurring_trigger(&mut state, PlayerId(1), 10_000, "Soul Warden");
 
     assert!(
         !is_pass(&auto_pass_decision_detail(&state, PlayerId(0)).0),
@@ -8620,6 +8624,97 @@ fn full_control_keeps_the_window_with_an_armed_record() {
         state.pass_turn_shortcuts.contains_key(&PlayerId(0)),
         "the record is kept for a later preference, not downgraded"
     );
+}
+
+/// CR 805.5b + CR 117.3d: the shared-team candidate scan asks the same
+/// recurrence authority. A member on standing Auto-pass with a spent record is
+/// driven over the recurring opposing trigger itself; the same record on
+/// Standard, beside a standing Auto-pass teammate, is handed the trigger back
+/// and the scan drives that teammate instead.
+#[test]
+fn shared_team_scan_lets_standing_auto_pass_override_a_spent_recurrence() {
+    for (holder_mode, driven) in [
+        (PriorityPassingMode::AutoPass, PlayerId(0)),
+        (PriorityPassingMode::Standard, PlayerId(1)),
+    ] {
+        let mut state = two_headed_giant_priority_state();
+        state
+            .priority_passing_modes
+            .insert(PlayerId(0), holder_mode);
+        state
+            .priority_passing_modes
+            .insert(PlayerId(1), PriorityPassingMode::AutoPass);
+        arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(2), "Soul Warden", 4);
+        push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000, "Soul Warden");
+
+        assert!(
+            is_pass(&priority_auto_pass_decision(&state, PlayerId(0))),
+            "{holder_mode:?}: reach guard, the holder's own decision passes"
+        );
+        assert_eq!(
+            pass_turn_hands_back(&state, PlayerId(0)),
+            holder_mode == PriorityPassingMode::Standard,
+            "{holder_mode:?}: only a non-Auto-pass seat is handed the trigger back"
+        );
+        assert!(
+            matches!(
+                select_auto_pass_drive(&mut state, PlayerId(0)),
+                AutoPassDrive::Drive { seat, limit: None } if seat == driven
+            ),
+            "{holder_mode:?}: the scan drives {driven:?}"
+        );
+    }
+}
+
+/// CR 723.5 + CR 117.3d: for a controlled seat the recurrence authority reads
+/// the controller's standing mode, never the owner's. The controller's Auto-pass
+/// overrides the spent hand-back; the owner's Auto-pass under a Standard
+/// controller does not.
+#[test]
+fn spent_recurrence_follows_the_controllers_standing_mode() {
+    for (controller_mode, owner_mode, hands_back) in [
+        (
+            PriorityPassingMode::AutoPass,
+            PriorityPassingMode::Standard,
+            false,
+        ),
+        (
+            PriorityPassingMode::Standard,
+            PriorityPassingMode::AutoPass,
+            true,
+        ),
+    ] {
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+        state.turn_number = 1;
+        state.phase = Phase::PreCombatMain;
+        state.active_player = PlayerId(1);
+        state.turn_decision_controller = Some(PlayerId(0));
+        state.priority_player = PlayerId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        assert_eq!(
+            crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(1)),
+            PlayerId(0),
+            "reach guard: P0 answers for P1"
+        );
+        state
+            .priority_passing_modes
+            .insert(PlayerId(0), controller_mode);
+        state.priority_passing_modes.insert(PlayerId(1), owner_mode);
+        arm_spent_recurring_record(&mut state, PlayerId(1), PlayerId(2), "Soul Warden", 4);
+        push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000, "Soul Warden");
+        assert!(
+            priority::pass_turn_shortcut(&state, PlayerId(1)).is_some(),
+            "reach guard: the controlled seat's record is live"
+        );
+
+        assert_eq!(
+            pass_turn_hands_back(&state, PlayerId(1)),
+            hands_back,
+            "controller {controller_mode:?}, owner {owner_mode:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

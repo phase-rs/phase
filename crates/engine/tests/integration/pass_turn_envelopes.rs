@@ -732,6 +732,12 @@ fn pass_turn_hands_a_controlled_seats_loop_window_to_its_controller() {
 /// cutoff moves, but the rounds stay spent and the cutoff leaves the same
 /// stacked entries eligible lap after lap. That is the form loop comparison
 /// reads, so the loop's states can still compare equal (CR 104.4b).
+///
+/// This is the live semantic-stability check: it recomputes the eligible count
+/// from the public record and stack itself rather than calling the crate's
+/// comparison normalization. Regressions in that canonicalization are caught
+/// by the `pass_turn_recurrence_loop_tests` in `types/game_state.rs` and the
+/// projected Pass turn tests in `analysis/resource.rs`.
 #[test]
 fn pass_turn_a_spent_record_stops_changing() {
     let Some(db) = shared_card_db() else { return };

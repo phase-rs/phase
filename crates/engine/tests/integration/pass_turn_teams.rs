@@ -553,6 +553,160 @@ fn pass_turn_mindslaver_standard_controller_still_holds_and_publishes() {
     assert_eq!(published_response(&mut runner, P1), None);
 }
 
+/// The controller P0, on "Fewer stops", arms the controlled seat P1 (owner on
+/// `owner_mode`, holding a castable Lightning Bolt), then selects `switched_to`
+/// while P2 holds priority. P2 casts Lightning Bolt at P1 and passes. Returns
+/// the runner after that pass and P2's Bolt.
+fn controller_switches_after_arming(
+    db: &CardDatabase,
+    owner_mode: PriorityPassingMode,
+    switched_to: PriorityPassingMode,
+) -> (GameRunner, ObjectId) {
+    let (mut runner, mindslaver, bolt) = mindslaver_board(db, true);
+    start_controlled_turn(&mut runner, mindslaver);
+    set_mode(&mut runner, P0, PriorityPassingMode::SkipLowUseWindows);
+    set_mode(&mut runner, P1, owner_mode);
+    runner.act(armed()).expect("P0 installs the request for P1");
+    assert_eq!(
+        waiting_player(&runner),
+        P2,
+        "reach guard: P2's window follows"
+    );
+    assert_eq!(
+        record(&runner, P1).map(|rec| rec.installer),
+        Some(P0),
+        "reach guard: the controller armed the controlled seat"
+    );
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode { mode: switched_to },
+    )
+    .expect("the controller selects a mode while P2 holds priority");
+    assert!(
+        record(&runner, P1).is_some(),
+        "{switched_to:?}: the preference write does not downgrade the record"
+    );
+    drop(runner.cast(bolt).target_player(P1).commit());
+    runner.act(GameAction::PassPriority).expect("P2 passes");
+    (runner, bolt)
+}
+
+/// CR 723.5 + CR 117.3d: the controller's Standard write after arming keeps the
+/// controlled seat's request reaction-aware, so the Bolt the seat can answer is
+/// still held and published to the controller.
+#[test]
+fn pass_turn_controller_standard_write_keeps_the_controlled_request_reaction_aware() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = controller_switches_after_arming(
+        db,
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::Standard,
+    );
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: the controller's own window comes first"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes its own window");
+
+    assert_eq!(waiting_player(&runner), P1, "the request holds P1's window");
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(runner.life(P1), 20);
+    assert!(runner.state().auto_pass.contains_key(&P1));
+    assert_eq!(published_response(&mut runner, P0), Some(bolt.0));
+}
+
+/// CR 723.5 + CR 117.3d: the controller's standing Auto-pass, selected after
+/// arming, is the controlled seat's standing pass: it outranks the response
+/// hold, so the Bolt resolves although P1 could answer it. The owner's own
+/// Auto-pass is never read: with the controller still on "Fewer stops" (an
+/// unchanged re-send) the same Bolt is held.
+#[test]
+fn pass_turn_controller_auto_pass_write_overrides_the_controlled_hold() {
+    let Some(db) = shared_card_db() else { return };
+    let (runner, _bolt) = controller_switches_after_arming(
+        db,
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::AutoPass,
+    );
+    assert_eq!(
+        runner.life(P1),
+        17,
+        "the controller's standing pass passed both windows and the Bolt resolved"
+    );
+
+    let (mut owner_auto, bolt) = controller_switches_after_arming(
+        db,
+        PriorityPassingMode::AutoPass,
+        PriorityPassingMode::SkipLowUseWindows,
+    );
+    assert_eq!(
+        waiting_player(&owner_auto),
+        P0,
+        "reach guard: the controller's own window comes first"
+    );
+    owner_auto
+        .act(GameAction::PassPriority)
+        .expect("P0 passes its own window");
+    assert_eq!(
+        waiting_player(&owner_auto),
+        P1,
+        "the owner's Auto-pass does not pass the controlled window"
+    );
+    assert_eq!(owner_auto.life(P1), 20);
+    assert_eq!(published_response(&mut owner_auto, P0), Some(bolt.0));
+}
+
+/// CR 723.5 + CR 117.1: the controller's Full Control, selected after arming,
+/// takes the controlled seat's next window; that drive finishes and scrubs the
+/// request, and selecting "Fewer stops" again does not resurrect it.
+#[test]
+fn pass_turn_controller_full_control_write_scrubs_the_controlled_request() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _bolt) = controller_switches_after_arming(
+        db,
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::FullControl,
+    );
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: Full Control keeps the controller's own window"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes its own window");
+
+    assert_eq!(
+        waiting_player(&runner),
+        P1,
+        "Full Control keeps P1's window"
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(runner.life(P1), 20);
+    assert!(
+        !runner.state().auto_pass.contains_key(&P1),
+        "the drive finished the request"
+    );
+    assert!(record(&runner, P1).is_none(), "and scrubbed its record");
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::SkipLowUseWindows,
+        },
+    )
+    .expect("P0 returns to Fewer stops");
+    assert!(
+        !runner.state().auto_pass.contains_key(&P1) && record(&runner, P1).is_none(),
+        "switching back does not resurrect the request"
+    );
+}
+
 /// CR 723.5: under real control the controlled seat's own cancel leaves the
 /// controller's request, and the controller's cancel withdraws it.
 #[test]
@@ -999,6 +1153,136 @@ fn pass_turn_two_headed_giant_teammate_that_can_respond_holds_and_publishes() {
     assert_eq!(runner.life(P0), life_before);
     assert_eq!(published_response(&mut runner, P1), Some(bolt.0));
     assert_eq!(published_response(&mut runner, P0), None);
+}
+
+/// The teammate P1 (holding a castable Lightning Bolt) arms Pass turn and the
+/// representative passes the empty window; `seat` then selects `mode` while the
+/// opposing team holds priority, and P2 bolts P0 and hands the window back.
+/// Returns the runner, P2's Bolt and P0's life before it.
+fn teammate_armed_then_mode_write(
+    db: &CardDatabase,
+    seat: PlayerId,
+    mode: PriorityPassingMode,
+) -> (GameRunner, ObjectId, i32) {
+    let (mut runner, bolt) = two_headed_board(db, true);
+    set_mode(&mut runner, P1, PriorityPassingMode::SkipLowUseWindows);
+    apply(runner.state_mut(), P1, armed()).expect("P1 installs");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes the empty window");
+    assert!(
+        record(&runner, P1).is_some() && record(&runner, P0).is_none(),
+        "reach guard: only the teammate is armed"
+    );
+    apply(
+        runner.state_mut(),
+        seat,
+        GameAction::SetPriorityPassingMode { mode },
+    )
+    .expect("the seat selects a mode while the opposing team holds priority");
+    assert!(
+        record(&runner, P1).is_some(),
+        "{seat:?} -> {mode:?}: the preference write does not downgrade the record"
+    );
+    let life_before = runner.life(P0);
+    p2_bolts_and_passes_back(&mut runner, bolt, P0);
+    (runner, bolt, life_before)
+}
+
+/// CR 805.5a + CR 805.5b + CR 117.3d: each member's request answers to that
+/// member's own standing mode, written after arming. Standard keeps the
+/// teammate's request reaction-aware (the Bolt is held for it); standing
+/// Auto-pass passes the teammate's window over the hold, while the
+/// representative, without a request, keeps the team's window.
+#[test]
+fn pass_turn_two_headed_giant_teammate_mode_write_after_arming() {
+    let Some(db) = shared_card_db() else { return };
+
+    let (mut standard, bolt, life_before) =
+        teammate_armed_then_mode_write(db, P1, PriorityPassingMode::Standard);
+    assert!(
+        !standard.state().priority_passes.contains(&P1),
+        "Standard: the latched request still stops at P1 for the response"
+    );
+    assert_eq!(standard.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(standard.life(P0), life_before);
+    assert_eq!(published_response(&mut standard, P1), Some(bolt.0));
+
+    let (mut auto, _bolt, life_before) =
+        teammate_armed_then_mode_write(db, P1, PriorityPassingMode::AutoPass);
+    assert!(
+        auto.state().priority_passes.contains(&P1),
+        "Auto-pass: P1's standing pass overrides its response hold"
+    );
+    assert!(
+        !auto.state().priority_passes.contains(&P0),
+        "the representative, with no request, keeps the window"
+    );
+    assert_eq!(auto.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(auto.life(P0), life_before);
+    assert!(
+        record(&auto, P1).is_some(),
+        "the record is kept, not downgraded"
+    );
+    assert_eq!(published_response(&mut auto, P1), None);
+}
+
+/// CR 805.5b + CR 117.1: the teammate's Full Control, selected after arming,
+/// takes its next window; that drive finishes and scrubs the teammate's request,
+/// and selecting "Fewer stops" again does not resurrect it.
+#[test]
+fn pass_turn_two_headed_giant_teammate_full_control_write_scrubs_its_request() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _bolt, life_before) =
+        teammate_armed_then_mode_write(db, P1, PriorityPassingMode::FullControl);
+
+    assert!(
+        !runner.state().priority_passes.contains(&P1),
+        "Full Control: nothing passed P1's window"
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(runner.life(P0), life_before);
+    assert!(
+        !runner.state().auto_pass.contains_key(&P1) && record(&runner, P1).is_none(),
+        "the drive finished and scrubbed the teammate's request"
+    );
+
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::SkipLowUseWindows,
+        },
+    )
+    .expect("P1 returns to Fewer stops");
+    assert!(
+        !runner.state().auto_pass.contains_key(&P1) && record(&runner, P1).is_none(),
+        "switching back does not resurrect the request"
+    );
+}
+
+/// CR 805.5a + CR 805.5b: a representative's standing Auto-pass, selected after
+/// its teammate armed, is that representative's own: it passes the
+/// representative's window, and the teammate's latched request still holds the
+/// Bolt it can answer.
+#[test]
+fn pass_turn_two_headed_giant_representative_auto_pass_leaves_the_teammate_request() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt, life_before) =
+        teammate_armed_then_mode_write(db, P0, PriorityPassingMode::AutoPass);
+
+    assert!(
+        runner.state().priority_passes.contains(&P0),
+        "the representative's standing pass took its own window"
+    );
+    assert!(
+        !runner.state().priority_passes.contains(&P1),
+        "the teammate's request still holds its window"
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(runner.life(P0), life_before);
+    assert!(record(&runner, P1).is_some() && runner.state().auto_pass.contains_key(&P1));
+    assert_eq!(published_response(&mut runner, P1), Some(bolt.0));
 }
 
 /// A teammate preparing mana for its response keeps its armed request and

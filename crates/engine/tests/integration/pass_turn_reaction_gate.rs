@@ -28,7 +28,8 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{
     AutoPassMode, AutoPassRequest, CastPaymentMode, FirstPass, ManaChoice, ManaChoicePrompt,
-    PassTurnShortcut, PayCostKind, PriorityPassingMode, TurnBoundary, WaitingFor,
+    PassTurnShortcut, PayCostKind, PendingTriggerSummary, PriorityPassingMode, TurnBoundary,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{InteractionSessionId, InteractionSubmission, ViewerInteraction};
@@ -207,7 +208,10 @@ fn pass_turn_armed_request_from_a_standard_seat_is_reaction_aware() {
 
     install_then_opposing_bolt(&mut runner, bolt, armed());
 
-    assert!(record(&runner, P0).is_some(), "the armed request has a record");
+    assert!(
+        record(&runner, P0).is_some(),
+        "the armed request has a record"
+    );
     assert_eq!(runner.life(P0), 17, "Bolt resolved: the window was passed");
     assert!(runner.state().stack.is_empty());
     assert!(runner.state().auto_pass.contains_key(&P0));
@@ -314,7 +318,9 @@ fn pass_turn_armed_install_from_standard_holds_and_publishes() {
     assert!(record(&runner, P0).is_some_and(|rec| rec.installer == P0));
     assert_eq!(runner.life(P0), 20);
     assert_eq!(view_of(&mut runner, P0).pass_turn_response_to, Some(bolt.0));
-    runner.act(GameAction::PassPriority).expect("P0 passes Bolt");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes Bolt");
     assert_eq!(runner.life(P0), 17);
 }
 
@@ -506,13 +512,22 @@ fn pass_turn_standard_write_after_install_keeps_the_request_reaction_aware() {
     cast_bolt(&mut runner, bolt, P0);
     runner.act(GameAction::PassPriority).expect("P1 passes");
 
-    assert!(record(&runner, P0).is_some(), "the record survived the write");
+    assert!(
+        record(&runner, P0).is_some(),
+        "the record survived the write"
+    );
     assert_eq!(runner.life(P0), 17, "Bolt was passed: no response was held");
     assert!(runner.state().auto_pass.contains_key(&P0));
 }
 
 /// The same Standard write with a castable Counterspell: the latched request
 /// still keeps the window for the response, so Bolt waits at 20 life.
+///
+/// A companion, not a discriminator of the record lookup: a plain Standard
+/// seat also keeps this window and Bolt also waits at 20, so the test passes
+/// with or without the latched record. What the record changes is the
+/// no-response case, which the sibling above and the queued Standard write
+/// tests cover.
 #[test]
 fn pass_turn_standard_write_after_install_still_holds_for_a_response() {
     let Some(db) = shared_card_db() else { return };
@@ -564,7 +579,10 @@ fn pass_turn_full_control_write_scrubs_the_request_for_good() {
     runner.act(GameAction::PassPriority).expect("P1 passes");
     assert_eq!(waiting_player(&runner), P0, "Full Control takes the window");
     assert_eq!(runner.life(P0), 20, "nothing passed it for P0");
-    assert!(!runner.state().auto_pass.contains_key(&P0), "the request ended");
+    assert!(
+        !runner.state().auto_pass.contains_key(&P0),
+        "the request ended"
+    );
     assert!(record(&runner, P0).is_none(), "and its record with it");
 
     apply(
@@ -576,7 +594,9 @@ fn pass_turn_full_control_write_scrubs_the_request_for_good() {
     )
     .expect("P0 returns to Fewer stops");
     assert!(record(&runner, P0).is_none(), "no record is revived");
-    runner.act(GameAction::PassPriority).expect("P0 passes Bolt");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes Bolt");
     assert_eq!(runner.life(P0), 17);
     assert_eq!(waiting_player(&runner), P0, "reach guard: the active seat");
     runner
@@ -1373,21 +1393,55 @@ fn recurring_upkeep_board(db: &CardDatabase, forces: usize) -> (GameRunner, [Obj
     (runner, wardens)
 }
 
+/// CR 603.3b: P1 answers an ordering prompt with the reverse of the presented
+/// order, and the stack keeps that choice: the triggers just placed, bottom
+/// first, come from the sources in the chosen order. Each entry id is
+/// allocated as its trigger is placed, so the ids still rise bottom to top
+/// under a non-identity order, which the Pass turn cutoff relies on.
+fn order_reversed(runner: &mut GameRunner, triggers: &[PendingTriggerSummary]) {
+    let order: Vec<usize> = (0..triggers.len()).rev().collect();
+    let chosen: Vec<ObjectId> = order.iter().map(|&i| triggers[i].source_id).collect();
+    let below = runner.state().stack.len();
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("P1 orders its triggers");
+    let (placed, ids): (Vec<ObjectId>, Vec<ObjectId>) = runner
+        .state()
+        .stack
+        .iter()
+        .skip(below)
+        .map(|entry| (entry.source_id, entry.id))
+        .unzip();
+    assert_eq!(placed, chosen, "the stack keeps P1's chosen order");
+    assert!(
+        ids.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "entry ids rise in stack order: {ids:?}"
+    );
+}
+
 /// Plays P0's end step out to P1's upkeep through public passes, answers P1's
 /// ordering of its upkeep triggers, and returns how many triggers it ordered.
+/// The producers are distinct permanents, so the reversed order P1 chooses is
+/// observable on the stack.
 fn reach_p1_upkeep(runner: &mut GameRunner, producers: usize) -> usize {
     let mut ordered = None;
     for _ in 0..16 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::OrderTriggers { player, triggers, .. } => {
+            WaitingFor::OrderTriggers {
+                player, triggers, ..
+            } => {
                 assert_eq!(player, P1, "P1 orders its own triggers");
                 if ordered.is_none() {
+                    let sources: std::collections::HashSet<ObjectId> =
+                        triggers.iter().map(|trigger| trigger.source_id).collect();
+                    assert_eq!(
+                        sources.len(),
+                        triggers.len(),
+                        "reach guard: each upkeep trigger has its own producer"
+                    );
                     ordered = Some(triggers.len());
                 }
-                let order = (0..triggers.len()).collect();
-                runner
-                    .act(GameAction::OrderTriggers { order })
-                    .expect("P1 orders its upkeep triggers");
+                order_reversed(runner, &triggers);
             }
             WaitingFor::Priority { .. } if runner.state().stack.len() == producers => break,
             _ => {
@@ -1415,7 +1469,8 @@ struct HandBack {
 
 /// P1 passes by hand and orders its triggers until the stack is empty. Every
 /// window handed to P0 with the stack non-empty is recorded, then answered by
-/// `answer` (P0's explicit pass, by default).
+/// `answer` (P0's explicit pass, by default). Any ordering prompt is answered
+/// in reverse and the chosen order checked on the stack.
 fn run_upkeep(
     runner: &mut GameRunner,
     wardens: [ObjectId; 2],
@@ -1425,12 +1480,7 @@ fn run_upkeep(
     let mut hand_backs = Vec::new();
     for _ in 0..200 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                let order = (0..triggers.len()).collect();
-                runner
-                    .act(GameAction::OrderTriggers { order })
-                    .expect("P1 orders its triggers");
-            }
+            WaitingFor::OrderTriggers { triggers, .. } => order_reversed(runner, &triggers),
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
             WaitingFor::Priority { player } if player == P1 => {
                 runner.act(GameAction::PassPriority).expect("P1 passes");
@@ -1487,7 +1537,9 @@ fn pass_turn_hands_back_the_fifth_batch_once() {
     let life_before = runner.state().players[1].life;
     let tokens_before = runner.state().battlefield.len();
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    runner.act(armed()).expect("P0 arms its Pass turn at P1's upkeep");
+    runner
+        .act(armed())
+        .expect("P0 arms its Pass turn at P1's upkeep");
 
     let hand_backs = run_upkeep(&mut runner, wardens, p0_passes);
 
@@ -1502,7 +1554,10 @@ fn pass_turn_hands_back_the_fifth_batch_once() {
         life_before + 10,
         "both of batch five's triggers resolved"
     );
-    assert!(runner.state().auto_pass.contains_key(&P0), "the request runs on");
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the request runs on"
+    );
     assert_eq!(rounds_of(&runner, "Soul Warden"), 4);
 }
 
@@ -1516,7 +1571,9 @@ fn pass_turn_hands_back_a_later_batch_once_of_its_own() {
     let life_before = runner.state().players[1].life;
     let tokens_before = runner.state().battlefield.len();
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    runner.act(armed()).expect("P0 arms its Pass turn at P1's upkeep");
+    runner
+        .act(armed())
+        .expect("P0 arms its Pass turn at P1's upkeep");
 
     let hand_backs = run_upkeep(&mut runner, wardens, p0_passes);
 
@@ -1550,7 +1607,9 @@ fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
     reach_p1_upkeep(&mut runner, DRYADS + 1);
     let life_before = runner.state().players[1].life;
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    runner.act(armed()).expect("P0 arms its Pass turn at P1's upkeep");
+    runner
+        .act(armed())
+        .expect("P0 arms its Pass turn at P1's upkeep");
     apply(
         runner.state_mut(),
         P0,
@@ -1576,7 +1635,9 @@ fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
     let (mut runner, wardens) = recurring_upkeep_board(db, 1);
     reach_p1_upkeep(&mut runner, DRYADS + 1);
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    runner.act(armed()).expect("P0 arms its Pass turn at P1's upkeep");
+    runner
+        .act(armed())
+        .expect("P0 arms its Pass turn at P1's upkeep");
     let mut recommended = Vec::new();
     let hand_backs = run_upkeep(&mut runner, wardens, |runner| {
         let recommended_in = |state: &engine::types::game_state::GameState| {
@@ -1601,6 +1662,8 @@ fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
         "held under Fewer stops, recommended under Auto-pass"
     );
 }
+
+fn view_of(runner: &mut GameRunner, viewer: PlayerId) -> ViewerInteraction {
     // A second view of the same runner finds the authority already bound.
     let _ = bind_interaction_authority(
         runner.state_mut(),
@@ -1612,7 +1675,7 @@ fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
 }
 
 /// The viewer's interaction names the object its armed Pass turn is held for,
-/// and only that viewer's, and only for a seat on "Fewer stops". CR 117.3d.
+/// and only that viewer's; a plain request publishes none. CR 117.3d.
 #[test]
 fn pass_turn_publishes_the_object_it_is_held_for() {
     let Some(db) = shared_card_db() else { return };
@@ -2571,7 +2634,10 @@ fn pass_turn_survives_a_triggered_mana_ability_choice() {
 }
 
 /// The engine-issued Pass turn submission `viewer` may send right now, if any.
-fn pass_turn_offer(runner: &mut GameRunner, viewer: Option<PlayerId>) -> Option<InteractionSubmission> {
+fn pass_turn_offer(
+    runner: &mut GameRunner,
+    viewer: Option<PlayerId>,
+) -> Option<InteractionSubmission> {
     let _ = bind_interaction_authority(
         runner.state_mut(),
         InteractionSessionId("pass-turn".to_string()),
@@ -2594,7 +2660,11 @@ fn pass_turn_bound_submission_installs_the_reaction_aware_request_at_priority() 
     assert_eq!(waiting_player(&runner), P0, "reach guard: Bolt on top");
 
     let offer = pass_turn_offer(&mut runner, Some(P0)).expect("P0 is offered Pass turn");
-    assert_eq!(pass_turn_offer(&mut runner, Some(P1)), None, "not the opponent");
+    assert_eq!(
+        pass_turn_offer(&mut runner, Some(P1)),
+        None,
+        "not the opponent"
+    );
     assert_eq!(pass_turn_offer(&mut runner, None), None, "not a spectator");
     assert!(
         submit_interaction(runner.state_mut(), P1, offer.clone()).is_err(),

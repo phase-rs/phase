@@ -83613,6 +83613,14 @@ pub(crate) mod pass_turn_recurrence_loop_tests {
     /// enters, you gain 1 life.") and Raise the Alarm ("Create two 1/1 white
     /// Soldier creature tokens.") leave two Warden triggers on the stack,
     /// put there together. Returns the sample and the bottom and top entries.
+    ///
+    /// CR 603.3b: the two triggers share one source and a fixed "gain 1 life"
+    /// that reads neither its event nor anything the other changes, so their
+    /// order is unobservable and the engine places them without an ordering
+    /// prompt; any prompt here fails the fixture. Each was put on the stack by
+    /// its own allocation, so their entry ids still run bottom to top, one per
+    /// token. The player-chosen, non-identity witness of the same allocation
+    /// order is the Dryad/Verdant Force upkeep in `pass_turn_reaction_gate`.
     pub(crate) fn two_warden_triggers() -> (GameState, ObjectId, ObjectId) {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -83639,13 +83647,6 @@ pub(crate) mod pass_turn_recurrence_loop_tests {
         drop(runner.cast(alarm).commit());
         for _ in 0..8 {
             match runner.state().waiting_for.clone() {
-                WaitingFor::OrderTriggers { triggers, .. } => {
-                    runner
-                        .act(GameAction::OrderTriggers {
-                            order: (0..triggers.len()).collect(),
-                        })
-                        .expect("P1 orders its triggers");
-                }
                 WaitingFor::Priority { .. } if runner.state().stack.len() == 2 => break,
                 WaitingFor::Priority { .. } => {
                     runner
@@ -83660,6 +83661,18 @@ pub(crate) mod pass_turn_recurrence_loop_tests {
         assert!(
             state.is_loop_comparable(),
             "REACH: a settled Priority sample"
+        );
+        let events: Vec<_> = state
+            .stack
+            .iter()
+            .map(|entry| match &entry.kind {
+                StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event.clone(),
+                other => panic!("REACH: only Warden triggers are stacked, got {other:?}"),
+            })
+            .collect();
+        assert_ne!(
+            events[0], events[1],
+            "REACH: each trigger saw its own token enter"
         );
         let (bottom, top) = (state.stack[0].id, state.stack[1].id);
         assert!(bottom.0 < top.0, "REACH: the top entry was allocated last");

@@ -24,7 +24,9 @@ const END_OF_TURN_REQUEST: AutoPassRequest = { type: "UntilTurnBoundary", until:
  * and keeps its reaction-aware meaning whatever mode write reaches it first;
  * with no published offer nothing is sent. The automatic pass is held until the
  * submission settles: it would otherwise queue ahead of the press and take the
- * decision away. Every other mode sends the raw request.
+ * decision away. A refused press resolves once its refusal is reported, since
+ * the Pass turn button and shortcut dispatch it without awaiting. Every other
+ * mode sends the raw request.
  */
 export async function dispatchPassTurn(): Promise<void> {
   const mode = effectivePriorityPassingMode();
@@ -37,7 +39,10 @@ export async function dispatchPassTurn(): Promise<void> {
   if (!submission) return;
   const release = holdAutomaticPass();
   try {
-    await dispatchInteraction(submission, actor);
+    // `dispatchInteraction` already reports a refusal before rethrowing; the
+    // press is fire-and-forget, so the catch only suppresses an unhandled
+    // rejection. A refused press stays refused: nothing is resent.
+    await dispatchInteraction(submission, actor).catch(() => undefined);
   } finally {
     release();
   }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, GameAction, GameState, InteractionSubmission, SubmitResult } from "../../adapter/types";
 import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/types";
+import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
@@ -89,12 +90,14 @@ const initialSpeed = usePreferencesStore.getState().animationSpeedMultiplier;
 beforeEach(() => {
   abandonPendingDispatches();
   useGameStore.getState().reset();
+  useAppNotificationStore.setState({ notification: null, expiresAt: 0 });
   usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows", animationSpeedMultiplier: 0 });
 });
 
 afterEach(() => {
   abandonPendingDispatches();
   useGameStore.getState().reset();
+  useAppNotificationStore.setState({ notification: null, expiresAt: 0 });
   usePreferencesStore.setState({ priorityPassingMode: initialMode, animationSpeedMultiplier: initialSpeed });
 });
 
@@ -189,14 +192,17 @@ describe("dispatchPassTurn on Fewer stops", () => {
   // before the engine admits it, the press still sends only the submission
   // captured on the old decision; the engine refuses it as stale, and the
   // client neither commits it, rebinds it to the newer offer, nor falls back
-  // to a raw request.
+  // to a raw request. The press is fire-and-forget, so the refusal resolves it
+  // rather than surfacing as an unhandled rejection.
   async function pressAcrossAChange(change: GameState) {
     const seeded = seed(clicked, { held: true, refuse: STALE });
     const sent = dispatchPassTurn();
     await flush();
     useGameStore.setState({ gameState: change, waitingFor: change.waiting_for });
     seeded.release();
-    await expect(sent).rejects.toBe(STALE);
+    await expect(sent).resolves.toBeUndefined();
+    // A stale refusal is benign: nothing is reported.
+    expect(useAppNotificationStore.getState().notification).toBeNull();
     return seeded;
   }
 
@@ -237,10 +243,13 @@ describe("dispatchPassTurn on Fewer stops", () => {
     await dispatchAction({ type: "SetPhaseStops", data: { stops: [] } });
     expect(useGameStore.getState().gameState?.derived?.priority_window_identity).toBe(3);
     release();
-    await expect(sent).rejects.toBe(STALE);
+    await expect(sent).resolves.toBeUndefined();
 
     expect(actions.map((action) => action.type)).toEqual(["SetPhaseStops"]);
     expect(interactions).toEqual([OFFER]);
+    expect(useGameStore.getState().gameState?.derived?.priority_window_identity).toBe(3);
+    expect(useAppNotificationStore.getState().notification).toBeNull();
+    expect(isAutomaticPassHeld()).toBe(false);
   });
 
   it("sends no plain request when the bound submission is refused", async () => {
@@ -249,8 +258,11 @@ describe("dispatchPassTurn on Fewer stops", () => {
     const sent = dispatchPassTurn();
     await flush();
     release();
-    await expect(sent).rejects.toBe(refused);
+    await expect(sent).resolves.toBeUndefined();
 
+    // A non-stale refusal is reported by `dispatchInteraction`, not swallowed.
+    expect(useAppNotificationStore.getState().notification).toMatchObject({ description: "refused" });
+    expect(useGameStore.getState().gameState).toBe(clicked);
     expect(interactions).toEqual([OFFER]);
     expect(actions).toEqual([]);
     expect(adapter.getSnapshot).not.toHaveBeenCalled();

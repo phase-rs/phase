@@ -9698,8 +9698,16 @@ mod tests {
         let stale = mgr
             .try_session(&code)
             .unwrap()
-            .handle_interaction(&holder_token, captured.clone());
-        assert!(stale.is_err(), "the capture answered an older decision");
+            .handle_interaction_with_rejection(&holder_token, captured.clone());
+        match stale {
+            Err(SessionActionError::Rejected(rejection)) => assert_eq!(
+                rejection.code,
+                engine::types::action_rejection::ActionRejectionCode::StaleInteraction,
+                "the capture answered an older decision"
+            ),
+            Err(error) => panic!("the capture must be refused as stale, got: {error:?}"),
+            Ok(_) => panic!("the capture answered an older decision and must be refused"),
+        }
         {
             let session = mgr.try_session(&code).unwrap();
             let after = &session.state;
@@ -9760,13 +9768,22 @@ mod tests {
                 "the holder's press installs nothing for the teammate"
             );
         }
-        assert!(
-            mgr.try_session(&code)
-                .unwrap()
-                .handle_interaction(&holder_token, captured)
-                .is_err(),
-            "the same submission is spent once"
-        );
+        // The install is a fresh decision boundary, so the spent submission's
+        // interaction no longer exists: it is refused as stale, not for any
+        // unrelated reason.
+        match mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_interaction_with_rejection(&holder_token, captured)
+        {
+            Err(SessionActionError::Rejected(rejection)) => assert_eq!(
+                rejection.code,
+                engine::types::action_rejection::ActionRejectionCode::StaleInteraction,
+                "the same submission is spent once"
+            ),
+            Err(error) => panic!("the spent submission must be refused as stale, got: {error:?}"),
+            Ok(_) => panic!("the same submission is spent once"),
+        }
     }
 
     #[test]

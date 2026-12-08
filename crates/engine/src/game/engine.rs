@@ -13164,7 +13164,8 @@ fn store_legacy_auto_pass_request(
     };
     state.auto_pass.insert(auto_pass_owner, stored_mode);
     // Every direct install rewrites the seat's reaction-aware record (written
-    // for a gated `UnlessResponse` request, removed otherwise).
+    // for an explicit end-of-turn `UnlessResponse` request, whatever the
+    // standing mode; removed otherwise).
     priority::record_pass_turn_shortcut(state, auto_pass_owner, mode);
 }
 
