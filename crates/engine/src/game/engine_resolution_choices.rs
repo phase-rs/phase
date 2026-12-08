@@ -2224,8 +2224,10 @@ fn paused_resolution_cast_needs_pipeline(
 ///
 /// `event_slice_start` is never below the answer's own first event: it is the
 /// moved instruction's first event, or the answer's first event for
-/// `finish_sacrifice_answer`. A departure that settles a prompt leaves its own,
-/// already collected events below it (CR 603.2c).
+/// `finish_sacrifice_answer`. A departure that settles a prompt leaves its own
+/// events below it, and departure collection owns them: a concession collects
+/// them before the answer runs, and a caller-owned departure collects them at
+/// its own boundary (CR 603.2c).
 ///
 /// `event_slice_start..event_slice_end` bounds the owner's completion slice,
 /// inside which `zone_changes_are_logically_owned` may blanket-drop
@@ -2302,8 +2304,9 @@ fn batch_or_drain_observer_triggers(
 /// `casting_costs.rs`'s cast-event insert); a resumed parked delivery
 /// (`resume_parked_delivery`) rewrites from the buffer's start, which on an
 /// answered action is this answer's first event. Output below `answer_start`
-/// (a departure's events when a departure settles this answer) belongs to the
-/// collectors that already ran on the buffer.
+/// (a departure's events when a departure settles this answer) belongs to
+/// departure collection: a concession has already collected it, and a
+/// caller-owned departure collects it at its own boundary.
 ///
 /// So the scan collects exactly the answer's unclaimed occurrences
 /// (CR 603.2c + CR 608.2c).
@@ -8545,7 +8548,9 @@ pub(super) fn handle_resolution_choice(
         ) => {
             // CR 603.2c + CR 608.2c: the first event this answer produces. A departure
             // that settles this prompt (`settle_player_scope_sacrifice_after_departure`)
-            // hands in a buffer that already holds its own, already collected events.
+            // hands in a buffer that already holds its own events. Departure collection
+            // owns them: a concession collects them before this answer, and a
+            // caller-owned departure collects them at its own boundary.
             let answer_events_start = events.len();
             let legacy_optional_attach_empty = chosen.is_empty()
                 && matches!(effect_kind, EffectKind::Attach)
