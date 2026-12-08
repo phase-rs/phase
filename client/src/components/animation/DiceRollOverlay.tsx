@@ -1,4 +1,7 @@
-import { Component, Suspense, type ComponentProps, useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  Component, Suspense, type ComponentProps, type CSSProperties, type RefObject, useCallback, useEffect,
+  useLayoutEffect, useState, type ReactNode,
+} from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -102,8 +105,12 @@ function hasWebGL(): boolean {
  * Its side gutters bound the captions that name a player (the roll winner, a
  * coin flip's outcome): each sits in a row as wide as the overlay inside them,
  * and fits itself to that row (`bannerTitle`).
+ *
+ * The backdrop dims the whole screen, but the roll centres on the board
+ * (`boardRef`, GamePage's board column), so a docked game log beside or
+ * below the board does not push it off the board's centre.
  */
-export function DiceRollOverlay() {
+export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement | null> } = {}) {
   const diceRoll = useUiStore((s) => s.diceRoll);
   const diceRollStalled = useUiStore((s) => s.diceRollStalled);
   const skipDiceRoll = useUiStore((s) => s.skipDiceRoll);
@@ -127,6 +134,7 @@ export function DiceRollOverlay() {
   const yieldsToPrompt =
     diceRoll?.context !== "startingPlayer" &&
     (waitingForType === "PhysicalContest" || (canAct && waitingForType !== "Priority"));
+  const boardBox = useViewportInsets(boardRef, diceRoll !== null);
 
   // Tap-to-skip via keyboard: Escape dismisses the current roll (advancing to
   // the next queued one, or clearing the overlay). Bound only while a roll is
@@ -191,6 +199,13 @@ export function DiceRollOverlay() {
               className="absolute inset-0 cursor-pointer bg-[radial-gradient(circle_at_center,rgba(2,6,23,0.55),rgba(2,6,23,0.86)_70%)] backdrop-blur-[2px] pointer-events-auto"
             />
           )}
+          <div
+            data-testid="dice-roll-board-box"
+            className={`absolute flex justify-center ${
+              yieldsToPrompt ? `items-start ${tightHeight ? "pt-2" : "pt-16"}` : "items-center"
+            } ${BANNER_TITLE_GUTTERS}`}
+            style={boardBox ?? FULL_SCREEN}
+          >
           <div className={`relative flex w-full flex-col items-center ${tightHeight ? "gap-2" : "gap-6"}`}>
           {/* Keyed by payload identity so each roll the FIFO advances to gets a
               fresh component instance (resets settle state, re-runs the 3D mount),
@@ -213,10 +228,50 @@ export function DiceRollOverlay() {
             </motion.span>
           )}
           </div>
+          </div>
         </motion.div>
       )}
     </AnimatePresence>
   );
+}
+
+const FULL_SCREEN: CSSProperties = { inset: 0 };
+
+/**
+ * The element's box as insets from the viewport edges, kept current while
+ * `active` (the element resizes when the game log docks or undocks, and with
+ * the window). Null without an element, so the caller falls back to the whole
+ * screen.
+ */
+function useViewportInsets(ref: RefObject<HTMLElement | null> | undefined, active: boolean): CSSProperties | null {
+  const [insets, setInsets] = useState<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    const element = ref?.current;
+    if (!active || !element) {
+      setInsets(null);
+      return;
+    }
+    const measure = () => {
+      const box = element.getBoundingClientRect();
+      const next = {
+        top: box.top,
+        right: window.innerWidth - box.right,
+        bottom: window.innerHeight - box.bottom,
+        left: box.left,
+      };
+      setInsets((prev) => (prev && prev.top === next.top && prev.right === next.right
+        && prev.bottom === next.bottom && prev.left === next.left ? prev : next));
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(element);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [ref, active]);
+  return insets;
 }
 
 /**
