@@ -13897,7 +13897,7 @@ fn fold_cross_zone_target_leg<'a>(
 /// CR 115.1: text that still belongs to the declared target's noun phrase — a
 /// further "or" leg, a zone phrase, a relative clause, a qualifier, a
 /// controller phrase, a count modifier, or a coordinated declared target. A
-/// consumer that cannot carry it must not drop it.
+/// consumer that cannot carry it must not drop it silently.
 pub(crate) fn continues_target_noun_phrase(remainder: &str) -> bool {
     fn quantifier(i: &str) -> OracleResult<'_, ()> {
         alt((

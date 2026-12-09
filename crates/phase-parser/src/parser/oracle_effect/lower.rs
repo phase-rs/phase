@@ -10518,7 +10518,7 @@ fn total_mana_value_bound(input: &str) -> OracleResult<'_, (QuantityExpr, Compar
 
 /// CR 115.1: a remainder that is exactly a target-set constraint phrase; clause
 /// assembly reads it from the clause text into TargetSelectionConstraint, so the
-/// TargetOnly fallback must not treat it as dropped.
+/// TargetOnly fallback must not report it as unconsumed.
 pub(super) fn is_assembly_target_set_constraint(remainder: &str) -> bool {
     let lower = remainder.to_lowercase();
     let constraint: OracleResult<'_, ()> = alt((

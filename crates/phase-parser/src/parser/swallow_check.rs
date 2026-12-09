@@ -12577,6 +12577,15 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
                 &["Artifact"],
             ),
             (
+                "Choose target spell or ability with one or more targets. Roll a d20 and add \
+                 the greatest power among creatures you control.\n\
+                 1—14 | You may choose new targets for that spell or ability.\n\
+                 15+ | You may choose new targets for that spell or ability. Then copy it. \
+                 You may choose new targets for the copy.",
+                "Wyll's Reversal",
+                &["Instant"],
+            ),
+            (
                 "Whenever you cast an instant or sorcery spell with mana value 3 or greater, \
                  roll a d20.\n\
                  1-9 | Each player draws a card.\n\
