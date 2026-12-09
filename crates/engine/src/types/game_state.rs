@@ -23,14 +23,14 @@ use super::ability::{
     default_target_filter_permanent, legacy_trigger_entry_list,
     materialize_legacy_printed_trigger_entries, AbilityCost, AbilityDefinition, AdditionalCost,
     AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
-    AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid, CastingPermission,
-    CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
-    CoinFlipResult, CommittedDamageRecipient, ContinuousModification, ControlWindow,
-    CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot,
-    CounterCostSelection, DamageContextSnapshot, DamageInstructionResult, DelayedTriggerCondition,
-    DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
-    EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
-    LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
+    AdditionalCostOrigin, AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid,
+    CastingPermission, CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint,
+    ChosenAttribute, CoinFlipResult, CommittedDamageRecipient, ContinuousModification,
+    ControlWindow, CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose,
+    CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot, DamageInstructionResult,
+    DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope,
+    Duration, EffectKind, EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction,
+    KickerVariant, LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
     SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
     TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
@@ -7292,6 +7292,18 @@ pub struct PendingChooseOneOf {
 /// accumulated tracked set.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingPerPlayerZoneChoice {
+    /// Seats whose slots were answered. A substitute's public answer names
+    /// its actual chooser, while this list records the seat chosen for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) completed_players: Vec<PlayerId>,
+    /// CR 800.4g: outstanding departed seats in `remaining_players`. Each
+    /// stores its elected substitute, or awaits an election when the slot opens.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::types::deterministic_serde::deserialize_numeric_btree_map"
+    )]
+    pub(crate) deferred_substitutes: BTreeMap<PlayerId, Option<PlayerId>>,
     #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
     pub prior_choices: PublicZoneChoices,
     /// The `Effect::ChooseFromZone` ability whose per-player body repeats. Its
@@ -13364,9 +13376,15 @@ pub enum DeferredSpellSacrifice {
         /// First deferred entry of a payment with no additional-cost instance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payment_start: Option<usize>,
+        #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+        origin: AdditionalCostOrigin,
     },
     /// CR 701.21a: "sacrifice all <filter>"; membership is read at the commit.
-    All { filter: TargetFilter },
+    All {
+        filter: TargetFilter,
+        #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+        origin: AdditionalCostOrigin,
+    },
 }
 
 /// CR 601.2b + CR 601.2h: a spell tap cost selected before the spell's targets
@@ -13750,6 +13768,12 @@ pub struct PendingCast {
     pub additional_cost_prompt: Option<AdditionalCostInstanceKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paying_additional_cost: Option<AdditionalCostInstanceKey>,
+    /// CR 608.2k: origin of the payment currently selecting an object.
+    #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+    pub object_cost_origin: AdditionalCostOrigin,
+    /// CR 601.2h: origin of the discard paid after the mana-ability window.
+    #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+    pub deferred_discard_origin: AdditionalCostOrigin,
     /// CR 601.2b + CR 702.48c: Source of the currently pending additional-cost
     /// component. This disambiguates same-shaped costs when a later object
     /// selection resumes payment.
@@ -15005,6 +15029,8 @@ impl PendingCast {
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
+            object_cost_origin: Default::default(),
+            deferred_discard_origin: Default::default(),
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -18476,8 +18502,19 @@ pub enum CostResume {
 pub enum SpellCostSource {
     #[default]
     Other,
+    /// CR 601.2b + CR 608.2k: the declared additional-cost instance.
+    Additional(AdditionalCostOrigin),
     Offering,
     Emerge,
+}
+
+impl SpellCostSource {
+    pub(crate) fn additional_cost_origin(self) -> AdditionalCostOrigin {
+        match self {
+            Self::Additional(origin) => origin,
+            Self::Other | Self::Offering | Self::Emerge => AdditionalCostOrigin::Other,
+        }
+    }
 }
 
 /// Serde default for offer-payload source fields added after the variant
@@ -49060,6 +49097,8 @@ impl GameState {
                 object_id,
                 lki,
                 incarnation,
+                resolution_read_zone: _,
+                cost_origin: _,
             }) = cast_cost_paid_object
             {
                 incarnations(*object_id, incarnation);
@@ -65674,6 +65713,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             context.linked_exile_snapshot = vec![linked];
             context.lki.attachments = vec![attachment];
             context.cast_cost_paid_object = Some(CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: x,
                 lki: context.lki.clone(),
                 incarnation,
@@ -67224,6 +67265,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 lki.attachments = vec![aura_on(x, named)];
             }
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: x,
                 lki,
                 incarnation: named,
@@ -74203,6 +74246,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 additional_cost_queue: Vec::new(),
                 additional_cost_prompt: None,
                 paying_additional_cost: None,
+                object_cost_origin: Default::default(),
+                deferred_discard_origin: Default::default(),
                 additional_cost_source: SpellCostSource::Other,
                 additional_cost_payment_mode: None,
                 deferred_modal_choice: None,
@@ -75014,6 +75059,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
+            object_cost_origin: Default::default(),
+            deferred_discard_origin: Default::default(),
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -80964,6 +81011,8 @@ mod restored_exact_attack_authority_tests {
                     iteration_progress: None,
                 }),
                 2 => ResolutionFrame::PerPlayerZoneChoice(PendingPerPlayerZoneChoice {
+                    completed_players: Vec::new(),
+                    deferred_substitutes: Default::default(),
                     prior_choices: Default::default(),
                     ability: node.clone(),
                     remaining_players: vec![P1],

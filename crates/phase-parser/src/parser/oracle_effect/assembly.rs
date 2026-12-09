@@ -3960,7 +3960,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // mill/draw body.
         let is_join_forces_pay_any_amount_mana_cost = clause_ir.player_scope
             == Some(PlayerFilter::All)
-            && clause_ir.starting_with == Some(ControllerRef::You)
+            && clause_ir.starting_with == Some(ControllerRef::You.into())
             && matches!(
                 &clause_ir.parsed.effect,
                 Effect::PayCost {

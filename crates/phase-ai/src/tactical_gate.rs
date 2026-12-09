@@ -11323,6 +11323,131 @@ mod tests {
         assert_eq!(assess_candidate(&ctx), GateDecision::Reject);
     }
 
+    /// Real Oracle text (MTGJSON AtomicCards) for the Star Compass gate tests.
+    const STAR_COMPASS_ORACLE: &str = "This artifact enters tapped.\n{T}: Add one mana of any color that a basic land you control could produce.";
+    const IRONHEART_ORACLE: &str = "Improvise (Your artifacts can help cast this spell. Each artifact you tap after you're done activating mana abilities pays for {1}.)\nFlying\nNoncreature spells you cast have improvise.";
+    const LONELY_SANDBAR_ORACLE: &str =
+        "This land enters tapped.\n{T}: Add {U}.\nCycling {U} ({U}, Discard this card: Draw a card.)";
+
+    /// Casts Ironheart, Clever Champion ({4}{U}, improvise) with manual payment
+    /// from four Ornithoppers and an untapped Star Compass whose only basic land
+    /// is a tapped `basic` (CR 106.7: a tapped land still could produce its
+    /// mana). With `blue_nonbasic`, an untapped Lonely Sandbar supplies the {U}
+    /// pip instead. Returns the gate's verdict on Star Compass's Colorless
+    /// improvise marker and the live colors Star Compass could add.
+    fn star_compass_improvise_marker_verdict(
+        basic: engine::types::mana::ManaColor,
+        blue_nonbasic: bool,
+    ) -> (GateDecision, Vec<ManaType>) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let ironheart = {
+            let mut builder = scenario.add_creature_to_hand(P0, "Ironheart, Clever Champion", 3, 4);
+            builder
+                .as_artifact_creature()
+                .as_legendary()
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 4,
+                })
+                .from_oracle_text_with_keywords(&["Flying", "Improvise"], IRONHEART_ORACLE);
+            builder.id()
+        };
+        let compass = scenario
+            .add_artifact_from_oracle(P0, "Star Compass", STAR_COMPASS_ORACLE)
+            .id();
+        let land = scenario.add_basic_land(P0, basic);
+        for _ in 0..4 {
+            scenario
+                .add_creature(P0, "Ornithopter", 0, 2)
+                .as_artifact_creature()
+                .from_oracle_text_with_keywords(&["Flying"], "Flying");
+        }
+        if blue_nonbasic {
+            scenario.add_land_from_oracle(P0, "Lonely Sandbar", LONELY_SANDBAR_ORACLE);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().objects.get_mut(&land).unwrap().tapped = true;
+        let card_id = runner.state().objects[&ironheart].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: ironheart,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .expect("Ironheart reaches manual payment");
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ManaPayment {
+                convoke_mode: Some(engine::types::game_state::ConvokeMode::Improvise),
+                ..
+            }
+        ));
+        let candidates = engine::ai_support::candidate_actions_broad(state);
+        assert!(
+            candidates.iter().any(|c| matches!(
+                c.action,
+                GameAction::ActivateAbility { source_id, .. } if source_id == compass
+            )),
+            "Star Compass's native mana ability must be a sibling candidate"
+        );
+        let colorless = find_colorless_convoke_candidate(&candidates, compass);
+        let decision = AiDecisionContext {
+            waiting_for: state.waiting_for.clone(),
+            candidates: candidates.clone(),
+        };
+        let config = create_config(AiDifficulty::VeryHard, Platform::Wasm);
+        let context = AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state,
+            decision: &decision,
+            candidate: &colorless,
+            ai_player: P0,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        };
+        let compass_ability = state.objects[&compass]
+            .abilities
+            .iter()
+            .find_map(|ability| match &*ability.effect {
+                Effect::Mana { produced, .. } => Some(produced),
+                _ => None,
+            })
+            .expect("Star Compass has a mana ability");
+        let colors = engine::game::mana_sources::mana_options_from_production(
+            state,
+            P0,
+            compass,
+            compass_ability,
+        );
+        (assess_candidate(&ctx), colors)
+    }
+
+    /// CR 702.126a + CR 106.7: Star Compass could add {U} off a tapped Island,
+    /// so its Colorless improvise marker must not spend the tap that is the
+    /// only way left to pay Ironheart's {U} pip.
+    #[test]
+    fn rejects_star_compass_improvise_marker_while_it_could_pay_the_blue_pip() {
+        let (verdict, colors) =
+            star_compass_improvise_marker_verdict(engine::types::mana::ManaColor::Blue, false);
+        assert_eq!(colors, vec![ManaType::Blue]);
+        assert_eq!(verdict, GateDecision::Reject);
+    }
+
+    /// With only a Forest, Star Compass could add only {G}, so its tap cannot
+    /// pay the {U} pip and the Colorless improvise marker stays allowed.
+    #[test]
+    fn allows_star_compass_improvise_marker_when_it_cannot_make_the_pip_color() {
+        let (verdict, colors) =
+            star_compass_improvise_marker_verdict(engine::types::mana::ManaColor::Green, true);
+        assert_eq!(colors, vec![ManaType::Green]);
+        assert_eq!(verdict, GateDecision::Allow);
+    }
+
     // ---------------------------------------------------------------------
     // S7: temporary-combat-modifier ACTIVATIONS outside a live combat window.
     // ---------------------------------------------------------------------
