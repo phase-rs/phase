@@ -175,7 +175,7 @@ function CardNameSearch({ title, subtitle, onConfirm }: CardNameSearchProps) {
   const dispatch = useGameDispatch();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
-  const [allNames, setAllNames] = useState<string[]>([]);
+  const [allNames, setAllNames] = useState<readonly string[]>([]);
   const [highlightIndex, setHighlightIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 

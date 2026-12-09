@@ -61,6 +61,17 @@ describe("getCardNames", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("resolves [] when the body is not an array, and retries on the next call", async () => {
+    fetchMock
+      .mockResolvedValueOnce(okResponse(null))
+      .mockResolvedValueOnce(okResponse(NAMES));
+    const getCardNames = await loadGetCardNames();
+
+    await expect(getCardNames()).resolves.toEqual([]);
+    await expect(getCardNames()).resolves.toEqual(NAMES);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("resolves [] for a non-ok response, and retries on the next call", async () => {
     fetchMock
       .mockResolvedValueOnce({ ok: false, json: () => Promise.resolve(null) })

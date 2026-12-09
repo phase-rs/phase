@@ -590,7 +590,7 @@ export function CardNameAutocomplete({
   onChange: (v: string) => void;
   placeholder?: string;
 }) {
-  const [allNames, setAllNames] = useState<string[]>([]);
+  const [allNames, setAllNames] = useState<readonly string[]>([]);
   const [open, setOpen] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -603,8 +603,8 @@ export function CardNameAutocomplete({
     if (value.length < 2) return [];
     const found = searchNames(allNames, value, MAX_SUGGESTIONS);
     // A fully typed name needs no suggestions. An exact match is a prefix
-    // match that sorts ahead of every longer name sharing it, so it is in
-    // `found` whenever it exists.
+    // match, and card-names.json is byte-sorted, so it sorts ahead of every
+    // longer name that shares its exact spelling and so lands in `found`.
     const lower = value.toLowerCase();
     return found.some((name) => name.toLowerCase() === lower) ? [] : found;
   }, [value, allNames]);
