@@ -427,6 +427,7 @@ mod inspiring_call_indestructible_grant;
 mod inspirit_optional_target_counter_choice;
 mod instead_override_inner_guard;
 mod instead_override_multi_clause_body;
+mod instead_override_parent_referent_10060;
 mod integration_adventure;
 mod integration_bending;
 mod integration_landfall;
