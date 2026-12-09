@@ -40179,6 +40179,11 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
                 let effective_ctrl =
                     sacrifice_subject_controller(ctrl, subject.target.is_some());
                 force_controller(target, effective_ctrl.clone());
+                // CR 608.2c + CR 701.21a: Once the subject binds the parent target's
+                // controller, "another" can exclude that target from their sacrifice pool.
+                crate::parser::oracle_target::exclude_parent_target_from_its_controllers_others(
+                    target,
+                );
                 if let Some(count) = count.count_expr_mut().filter(|_| subject.target.is_some()) {
                     rewrite_quantity_controller(count, ControllerRef::ScopedPlayer, effective_ctrl);
                 }
