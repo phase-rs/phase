@@ -14,11 +14,11 @@ use crate::types::ability::{
 use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActionResult, BatchCompletion, CastOfferKind, ChosenDamageSource, ContinuationXAnnouncement,
-    CopyChosenSelection, CostResume, GameState, LibraryPlacementContinuation,
-    ManaAmountComposition, OutsideGameChoiceSource, PayCostKind, PayableResource,
-    PendingContinuation, PendingPlayerScopeSacrificeCompletion, PersistentAxisMaterialization,
-    WaitingFor, ZoneOpponentChooserPurpose,
+    ActionResult, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy, ChosenDamageSource,
+    ContinuationXAnnouncement, CopyChosenSelection, CostResume, GameState,
+    LibraryPlacementContinuation, ManaAmountComposition, OutsideGameChoiceSource, PayCostKind,
+    PayableResource, PendingContinuation, PendingPlayerScopeSacrificeCompletion,
+    PersistentAxisMaterialization, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::resolved_commands::{
@@ -13652,7 +13652,22 @@ pub(crate) fn run_batch_completion(
             // CR 608.2c + CR 400.7j: retire the structural parent first so the
             // resolving continuation is the stack top for the stamp below.
             let _ = state.take_change_zone_batch_marker(tail.group_id);
-            state.last_effect_count = Some(settled.policy_count);
+            match &tail.count {
+                // CR 608.2c + CR 614.6: an in-leg or single-chain "that many" reads this
+                // population's own arrivals per owner; a member put elsewhere instead never
+                // arrived.
+                ChangeZoneCountPolicy::MassAllMembers => {
+                    effects::publish_paused_change_zone_all_counts(
+                        state,
+                        tail.destination,
+                        &settled.records,
+                    )
+                }
+                ChangeZoneCountPolicy::TargetedArrivals { .. }
+                | ChangeZoneCountPolicy::ChoiceSelected { .. } => {
+                    state.last_effect_count = Some(settled.policy_count)
+                }
+            }
             if let Some(cause) = effects::this_way_cause_for_zone(tail.destination) {
                 effects::stamp_active_player_action_completion(
                     state,
