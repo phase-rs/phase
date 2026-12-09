@@ -121,6 +121,7 @@ use crate::types::keywords::{
     EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionColorSet, ProtectionTarget,
     WardCost,
 };
+use crate::types::mana::CouldProduceMeasure;
 use crate::types::statics::{CastFrequency, StaticMode};
 use crate::types::triggers::AttackTargetFilter;
 
@@ -8757,9 +8758,23 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         | ManaProduction::AnyOneColor { count, .. }
         | ManaProduction::AnyCombination { count, .. }
         | ManaProduction::ChosenColor { count, .. }
-        | ManaProduction::AnyInCommandersColorIdentity { count, .. } => {
-            scan_quantity_expr(count, mode)
-        }
+        | ManaProduction::AnyInCommandersColorIdentity { count, .. }
+        // KNOWN GAP (#11973) — NOT rules-correct. A Colors-measure could-produce
+        // clause (Exotic Orchard, Fellwar Stone, Sylvok Explorer, Quirion Explorer,
+        // Gond Gate, Harvester Druid, Star Compass) reads the mana abilities of
+        // every permanent its `land_filter` surveys (CR 106.7), so by this
+        // function's invariant it should self-assert a filtered ABILITIES sibling
+        // read like the Types arm below. It stays COUNT-DRIVEN on purpose: that is
+        // the classification these cards had before #11883 (`OpponentLandColors` /
+        // count-only `AnyOneColor`), and reporting the read makes the CR 732.2a
+        // counter firewall (`analysis::resource::counter_growth_is_observed`)
+        // decline counter collapses the clause cannot observe. This under-reports
+        // the clause's read to both consumers until #11973 is fixed.
+        | ManaProduction::AnyProduceableBy {
+            count,
+            measure: CouldProduceMeasure::Colors,
+            land_filter: _,
+        } => scan_quantity_expr(count, mode),
         // `NotedManaSpent` is mutable per-object state written by a companion
         // `Effect::NoteManaSpent`, so sibling activations can affect its value.
         ManaProduction::NotedType { count } => Axes {
@@ -8807,13 +8822,13 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
             FilterReadContext::LiveBoardCensus,
             mode,
         )),
-        // CR 106.7: a could-produce clause of either measure reads the mana
-        // abilities of the lands its filter surveys. The Exotic Orchard class
-        // ("a land an opponent controls", formerly count-only) is a filtered
-        // board read too, a conservative widening.
+        // CR 106.7: a Types-measure could-produce clause (Reflecting Pool class,
+        // Plaza of Harmony; Squandered Resources via `CostPaidObject`) reads the
+        // mana abilities of the permanents its filter surveys. The Colors measure
+        // reads the same and is under-reported in the COUNT-DRIVEN group (#11973).
         ManaProduction::AnyProduceableBy {
             count,
-            measure: _,
+            measure: CouldProduceMeasure::Types,
             land_filter,
         } => Axes {
             event: false,
@@ -12698,33 +12713,64 @@ mod tests {
             .is_read());
     }
 
-    /// CR 106.7: a could-produce clause of either measure reads the mana
-    /// abilities of the lands its filter surveys, so it declares its own
-    /// sibling read — Exotic Orchard's "a land an opponent controls" and Gond
-    /// Gate's "a Gate you control" alike. Revert-probe: bin the arm in the
-    /// COUNT-DRIVEN group (a fixed count reads nothing) ⇒ both flip.
+    /// A could-produce clause keeps BASE's classification per measure, in both
+    /// scan modes (the CR 603.3b ordering gate and the CR 732.2a firewall):
+    /// (a) `Types` (Reflecting Pool, Plaza of Harmony) is BOARD-AGGREGATE, a
+    /// filtered ABILITIES sibling read over its filter, as BASE
+    /// `AnyTypeProduceableBy` was (CR 106.7).
+    /// (b) `Colors` (Exotic Orchard, Gond Gate) is COUNT-DRIVEN, as BASE
+    /// `OpponentLandColors` / count-only `AnyOneColor` were, so a fixed count
+    /// reads nothing. (b) pins a KNOWN-INCORRECT reading: CR 106.7 makes the
+    /// Colors clause read its surveyed permanents' abilities too (#11973); it is
+    /// pinned to keep the BASE firewall inputs stable until that issue lands.
+    /// (b)'s paired positive is (a) on the same Gate filter, so (b)'s `None`
+    /// cannot come from the filter shape.
+    /// Revert-probes: every measure BOARD-AGGREGATE (the pre-split arm) ⇒ (b)
+    /// flips; every measure COUNT-DRIVEN ⇒ (a) flips; swapping the arms ⇒ both
+    /// flip.
     #[test]
-    fn could_produce_clause_reads_its_surveyed_lands() {
-        for land_filter in [
-            TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent)),
+    fn could_produce_clause_keeps_base_classification_per_measure() {
+        let gates_you_control = || {
             TargetFilter::Typed(
                 TypedFilter::new(crate::types::ability::TypeFilter::Subtype(
                     "Gate".to_string(),
                 ))
                 .controller(ControllerRef::You),
-            ),
-        ] {
-            let p = ManaProduction::AnyProduceableBy {
-                count: QuantityExpr::Fixed { value: 1 },
-                measure: CouldProduceMeasure::Colors,
-                land_filter,
-            };
-            assert!(
-                scan_mana_production(&p, ScanMode::LoopFirewall)
-                    .sibling
-                    .is_read(),
-                "{p:?}"
-            );
+            )
+        };
+        let clause = |measure, land_filter| ManaProduction::AnyProduceableBy {
+            count: QuantityExpr::Fixed { value: 1 },
+            measure,
+            land_filter,
+        };
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            // (a) Types: Reflecting Pool, Plaza of Harmony.
+            for p in [
+                clause(
+                    CouldProduceMeasure::Types,
+                    TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You)),
+                ),
+                clause(CouldProduceMeasure::Types, gates_you_control()),
+            ] {
+                assert!(
+                    scan_mana_production(&p, mode).sibling.is_read(),
+                    "{mode:?} {p:?}"
+                );
+            }
+            // (b) Colors: Exotic Orchard, Gond Gate (known-incorrect, #11973).
+            for p in [
+                clause(
+                    CouldProduceMeasure::Colors,
+                    TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent)),
+                ),
+                clause(CouldProduceMeasure::Colors, gates_you_control()),
+            ] {
+                assert_eq!(
+                    scan_mana_production(&p, mode).sibling,
+                    SiblingReads::None,
+                    "{mode:?} {p:?}"
+                );
+            }
         }
     }
 
