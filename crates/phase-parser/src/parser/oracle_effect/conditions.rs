@@ -7853,6 +7853,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
     // continuation does (`unsupported_rest_split`).
     let alt_effective_rest_order = alt_rest.map_or(*prev_rest_order, |_| alt_rest_order);
     if super::sequence::unsupported_rest_split(
+        prev_player,
         alt_rest_split_top_count.is_some(),
         alt_effective_rest_order,
         alt_keep_count,
