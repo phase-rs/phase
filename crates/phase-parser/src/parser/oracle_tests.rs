@@ -26864,6 +26864,29 @@ fn b20_platinum_angel_both_statics() {
 }
 
 #[test]
+fn platinum_angel_avatar_leading_if_keeps_the_outcome_gate() {
+    let result = parse(
+        "If you control an artifact, a creature, an enchantment, and a land, you can't lose the game and your opponents can't win the game.",
+        "Platinum Angel Avatar",
+        &[],
+        &["Creature"],
+        &["Avatar"],
+    );
+    assert_eq!(
+        result.statics.len(),
+        2,
+        "the compound static must emit both outcome locks: {:?}",
+        result.statics
+    );
+    assert!(result.statics.iter().all(|static_ability| {
+        matches!(
+            static_ability.condition,
+            Some(StaticCondition::And { ref conditions }) if conditions.len() == 4
+        )
+    }));
+}
+
+#[test]
 fn discard_unless_creature_card() {
     let r = parse(
         "Draw three cards. Then discard two cards unless you discard a creature card.",
