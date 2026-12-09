@@ -3361,10 +3361,11 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- CR 101.2: Temporal-prefix casting prohibitions ---
-    // e.g., "During your turn, your opponents can't cast spells or activate abilities..."
-    // e.g., "During combat, players can't cast instant spells or activate abilities..."
-    // Handles "During [time], [subject] can't cast [type] spells" with leading temporal clause.
-    if let Some(def) = parse_temporal_prefix_cant_cast(tp.lower, &text) {
+    // Cast-only fallback ("During [time], [subject] can't cast [type] spells.").
+    // Compound cast+activate lines are handled by `parse_static_line_multi_dispatch`
+    // and declined here so single-return `parse_static_line` never drops the
+    // activation half.
+    if let Some(def) = parse_temporal_prefix_cant_cast(&tp, &text) {
         return Some(def);
     }
 

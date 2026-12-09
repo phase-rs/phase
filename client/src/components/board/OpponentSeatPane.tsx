@@ -37,12 +37,10 @@ const pileSize = { width: "var(--card-w)", height: "var(--card-h)" };
 const TURN_CHROME = {
   rose: {
     border: "rgba(253,164,175,0.7)",
-    shadow: "inset 0 0 0 1px rgba(253,164,175,0.45), inset 0 -24px 34px rgba(127,29,29,0.34), 0 0 26px rgba(244,63,94,0.24)",
     fill: "bg-rose-950/30",
   },
   emerald: {
     border: "rgba(110,231,183,0.7)",
-    shadow: "inset 0 0 0 1px rgba(110,231,183,0.45), inset 0 -24px 34px rgba(6,78,59,0.34), 0 0 26px rgba(16,185,129,0.24)",
     fill: "bg-emerald-950/30",
   },
 };
@@ -57,10 +55,11 @@ export function OpponentSeatPane({
   const seatColor = useSeatColor(playerId);
   const { waitingSeatId, reason } = useTurnStatus();
   const display = useStateDisplay();
-  // CR 805.4a: every seat of a shared turn is marked, emerald for a teammate and
-  // rose for an opponent.
+  // CR 805.4a: every seat of a shared turn is marked: an emerald (teammate) or
+  // rose (opponent) outline and tint, with an inner glow in the seat's colour.
   const turnTone = seatTurnTone(display, playerId);
   const turnChrome = turnTone === null ? null : TURN_CHROME[turnTone];
+  const isActiveTurn = turnChrome !== null;
   const isWaitingOnThisPlayer = waitingSeatId === playerId;
   const waitingReasonText = isWaitingOnThisPlayer
     ? t(`status.seat.${reason?.id ?? "thinking"}`, reason?.params)
@@ -73,7 +72,7 @@ export function OpponentSeatPane({
     "--game-seat-hand-peek": "calc(var(--card-h) * 0.56)",
     borderColor: turnChrome ? turnChrome.border : `${seatColor}55`,
     boxShadow: turnChrome
-      ? `${turnChrome.shadow}, 0 0 18px ${seatColor}14`
+      ? `inset 0 0 34px 6px ${seatColor}40, inset 0 -18px 28px rgba(0,0,0,0.35)`
       : `inset 0 0 0 1px ${seatColor}22, inset 0 -18px 28px rgba(0,0,0,0.35), 0 0 18px ${seatColor}12`,
   } as CSSProperties;
   const laneTintStyle = {
@@ -87,6 +86,8 @@ export function OpponentSeatPane({
         turnChrome ? turnChrome.fill : "bg-slate-950/42"
       } ${isWaitingOnThisPlayer ? "ring-1 ring-amber-300/40" : ""}`}
       data-testid={`opponent-seat-pane-${playerId}`}
+      data-turn-active={isActiveTurn ? "true" : undefined}
+      data-turn-seat-color={isActiveTurn ? seatColor : undefined}
       style={seatStyle}
     >
       <div
@@ -119,11 +120,11 @@ export function OpponentSeatPane({
           so the preview never opens. The container stays pointer-events-none and
           only the card <img>s re-enable pointer events, so gaps between cards
           still fall through to the header (click-to-target, life, kick). */}
-      <div className="pointer-events-none absolute inset-x-0 top-[calc(0.25rem+var(--game-seat-header-height,2.25rem))] z-40 grid h-[var(--game-seat-hand-peek,2rem)] grid-cols-[1fr_auto_1fr] overflow-hidden">
+      <div className="pointer-events-none absolute inset-x-0 top-[calc(0.25rem+var(--game-seat-header-height,2.25rem)*var(--split-chrome-scale,var(--screen-scale)))] z-40 grid h-[var(--game-seat-hand-peek,2rem)] grid-cols-[1fr_auto_1fr] overflow-hidden">
         <div className="flex min-w-0 items-center justify-start pl-1.5">
           {waitingReasonText && (
             <span
-              className="pointer-events-auto inline-flex min-w-0 items-center gap-1 rounded-full bg-amber-400/16 px-2 py-0.5 text-[10px] font-semibold text-amber-100 ring-1 ring-amber-300/30"
+              className="game-scaled-chrome pointer-events-auto inline-flex min-w-0 items-center gap-1 rounded-full bg-amber-400/16 px-2 py-0.5 text-[10px] font-semibold text-amber-100 ring-1 ring-amber-300/30"
               data-testid={`seat-waiting-reason-${playerId}`}
               title={waitingReasonText}
             >
@@ -136,7 +137,7 @@ export function OpponentSeatPane({
           <OpponentHand playerId={playerId} layout="split" />
         </div>
       </div>
-      <div className="relative z-30 flex min-h-0 min-w-0 flex-col px-1 pb-1 pt-[calc(var(--game-seat-header-height,2.25rem)+0.45rem)]">
+      <div className="relative z-30 flex min-h-0 min-w-0 flex-col px-1 pb-1 pt-[calc(var(--game-seat-header-height,2.25rem)*var(--split-chrome-scale,var(--screen-scale))+0.45rem)]">
         <div className="flex min-w-0 items-start justify-end gap-1">
           <div
             className="flex min-w-[calc(var(--card-w)*3+0.5rem)] shrink-0 items-start justify-end gap-1 overflow-visible"

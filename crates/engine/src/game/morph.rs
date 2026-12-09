@@ -203,8 +203,9 @@ impl PriorityPlayFaceDownAnnouncement {
 }
 
 /// Enumerates the current active Priority holder's hand primers for the normal
-/// face-down-play reducer. The shared casting predicates exclude cards without
-/// morph/disguise and cards that cannot be cast face down in this window.
+/// face-down-play reducer. The shared casting feasibility predicate excludes
+/// cards without morph/megamorph/disguise, cards that cannot be cast face down
+/// in this window, and cards whose `{3}` face-down cast cost is unaffordable.
 pub(in crate::game) fn priority_play_face_down_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
@@ -220,9 +221,7 @@ pub(in crate::game) fn priority_play_face_down_announcements(
         .into_iter()
         .flat_map(|candidate| candidate.hand.iter().copied())
         .filter_map(|object_id| {
-            (super::casting::object_has_effective_face_down_keyword(state, object_id)
-                && super::casting::face_down_cast_is_permitted(state, player, object_id))
-            .then_some(())?;
+            super::casting::face_down_cast_is_feasible(state, player, object_id).then_some(())?;
             state
                 .objects
                 .get(&object_id)

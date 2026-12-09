@@ -3173,7 +3173,6 @@
     "more": "+{{n}} mais"
   },
   "priorityControl": {
-    "info": "O que cada modo de prioridade faz",
     "label": "Controle de prioridade",
     "FullControl": "Controle total",
     "Standard": "Normal",
@@ -3184,6 +3183,24 @@
       "Standard": "Para quando você pode agir e nas paradas que marcou.",
       "SkipLowUseWindows": "Também passa manutenção, compra e etapa final com a pilha vazia em todo turno, mesmo com uma mágica instantânea ou habilidade para usar. Suas paradas continuam valendo.",
       "AutoPass": "Passa em todas as janelas de prioridade, inclusive em resposta a mágicas e habilidades dos oponentes. Só para em decisões que o jogo exige de você ou até você desativar este modo."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Detalhes da barra",
+    "moreAria": "Mostrar mais detalhes da barra"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Antes do turno 1",
+      "named": "Turno de {{player}}",
+      "noOwner": "O turno continua (sem jogador ativo)",
+      "teamNamed": "Turno de {{team}}",
+      "theirs": "Turno do oponente",
+      "yourTeam": "Turno da sua equipe",
+      "yours": "Seu turno"
+    },
+    "status": {
+      "openingHands": "Mãos iniciais"
     }
   }
 }

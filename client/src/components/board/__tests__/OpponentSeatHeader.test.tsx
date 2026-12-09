@@ -154,6 +154,31 @@ describe("OpponentSeatHeader", () => {
     expect(screen.getByTitle("This player's turn is next.")).toHaveTextContent("Next Up");
   });
 
+  it("fills the name plate with the seat colour only on that seat's turn", () => {
+    const waitingFor = targetSelectionWaitingFor([]);
+    const state = createGameState(waitingFor);
+    state.active_player = 1;
+    state.derived = { ...state.derived, turn: { owner: { type: "Individual", data: 1 } } };
+    useGameStore.setState({ gameState: state, waitingFor });
+
+    const { container, rerender } = render(<OpponentSeatHeader playerId={1} />);
+    const header = screen.getByTestId("opponent-seat-header-1");
+    expect(header).toHaveAttribute("data-turn-active", "true");
+    // The root and the name plate inside it both carry the mark; the plate's
+    // text is forced light so a seat colour never hides the life total.
+    const marked = container.querySelectorAll<HTMLElement>("[data-turn-active]");
+    expect(marked).toHaveLength(2);
+    expect(marked[1].style.color).not.toBe("");
+
+    useGameStore.setState({
+      gameState: { ...state, active_player: 0, derived: { ...state.derived, turn: { owner: { type: "Individual", data: 0 } } } },
+      waitingFor,
+    });
+    rerender(<OpponentSeatHeader playerId={1} />);
+    expect(screen.getByTestId("opponent-seat-header-1")).not.toHaveAttribute("data-turn-active");
+    expect(container.querySelectorAll("[data-turn-active]")).toHaveLength(0);
+  });
+
   it("shows the Horde rules badge on the Horde seat and lists the deck's engine rules", () => {
     const waitingFor = targetSelectionWaitingFor([]);
     useGameStore.setState({ gameState: createHordeGameState(waitingFor), waitingFor });
@@ -398,7 +423,9 @@ describe("OpponentSeatHeader", () => {
 
       const root = screen.getByTestId("opponent-seat-header-1").className;
       expect(root).toContain("border-rose-300/70");
-      expect(root).toContain("bg-rose-950/58");
+      // The turn mark is the rose border plus the seat-colour name plate; the
+      // old rose fill and bar are gone.
+      expect(root).not.toContain("bg-rose-950/58");
       expect(root).not.toContain("border-emerald-400/40");
       expect(root).not.toContain("bg-emerald-950/25");
     });
@@ -411,7 +438,9 @@ describe("OpponentSeatHeader", () => {
 
       const root = screen.getByTestId("opponent-seat-header-1").className;
       expect(root).toContain("ring-1");
-      expect(root).toContain("ring-cyan-300/55");
+      // A legal target wears the dashed lime mark the board and zones use.
+      expect(root).toContain("ring-lime-300/60");
+      expect(root).toContain("border-dashed");
       expect(root).not.toContain("border-emerald-400/40");
       expect(root).not.toContain("bg-emerald-950/25");
     });
