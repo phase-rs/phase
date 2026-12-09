@@ -304,7 +304,10 @@ pub enum GameAction {
         /// mana-payment preference, the same opt-in as `ActivateAbility`'s.
         /// `Manual` stops in the ability's own `ManaAbilityManaPayment` window
         /// before its mana cost is paid; a land ability with no mana in its cost
-        /// has nothing to direct.
+        /// has nothing to direct. Only a land ability whose mana cost is generic
+        /// only (Overflowing Basin's {1}) honours Manual; any other mana cost
+        /// (Sunken Ruins' {U/B}, Arena of Glory's {R}) is paid automatically in
+        /// every mode (see `casting::ManaAbilityPaymentModes::AutoOnly`).
         #[serde(default, skip_serializing_if = "CastPaymentMode::is_auto")]
         payment_mode: CastPaymentMode,
     },

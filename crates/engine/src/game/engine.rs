@@ -22034,6 +22034,15 @@ pub(super) fn handle_tap_land_for_mana(
     // is revalidated against live engine-authored options before any cost or
     // production is applied.
     let option = mana_sources::live_land_mana_option_for_selection(state, player, selection)?;
+    // CR 602.2b + CR 601.2g: only a generic-only mana cost is paid in the player's
+    // mode; every other costed land tap is paid automatically (see
+    // `casting::ManaAbilityPaymentModes::AutoOnly`).
+    let payment_mode = super::casting::land_tap_payment_mode(
+        state,
+        option.object_id,
+        option.ability_index,
+        payment_mode,
+    );
     mana_sources::activate_mana_source_option(state, player, &option, events, resume, payment_mode)
 }
 

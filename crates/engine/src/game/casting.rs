@@ -34596,6 +34596,25 @@ pub(crate) fn activates_mana_ability(state: &GameState, action: &GameAction) -> 
     activated_mana_ability(state, action).is_some()
 }
 
+/// CR 605.3a + CR 601.2g via CR 602.2b: the payment modes the mana in a mana
+/// ability's cost can be paid in. The single authority for the land-tap
+/// reducer, the interaction view's Manual twin and PaymentMode surface, and the
+/// AI's suspend-exhaustiveness check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManaAbilityPaymentModes {
+    /// CR 605.3a + CR 305.6: no mana in the cost (Sol Ring, a basic land): no payment to direct.
+    NoManaPayment,
+    /// A land's mana ability tapped through `TapLandForMana` whose mana cost holds a symbol other than generic mana: a hybrid
+    /// or Phyrexian symbol (Sunken Ruins' {U/B}; CR 601.2b has that payment announced before mana
+    /// abilities are activated, CR 601.2g, and the Manual window would take it only at
+    /// confirmation) or a coloured/typed symbol (Arena of Glory's {R}; the window's debit does not
+    /// yet honour a CR 609.4b spend permission its pin acceptance honours). A land tap pays it
+    /// automatically, as every land tap did before (follow-up #11939).
+    AutoOnly,
+    /// Either mode; Manual stops in the ability's own payment window.
+    AutoOrManual,
+}
+
 /// CR 605.3a + CR 601.2g: `action` activates a mana ability whose cost holds no
 /// mana payment (Sol Ring, Krark-Clan Ironworks, Elvish Spirit Guide, a basic
 /// land) — it has no payment window of its own, so there is no manual way to
@@ -34604,25 +34623,125 @@ pub(crate) fn activates_mana_ability_without_mana_payment(
     state: &GameState,
     action: &GameAction,
 ) -> bool {
-    let has_no_mana_payment = |ability: &AbilityDefinition| {
-        super::mana_abilities::mana_sub_cost_of(&ability.cost).is_none()
+    matches!(
+        mana_ability_payment_modes(state, action),
+        Some(ManaAbilityPaymentModes::NoManaPayment)
+    )
+}
+
+/// CR 605.3a: `action` gets no Manual sibling and no PaymentMode surface: it
+/// activates a mana ability with no mana in its cost, or a land mana ability
+/// whose mana cost is paid automatically in every mode
+/// (`ManaAbilityPaymentModes::AutoOnly`).
+pub(crate) fn rules_out_manual_mana_payment(state: &GameState, action: &GameAction) -> bool {
+    matches!(
+        mana_ability_payment_modes(state, action),
+        Some(ManaAbilityPaymentModes::NoManaPayment | ManaAbilityPaymentModes::AutoOnly)
+    )
+}
+
+/// CR 602.2b + CR 601.2g: the mode a land tap of `source_id`'s ability at
+/// `ability_index` is paid in. Only a generic-only mana cost is paid in the
+/// player's `requested` mode; any other mana cost is paid automatically, the
+/// base behaviour of every land tap (`ManaAbilityPaymentModes::AutoOnly`).
+pub(crate) fn land_tap_payment_mode(
+    state: &GameState,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    requested: CastPaymentMode,
+) -> CastPaymentMode {
+    match land_mana_ability_payment_modes(state, source_id, ability_index) {
+        Some(ManaAbilityPaymentModes::AutoOnly) => CastPaymentMode::Auto,
+        Some(ManaAbilityPaymentModes::NoManaPayment | ManaAbilityPaymentModes::AutoOrManual)
+        | None => requested,
+    }
+}
+
+/// CR 605.3a + CR 305.6: the payment modes of a land tap of `source_id`'s
+/// indexed mana ability, or (no index) of a basic land type's intrinsic "{T}:
+/// Add [mana symbol]", whose cost holds no mana. `None` when the index names no
+/// mana ability.
+pub(crate) fn land_mana_ability_payment_modes(
+    state: &GameState,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+) -> Option<ManaAbilityPaymentModes> {
+    let Some(ability_index) = ability_index else {
+        return Some(ManaAbilityPaymentModes::NoManaPayment);
     };
+    mana_ability_at(state, source_id, ability_index).map(|ability| {
+        match super::mana_abilities::mana_sub_cost_of(&ability.cost) {
+            None => ManaAbilityPaymentModes::NoManaPayment,
+            Some(cost) if mana_cost_is_generic_only(cost) => ManaAbilityPaymentModes::AutoOrManual,
+            Some(_) => ManaAbilityPaymentModes::AutoOnly,
+        }
+    })
+}
+
+/// Whether every symbol of a land mana ability's mana cost is generic mana, so
+/// the Manual window can pay it with any unit the player pins.
+///
+/// * CR 107.4b: "Numerical symbols (such as {1}) and variable symbols (such as
+///   {X}) represent generic mana in costs. Generic mana in costs can be paid
+///   with any type of mana." The generic count and `{X}` keep the window; X is
+///   announced before it opens.
+/// * CR 107.4e + CR 107.4f + CR 601.2b: a hybrid or Phyrexian symbol's payment
+///   is announced before mana abilities are activated; the window would take it
+///   only at confirmation.
+/// * CR 107.4c (`{C}`), CR 107.4h (snow), `{Z}` and a coloured symbol are typed
+///   requirements whose window debit does not yet honour a CR 609.4b spend
+///   permission the window's pins accept.
+///
+/// A placeholder cost holds no symbol.
+fn mana_cost_is_generic_only(cost: &ManaCost) -> bool {
+    match cost {
+        ManaCost::Cost { shards, .. } => {
+            shards
+                .iter()
+                .all(|shard| match mana_payment::shard_to_mana_type(*shard) {
+                    mana_payment::ShardRequirement::X => true,
+                    mana_payment::ShardRequirement::Single(_)
+                    | mana_payment::ShardRequirement::Snow
+                    | mana_payment::ShardRequirement::TwoOrMoreColorSource
+                    | mana_payment::ShardRequirement::Hybrid(..)
+                    | mana_payment::ShardRequirement::TwoGenericHybrid(_)
+                    | mana_payment::ShardRequirement::ColorlessHybrid(_)
+                    | mana_payment::ShardRequirement::HybridPhyrexian(..)
+                    | mana_payment::ShardRequirement::Phyrexian(_)
+                    | mana_payment::ShardRequirement::TwoGenericHybridPhyrexian(_) => false,
+                })
+        }
+        ManaCost::NoCost
+        | ManaCost::SelfManaCost
+        | ManaCost::SelfManaValue
+        | ManaCost::SelfManaCostReduced { .. } => true,
+    }
+}
+
+/// CR 605.3a + CR 601.2g: the payment modes of the mana ability `action`
+/// activates, if it activates one with a payment mode.
+pub(crate) fn mana_ability_payment_modes(
+    state: &GameState,
+    action: &GameAction,
+) -> Option<ManaAbilityPaymentModes> {
     match action {
         GameAction::ActivateAbility { .. } => {
-            activated_mana_ability(state, action).is_some_and(has_no_mana_payment)
-        }
-        // CR 605.3a + CR 305.6: a land tap activates the land's indexed mana
-        // ability, or (no index) a basic land type's intrinsic "{T}: Add
-        // [mana symbol]", whose cost holds no mana.
-        GameAction::TapLandForMana { selection, .. } => {
-            selection.ability_index.is_none_or(|ability_index| {
-                mana_ability_at(state, selection.source.object_id, ability_index)
-                    .is_some_and(has_no_mana_payment)
+            activated_mana_ability(state, action).map(|ability| {
+                if super::mana_abilities::mana_sub_cost_of(&ability.cost).is_none() {
+                    ManaAbilityPaymentModes::NoManaPayment
+                } else {
+                    ManaAbilityPaymentModes::AutoOrManual
+                }
             })
         }
+        GameAction::TapLandForMana { selection, .. } => land_mana_ability_payment_modes(
+            state,
+            selection.source.object_id,
+            selection.ability_index,
+        ),
         // CR 605.3a: a mana-source activation carries no payment mode, so it has
         // no manual sibling to rule out.
-        GameAction::ActivateManaSource { .. } => false,
+        GameAction::ActivateManaSource { .. } => None,
         // No other action activates a mana ability. Listed in full so a new
         // `GameAction` variant must decide here.
         GameAction::PassPriority
@@ -34765,7 +34884,7 @@ pub(crate) fn activates_mana_ability_without_mana_payment(
         | GameAction::EndContinuousEffect { .. }
         | GameAction::BeginResolveAll { .. }
         | GameAction::RespondResolveAllConsent { .. }
-        | GameAction::RevokeResolveAllConsent { .. } => false,
+        | GameAction::RevokeResolveAllConsent { .. } => None,
     }
 }
 

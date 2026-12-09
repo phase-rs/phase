@@ -1121,25 +1121,6 @@ fn remaining_payment_color_demand(
     demand
 }
 
-/// CR 609.4b + CR 107.4c: the `{C}` requirements left in `remaining_order`
-/// that only colorless mana can pay, because the payment's spend permission
-/// doesn't relax `{C}`. Read only by the pinned scan of
-/// `spend_any_for_required_colors`, so an unpinned payment skips the count.
-fn colorless_owed_after(
-    shards: &[ManaCostShard],
-    remaining_order: &[usize],
-    mana_spend_permission: Option<ManaSpendPermission>,
-    pins: &[ManaPipId],
-) -> u32 {
-    if pins.is_empty()
-        || mana_spend_permission
-            .is_none_or(|permission| permission.allows_payment_as(ManaType::Colorless))
-    {
-        return 0;
-    }
-    remaining_payment_color_demand(shards, remaining_order, None, None).required_colorless
-}
-
 /// Check if the pool can pay the cost, respecting mana restrictions when `spell` is provided.
 ///
 /// CR 106.6: Some abilities that produce mana restrict how that mana can be spent.
@@ -2324,7 +2305,6 @@ fn reduce_cost_by_pool_from(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     )
                     .is_some()
@@ -2341,7 +2321,6 @@ fn reduce_cost_by_pool_from(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     )
                     .is_some()
@@ -2367,7 +2346,6 @@ fn reduce_cost_by_pool_from(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     )
                     .is_some()
@@ -2405,7 +2383,6 @@ fn reduce_cost_by_pool_from(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     )
                     .is_some()
@@ -2520,7 +2497,6 @@ fn reduce_cost_by_pool_from(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     )
                     .is_some()
@@ -2831,8 +2807,6 @@ fn pay_cost_with_demand_and_choices_from(
     let mut spent = Vec::new();
     let mut life_payments = Vec::new();
     for (position, &idx) in order.iter().enumerate().skip(next_position) {
-        let colorless_owed =
-            colorless_owed_after(shards, &order[position + 1..], mana_spend_permission, pins);
         match effective_shard_requirement(shard_to_mana_type(shards[idx]), life_colors) {
             ShardRequirement::Single(mt) => {
                 // CR 609.4b: When any_color, any mana can pay colored costs.
@@ -2844,7 +2818,6 @@ fn pay_cost_with_demand_and_choices_from(
                         spell,
                         None,
                         pins,
-                        colorless_owed,
                         quality_demand,
                     )
                     .ok_or(PaymentError::InsufficientMana)?;
@@ -2864,7 +2837,6 @@ fn pay_cost_with_demand_and_choices_from(
                         spell,
                         None,
                         pins,
-                        colorless_owed,
                         quality_demand,
                     )
                     .ok_or(PaymentError::InsufficientMana)?;
@@ -2930,7 +2902,6 @@ fn pay_cost_with_demand_and_choices_from(
                                 spell,
                                 None,
                                 pins,
-                                colorless_owed,
                                 quality_demand,
                             )
                         } else {
@@ -2951,7 +2922,6 @@ fn pay_cost_with_demand_and_choices_from(
                                     spell,
                                     None,
                                     pins,
-                                    colorless_owed,
                                     quality_demand,
                                 )
                             } else {
@@ -2977,7 +2947,6 @@ fn pay_cost_with_demand_and_choices_from(
                         spell,
                         None,
                         pins,
-                        colorless_owed,
                         quality_demand,
                     )
                     .ok_or(PaymentError::InsufficientMana)?;
@@ -3083,7 +3052,6 @@ fn pay_cost_with_demand_and_choices_from(
                         spell,
                         None,
                         pins,
-                        colorless_owed,
                         quality_demand,
                     )
                     .ok_or(PaymentError::InsufficientMana)?;
@@ -3146,7 +3114,6 @@ fn pay_cost_with_demand_and_choices_from(
                                 spell,
                                 None,
                                 pins,
-                                colorless_owed,
                                 quality_demand,
                             )
                         } else {
@@ -3207,7 +3174,6 @@ fn pay_cost_with_demand_and_choices_from(
                                     spell,
                                     None,
                                     pins,
-                                    colorless_owed,
                                     quality_demand,
                                 )
                             } else {
@@ -3291,7 +3257,6 @@ fn pay_cost_with_demand_and_choices_from(
                                 spell,
                                 None,
                                 pins,
-                                colorless_owed,
                                 quality_demand,
                             )
                             .ok_or(PaymentError::InsufficientMana)?;
@@ -3320,7 +3285,6 @@ fn pay_cost_with_demand_and_choices_from(
                                     spell,
                                     None,
                                     pins,
-                                    colorless_owed,
                                     quality_demand,
                                 )
                                 .map(|u| {
@@ -3463,7 +3427,6 @@ pub fn compute_phyrexian_shards(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     );
                 } else {
@@ -3478,7 +3441,6 @@ pub fn compute_phyrexian_shards(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     );
                 } else {
@@ -3542,7 +3504,6 @@ pub fn compute_phyrexian_shards(
                             spell,
                             None,
                             &[],
-                            0,
                             quality_demand,
                         )
                     } else {
@@ -3560,7 +3521,6 @@ pub fn compute_phyrexian_shards(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     );
                 } else if spend_eligible(&mut sim, color, spell, &[], quality_demand).is_none() {
@@ -3645,7 +3605,6 @@ pub fn compute_phyrexian_shards(
                         spell,
                         None,
                         &[],
-                        0,
                         quality_demand,
                     );
                 } else {
@@ -3710,7 +3669,6 @@ pub fn compute_phyrexian_shards(
                             spell,
                             None,
                             &[],
-                            0,
                             quality_demand,
                         )
                     } else {
@@ -3795,7 +3753,6 @@ pub fn compute_phyrexian_shards(
                             spell,
                             None,
                             &[],
-                            0,
                             quality_demand,
                         );
                     } else if spend_eligible(&mut sim, color, spell, &[], quality_demand).is_none()
@@ -3842,7 +3799,6 @@ fn sim_any_for_required_colors_available(
         spell,
         None,
         &[],
-        0,
         SourceQualityDemand::default(),
     )
     .is_some()
@@ -4581,7 +4537,6 @@ fn spend_any_for_required_colors(
     spell: Option<&PaymentContext<'_>>,
     demand: Option<&ColorDemand>,
     pins: &[ManaPipId],
-    colorless_owed: u32,
     quality_demand: SourceQualityDemand,
 ) -> Option<ManaUnit> {
     // CR 118.3a: this path pays a colored/hybrid requirement that any of
@@ -4597,27 +4552,6 @@ fn spend_any_for_required_colors(
         })
     }) {
         return Some(unit);
-    }
-    // CR 609.4b + CR 118.3a: every caller pays under a spend-as-though
-    // permission, so a pinned unit of another color pays this requirement too;
-    // spend the player's pin before an unpinned unit of a required color. A
-    // pinned colorless unit pays it only while another eligible colorless unit
-    // is left for each of the `colorless_owed` `{C}` still to pay: CR 107.4c,
-    // only colorless mana pays those. (With Snow owed, the branch below scans
-    // the pins itself.)
-    if quality_demand.snow == 0 {
-        if let Some(unit) = spend_selected(pool, |pool| {
-            pool.first_pinned_where(pins, |unit| {
-                (unit.color != ManaType::Colorless
-                    || eligible_color_count(pool, ManaType::Colorless, spell)
-                        > colorless_owed as usize)
-                    && !unit.is_convoke_payment()
-                    && spell_permits_unit(spell, unit)
-                    && quality_demand.preserves_after(pool, unit, spell)
-            })
-        }) {
-            return Some(unit);
-        }
     }
     if quality_demand.snow > 0 {
         // CR 609.4b + CR 107.4h: a permitted off-color unit can pay this
@@ -4676,8 +4610,6 @@ fn spend_restricted_x_generic_eligible(
             spell,
             demand,
             pins,
-            // Generic is paid after every shard, so no `{C}` is still owed.
-            0,
             SourceQualityDemand::default(),
         );
     }

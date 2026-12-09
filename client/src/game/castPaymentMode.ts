@@ -64,9 +64,12 @@ export function applySpellPaymentPreference(action: GameAction): GameAction {
         data: { ...action.data, payment_mode: mode },
       };
     case "TapLandForMana":
-      // A land's mana ability is an activation too: one whose cost holds mana
-      // (Overflowing Basin's {1}) opens its own payment window in Manual. As for
-      // ActivateAbility, Manual dominates and is never replaced.
+      // A land's mana ability is an activation too: one whose cost holds only
+      // generic mana (Overflowing Basin's {1}) opens its own payment window in
+      // Manual. The engine pays any other land cost automatically (a filter
+      // land's hybrid, a coloured cost), so stamping Manual on every land tap
+      // stays correct. As for ActivateAbility, Manual dominates and is never
+      // replaced.
       if (action.data.payment_mode?.type === "Manual") return action;
       return {
         ...action,

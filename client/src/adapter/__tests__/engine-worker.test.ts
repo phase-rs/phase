@@ -168,6 +168,60 @@ describe("engine worker — requests", () => {
     });
   });
 
+  describe("land mana taps keep their payment mode", () => {
+    const send = async (data: Record<string, unknown>) =>
+      (fakeSelf.onmessage as (e: unknown) => unknown)({ data });
+
+    /** An engine-offered Overflowing Basin tap ("{1}, {T}: Add {G}{U}."). */
+    const autoLandTap = {
+      type: "TapLandForMana",
+      data: {
+        selection: {
+          source: { object_id: 9, incarnation: 0 },
+          ability_index: 0,
+          mana_type: "Green",
+          output: { type: "Concrete", data: "Green" },
+          atomic_combination: ["Green", "Blue"],
+          restrictions: [],
+          penalty: "None",
+          taps_for_mana: [],
+        },
+      },
+    };
+    const manualLandTap = {
+      ...autoLandTap,
+      data: { ...autoLandTap.data, payment_mode: { type: "Manual" } },
+    };
+
+    afterEach(() => {
+      Object.values(wasm).forEach((fn) => fn.mockReset());
+    });
+
+    it("hands the engine a Manual land tap with its payment mode", async () => {
+      wasm.submit_action.mockReturnValue({
+        status: "applied",
+        result: { events: [], log_entries: [] },
+      });
+
+      await send({ type: "submitAction", id: 981, actor: 0, action: manualLandTap });
+
+      expect(wasm.submit_action).toHaveBeenCalledExactlyOnceWith(0, manualLandTap);
+      expect(wasm.submit_action.mock.calls[0][1].data.payment_mode).toEqual({ type: "Manual" });
+    });
+
+    it("hands the engine an Auto land tap without a payment mode", async () => {
+      wasm.submit_action.mockReturnValue({
+        status: "applied",
+        result: { events: [], log_entries: [] },
+      });
+
+      await send({ type: "submitAction", id: 982, actor: 0, action: autoLandTap });
+
+      expect(wasm.submit_action).toHaveBeenCalledExactlyOnceWith(0, autoLandTap);
+      expect(wasm.submit_action.mock.calls[0][1].data).not.toHaveProperty("payment_mode");
+    });
+  });
+
   describe("LLM decisions", () => {
     const send = async (data: Record<string, unknown>) =>
       (fakeSelf.onmessage as (e: unknown) => unknown)({ data });

@@ -7,10 +7,9 @@ use crate::types::ability::{
     cost_has_component, could_be_triggered_mana_ability_body, is_chosen_remove_counter_cost_count,
     produces_mana_on_activation, AbilityCondition, AbilityCost, AbilityDefinition,
     CardSelectionMode, ChoiceValue, ChosenAttribute, ContinuousModification,
-    CostPaidObjectSnapshot, DoubleTarget, Effect, ManaProduction, ManaSpendPermission,
-    ObjectSelectionCardinality, QuantityExpr, QuantityRef, ResolvedAbility,
-    TapCreaturesSelectionMode, TargetFilter, TriggerDefinition, REMOVE_COUNTER_COST_ALL,
-    REMOVE_COUNTER_COST_X,
+    CostPaidObjectSnapshot, DoubleTarget, Effect, ManaProduction, ObjectSelectionCardinality,
+    QuantityExpr, QuantityRef, ResolvedAbility, TapCreaturesSelectionMode, TargetFilter,
+    TriggerDefinition, REMOVE_COUNTER_COST_ALL, REMOVE_COUNTER_COST_X,
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::{ActivatedAbilityKind, BoundActivationCost, GameEvent, ManaTapState};
@@ -3333,16 +3332,10 @@ pub(super) fn advance_mana_ability_activation(
             );
             let activation_ctx = activation_context.as_payment_context();
             let pool = &state.players[pending.player.0 as usize].mana_pool;
-            // CR 609.4b: an automatic payment chooses among the halves the pool
-            // pays natively. A spend-as-though permission only widens which units
-            // may pay; when no half is covered natively, the payment below spends
-            // under it, so counting it here would only ask between halves paid
-            // by the same mana.
             let plans = enumerate_hybrid_payment_plans(
                 pool,
                 sub_cost,
                 &activation_ctx,
-                None,
                 &pending.pinned_pool_units,
             );
             match plans.len() {
@@ -3454,21 +3447,10 @@ pub(crate) fn confirm_manual_mana_ability_payment(
     })?;
     let activation_context =
         super::casting::activation_payment_context(state, pending.source_id, pending.ability_index);
-    let activation_ctx = activation_context.as_payment_context();
-    // CR 609.4b + CR 118.3a: the pins were accepted under this activation's
-    // spend permission, so the plans, their pin count and the debit use it too.
-    let permission = super::casting::player_mana_spend_permission_for_payment(
-        state,
-        pending.player,
-        Some(pending.source_id),
-        Some(&activation_ctx),
-    );
-    let pool = &state.players[pending.player.0 as usize].mana_pool;
     let plans = enumerate_hybrid_payment_plans(
-        pool,
+        &state.players[pending.player.0 as usize].mana_pool,
         &sub_cost,
-        &activation_ctx,
-        permission,
+        &activation_context.as_payment_context(),
         &pending.pinned_pool_units,
     );
     if plans.is_empty() {
@@ -3476,59 +3458,7 @@ pub(crate) fn confirm_manual_mana_ability_payment(
             "The mana pool does not cover this mana ability's cost".to_string(),
         ));
     }
-    let plans = plans_spending_most_pins(
-        pool,
-        &sub_cost,
-        &activation_ctx,
-        permission,
-        &pending.pinned_pool_units,
-        plans,
-    );
     route_pool_payment_plans(state, pending, plans, events)
-}
-
-/// CR 107.4e + CR 118.3a via CR 601.2h + CR 602.2b: in a manual window the
-/// player's pins direct which pool mana pays, so they also answer which half
-/// pays a hybrid shard. The player may pin more units than the cost spends
-/// (a whole color group at once), so of the payable hybrid assignments keep
-/// those whose payment spends the most pinned units. When several spend
-/// equally many (the pins name both halves, or no pin is spent), every tied
-/// assignment stays and the player is asked. With no pins every assignment
-/// stays; a non-empty list never comes back empty.
-fn plans_spending_most_pins(
-    pool: &ManaPool,
-    cost: &ManaCost,
-    ctx: &PaymentContext<'_>,
-    permission: Option<ManaSpendPermission>,
-    pins: &[ManaPipId],
-    plans: Vec<Vec<ManaType>>,
-) -> Vec<Vec<ManaType>> {
-    if pins.is_empty() {
-        return plans;
-    }
-    let pins_spent: Vec<usize> = plans
-        .iter()
-        .map(|plan| {
-            select_cost_with_plan(pool, cost, plan, Some(ctx), permission, pins).map_or(
-                0,
-                |spent| {
-                    spent
-                        .iter()
-                        .filter(|unit| pins.contains(&unit.pip_id))
-                        .count()
-                },
-            )
-        })
-        .collect();
-    let Some(&most) = pins_spent.iter().max() else {
-        return plans;
-    };
-    plans
-        .into_iter()
-        .zip(pins_spent)
-        .filter(|&(_, spent)| spent == most)
-        .map(|(plan, _)| plan)
-        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6279,7 +6209,6 @@ fn enumerate_hybrid_payment_plans(
     pool: &ManaPool,
     cost: &ManaCost,
     ctx: &PaymentContext<'_>,
-    permission: Option<ManaSpendPermission>,
     pins: &[ManaPipId],
 ) -> Vec<Vec<ManaType>> {
     let hybrid_pairs = hybrid_shard_pairs(cost);
@@ -6288,7 +6217,6 @@ fn enumerate_hybrid_payment_plans(
         pool,
         cost,
         ctx,
-        permission,
         pins,
         &hybrid_pairs,
         &mut Vec::new(),
@@ -6315,30 +6243,28 @@ fn hybrid_shard_pairs(cost: &ManaCost) -> Vec<(ManaType, ManaType)> {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn enumerate_plans_rec(
     pool: &ManaPool,
     cost: &ManaCost,
     ctx: &PaymentContext<'_>,
-    permission: Option<ManaSpendPermission>,
     pins: &[ManaPipId],
     hybrid_pairs: &[(ManaType, ManaType)],
     chosen: &mut Vec<ManaType>,
     out: &mut Vec<Vec<ManaType>>,
 ) {
     if chosen.len() == hybrid_pairs.len() {
-        if try_pay_with_hybrid_plan(pool, cost, chosen, ctx, permission, pins).is_some() {
+        if try_pay_with_hybrid_plan(pool, cost, chosen, ctx, pins).is_some() {
             out.push(chosen.clone());
         }
         return;
     }
     let (a, b) = hybrid_pairs[chosen.len()];
     chosen.push(a);
-    enumerate_plans_rec(pool, cost, ctx, permission, pins, hybrid_pairs, chosen, out);
+    enumerate_plans_rec(pool, cost, ctx, pins, hybrid_pairs, chosen, out);
     chosen.pop();
     if a != b {
         chosen.push(b);
-        enumerate_plans_rec(pool, cost, ctx, permission, pins, hybrid_pairs, chosen, out);
+        enumerate_plans_rec(pool, cost, ctx, pins, hybrid_pairs, chosen, out);
         chosen.pop();
     }
 }
@@ -6352,7 +6278,6 @@ fn try_pay_with_hybrid_plan(
     cost: &ManaCost,
     plan: &[ManaType],
     ctx: &PaymentContext<'_>,
-    permission: Option<ManaSpendPermission>,
     pins: &[ManaPipId],
 ) -> Option<()> {
     // CR 106.6: Plan publication and auto-selection must use the same
@@ -6360,7 +6285,7 @@ fn try_pay_with_hybrid_plan(
     // engine can offer a restricted mana unit that execution then rejects.
     // The simulated spent units are discarded; provenance is recorded only
     // at the real payment site.
-    select_cost_with_plan(pool, cost, plan, Some(ctx), permission, pins)
+    select_cost_with_plan(pool, cost, plan, Some(ctx), pins)
         .ok()
         .map(|_| ())
 }
@@ -6379,7 +6304,6 @@ fn select_cost_with_plan(
     cost: &ManaCost,
     plan: &[ManaType],
     ctx: Option<&PaymentContext<'_>>,
-    permission: Option<ManaSpendPermission>,
     pins: &[ManaPipId],
 ) -> Result<Vec<crate::types::mana::ManaUnit>, mana_payment::PaymentError> {
     use crate::types::mana::ManaCostShard;
@@ -6413,8 +6337,7 @@ fn select_cost_with_plan(
         &scratch_cost,
         None,
         ctx,
-        // CR 609.4b: the activation's spend-as-though permission, if any.
-        permission,
+        None,
         None,
         crate::types::mana::LifePaymentColors::EMPTY,
         // CR 118.3a: pool units the player directed in the manual window are spent first.
@@ -6523,20 +6446,12 @@ fn pay_mana_sub_cost(
     let activation_context =
         super::casting::activation_payment_context(state, source_id, ability_index);
     let ctx = activation_context.as_payment_context();
-    // CR 609.4b: the same permission the plan and its pins were checked under.
-    let permission = super::casting::player_mana_spend_permission_for_payment(
-        state,
-        player,
-        Some(source_id),
-        Some(&ctx),
-    );
     state.restamp_pool_pip_ids(player);
     let spent = select_cost_with_plan(
         &state.players[player.0 as usize].mana_pool,
         cost,
         hybrid_plan,
         Some(&ctx),
-        permission,
         pins,
     )
     .map_err(|_| {

@@ -5,6 +5,11 @@
 //! pool unit the player pins is the one spent (CR 118.3a), exactly as Rakdos
 //! Signet's "{1}, {T}: Add {B}{R}." already does.
 //!
+//! Only a land whose mana-ability cost is generic only opens that window. Any
+//! other costed land tap is paid as Auto whatever its stamp: Sunken Ruins'
+//! hybrid `{U/B}` (CR 601.2b announces its half before mana abilities are
+//! activated) and Arena of Glory's coloured `{R}` (follow-up #11939).
+//!
 //! The land taps here are the engine's own offered `TapLandForMana` rows,
 //! stamped with the player's payment mode the way the client stamps them.
 //!
@@ -21,7 +26,7 @@ use engine::game::mana_abilities::is_mana_ability;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AbilityCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -628,94 +633,231 @@ fn the_basic_land_board_opens_the_basins_window_in_manual() {
     assert!(!tapped(&runner, basin) && !tapped(&runner, plains));
 }
 
-/// Sunken Ruins with an Island and a Swamp tapped for mana ({U}{B} floating),
-/// its {U}{U} ability tapped in Manual: the Ruins' window is open, nothing paid.
-fn manual_sunken_ruins_window() -> (GameRunner, ObjectId) {
-    manual_sunken_ruins_window_with_islands(1)
+/// Whether `land`'s ability at `index` has mana in its cost.
+fn ability_costs_mana(runner: &GameRunner, land: ObjectId, index: usize) -> bool {
+    runner.state().objects[&land]
+        .abilities
+        .get(index)
+        .is_some_and(|ability| match &ability.cost {
+            Some(AbilityCost::Mana { .. }) => true,
+            Some(AbilityCost::Composite { costs }) => costs
+                .iter()
+                .any(|cost| matches!(cost, AbilityCost::Mana { .. })),
+            _ => false,
+        })
 }
 
-/// Every floating unit of `color` in P0's pool.
-fn pips_of(runner: &GameRunner, color: ManaType) -> Vec<ManaPipId> {
-    runner.state().players[P0.0 as usize]
-        .mana_pool
-        .units()
-        .filter(|unit| unit.color == color)
-        .map(|unit| unit.pip_id)
+/// Every engine-offered row of `land` whose mana ability has mana in its cost
+/// (Arena of Glory's "{R}, {T}, Exert this land: Add {R}{R}. ...", not its
+/// "{T}: Add {R}.").
+fn offered_mana_paying_taps(runner: &GameRunner, land: ObjectId) -> Vec<GameAction> {
+    offered_taps(runner, land)
+        .into_iter()
+        .filter(|action| {
+            matches!(action, GameAction::TapLandForMana { selection, .. }
+                if selection
+                    .ability_index
+                    .is_some_and(|index| ability_costs_mana(runner, land, index)))
+        })
         .collect()
 }
 
-/// Sunken Ruins with `islands` Islands and a Swamp tapped for mana, its {U}{U}
-/// ability tapped in Manual: the Ruins' window is open, nothing paid.
-fn manual_sunken_ruins_window_with_islands(islands: usize) -> (GameRunner, ObjectId) {
-    let mut scenario = scenario_at_main();
-    let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
-    let island_ids: Vec<ObjectId> = (0..islands)
-        .map(|_| add(&mut scenario, P0, "Island", Zone::Battlefield))
-        .collect();
-    let swamp = add(&mut scenario, P0, "Swamp", Zone::Battlefield);
-    let mut runner = build(scenario);
-    for island in island_ids {
-        float(&mut runner, island);
-    }
-    float(&mut runner, swamp);
-    assert_eq!(pool(&runner), mana(&[(U, islands), (B, 1)]), "reach guard");
-
-    let tap = offered_taps(&runner, ruins)
+/// Sunken Ruins' offered "{U/B}, {T}: Add {U}{U}" row.
+fn ruins_blue_blue_tap(runner: &GameRunner, ruins: ObjectId) -> GameAction {
+    offered_taps(runner, ruins)
         .into_iter()
         .find(|action| {
             matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.atomic_combination.as_deref() == Some(&[U, U][..]))
         })
-        .expect("reach guard: the Ruins offer {U}{U}");
-    let waiting_for = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
-    assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-    assert!(!tapped(&runner, ruins), "nothing is paid yet");
-    (runner, ruins)
+        .expect("reach guard: the Ruins offer {U}{U}")
 }
 
-/// CR 107.4e (a hybrid symbol "represents a cost that can be paid in one of
-/// two ways", so `{U/B}` may be paid with either half) + CR 118.3a via CR 601.2h + CR 602.2b: Sunken Ruins' "{U/B},
-/// {T}: Add {U}{U}, {U}{B}, or {B}{B}." tapped manually for {U}{U} is paid
-/// with the unit the player pins. The pin answers which half pays, so no
-/// hybrid-assignment prompt asks it again.
-#[test]
-fn a_manual_filter_land_pays_its_hybrid_cost_with_the_pinned_unit() {
-    for (pinned, left) in [(B, mana(&[(U, 3)])), (U, mana(&[(B, 1), (U, 2)]))] {
-        let (mut runner, ruins) = manual_sunken_ruins_window();
-        let pip = pip_of(&runner, pinned);
-        let waiting_for = pin(&mut runner, pip);
-        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-
-        let waiting_for = pass(&mut runner);
-        assert!(
-            !matches!(waiting_for, WaitingFor::PayManaAbilityMana { .. }),
-            "the pinned {pinned:?} already chose the half that pays {{U/B}}: {waiting_for:?}"
-        );
-        assert!(is_priority(&waiting_for), "{pinned:?}: {waiting_for:?}");
-        assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
-        assert_eq!(pool(&runner), left, "the pinned {pinned:?} paid {{U/B}}");
-    }
+/// Sunken Ruins ("{T}: Add {C}.\n{U/B}, {T}: Add {U}{U}, {U}{B}, or {B}{B}.")
+/// and Overflowing Basin untapped beside an Island and a Swamp tapped for mana
+/// ({U}{B} floating), plus `spare_islands` untapped Islands.
+fn sunken_ruins_board(spare_islands: usize) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut scenario = scenario_at_main();
+    let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
+    let basin = add(&mut scenario, P0, "Overflowing Basin", Zone::Battlefield);
+    let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
+    let swamp = add(&mut scenario, P0, "Swamp", Zone::Battlefield);
+    let spare: Vec<ObjectId> = (0..spare_islands)
+        .map(|_| add(&mut scenario, P0, "Island", Zone::Battlefield))
+        .collect();
+    let mut runner = build(scenario);
+    float(&mut runner, island);
+    float(&mut runner, swamp);
+    assert_eq!(
+        pool(&runner),
+        mana(&[(U, 1), (B, 1)]),
+        "reach guard: {{U}}{{B}} floats"
+    );
+    (runner, ruins, basin, spare)
 }
 
-/// CR 107.4e: with no pin, confirming the same manual Sunken Ruins still asks
-/// which half pays `{U/B}`, and the answer is the unit spent.
-#[test]
-fn a_manual_filter_land_without_a_pin_asks_which_half_pays() {
-    let (mut runner, ruins) = manual_sunken_ruins_window();
-    let waiting_for = pass(&mut runner);
+/// Asserts `waiting_for` asks P0 which half of Sunken Ruins' `{U/B}` pays.
+fn assert_asks_which_half_pays(waiting_for: &WaitingFor, context: &str) {
     let WaitingFor::PayManaAbilityMana {
         player, options, ..
-    } = &waiting_for
+    } = waiting_for
     else {
-        panic!("CR 107.4e: either half can pay {{U/B}}, got {waiting_for:?}");
+        panic!(
+            "{context}: CR 601.2b: the half that pays {{U/B}} is asked first, got {waiting_for:?}"
+        );
     };
-    assert_eq!(*player, P0);
+    assert_eq!(*player, P0, "{context}");
     let mut sorted = options.clone();
     sorted.sort();
     let mut expected = vec![vec![U], vec![B]];
     expected.sort();
-    assert_eq!(sorted, expected, "both halves are offered: {options:?}");
+    assert_eq!(sorted, expected, "{context}: both halves are offered");
+}
+
+/// CR 602.2b + CR 601.2b + CR 107.4e: Sunken Ruins' "{U/B}, {T}: Add {U}{U},
+/// {U}{B}, or {B}{B}." has a hybrid cost whose half the player announces before
+/// mana abilities are activated (CR 601.2g), so a land tap pays it
+/// automatically whatever its stamp. Tapped for {U}{U} with {U}{B} floating,
+/// the Manual and AutoExceptSacrificialMana stamps stop exactly where Auto
+/// does: asking which half pays `{U/B}`, with nothing paid. The answered {B}
+/// is the unit spent. On the same board the Basin's `{1}` still opens its
+/// window in Manual, so the stamp does reach the reducer.
+#[test]
+fn a_manual_stamp_on_a_filter_land_is_paid_as_auto() {
+    let mut auto_prompt: Option<WaitingFor> = None;
+    for mode in [
+        CastPaymentMode::Auto,
+        CastPaymentMode::Manual,
+        CastPaymentMode::AutoExceptSacrificialMana,
+    ] {
+        let (mut runner, ruins, _, _) = sunken_ruins_board(0);
+        let tap = ruins_blue_blue_tap(&runner, ruins);
+        let waiting_for = act(&mut runner, stamped(&tap, mode));
+        assert_asks_which_half_pays(&waiting_for, &format!("{mode:?}"));
+        assert!(!tapped(&runner, ruins), "{mode:?}: nothing is paid yet");
+        assert_eq!(
+            pool(&runner),
+            mana(&[(U, 1), (B, 1)]),
+            "{mode:?}: nothing is paid yet"
+        );
+        match &auto_prompt {
+            None => auto_prompt = Some(waiting_for.clone()),
+            Some(auto) => assert_eq!(&waiting_for, auto, "{mode:?} stops exactly where Auto does"),
+        }
+
+        let waiting_for = act(
+            &mut runner,
+            GameAction::PayManaAbilityMana { payment: vec![B] },
+        );
+        assert!(is_priority(&waiting_for), "{mode:?}: {waiting_for:?}");
+        assert!(tapped(&runner, ruins), "{mode:?}: the Ruins paid {{T}}");
+        assert_eq!(
+            pool(&runner),
+            mana(&[(U, 3)]),
+            "{mode:?}: the answered {{B}} paid {{U/B}}"
+        );
+    }
+
+    // Reach guard: the Manual stamp arrives on this board.
+    let (mut runner, _, basin, _) = sunken_ruins_board(0);
+    let tap = offered_costed_tap(&runner, basin);
+    let waiting_for = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
+    assert_eq!(window_source(&waiting_for), Some(basin), "{waiting_for:?}");
+}
+
+/// Arena of Glory and Overflowing Basin untapped beside a Mountain tapped for
+/// mana: P0 has {R} floating.
+fn arena_of_glory_board() -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = scenario_at_main();
+    let arena = add(&mut scenario, P0, "Arena of Glory", Zone::Battlefield);
+    let basin = add(&mut scenario, P0, "Overflowing Basin", Zone::Battlefield);
+    let mountain = add(&mut scenario, P0, "Mountain", Zone::Battlefield);
+    let mut runner = build(scenario);
+    float(&mut runner, mountain);
+    assert_eq!(pool(&runner), mana(&[(R, 1)]), "reach guard: {{R}} floats");
+    (runner, arena, basin)
+}
+
+/// CR 602.2b + CR 601.2h: Arena of Glory's "{R}, {T}, Exert this land: Add
+/// {R}{R}. If any of that mana is spent on a creature spell, it gains haste
+/// until end of turn." has a coloured mana cost, so a land tap pays it
+/// automatically whatever its stamp. With {R} floating, the Manual stamp ends
+/// where Auto does: the floating {R} paid `{R}`, the Arena is tapped, and
+/// {R}{R} is added. On the same board the Basin's `{1}` still opens its window
+/// in Manual, so the stamp does reach the reducer.
+#[test]
+fn a_manual_stamp_on_a_coloured_cost_land_is_paid_as_auto() {
+    let mut auto_result: Option<WaitingFor> = None;
+    for mode in [CastPaymentMode::Auto, CastPaymentMode::Manual] {
+        let (mut runner, arena, _) = arena_of_glory_board();
+        let taps = offered_mana_paying_taps(&runner, arena);
+        assert_eq!(taps.len(), 1, "reach guard: the Arena offers {{R}}{{R}}");
+        let waiting_for = act(&mut runner, stamped(&taps[0], mode));
+        assert_eq!(
+            window_source(&waiting_for),
+            None,
+            "{mode:?}: no manual window opens for the Arena's {{R}}"
+        );
+        assert!(is_priority(&waiting_for), "{mode:?}: {waiting_for:?}");
+        assert!(tapped(&runner, arena), "{mode:?}: the Arena paid {{T}}");
+        assert_eq!(
+            pool(&runner),
+            mana(&[(R, 2)]),
+            "{mode:?}: the floating {{R}} paid {{R}}; {{R}}{{R}} is added"
+        );
+        match &auto_result {
+            None => auto_result = Some(waiting_for),
+            Some(auto) => assert_eq!(&waiting_for, auto, "{mode:?} ends where Auto does"),
+        }
+    }
+
+    // Reach guard: the Manual stamp arrives on this board.
+    let (mut runner, _, basin) = arena_of_glory_board();
+    let tap = offered_costed_tap(&runner, basin);
+    let waiting_for = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
+    assert_eq!(window_source(&waiting_for), Some(basin), "{waiting_for:?}");
+}
+
+/// CR 601.2b + CR 601.2g via CR 602.2b (Graven Cairns ruling: "{(b/r)}, {T}" is
+/// the same as saying "{B}, {T} or {R}, {T}."): the half of Sunken Ruins'
+/// `{U/B}` is bound before any other mana ability can be activated. Tapped in
+/// Manual, the Ruins ask `{U}` or `{B}` at once; a spare Island's offered tap
+/// is refused at that prompt and changes nothing, and the answered {U} is the
+/// unit spent.
+#[test]
+fn a_filter_land_tapped_in_manual_binds_its_half_before_any_other_mana_ability() {
+    // Reach guard: the spare Island's offered tap is a live row at priority.
+    {
+        let (mut runner, _, _, spare) = sunken_ruins_board(1);
+        let island_tap = offered_tap(&runner, spare[0]);
+        let waiting_for = act(&mut runner, island_tap);
+        assert!(is_priority(&waiting_for), "{waiting_for:?}");
+        assert!(
+            tapped(&runner, spare[0]),
+            "the spare Island taps at priority"
+        );
+    }
+
+    let (mut runner, ruins, _, spare) = sunken_ruins_board(1);
+    let island = spare[0];
+    let island_tap = offered_tap(&runner, island);
+    let tap = ruins_blue_blue_tap(&runner, ruins);
+    let prompt = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
+    assert_asks_which_half_pays(&prompt, "Manual");
     assert!(!tapped(&runner, ruins), "nothing is paid before the answer");
+
+    for mode in [CastPaymentMode::Manual, CastPaymentMode::Auto] {
+        assert!(
+            runner.act(stamped(&island_tap, mode)).is_err(),
+            "{mode:?}: CR 601.2b: no mana ability is activated before the half is announced"
+        );
+        assert_eq!(runner.state().waiting_for, prompt, "{mode:?}");
+        assert_eq!(pool(&runner), mana(&[(U, 1), (B, 1)]), "{mode:?}");
+        assert!(
+            !tapped(&runner, island),
+            "{mode:?}: the Island stays untapped"
+        );
+    }
 
     let waiting_for = act(
         &mut runner,
@@ -726,340 +868,7 @@ fn a_manual_filter_land_without_a_pin_asks_which_half_pays() {
     assert_eq!(
         pool(&runner),
         mana(&[(B, 1), (U, 2)]),
-        "the {{U}} paid {{U/B}}"
-    );
-}
-
-/// CR 107.4e + CR 118.3a via CR 601.2h + CR 602.2b: pinning more units than
-/// `{U/B}` spends (the client's fill gesture pins a whole color group) still
-/// answers which half pays. With {U}{U}{B} floating and both {U} pinned, the
-/// {U} half is the only one that spends a pin, so no prompt asks again and a
-/// pinned {U} pays: {B} + one {U} stay, the Ruins add {U}{U}.
-#[test]
-fn a_manual_filter_land_with_a_pinned_color_group_pays_with_that_color() {
-    let (mut runner, ruins) = manual_sunken_ruins_window_with_islands(2);
-    let blues = pips_of(&runner, U);
-    assert_eq!(blues.len(), 2, "reach guard: two floating {{U}}");
-    for pip in blues {
-        let waiting_for = pin(&mut runner, pip);
-        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-    }
-
-    let waiting_for = pass(&mut runner);
-    assert!(
-        !matches!(waiting_for, WaitingFor::PayManaAbilityMana { .. }),
-        "the pinned {{U}} group already chose the half that pays {{U/B}}: {waiting_for:?}"
-    );
-    assert!(is_priority(&waiting_for), "{waiting_for:?}");
-    assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
-    assert_eq!(
-        pool(&runner),
-        mana(&[(B, 1), (U, 3)]),
-        "a pinned {{U}} paid {{U/B}}; the unpinned {{B}} stays"
-    );
-}
-
-/// CR 107.4e: pins naming both halves of `{U/B}` (the {U} and the {B} of a
-/// {U}{B} pool) don't answer which half pays, so the player is asked, and the
-/// answer is the unit spent.
-#[test]
-fn a_manual_filter_land_with_both_halves_pinned_asks_which_half_pays() {
-    for (answer, left) in [(U, mana(&[(B, 1), (U, 2)])), (B, mana(&[(U, 3)]))] {
-        let (mut runner, ruins) = manual_sunken_ruins_window();
-        for color in [U, B] {
-            let pip = pip_of(&runner, color);
-            let waiting_for = pin(&mut runner, pip);
-            assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-        }
-
-        let waiting_for = pass(&mut runner);
-        let WaitingFor::PayManaAbilityMana {
-            player, options, ..
-        } = &waiting_for
-        else {
-            panic!("CR 107.4e: both pinned halves can pay {{U/B}}, got {waiting_for:?}");
-        };
-        assert_eq!(*player, P0);
-        let mut sorted = options.clone();
-        sorted.sort();
-        let mut expected = vec![vec![U], vec![B]];
-        expected.sort();
-        assert_eq!(sorted, expected, "both halves are offered: {options:?}");
-        assert!(!tapped(&runner, ruins), "nothing is paid before the answer");
-
-        let waiting_for = act(
-            &mut runner,
-            GameAction::PayManaAbilityMana {
-                payment: vec![answer],
-            },
-        );
-        assert!(is_priority(&waiting_for), "{answer:?}: {waiting_for:?}");
-        assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
-        assert_eq!(pool(&runner), left, "the answered {answer:?} paid {{U/B}}");
-    }
-}
-
-/// CR 609.4b ("this affects only how the player may pay a cost ... it doesn't
-/// change what mana was actually spent to pay that cost") + CR 107.4e + CR
-/// 118.3a: under Mycosynth Lattice's "Players may spend mana as though it were
-/// mana of any color.", the {R} of an {R}{U}{B} pool can pay Sunken Ruins'
-/// `{U/B}`. Pinned in the Ruins' manual window, the remaining cost shows it
-/// paid, and it is the unit spent whichever half the player names (the {R}
-/// pays either half, so the pin doesn't choose one): the {U} and {B} stay.
-#[test]
-fn a_manual_filter_land_under_mycosynth_lattice_spends_the_pinned_off_color_unit() {
-    for answer in [U, B] {
-        let mut scenario = scenario_at_main();
-        add(&mut scenario, P0, "Mycosynth Lattice", Zone::Battlefield);
-        let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
-        let lands = ["Mountain", "Island", "Swamp"]
-            .map(|name| add(&mut scenario, P0, name, Zone::Battlefield));
-        let mut runner = build(scenario);
-        flush_layers(runner.state_mut());
-        for land in lands {
-            float(&mut runner, land);
-        }
-        assert_eq!(
-            pool(&runner),
-            mana(&[(R, 1), (U, 1), (B, 1)]),
-            "reach guard"
-        );
-        let [red, blue, black] = [R, U, B].map(|color| pip_of(&runner, color));
-
-        let tap = offered_taps(&runner, ruins)
-            .into_iter()
-            .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection, .. }
-                    if selection.atomic_combination.as_deref() == Some(&[U, U][..]))
-            })
-            .expect("reach guard: the Ruins offer {U}{U}");
-        let waiting_for = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
-        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-        let remaining = |runner: &GameRunner| {
-            derive_views(runner.state(), Some(P0))
-                .pending_payment_remaining
-                .expect("the Ruins' window shows its remaining cost")
-                .mana_value()
-        };
-        assert_eq!(remaining(&runner), 1, "reach guard: {{U/B}} is unpaid");
-
-        let waiting_for = pin(&mut runner, red);
-        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-        assert_eq!(
-            remaining(&runner),
-            0,
-            "CR 609.4b: the pinned {{R}} is shown paying {{U/B}}"
-        );
-
-        let waiting_for = pass(&mut runner);
-        let WaitingFor::PayManaAbilityMana { options, .. } = &waiting_for else {
-            panic!("CR 107.4e: the pinned {{R}} can pay either half, got {waiting_for:?}");
-        };
-        let mut sorted = options.clone();
-        sorted.sort();
-        let mut expected = vec![vec![U], vec![B]];
-        expected.sort();
-        assert_eq!(sorted, expected, "both halves are offered: {options:?}");
-        let waiting_for = act(
-            &mut runner,
-            GameAction::PayManaAbilityMana {
-                payment: vec![answer],
-            },
-        );
-        assert!(is_priority(&waiting_for), "{answer:?}: {waiting_for:?}");
-        assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
-
-        let floating: Vec<ManaPipId> = runner.state().players[P0.0 as usize]
-            .mana_pool
-            .units()
-            .map(|unit| unit.pip_id)
-            .collect();
-        assert!(
-            !floating.contains(&red),
-            "{answer:?}: CR 118.3a: the pinned {{R}} paid {{U/B}}"
-        );
-        assert!(
-            floating.contains(&blue) && floating.contains(&black),
-            "{answer:?}: the unpinned {{U}} and {{B}} stay"
-        );
-        assert_eq!(pool(&runner), mana(&[(U, 3), (B, 1)]), "{answer:?}");
-    }
-}
-
-/// CR 609.4b + CR 107.4e + CR 118.3a: the colorless sibling of the row above.
-/// Under Mycosynth Lattice a pinned {C} pays Sunken Ruins' `{U/B}` too, since
-/// that cost owes no `{C}`. One Ruins floats {C} ("{T}: Add {C}."), an Island
-/// and a Swamp float {U}{B}; the other Ruins is tapped for {U}{U} in Manual
-/// with the {C} pinned. The display shows it paid, and it is the unit spent
-/// whichever half the player names: the {U} and {B} stay.
-#[test]
-fn a_manual_filter_land_under_mycosynth_lattice_spends_a_pinned_colorless_unit() {
-    for answer in [U, B] {
-        let mut scenario = scenario_at_main();
-        add(&mut scenario, P0, "Mycosynth Lattice", Zone::Battlefield);
-        let colorless_ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
-        let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
-        let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
-        let swamp = add(&mut scenario, P0, "Swamp", Zone::Battlefield);
-        let mut runner = build(scenario);
-        flush_layers(runner.state_mut());
-        let colorless_tap = offered_taps(&runner, colorless_ruins)
-            .into_iter()
-            .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection, .. }
-                    if selection.mana_type == ManaType::Colorless)
-            })
-            .expect("reach guard: the Ruins offer {T}: Add {C}");
-        act(&mut runner, colorless_tap);
-        float(&mut runner, island);
-        float(&mut runner, swamp);
-        assert_eq!(
-            pool(&runner),
-            mana(&[(ManaType::Colorless, 1), (U, 1), (B, 1)]),
-            "reach guard"
-        );
-        let [colorless, blue, black] =
-            [ManaType::Colorless, U, B].map(|color| pip_of(&runner, color));
-
-        let tap = offered_taps(&runner, ruins)
-            .into_iter()
-            .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection, .. }
-                    if selection.atomic_combination.as_deref() == Some(&[U, U][..]))
-            })
-            .expect("reach guard: the Ruins offer {U}{U}");
-        let waiting_for = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
-        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-        let remaining = |runner: &GameRunner| {
-            derive_views(runner.state(), Some(P0))
-                .pending_payment_remaining
-                .expect("the Ruins' window shows its remaining cost")
-                .mana_value()
-        };
-        assert_eq!(remaining(&runner), 1, "reach guard: {{U/B}} is unpaid");
-
-        let waiting_for = pin(&mut runner, colorless);
-        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-        assert_eq!(
-            remaining(&runner),
-            0,
-            "CR 609.4b: the pinned {{C}} is shown paying {{U/B}}"
-        );
-
-        let waiting_for = pass(&mut runner);
-        let WaitingFor::PayManaAbilityMana { options, .. } = &waiting_for else {
-            panic!("CR 107.4e: the pinned {{C}} can pay either half, got {waiting_for:?}");
-        };
-        let mut sorted = options.clone();
-        sorted.sort();
-        let mut expected = vec![vec![U], vec![B]];
-        expected.sort();
-        assert_eq!(sorted, expected, "both halves are offered: {options:?}");
-        let waiting_for = act(
-            &mut runner,
-            GameAction::PayManaAbilityMana {
-                payment: vec![answer],
-            },
-        );
-        assert!(is_priority(&waiting_for), "{answer:?}: {waiting_for:?}");
-        assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
-
-        let floating: Vec<ManaPipId> = runner.state().players[P0.0 as usize]
-            .mana_pool
-            .units()
-            .map(|unit| unit.pip_id)
-            .collect();
-        assert!(
-            !floating.contains(&colorless),
-            "{answer:?}: CR 118.3a: the pinned {{C}} paid {{U/B}}"
-        );
-        assert!(
-            floating.contains(&blue) && floating.contains(&black),
-            "{answer:?}: the unpinned {{U}} and {{B}} stay"
-        );
-        assert_eq!(pool(&runner), mana(&[(U, 3), (B, 1)]), "{answer:?}");
-    }
-}
-
-/// CR 609.4b + CR 107.4c + CR 118.3a + CR 702.33a: the bound of the row above.
-/// Mycosynth Lattice lets any mana pay a colored cost, but a `{C}` "can be paid
-/// only with one colorless mana". Sowing Mycospawn ("Kicker {1}{C}") kicked
-/// costs {4}{G}{C}, its `{G}` paid before the kicker's `{C}`. With one {C}
-/// floating and pinned, the pin pays the `{C}` it is needed for, not the
-/// `{G}`: the manual payment completes, and the surplus {U} stays.
-#[test]
-fn a_pinned_colorless_unit_under_mycosynth_lattice_is_kept_for_an_owed_colorless_cost() {
-    let mut scenario = scenario_at_main();
-    add(&mut scenario, P0, "Mycosynth Lattice", Zone::Battlefield);
-    let mycospawn = add(&mut scenario, P0, "Sowing Mycospawn", Zone::Hand);
-    let mut lands = vec![
-        add(&mut scenario, P0, "Wastes", Zone::Battlefield),
-        add(&mut scenario, P0, "Forest", Zone::Battlefield),
-    ];
-    for _ in 0..5 {
-        lands.push(add(&mut scenario, P0, "Island", Zone::Battlefield));
-    }
-    let mut runner = build(scenario);
-    flush_layers(runner.state_mut());
-    for land in lands {
-        float(&mut runner, land);
-    }
-    assert_eq!(
-        pool(&runner),
-        mana(&[(ManaType::Colorless, 1), (G, 1), (U, 5)]),
-        "reach guard"
-    );
-    let colorless = pip_of(&runner, ManaType::Colorless);
-
-    let card_id = runner.state().objects[&mycospawn].card_id;
-    let waiting_for = act(
-        &mut runner,
-        GameAction::CastSpell {
-            object_id: mycospawn,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Manual,
-        },
-    );
-    assert!(
-        matches!(waiting_for, WaitingFor::OptionalCostChoice { .. }),
-        "reach guard: the kicker is offered, got {waiting_for:?}"
-    );
-    let waiting_for = act(&mut runner, GameAction::DecideOptionalCost { index: 0 });
-    assert!(
-        is_mana_payment(&waiting_for),
-        "reach guard: the kicked manual cast waits in its payment, got {waiting_for:?}"
-    );
-    let waiting_for = pin(&mut runner, colorless);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    assert_eq!(
-        runner
-            .state()
-            .pending_cast
-            .as_ref()
-            .map(|cast| cast.pinned_pool_units.clone()),
-        Some(vec![colorless]),
-        "reach guard: the {{C}} is pinned for the spell"
-    );
-
-    let waiting_for = pass(&mut runner);
-    assert!(
-        !is_mana_payment(&waiting_for),
-        "CR 601.2h: the pool pays {{4}}{{G}}{{C}}, the pinned {{C}} paying the {{C}}: \
-         got {waiting_for:?}"
-    );
-    assert!(
-        runner
-            .state()
-            .stack
-            .iter()
-            .any(|entry| entry.id == mycospawn),
-        "the kicked Mycospawn is cast"
-    );
-    assert_eq!(
-        pool(&runner),
-        mana(&[(U, 1)]),
-        "the pinned {{C}} paid the kicker's {{C}} and the {{G}} paid {{G}}; one {{U}} stays"
+        "the answered {{U}} paid {{U/B}}"
     );
 }
 
@@ -1267,6 +1076,78 @@ fn a_manual_sibling_is_offered_for_a_costed_land_and_not_for_a_basic() {
         offered_surfaces(&runner, &stamped(&plains_tap, CastPaymentMode::Manual)).is_empty(),
         "a basic land's tap has no manual sibling"
     );
+}
+
+/// CR 605.3a: a land tap paid automatically in every mode (Sunken Ruins'
+/// `{U/B}`, Arena of Glory's `{R}`) gets no manual sibling in the interaction
+/// view, and its lone choice carries no payment mode. Overflowing Basin's `{1}`
+/// on the same board keeps both, and the Ruins' "{T}: Add {C}." and a Plains,
+/// with no mana in their costs, have neither.
+#[test]
+fn a_fenced_land_tap_has_no_manual_sibling() {
+    let mut scenario = scenario_at_main();
+    let basin = add(&mut scenario, P0, "Overflowing Basin", Zone::Battlefield);
+    let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
+    let arena = add(&mut scenario, P0, "Arena of Glory", Zone::Battlefield);
+    let plains = add(&mut scenario, P0, "Plains", Zone::Battlefield);
+    let floated =
+        ["Island", "Swamp", "Mountain"].map(|name| add(&mut scenario, P0, name, Zone::Battlefield));
+    let mut runner = build(scenario);
+    for land in floated {
+        float(&mut runner, land);
+    }
+    assert_eq!(
+        pool(&runner),
+        mana(&[(U, 1), (B, 1), (R, 1)]),
+        "reach guard"
+    );
+
+    let ruins_taps = offered_mana_paying_taps(&runner, ruins);
+    assert!(
+        ruins_taps.contains(&ruins_blue_blue_tap(&runner, ruins)),
+        "reach guard: the Ruins' {{U/B}} rows are offered: {ruins_taps:?}"
+    );
+    let arena_taps = offered_mana_paying_taps(&runner, arena);
+    assert_eq!(
+        arena_taps.len(),
+        1,
+        "reach guard: the Arena offers {{R}}{{R}}"
+    );
+    for tap in ruins_taps.iter().chain(&arena_taps) {
+        let auto = offered_surfaces(&runner, tap);
+        assert_eq!(auto.len(), 1, "the automatic tap is offered: {tap:?}");
+        assert!(
+            payment_modes(&auto[0]).is_empty(),
+            "a land tap paid automatically in every mode carries no payment mode: {:?}",
+            auto[0]
+        );
+        assert!(
+            offered_surfaces(&runner, &stamped(tap, CastPaymentMode::Manual)).is_empty(),
+            "no manual sibling: {tap:?}"
+        );
+    }
+
+    let basin_tap = offered_costed_tap(&runner, basin);
+    let auto = offered_surfaces(&runner, &basin_tap);
+    let manual = offered_surfaces(&runner, &stamped(&basin_tap, CastPaymentMode::Manual));
+    assert_eq!(auto.len(), 1, "the Basin's tap has an automatic candidate");
+    assert_eq!(manual.len(), 1, "the Basin's tap has a manual sibling");
+    assert_eq!(payment_modes(&auto[0]), ["auto"], "{:?}", auto[0]);
+    assert_eq!(payment_modes(&manual[0]), ["manual"], "{:?}", manual[0]);
+
+    let colorless_tap = offered_taps(&runner, ruins)
+        .into_iter()
+        .find(|tap| !ruins_taps.contains(tap))
+        .expect("reach guard: the Ruins offer {T}: Add {C}");
+    for tap in [colorless_tap, offered_tap(&runner, plains)] {
+        let auto = offered_surfaces(&runner, &tap);
+        assert_eq!(auto.len(), 1, "reach guard: the tap is offered: {tap:?}");
+        assert!(payment_modes(&auto[0]).is_empty(), "{:?}", auto[0]);
+        assert!(
+            offered_surfaces(&runner, &stamped(&tap, CastPaymentMode::Manual)).is_empty(),
+            "no manual sibling: {tap:?}"
+        );
+    }
 }
 
 /// CR 605.3a + CR 117.1d + CR 118.3a: a manual Overflowing Basin tapped inside a
