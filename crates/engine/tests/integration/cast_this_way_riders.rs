@@ -257,56 +257,6 @@ fn announce_spell(
 
 // The historical export is the fixture authority for printed card data. Use
 // the live parser for the changed abilities while retaining that printed face.
-fn add_reparsed_card(
-    scenario: &mut GameScenario,
-    db: &CardDatabase,
-    name: &str,
-    zone: Zone,
-) -> ObjectId {
-    use engine::database::synthesis::synthesize_all;
-    use engine::parser::oracle::parse_oracle_text;
-
-    let mut face = db
-        .get_face_by_name(name)
-        .expect("printed card fixture")
-        .clone();
-    let keyword_names = face
-        .keywords
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let types = face
-        .card_type
-        .core_types
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let parsed = parse_oracle_text(
-        face.oracle_text.as_deref().expect("printed Oracle text"),
-        &face.name,
-        &keyword_names,
-        &types,
-        &face.card_type.subtypes,
-    );
-    face.abilities = parsed.abilities;
-    face.triggers = parsed.triggers;
-    face.static_abilities = parsed.statics;
-    face.replacements = parsed.replacements;
-    face.modal = parsed.modal;
-    face.additional_cost = parsed.additional_cost;
-    face.casting_restrictions = parsed.casting_restrictions;
-    face.casting_options = parsed.casting_options;
-    face.solve_condition = parsed.solve_condition;
-    face.strive_cost = parsed.strive_cost;
-    synthesize_all(&mut face);
-    let json = serde_json::to_string(&std::collections::BTreeMap::from([(
-        name.to_lowercase(),
-        face,
-    )]))
-    .expect("encode freshly parsed face");
-    let refreshed = CardDatabase::from_json_str(&json).expect("load freshly parsed face");
-    scenario.add_real_card(P0, name, zone, &refreshed)
-}
 
 fn daredevil_grant() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let db = fixture();
@@ -323,7 +273,7 @@ fn daredevil_grant() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
         P1,
         &[ManaType::Colorless, ManaType::Blue, ManaType::Blue],
     );
-    let daredevil = add_reparsed_card(&mut scenario, db, "Dire Fleet Daredevil", Zone::Hand);
+    let daredevil = scenario.add_real_card(P0, "Dire Fleet Daredevil", Zone::Hand, db);
     let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Graveyard, db);
     scenario.add_real_card(P1, "Shock", Zone::Graveyard, db);
     let cancel = scenario.add_real_card(P1, "Cancel", Zone::Hand, db);
@@ -413,7 +363,7 @@ fn mission_briefing_grant(plain_grant: bool) -> BriefingGame {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     seed_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Blue]);
-    let briefing = add_reparsed_card(&mut scenario, db, "Mission Briefing", Zone::Hand);
+    let briefing = scenario.add_real_card(P0, "Mission Briefing", Zone::Hand, db);
     let discard = scenario.add_real_card(P0, "Island", Zone::Hand, db);
     scenario.add_real_card(P0, "Island", Zone::Hand, db);
     let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
@@ -829,12 +779,7 @@ fn nita_grants_a_foreign_spell_and_its_redirect() {
         P0,
         &[ManaType::Colorless, ManaType::Colorless, ManaType::White],
     );
-    let nita = add_reparsed_card(
-        &mut scenario,
-        db,
-        "Nita, Forum Conciliator",
-        Zone::Battlefield,
-    );
+    let nita = scenario.add_real_card(P0, "Nita, Forum Conciliator", Zone::Battlefield, db);
     let sacrifice = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Graveyard, db);
     let mut runner = scenario.build();
@@ -878,12 +823,7 @@ fn quintorius_casts_a_linked_card_and_puts_it_on_the_bottom() {
     let db = fixture();
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PostCombatMain);
-    let quintorius = add_reparsed_card(
-        &mut scenario,
-        db,
-        "Quintorius, Loremaster",
-        Zone::Battlefield,
-    );
+    let quintorius = scenario.add_real_card(P0, "Quintorius, Loremaster", Zone::Battlefield, db);
     let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Graveyard, db);
     scenario.add_real_card(P0, "Shock", Zone::Graveyard, db);
     let mountain = scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
