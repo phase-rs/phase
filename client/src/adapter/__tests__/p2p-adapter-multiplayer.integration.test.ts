@@ -121,7 +121,12 @@ afterEach(() => {
   engine.clear_game_state();
 });
 
-it.each(["credential arrives after close", "challenge arrives during storage read"] as const)(
+it.each([
+  "credential arrives after close",
+  "credential arrives after the first close write fails",
+  "challenge arrives during storage read",
+  "challenge arrives before expiry and storage returns after expiry",
+] as const)(
   "answers when %s before the first admission", async (scenario) => {
     // Keep the storage/transport ordering independent of the printing lookup budget.
     vi.spyOn(deckSubmission, "submitDeckList").mockImplementation(async (deck) => deck);
@@ -153,12 +158,27 @@ it.each(["credential arrives after close", "challenge arrives during storage rea
     let recovery: Promise<string | null> | undefined;
     let guest: P2PGuestAdapter | undefined;
     try {
-      await predecessor.initialize();
-      await predecessor.terminateGame();
+      const failedCloseWrite = scenario === "credential arrives after the first close write fails";
+      if (failedCloseWrite) {
+        expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
+        const save = vi.spyOn(gamePersistence, "saveDraftRoomHostStrict")
+          .mockRejectedValueOnce(new Error("First close write failed"));
+        await expect(predecessor.terminateGame()).rejects.toThrow("First close write failed");
+        expect(save).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ draftRoom: expect.objectContaining({ closed: true }) }), expect.any(Function),
+        );
+        save.mockRestore();
+        expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
+        expect(gamePersistence.hasRetainedDraftRoomClosure(gameId, admission.binding.lifetime)).toBe(true);
+      } else {
+        await predecessor.initialize();
+        await predecessor.terminateGame();
+      }
       const closed = await gamePersistence.loadP2PHostSessionStrict(gameId);
-      expect(closed).toMatchObject({ draftRoom: { closed: true }, gameStarted: false });
-      expect(closed?.playerTokens[1]).toBeUndefined();
-      if (!closed?.draftRoom) throw new Error("Expected a retained closure");
+      if (!failedCloseWrite) {
+        expect(closed).toMatchObject({ draftRoom: { closed: true }, gameStarted: false });
+        expect(closed?.playerTokens[1]).toBeUndefined();
+      }
 
       const identity = {
         hostPeerId: coordinator.id, roomCode: "ABCDE",
@@ -174,8 +194,14 @@ it.each(["credential arrives after close", "challenge arrives during storage rea
       const tokenKey = `${owner.capabilityId}:${gameId}:${admission.binding.lifetime}`;
       expect(await loadP2PSession(tokenKey)).toBeNull();
 
-      const pendingRead = scenario === "challenge arrives during storage read";
+      const crossesExpiry = scenario === "challenge arrives before expiry and storage returns after expiry";
+      const pendingRead = crossesExpiry || scenario === "challenge arrives during storage read";
       if (pendingRead) vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      const recoverUntil = closed?.draftRoom?.recoverUntil;
+      if (crossesExpiry) {
+        if (recoverUntil === undefined) throw new Error("Expected a retained deadline");
+        vi.setSystemTime(recoverUntil - 500);
+      }
       const signaling = Object.assign(new EventEmitter(), {
         id: peerId, destroyed: false, disconnected: false,
         destroy: vi.fn(() => { signaling.destroyed = true; signaling.emit("close"); }),
@@ -230,6 +256,11 @@ it.each(["credential arrives after close", "challenge arrives during storage rea
         const firstFrames = await guestWire.getSentMessages();
         expect(firstFrames).toEqual([{ type: "draft_room_challenge", challenge: expect.any(String) }]);
         expect(await pair.host.getSentMessages()).toEqual([]);
+        if (crossesExpiry) {
+          expect(Date.now()).toBeLessThan(recoverUntil!);
+          await vi.advanceTimersByTimeAsync(recoverUntil! - Date.now() + 1);
+          expect(Date.now()).toBeGreaterThan(recoverUntil!);
+        }
         resumeRead?.();
         await initializing;
         await vi.waitFor(() => expect(pair.host.sent).toContainEqual(expect.objectContaining({

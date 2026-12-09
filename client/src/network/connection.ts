@@ -446,6 +446,7 @@ export function peerIdForRoom(roomId: string): string {
 /** A first frame received before the host installed its admission handler. */
 export interface BufferedGuestFrame {
   data: unknown;
+  receivedAt: number;
 }
 
 export type GuestConnectionHandler = (conn: TransportConnection, firstFrame?: BufferedGuestFrame) => void;
@@ -640,7 +641,7 @@ export async function hostRoom(
       if (guestHandlers.size === 0) {
         let firstFrame: BufferedGuestFrame | undefined;
         const capture = (data: unknown) => {
-          firstFrame = { data };
+          firstFrame = { data, receivedAt: Date.now() };
           conn.off("data", capture);
         };
         if (options.bufferGuestFirstFrame) conn.on("data", capture);

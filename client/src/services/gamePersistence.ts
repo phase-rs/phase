@@ -559,16 +559,25 @@ function draftRoomClosureKey(gameId: string, lifetime: string): string {
   return `phase-draft-room-close:${JSON.stringify([gameId, lifetime])}`;
 }
 
-export function retainDraftRoomClosure(gameId: string, lifetime: string): void {
-  localStorage.setItem(draftRoomClosureKey(gameId, lifetime), "closed");
+export function retainDraftRoomClosure(gameId: string, lifetime: string, recoverUntil: number): void {
+  const key = draftRoomClosureKey(gameId, lifetime);
+  if (localStorage.getItem(key) === null) localStorage.setItem(key, String(recoverUntil));
+}
+
+function readDraftRoomClosure(gameId: string, lifetime: string): number | null | undefined {
+  try {
+    const stored = localStorage.getItem(draftRoomClosureKey(gameId, lifetime));
+    if (stored === "closed") return null; // Legacy fence without a deadline.
+    if (!stored) return undefined;
+    const recoverUntil = Number(stored);
+    return Number.isSafeInteger(recoverUntil) ? recoverUntil : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function hasRetainedDraftRoomClosure(gameId: string, lifetime: string): boolean {
-  try {
-    return localStorage.getItem(draftRoomClosureKey(gameId, lifetime)) === "closed";
-  } catch {
-    return false;
-  }
+  return readDraftRoomClosure(gameId, lifetime) !== undefined;
 }
 
 export function loadDraftRoomHostSessionStrict(gameId: string): Promise<PersistedP2PHostSession | null> {
@@ -592,7 +601,7 @@ export function assertDraftRoomHostBinding(
 type DraftRoomHostStart =
   | { type: "fresh" }
   | { type: "unavailable" }
-  | { type: "closed"; session: PersistedP2PHostSession | null }
+  | { type: "closed"; session: PersistedP2PHostSession | null; recoverUntil: number | null }
   | { type: "resume"; session: PersistedP2PHostSession; state: PersistedGameState | null };
 
 export function loadDraftRoomHostStartStrict(
@@ -608,15 +617,23 @@ export function loadDraftRoomHostStartStrict(
     assertLease();
     const session = await loadP2PHostSessionStrict(gameId);
     if (session) assertDraftRoomHostBinding(session, room, roomCode);
-    const closed = () => session?.draftRoom?.closed || hasRetainedDraftRoomClosure(gameId, room.binding.lifetime);
+    const closedDecision = (): DraftRoomHostStart | undefined => {
+      const retained = readDraftRoomClosure(gameId, room.binding.lifetime);
+      if (session?.draftRoom?.closed || retained !== undefined) {
+        return { type: "closed", session, recoverUntil: session?.draftRoom?.recoverUntil ?? retained ?? null };
+      }
+      return undefined;
+    };
     assertLease();
-    if (closed()) return { type: "closed", session };
+    const closed = closedDecision();
+    if (closed) return closed;
     if (!session) return { type: "fresh" };
 
     const state = session.gameStarted ? await loadGameStrict(gameId) : null;
     const terminal = await loadP2PTerminalResult(session.sessionKey);
     assertLease();
-    if (closed()) return { type: "closed", session };
+    const closedAfterRead = closedDecision();
+    if (closedAfterRead) return closedAfterRead;
     if (terminal) return { type: "unavailable" };
     if (session.gameStarted && !state) throw new Error("Draft room is missing its game checkpoint");
     return { type: "resume", session, state };

@@ -1840,6 +1840,7 @@ export class P2PHostAdapter implements EngineAdapter {
   /** A closed reservation can answer first contact without claiming the engine. */
   private draftCloseHandoff: {
     guestTokens: ReadonlySet<string>;
+    recoverUntil: number;
     acceptUntil: number;
     admissions: Map<PeerSession, ReturnType<typeof setTimeout>>;
     finished: Promise<void>;
@@ -2760,7 +2761,7 @@ export class P2PHostAdapter implements EngineAdapter {
       if (start.type === "closed") {
         this.draftRoomUnavailable = true;
         if (start.session) this.sessionKey = start.session.sessionKey;
-        const remaining = (start.session?.draftRoom?.recoverUntil ?? Date.now()) - Date.now();
+        const recoverUntil = start.recoverUntil ?? -Infinity;
         let finish!: () => void;
         const finished = new Promise<void>((resolve) => { finish = resolve; });
         const guestTokens = new Set<string>();
@@ -2768,8 +2769,8 @@ export class P2PHostAdapter implements EngineAdapter {
           if (seat !== "0") guestTokens.add(token);
         }
         // Convert the persisted wall-clock deadline into a local elapsed-time budget.
-        const acceptUntil = performance.now() + remaining;
-        this.draftCloseHandoff = { guestTokens, acceptUntil, admissions: new Map(), finished, finish };
+        const acceptUntil = performance.now() + (recoverUntil - Date.now());
+        this.draftCloseHandoff = { guestTokens, recoverUntil, acceptUntil, admissions: new Map(), finished, finish };
       } else if (start.type === "resume") {
         const { session, state } = start;
         this.isResume = true;
@@ -2994,9 +2995,14 @@ export class P2PHostAdapter implements EngineAdapter {
       return;
     }
     const handoff = this.draftCloseHandoff;
-    if (handoff && performance.now() >= handoff.acceptUntil) {
-      conn.close();
-      return;
+    if (handoff) {
+      const expired = firstFrame
+        ? firstFrame.receivedAt >= handoff.recoverUntil
+        : performance.now() >= handoff.acceptUntil;
+      if (expired) {
+        conn.close();
+        return;
+      }
     }
     traceAdapter("Host", "handle-new-connection", { connOpen: conn.open });
     // Reconnect path: the first message determines whether this is a fresh
@@ -5539,7 +5545,7 @@ export class P2PHostAdapter implements EngineAdapter {
           let intentFailure: { error: unknown } | undefined;
           if (this.gameId) {
             try {
-              retainDraftRoomClosure(this.gameId, this.draftRoom.binding.lifetime);
+              retainDraftRoomClosure(this.gameId, this.draftRoom.binding.lifetime, this.draftRoomDeadline);
               retainedCloseIntent = true;
             } catch (error) {
               intentFailure = { error };
