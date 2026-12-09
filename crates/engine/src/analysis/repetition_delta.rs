@@ -616,7 +616,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         delayed_triggers,
         tracked_object_sets,
         next_tracked_set_id,
-        chain_tracked_set_id,
+        // CR 608.2c: no command records the chain's tracked set, and between resolutions it is
+        // the last resolution's residue.
+        chain_tracked_set_id: _,
         return_result_frames,
         active_return_result_occurrence,
         next_return_result_occurrence_id,
@@ -971,7 +973,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         cancelled_casts, pending_activations, pending_trigger, pending_trigger_firing,
         pending_trigger_event_batch, pending_trigger_entry, deferred_triggers,
         pending_trigger_order, consumed_before_priority_trigger_events, exile_links,
-        paradigm_primed, delayed_triggers, next_tracked_set_id, chain_tracked_set_id,
+        paradigm_primed, delayed_triggers, next_tracked_set_id,
         return_result_frames, active_return_result_occurrence, next_return_result_occurrence_id,
         resolving_modal_instruction, extra_turns, extra_turn_sequence_anchor, turns_to_skip,
         pending_combat_phase_skips, combat_phase_skip_next_turn, scheduled_turn_controls,
@@ -3508,7 +3510,8 @@ impl AdvanceOperands for PinnedDecision {
             | Self::MayChoice { .. }
             | Self::UnlessBreak { .. }
             | Self::ConvokeTaps { .. }
-            | Self::ManaColor { .. } => {}
+            | Self::ManaColor { .. }
+            | Self::CleanupDiscard { .. } => {}
         }
     }
 }
@@ -14338,6 +14341,19 @@ mod tests {
         for (name, watches, charge, repeats) in legs {
             assert_eq!(segment(watches, charge).repeats(), repeats, "{name}");
         }
+    }
+
+    /// CR 608.2c: the chain's tracked set is between-resolution residue, while the arena stays
+    /// compared.
+    #[test]
+    fn repetition_ignores_the_chain_tracked_set_but_not_the_arena() {
+        let base = GameState::new_two_player(7);
+        let mut chain = base.clone();
+        chain.chain_tracked_set_id = Some(crate::types::identifiers::TrackedSetId(3));
+        assert!(repetition_states_equal(&base, &chain));
+        let mut arena = base.clone();
+        arena.next_tracked_set_id += 1;
+        assert!(!repetition_states_equal(&base, &arena));
     }
 
     /// CR 704.5a + CR 732.2a: the foreign scope names the holder's elimination, not an

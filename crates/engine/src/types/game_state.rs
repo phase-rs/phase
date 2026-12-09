@@ -47208,6 +47208,37 @@ impl GameState {
         self.next_timestamp = self.next_timestamp.max(timestamp.saturating_add(1));
     }
 
+    /// CR 603.5 + CR 400.7e: whether `source` is the object a zone-change trigger on its own source,
+    /// `definition_ref`, moved and found in the public zone it moved to, with no later move: the
+    /// live object carries that occurrence as such a trigger, and the record of the move from the
+    /// referenced incarnation has `source` as its live successor.
+    fn is_own_move_successor(
+        &self,
+        source: &crate::game::game_object::GameObject,
+        definition_ref: &TriggerDefinitionRef,
+    ) -> bool {
+        source.incarnation != definition_ref.source.incarnation
+            && source.trigger_definitions.iter_all().any(|entry| {
+                entry.occurrence == definition_ref.occurrence
+                    && entry.definition.mode == crate::types::triggers::TriggerMode::ChangesZone
+                    && entry.definition.valid_card == Some(TargetFilter::SelfRef)
+                    && entry.definition.destination == Some(source.zone)
+            })
+            && self.zone_changes_this_turn.iter().any(|record| {
+                record.object_id == source.id
+                    && record
+                        .trigger_source_context()
+                        .is_some_and(|context| context.identity.reference == definition_ref.source)
+                    && crate::types::ability::zone_change_record_has_live_successor(
+                        self,
+                        record,
+                        record.to_zone,
+                        source.zone,
+                        None,
+                    )
+            })
+    }
+
     /// CR 603.5: Derive the only same-card selector the engine may issue for a
     /// live optional-trigger prompt. Every provenance or identity mismatch
     /// fails closed; clients only receive availability, never this selector.
@@ -47222,12 +47253,12 @@ impl GameState {
             return None;
         }
         let source = self.objects.get(&key.source_id)?;
-        if source.incarnation != definition_ref.source.incarnation
-            || !source
+        let carries = source.incarnation == definition_ref.source.incarnation
+            && source
                 .trigger_definitions
                 .iter_all()
-                .any(|entry| source.trigger_definition_ref(entry) == *definition_ref)
-        {
+                .any(|entry| source.trigger_definition_ref(entry) == *definition_ref);
+        if !carries && !self.is_own_move_successor(source, definition_ref) {
             return None;
         }
         let (printed_ref, printed_occurrence) = match &definition_ref.occurrence {
@@ -51996,6 +52027,7 @@ impl GameState {
             | ChoicePoint::ConvokeTaps
             | ChoicePoint::Mode
             | ChoicePoint::UnlessBreak
+            | ChoicePoint::CleanupDiscard
             // CR 115.1: a defender is chosen, not targeted, so it is no `AnnouncedTarget` count.
             | ChoicePoint::AttackTarget => return self.tally_loop_decision(answer),
         };

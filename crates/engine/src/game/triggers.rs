@@ -12463,7 +12463,8 @@ fn queued_triggers_continue_chosen_order(
                 | PinnedDecision::MayChoice { .. }
                 | PinnedDecision::UnlessBreak { .. }
                 | PinnedDecision::ManaColor { .. }
-                | PinnedDecision::ConvokeTaps { .. } => false,
+                | PinnedDecision::ConvokeTaps { .. }
+                | PinnedDecision::CleanupDiscard { .. } => false,
             })
     })
 }
@@ -12628,7 +12629,8 @@ fn apply_trigger_order_template(
                 | PinnedDecision::ManaColor { .. }
                 // CR 601.2h: a convoke cost-payment pin is a CR 732.2a loop-choice
                 // template pin, never a CR 603.3b trigger-ordering pin.
-                | PinnedDecision::ConvokeTaps { .. } => None,
+                | PinnedDecision::ConvokeTaps { .. }
+                | PinnedDecision::CleanupDiscard { .. } => None,
             })
             .collect(),
         // A covering template exists but isn't persistent, or none at all ⇒ prompt.

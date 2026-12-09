@@ -1,6 +1,8 @@
 //! CR 732.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
 
-use engine::analysis::decision_template::{IterationCount, PinnedDecision, ReplayMode};
+use engine::analysis::decision_template::{
+    ChoicePoint, DecisionPointKind, IterationCount, PinnedDecision, ReplayMode,
+};
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
@@ -39,7 +41,8 @@ use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     AutoMayChoice, CastPaymentMode, GameEnd, GameState, LoopDetectionMode, ManaChoice,
-    MayTriggerAutoChoiceSelector, PersistedGameState, StackEntryKind, WaitingFor,
+    MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PersistedGameState, StackEntryKind,
+    WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -60,7 +63,7 @@ use engine::types::zones::Zone;
 use crate::food_chain_board::{self, BoardCMember};
 use crate::loop_period_remade_token_source::{markers, take_recorded};
 use crate::play_trace::{
-    ability, activate, altar_board, cast, chooses_color, is_offer, names, place, settle,
+    ability, activate, altar_board, answer, cast, chooses_color, is_offer, names, place, settle,
 };
 use crate::support::shared_card_db;
 
@@ -2596,13 +2599,14 @@ fn four_seat_altar_offer(
 /// dealt to this creature instead.") takes Prankster's damage in its controller's place until a
 /// seventh destroys it (CR 614.1a + CR 704.5g), so Prankster leaves the Giant's seat after the hits
 /// it survives while Blood Artist drains that seat first: 32 under P3 with the record aimed at P1,
-/// and 32 under P1 or P2 aimed there, the Giant already marked once. Beside P1's Fiendish Duo,
-/// Prankster's damage at P3 meets the Duo's doubling and the Giant's redirection and P3 orders them
-/// (CR 616.1): the offer names the Giant first, which reaches 32 where the Duo first reaches 31, and
-/// P3 may shorten where it would order them otherwise (CR 732.2b). With P1 at 12 and the Giant under
-/// P3, P1 leaves at 15, before the Giant's seat, and Prankster moves on when P1 leaves: 28.
+/// and 32 under P1 or P2 aimed there, the Giant already marked once. Beside P1's Fiendish Duo, the
+/// route reaches P3 after P1 has left, and the Duo leaves with P1 (CR 800.4a), so Prankster's damage
+/// at P3 meets the Giant alone and no replacement order is named: 32. With P1 at 12 and the Giant
+/// under P3, P1 leaves at 15, before the Giant's seat, and Prankster moves on when P1 leaves: 28.
 /// The record aims at one seat alone, so its own declaration reaches that seat's departure: 19, 9
-/// when both slots take 1, 6 when P1 or P2 takes 3, or 5 when the Giant shares that seat.
+/// when both slots take 1, or 6 when P1 or P2 takes 3. When the Giant shares that seat, its death
+/// (CR 704.5g) triggers Blood Artist and Prankster once more in a repetition, and the declaration
+/// answers them with their sources' pins, so it reaches 32 and no suggestion is published.
 #[test]
 fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
     let Some(db) = shared_card_db() else { return };
@@ -2729,8 +2733,7 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             end,
         );
     }
-    let giant_first: &[(&str, u8)] = &[("Palisade Giant", 0), ("Fiendish Duo", 1)];
-    for (placements, starting, aim, frame, count, own, end, orders) in [
+    for (placements, starting, aim, frame, count, own, end) in [
         (
             &[(P3, "Palisade Giant")][..],
             &[][..],
@@ -2739,7 +2742,6 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             32,
             9,
             [53, 0, 0, 0],
-            &[][..],
         ),
         (
             &[(P1, "Palisade Giant")][..],
@@ -2747,9 +2749,8 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             P1,
             [21, 19, 20, 20],
             32,
-            5,
+            32,
             [53, 0, 0, 0],
-            &[][..],
         ),
         (
             &[(P2, "Palisade Giant")][..],
@@ -2757,9 +2758,8 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             P2,
             [21, 20, 19, 20],
             32,
-            5,
+            32,
             [53, 0, 0, 0],
-            &[][..],
         ),
         (
             &[(P3, "Palisade Giant"), (P1, "Fiendish Duo")][..],
@@ -2769,7 +2769,6 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             32,
             9,
             [53, 0, 0, 0],
-            giant_first,
         ),
         (
             &[(P3, "Palisade Giant")][..],
@@ -2779,36 +2778,29 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             28,
             5,
             [49, 0, 0, 0],
-            &[][..],
         ),
     ] {
         let label = format!("{placements:?} {starting:?}, aim {aim:?}");
         let mut runner =
             four_seat_altar_offer(db, prankster_artist, placements, None, starting, aim);
-        let WaitingFor::LoopShortcut { schema, .. } = &runner.state().waiting_for else {
+        let WaitingFor::LoopShortcut {
+            schema,
+            declaration,
+            ..
+        } = &runner.state().waiting_for
+        else {
             panic!("{label}: no offer: {:?}", latest_verdict(runner.state()));
         };
-        let positions = orders.len() as u8;
         assert_eq!(
             replacement_places(
                 runner.state(),
                 schema
-                    .suggested_declaration
-                    .as_ref()
-                    .map_or(&[][..], |suggestion| &suggestion.decisions),
+                    .suggestion(declaration.as_ref())
+                    .map_or(&[][..], |declared| &declared.decisions),
                 &schema.points,
             ),
-            (
-                orders
-                    .iter()
-                    .map(|&(name, pos)| (name.to_string(), pos))
-                    .collect(),
-                orders
-                    .iter()
-                    .map(|&(name, pos)| (name.to_string(), pos, positions))
-                    .collect(),
-            ),
-            "{label}: the suggestion's replacement order and its published points"
+            (Vec::new(), Vec::new()),
+            "{label}: no replacement order is declared or published"
         );
         assert_suggestion_wins(&mut runner, &label, 2, frame, count, None, own, end);
     }
@@ -2855,8 +2847,8 @@ fn replacement_places(
 
 /// Asserts the offer standing in `runner` (`label`) at its frame — `stack` triggers, lives `frame`
 /// — publishes `count` with P0 winning beside its own declaration's `own`, with `bound` as its
-/// repetition bound where given, and that taking its suggestion at `count` ends the game
-/// once with P0 the winner at lives `end`.
+/// repetition bound where given, and that taking its suggestion, or its own declaration where none
+/// is published, at `count` ends the game once with P0 the winner at lives `end`.
 #[allow(clippy::too_many_arguments)]
 fn assert_suggestion_wins(
     runner: &mut GameRunner,
@@ -2900,9 +2892,9 @@ fn assert_suggestion_wins(
         "{label}"
     );
     let suggestion = schema
-        .suggested_declaration
-        .clone()
-        .unwrap_or_else(|| panic!("{label}: a suggestion"));
+        .suggestion(declaration.as_ref())
+        .cloned()
+        .unwrap_or_else(|| panic!("{label}: a declaration"));
     assert_eq!(
         suggestion.replay,
         ReplayMode::Scheduled {
@@ -2953,28 +2945,102 @@ fn take_suggestion(runner: &mut GameRunner) -> Vec<GameEvent> {
     events
 }
 
-/// P0's four-seat Altar loop with Blood Artist and Spiteful Prankster, Palisade Giant under P3 and
-/// Fiendish Duo under P1, every trigger aimed at P1, at its offer.
-fn giant_and_duo_offer(db: &CardDatabase) -> GameRunner {
-    four_seat_altar_offer(
+/// P0's four-seat Altar loop with Blood Artist and Spiteful Prankster, two Palisade Giants under P2,
+/// one under P3 and Fiendish Duo under P1, every trigger aimed at P1, at its offer, with the order
+/// its own declaration places as published candidates name them. The offer counts 37 with P0
+/// winning and publishes no suggestion; the declaration names P2's order as the confirmer met it
+/// while P1 lived (CR 616.1): both of P2's Giants, then the Duo.
+fn giants_and_duo_offer(db: &CardDatabase) -> (GameRunner, Vec<(String, String)>) {
+    let runner = four_seat_altar_offer(
         db,
         &["Blood Artist", "Spiteful Prankster"],
-        &[(P3, "Palisade Giant"), (P1, "Fiendish Duo")],
+        &[
+            (P2, "Palisade Giant"),
+            (P2, "Palisade Giant"),
+            (P3, "Palisade Giant"),
+            (P1, "Fiendish Duo"),
+        ],
         None,
         &[],
         P1,
-    )
+    );
+    let offered = runner.state();
+    assert_eq!(
+        (offered.stack.len(), lives(offered)),
+        (2, vec![21, 18, 20, 20]),
+        "reach: the triggers stand at the offer frame"
+    );
+    let WaitingFor::LoopShortcut {
+        schema,
+        predicted_winner,
+        declaration,
+        ..
+    } = &offered.waiting_for
+    else {
+        panic!("no offer: {:?}", latest_verdict(offered));
+    };
+    assert_eq!(
+        (
+            &schema.iteration_count,
+            *predicted_winner,
+            schema.suggested_declaration.is_none()
+        ),
+        (&IterationCount::Fixed(37), Some(P0), true)
+    );
+    let declaration = declaration.as_ref().expect("the offer's own declaration");
+    assert_eq!(
+        declaration.replay,
+        ReplayMode::Scheduled {
+            count: IterationCount::Fixed(37)
+        }
+    );
+    let order = declared_order(offered, declaration);
+    assert_eq!(
+        order
+            .iter()
+            .map(|(seat, (_, name))| (*seat, name.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (P2, "Palisade Giant"),
+            (P2, "Palisade Giant"),
+            (P1, "Fiendish Duo")
+        ],
+        "P2's order, its Giants first"
+    );
+    assert_ne!(order[0].1, order[1].1, "both of P2's Giants are placed");
+    let stated = order.into_iter().map(|(_, named)| named).collect();
+    (runner, stated)
 }
 
-/// The object on `state`'s battlefield named `name` under `controller`, as a published candidate
-/// names it.
-fn object_named(state: &GameState, name: &str, controller: PlayerId) -> (String, String) {
-    let (id, _) = state
-        .objects
+/// The CR 616.1 replacement order `declaration` pins, in place order, as each placed object's
+/// controller and the reference and name a published candidate gives it.
+fn declared_order(
+    state: &GameState,
+    declaration: &engine::analysis::decision_template::DecisionTemplate,
+) -> Vec<(PlayerId, (String, String))> {
+    let mut places: Vec<(u8, PlayerId, (String, String))> = declaration
+        .decisions
         .iter()
-        .find(|(_, object)| object.name == name && object.controller == controller)
-        .unwrap_or_else(|| panic!("{name} under {controller:?}"));
-    (id.0.to_string(), name.to_string())
+        .filter_map(|decision| match decision {
+            PinnedDecision::Order { slot, pos } if slot.point == ChoicePoint::ReplacementOrder => {
+                let YieldTarget::ThisObject { source_id, .. } = &slot.source else {
+                    panic!("an object source, got {:?}", slot.source);
+                };
+                let object = &state.objects[source_id];
+                Some((
+                    *pos,
+                    object.controller,
+                    (source_id.0.to_string(), object.name.clone()),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    places.sort_by_key(|(pos, ..)| *pos);
+    places
+        .into_iter()
+        .map(|(_, seat, named)| (seat, named))
+        .collect()
 }
 
 /// Each published `Order` point among `points`, as whether it is read-only and the objects its
@@ -3023,12 +3089,12 @@ fn opportunity_candidates(
     }
 }
 
-/// CR 616.1 + CR 732.2a: Spiteful Prankster's damage at P3 meets Fiendish Duo's "If a source would
-/// deal damage to an opponent, it deals double that damage to that player instead." and Palisade
-/// Giant's "All damage that would be dealt to you and other permanents you control is dealt to this
-/// creature instead.", an order the record never made. The offer publishes that order as read-only
-/// points, so accepting the suggestion through the interaction response declares it from the
-/// confirmed period and the take wins at 32.
+/// CR 616.1 + CR 732.2a: Spiteful Prankster's damage at P2 while P1 lives meets Fiendish Duo's "If a
+/// source would deal damage to an opponent, it deals double that damage to that player instead."
+/// and both of P2's Palisade Giants' "All damage that would be dealt to you and other permanents you
+/// control is dealt to this creature instead.", an order the record never made. The offer publishes
+/// its own declaration's order as read-only points, so accepting it through the interaction
+/// response declares that order from the confirmed period and the take wins at 37.
 #[test]
 fn a_replacement_order_the_record_never_made_is_declared_through_the_ingress() {
     use engine::analysis::decision_template::{
@@ -3036,29 +3102,28 @@ fn a_replacement_order_the_record_never_made_is_declared_through_the_ingress() {
     };
     use engine::types::interaction::AmountAssignment;
     let Some(db) = shared_card_db() else { return };
-    let offered = giant_and_duo_offer(db).state().clone();
-    assert_eq!(
-        (offered.stack.len(), lives(&offered)),
-        (2, vec![21, 18, 20, 20]),
-        "reach: the triggers stand at the offer frame"
-    );
-    let WaitingFor::LoopShortcut { schema, .. } = &offered.waiting_for else {
-        panic!("no offer: {:?}", latest_verdict(&offered));
+    let (runner, stated) = giants_and_duo_offer(db);
+    let offered = runner.state().clone();
+    let WaitingFor::LoopShortcut {
+        schema,
+        declaration,
+        ..
+    } = &offered.waiting_for
+    else {
+        unreachable!("the board offers");
     };
-    let IterationCount::Fixed(count) = schema.iteration_count else {
-        panic!("a counted offer, got {:?}", schema.iteration_count);
-    };
-    assert_eq!(count, 32);
-    let suggestion = schema.suggested_declaration.clone().expect("a suggestion");
-    let giant = object_named(&offered, "Palisade Giant", P3);
-    let duo = object_named(&offered, "Fiendish Duo", P1);
+    let count = 37;
+    let suggestion = schema
+        .suggestion(declaration.as_ref())
+        .cloned()
+        .expect("the offer's own declaration");
 
     let (bound, view) = published_to_p0(&offered);
     let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
     assert_eq!(
         order_statements(points, opportunity_candidates(opportunity)),
-        vec![(true, vec![giant, duo]), (true, Vec::new())],
-        "the place-0 point states the order; the place-1 point states nothing"
+        vec![(true, stated), (true, Vec::new()), (true, Vec::new())],
+        "the place-0 point states the order; the others state nothing"
     );
     // The suggestion's own announcement sequences, named through the published candidates.
     let pins: Vec<InteractionShortcutPin> = points
@@ -3120,11 +3185,11 @@ fn a_replacement_order_the_record_never_made_is_declared_through_the_ingress() {
     };
     let template = match resolve_interaction_response(&bound, P0, &submission) {
         Ok(GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(32),
+            count: IterationCount::Fixed(37),
             template: Some(template),
         }) => template,
         other => panic!(
-            "the response mints a declaration of 32; got {:?}",
+            "the response mints a declaration of 37; got {:?}",
             other.map_err(|error| error.code)
         ),
     };
@@ -3138,8 +3203,8 @@ fn a_replacement_order_the_record_never_made_is_declared_through_the_ingress() {
     let suggested = orders(&suggestion.decisions);
     assert_eq!(
         suggested.len(),
-        2,
-        "reach: the suggestion declares the order"
+        3,
+        "reach: the declaration places the order"
     );
     assert_eq!(orders(&template.decisions), suggested);
 
@@ -3149,87 +3214,48 @@ fn a_replacement_order_the_record_never_made_is_declared_through_the_ingress() {
     accept(&mut runner);
     let taken = runner.state();
     assert_eq!(taken.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
-    assert_eq!(lives(taken), [53, 0, 0, 0]);
+    assert_eq!(lives(taken), [60, 0, 0, 0]);
 }
 
-/// CR 616.1 + CR 732.2a: a second Palisade Giant under P2 gives P2 the order the offer names, and
-/// none for P3. Its suggestion reaches 28 with no winner: P2 leaves at 21 and P1 at 22, and a 29th
-/// Prankster hit would destroy P3's Giant and break the period (CR 704.5g). Re-aimed at P3 while P1
-/// lives, Prankster's damage meets Fiendish Duo and P3's Giant, an order the declaration names for
-/// P2 alone; it describes no choice of P3's, so nothing is performed and the declaration is handed
-/// back with P3's Giant unmarked.
+/// CR 616.1 + CR 800.4a + CR 732.2a: the declaration names P2's order as the confirmer met it while
+/// P1 lived, both of P2's Palisade Giants and then Fiendish Duo. Once P1 leaves with the Duo, each
+/// Spiteful Prankster hit at P2 meets the two Giants alone and is answered from the first two
+/// places, so the take wins at 37. Re-aimed at P3, Prankster's damage meets P3's Giant and the Duo,
+/// an order the declaration places only the Duo of; it describes no choice of P3's, so nothing is
+/// performed and the declaration is handed back with P3's Giant unmarked. Re-aimed at P2, it is
+/// performed.
 #[test]
 fn a_second_seats_order_the_offer_does_not_name_is_never_answered_from_the_first() {
     use engine::analysis::decision_template::{
         AnnouncementSubject, Ranking, TargetPin, TargetSchedule,
     };
-    use engine::types::game_state::YieldTarget;
     let Some(db) = shared_card_db() else { return };
-    let mut runner = four_seat_altar_offer(
-        db,
-        &["Blood Artist", "Spiteful Prankster"],
-        &[
-            (P3, "Palisade Giant"),
-            (P1, "Fiendish Duo"),
-            (P2, "Palisade Giant"),
-        ],
-        None,
-        &[],
-        P1,
-    );
+    let (mut runner, _) = giants_and_duo_offer(db);
     let offered = runner.state().clone();
-    assert_eq!(
-        (offered.stack.len(), lives(&offered)),
-        (2, vec![21, 18, 20, 20]),
-        "reach: the triggers stand at the offer frame"
-    );
-    let WaitingFor::LoopShortcut {
-        schema,
-        predicted_winner,
-        declaration,
-        ..
-    } = &offered.waiting_for
-    else {
-        panic!("no offer: {:?}", latest_verdict(&offered));
+    let WaitingFor::LoopShortcut { declaration, .. } = &offered.waiting_for else {
+        unreachable!("the board offers");
     };
-    assert_eq!(
-        (&schema.iteration_count, *predicted_winner),
-        (&IterationCount::Fixed(28), None)
-    );
-    assert_eq!(
-        declaration.as_ref().map(|own| own.replay.clone()),
-        Some(ReplayMode::Scheduled {
-            count: IterationCount::Fixed(9)
-        })
-    );
-    let suggestion = schema.suggested_declaration.clone().expect("a suggestion");
-    let p2_giant = object_named(&offered, "Palisade Giant", P2).0;
-    let duo = object_named(&offered, "Fiendish Duo", P1).0;
-    let places: Vec<(String, u8)> = suggestion
-        .decisions
-        .iter()
-        .filter_map(|decision| match decision {
-            PinnedDecision::Order { slot, pos } => match &slot.source {
-                YieldTarget::ThisObject { source_id, .. } => Some((source_id.0.to_string(), *pos)),
-                other => panic!("an object source, got {other:?}"),
-            },
-            _ => None,
-        })
-        .collect();
-    assert_eq!(places, [(p2_giant, 0), (duo, 1)], "P2's order, Giant first");
+    let declaration = declaration.clone().expect("the offer's own declaration");
 
-    let events = take_suggestion(&mut runner);
-    assert!(
-        !events
+    let mut events = act_events(
+        &mut runner,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(37),
+            template: Some(declaration.clone()),
+        },
+    );
+    events.extend(accept(&mut runner));
+    assert_eq!(
+        events
             .iter()
-            .any(|event| matches!(event, GameEvent::GameOver { .. })),
-        "the take ends no game"
+            .filter(|event| matches!(event, GameEvent::GameOver { .. }))
+            .count(),
+        1,
+        "the take ends the game once"
     );
     let taken = runner.state();
-    assert_eq!(
-        (lives(taken), eliminated(taken)),
-        (vec![49, 0, 0, 14], vec![P1, P2])
-    );
+    assert_eq!(taken.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(lives(taken), [60, 0, 0, 0]);
 
     let prankster = offered
         .objects
@@ -3243,66 +3269,75 @@ fn a_second_seats_order_the_offer_does_not_name_is_never_answered_from_the_first
         .find(|(_, object)| object.name == "Palisade Giant" && object.controller == P3)
         .map(|(id, _)| *id)
         .expect("P3's Palisade Giant");
-    let mut partial = suggestion.clone();
-    let mut re_aimed = 0;
-    for decision in &mut partial.decisions {
-        if let PinnedDecision::Targets { slot, targets } = decision {
-            if matches!(slot.source, YieldTarget::ThisObject { source_id, .. } if source_id == prankster)
-            {
-                *targets = vec![TargetPin::Scheduled(TargetSchedule::Constant(
-                    Ranking::one(AnnouncementSubject::Seat(P3)),
-                ))];
-                re_aimed += 1;
+    let re_aimed = |seat: PlayerId| {
+        let mut partial = declaration.clone();
+        let mut re_aimed = 0;
+        for decision in &mut partial.decisions {
+            if let PinnedDecision::Targets { slot, targets } = decision {
+                if matches!(slot.source, YieldTarget::ThisObject { source_id, .. } if source_id == prankster)
+                {
+                    *targets = vec![TargetPin::Scheduled(TargetSchedule::Constant(
+                        Ranking::one(AnnouncementSubject::Seat(seat)),
+                    ))];
+                    re_aimed += 1;
+                }
             }
         }
-    }
+        assert_eq!(
+            re_aimed, 1,
+            "reach: Prankster's announced target is re-aimed at {seat:?}"
+        );
+        let mut runner = GameRunner::from_state(offered.clone());
+        act(
+            &mut runner,
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(3),
+                template: Some(partial),
+            },
+        );
+        runner
+    };
+    let handed_back = re_aimed(P3);
     assert_eq!(
-        re_aimed, 1,
-        "reach: Prankster's announced target is re-aimed at P3"
-    );
-    let mut runner = GameRunner::from_state(offered.clone());
-    act(
-        &mut runner,
-        GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(3),
-            template: Some(partial),
-        },
-    );
-    assert_eq!(
-        runner.state().waiting_for,
+        handed_back.state().waiting_for,
         WaitingFor::Priority { player: P0 },
         "the declaration is handed back, no reply window"
     );
-    let handed_back = runner.state();
-    assert_eq!(lives(handed_back), [21, 18, 20, 20]);
-    assert_eq!(handed_back.objects[&p3_giant].damage_marked, 0);
+    assert_eq!(lives(handed_back.state()), [21, 18, 20, 20]);
+    assert_eq!(handed_back.state().objects[&p3_giant].damage_marked, 0);
+
+    let mut performed = re_aimed(P2);
+    assert!(
+        matches!(
+            performed.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "re-aimed at P2, the declaration opens the reply window"
+    );
+    accept(&mut performed);
+    assert_eq!(lives(performed.state()), [24, 14, 20, 20]);
 }
 
-/// CR 732.2b: P3, whose order Spiteful Prankster's damage meets (Fiendish Duo's "If a source would
-/// deal damage to an opponent, it deals double that damage to that player instead." and Palisade
-/// Giant's "All damage that would be dealt to you and other permanents you control is dealt to this
-/// creature instead."), needs the order the proposal names for it to shorten where it would choose
-/// otherwise. It is public proposal text, so each responder, chooser or not, is shown Palisade Giant
-/// then Fiendish Duo, as the proposer's offer states it.
+/// CR 732.2b: P2, whose order Spiteful Prankster's damage meets (Fiendish Duo's "If a source would
+/// deal damage to an opponent, it deals double that damage to that player instead." and both of its
+/// Palisade Giants' "All damage that would be dealt to you and other permanents you control is dealt
+/// to this creature instead."), needs the order the proposal names for it to shorten where it would
+/// choose otherwise. It is public proposal text, so each responder, chooser or not, is shown both
+/// Giants then Fiendish Duo, as the proposer's offer states it.
 #[test]
 fn a_declared_replacement_order_is_stated_to_every_responder() {
     let Some(db) = shared_card_db() else { return };
-    let mut runner = giant_and_duo_offer(db);
+    let (mut runner, stated) = giants_and_duo_offer(db);
     let offered = runner.state().clone();
-    assert_eq!(
-        (offered.stack.len(), lives(&offered)),
-        (2, vec![21, 18, 20, 20]),
-        "reach: the triggers stand at the offer frame"
-    );
-    let stated = vec![
-        object_named(&offered, "Palisade Giant", P3),
-        object_named(&offered, "Fiendish Duo", P1),
-    ];
     let (_, view) = published_to_p0(&offered);
     let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
     assert_eq!(
         order_statements(points, opportunity_candidates(opportunity)),
-        vec![(true, stated.clone()), (true, Vec::new())],
+        vec![
+            (true, stated.clone()),
+            (true, Vec::new()),
+            (true, Vec::new())
+        ],
         "the proposer's offer states the order at place 0"
     );
 
@@ -3354,7 +3389,7 @@ fn a_declared_replacement_order_is_stated_to_every_responder() {
     assert_eq!(responders, [P1, P2, P3]);
     let taken = runner.state();
     assert_eq!(taken.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
-    assert_eq!(lives(taken), [53, 0, 0, 0]);
+    assert_eq!(lives(taken), [60, 0, 0, 0]);
 }
 
 /// CR 613.1b + CR 800.4a: P2's Confiscate ("Enchant permanent / You control enchanted
@@ -6199,10 +6234,10 @@ fn library_term(state: &GameState) -> u32 {
 
 /// CR 500.7 + CR 732.2a: Time Warp on its caster, returned each turn by Archaeomancer through
 /// Ghostly Flicker, is offered at the next turn's window for the carried extra-turn span, counted
-/// to the cleanup that would first discard; a take performs that many extra turns and discards
-/// nothing.
+/// to its caster's library because each cleanup discard is a published decision (CR 514.1); a
+/// take performs that many extra turns and empties the library.
 #[test]
-fn an_archaeomancer_time_warp_period_is_offered_its_hand_bound_and_taken() {
+fn an_archaeomancer_time_warp_period_is_offered_its_library_term_and_taken() {
     let db = shared_card_db().expect("card db");
     let mode = LoopDetectionMode::Interactive;
     let mut runner = warp_board(25, &[], mode, db);
@@ -6225,9 +6260,9 @@ fn an_archaeomancer_time_warp_period_is_offered_its_hand_bound_and_taken() {
     let n = fixed(&count);
     assert!(
         hand_term(&state) < library_term(&state),
-        "reach: the hand binds"
+        "reach: the hand term is the lesser"
     );
-    assert_eq!(n, hand_term(&state), "{mode:?}");
+    assert_eq!(n, library_term(&state), "{mode:?}");
 
     take(&mut runner, n);
     let after = runner.state();
@@ -6248,10 +6283,7 @@ fn an_archaeomancer_time_warp_period_is_offered_its_hand_bound_and_taken() {
         (state.turn_number + n, P0, Phase::PreCombatMain),
         "{mode:?}"
     );
-    assert_eq!(
-        after.players[0].hand.len(),
-        state.players[0].hand.len() + n as usize
-    );
+    assert_eq!(after.players[0].library.len(), 0);
 }
 
 /// [`warp_step`], with Carpet of Flowers' trigger aimed at P1 and its mana taken as green.
@@ -6365,6 +6397,11 @@ fn an_archaeomancer_time_warp_period_with_carpet_of_flowers_is_offered_and_taken
             assert_eq!(offered.turn_number, turn + 2, "reach: the turn after");
         }
         let n = fixed(&count);
+        assert_eq!(
+            (n, library_term(&offered)),
+            if carpet { (23, 23) } else { (24, 24) },
+            "CR 514.1: the cleanup discard is answered, so the library bounds the count"
+        );
 
         let mut by_hand = board(LoopDetectionMode::Off);
         carpet_warp_until(&mut by_hand, |state| {
@@ -6375,8 +6412,11 @@ fn an_archaeomancer_time_warp_period_with_carpet_of_flowers_is_offered_and_taken
         });
 
         take(&mut runner, n);
+        let after = runner.state();
+        assert!(matches!(after.waiting_for, WaitingFor::Priority { player } if player == P0));
+        assert!(after.players[0].library.is_empty() && eliminated(after).is_empty());
         assert_eq!(
-            turn_position(runner.state()),
+            turn_position(after),
             turn_position(by_hand.state()),
             "{others:?}"
         );
@@ -6447,8 +6487,13 @@ fn an_archaeomancer_time_warp_take_on_three_seats_stops_at_its_casters_last_card
 
 /// Drives the Time Warp board declining every offer until `turns` turns pass or the game ends; the
 /// window state and offered count at each of P0's turn windows.
-fn warp_windows(library: usize, turns: u32, db: &CardDatabase) -> Vec<(GameState, Option<u32>)> {
-    let mut runner = warp_board(library, &[], LoopDetectionMode::Interactive, db);
+fn warp_windows(
+    library: usize,
+    others: &[&str],
+    turns: u32,
+    db: &CardDatabase,
+) -> Vec<(GameState, Option<u32>)> {
+    let mut runner = warp_board(library, others, LoopDetectionMode::Interactive, db);
     let start = runner.state().turn_number;
     let mut windows: Vec<(GameState, Option<u32>)> = Vec::new();
     for _ in 0..20_000 {
@@ -6477,52 +6522,49 @@ fn warp_windows(library: usize, turns: u32, db: &CardDatabase) -> Vec<(GameState
     panic!("the Time Warp drive did not end");
 }
 
-/// How many cards named `name` P0 holds.
-fn in_hand(state: &GameState, name: &str) -> u32 {
-    state.players[0]
-        .hand
-        .iter()
-        .filter(|id| state.objects[id].name == name)
-        .count() as u32
-}
-
 /// CR 514.1 + CR 704.5b + CR 732.2a: at every window of both libraries' drives an offer suggests
-/// the lesser of the hand and library terms, and stands wherever that is at least one: the first
-/// period the confirmer replays ends before a discard and a draw from an empty library.
-/// Once the span records a cleanup discard the hand term is the Islands in hand, since a further
-/// discard would name a card still face down in the library (CR 401.2).
+/// the library term, recorded cleanup discards included: each discard is a published decision, so
+/// only a draw from an empty library ends the replayable span.
 #[test]
-fn every_archaeomancer_window_is_offered_the_lesser_of_its_hand_and_library_terms() {
+fn every_archaeomancer_window_is_offered_its_library_term() {
     let db = shared_card_db().expect("card db");
-    let mut discard_windows = Vec::new();
-    for library in [25, 4] {
-        let windows = warp_windows(library, 8, db);
-        let offered = windows.iter().filter(|(_, count)| count.is_some()).count();
-        assert!(offered >= 2, "reach: {library} offers more than once");
+    for (library, expected) in [
+        (25, (17..=24).rev().collect::<Vec<u32>>()),
+        (4, vec![3, 2, 1]),
+    ] {
+        let windows = warp_windows(library, &[], 8, db);
+        let mut discarded_windows = 0;
         for (state, count) in &windows[1..] {
             // An Island reaches P0's graveyard on this board only by a cleanup discard.
-            let discarded = state.players[0]
-                .graveyard
-                .iter()
-                .any(|id| state.objects[id].name == "Island");
-            let known = if discarded {
-                discard_windows.push((in_hand(state, "Island"), library_term(state), *count));
-                in_hand(state, "Island")
-            } else {
-                hand_term(state)
-            };
-            let replayable = known.min(library_term(state));
+            discarded_windows += usize::from(
+                state.players[0]
+                    .graveyard
+                    .iter()
+                    .any(|id| state.objects[id].name == "Island"),
+            );
+            let term = library_term(state);
             assert_eq!(
                 *count,
-                (replayable >= 1).then_some(replayable),
+                (term >= 1).then_some(term),
                 "{library} cards, turn {}",
                 state.turn_number
             );
         }
+        assert_eq!(
+            windows
+                .iter()
+                .filter_map(|(_, count)| *count)
+                .collect::<Vec<_>>(),
+            expected,
+            "{library} cards"
+        );
+        if library == 25 {
+            assert!(
+                discarded_windows > 0,
+                "reach: a window past a recorded discard"
+            );
+        }
     }
-    // The first window after a discard holds Time Warp, Ghostly Flicker and six Islands, with 18
-    // cards left in the library.
-    assert_eq!(discard_windows.first(), Some(&(6, 18, Some(6))));
 }
 
 /// A board whose turns come round naturally: Grizzly Bears and two Islands, or Time Sieve with five
@@ -6798,6 +6840,9 @@ fn a_period_damaging_an_opponents_permanent_is_performed() {
     let made = tokens(state, P0).len();
     assert_eq!(state.objects[&wall].damage_marked, 1, "{mode:?}");
     assert_eq!(offered_fixed(state), 3, "{mode:?}");
+    let points = announced_points(state);
+    assert_eq!(points.len(), 1, "{points:?}");
+    assert_eq!(points[0].0, "Mayhem Devil");
     take(&mut runner, 3);
     let state = runner.state();
     assert_eq!(state.objects[&wall].zone, Zone::Graveyard, "{mode:?}");
@@ -10981,42 +11026,40 @@ fn window_of(windows: &[GameState], turn: u32) -> &GameState {
 
 /// CR 500.7 + CR 514.1 + CR 732.2a: the Sieve's extra-turn period repeats its whole turn, casting
 /// Thopter Assembly and sacrificing its Thopters, and is offered at the next turn's precombat
-/// main, counted to the first cleanup that would discard (CR 401.2: what that discard names is
-/// not yet drawn). The first window holds two Islands and the Assembly; its turn ends holding two
-/// cards and each repetition adds one, so the sixth would end holding eight: 6. Each declined
-/// window is one repetition nearer: 5, 4, 3, 2, 1.
+/// main, counted to its caster's library because each cleanup discard is a published decision.
+/// The first window holds 23 cards in the library, and each declined window is one draw nearer.
 #[test]
-fn a_time_sieve_thopter_assembly_period_is_offered_to_its_first_cleanup_discard() {
+fn a_time_sieve_thopter_assembly_period_is_offered_its_library_term() {
     let Some(db) = shared_card_db() else { return };
     let board = sieve_board(25, |_| {}, db);
     let start = board.0.state().turn_number;
-    let (offers, windows) = sieve_windows(board, start + 9);
-    assert_eq!(in_hand(window_of(&windows, start + 3), "Island"), 2);
+    let (offers, windows) = sieve_windows(board, start + 12);
     assert_eq!(
         offers,
-        (3..9)
-            .map(|turn| (start + turn, 9 - turn))
+        (3..=12)
+            .map(|turn| (start + turn, 26 - turn))
             .collect::<Vec<_>>()
     );
-    assert!(
-        windows.iter().any(|window| window.turn_number == start + 9),
-        "reach: the drive passes the windows that offer nothing"
+    let first = window_of(&windows, start + 3);
+    let after = taken(first, 23);
+    assert_eq!(
+        (after.turn_number, library_term(&after)),
+        (first.turn_number + 23, 0)
     );
 }
 
-/// The count offered at the first window whose span records a cleanup discard, with that window.
+/// The count offered at the first window whose span records a cleanup discard, with that window,
+/// and the count offered at the drive's first window.
 fn first_discard_offer(
     library: usize,
     stage: impl FnOnce(&mut GameScenario),
     db: &CardDatabase,
-) -> (Option<u32>, GameState) {
+) -> (Option<u32>, GameState, u32) {
     let board = sieve_board(library, stage, db);
     let start = board.0.state().turn_number;
     let (offers, windows) = sieve_windows(board, start + 10);
-    assert!(
-        offers.contains(&(start + 3, 6)),
-        "reach: the first window is offered, {offers:?}"
-    );
+    let &(turn, first) = offers.first().expect("reach: the first window is offered");
+    assert_eq!(turn, start + 3);
     let window = window_of(&windows, start + 10).clone();
     assert!(
         window.players[0]
@@ -11029,40 +11072,31 @@ fn first_discard_offer(
         .iter()
         .find(|(turn, _)| *turn == start + 10)
         .map(|(_, count)| *count);
-    (count, window)
+    (count, window, first)
 }
 
-/// CR 514.1 + CR 401.2 + CR 504.1 + CR 704.5b + CR 732.2a: once the span records a cleanup
-/// discard, the count is the lesser of the cards in hand sharing the discarded card's name, which
-/// the recorded discard can name, and the cards left to draw. With 25 cards the window holds eight
-/// Islands and the Assembly over a 16-card library: 8, and a take of 8 performs eight turns, each
-/// discarding an Island, while 9 is refused. With 14 cards the library holds 5: 5.
+/// CR 514.1 + CR 504.1 + CR 704.5b + CR 732.2a: a window whose span records a cleanup discard is
+/// offered the cards left to draw, since the take answers each discard; a take of that count
+/// empties the library and one more is refused.
 #[test]
-fn a_recorded_cleanup_discard_window_is_offered_the_lesser_of_its_named_hand_and_library() {
+fn a_recorded_cleanup_discard_window_is_offered_its_library_term() {
     let Some(db) = shared_card_db() else { return };
-    for (library, named, left, count) in [(25, 8, 16, 8), (14, 8, 5, 5)] {
-        let (offered, window) = first_discard_offer(library, |_| {}, db);
+    for (library, left) in [(25, 16), (14, 5)] {
+        let (offered, window, first) = first_discard_offer(library, |_| {}, db);
         assert_eq!(
-            (in_hand(&window, "Island"), library_term(&window)),
-            (named, left),
+            first,
+            library as u32 - 2,
+            "{library}: the first window's library term"
+        );
+        assert_eq!(library_term(&window), left, "{library}");
+        assert_eq!(offered, Some(left), "{library}");
+        let after = taken(&window, left);
+        assert_eq!(
+            (after.turn_number, library_term(&after)),
+            (window.turn_number + left, 0),
             "{library}"
         );
-        assert_eq!(offered, Some(count), "{library}");
-        if library == 25 {
-            let discarded = |state: &GameState| {
-                state.players[0]
-                    .graveyard
-                    .iter()
-                    .filter(|id| state.objects[id].name == "Island")
-                    .count()
-            };
-            let after = taken(&window, 8);
-            assert_eq!(
-                (after.turn_number, library_term(&after), discarded(&after)),
-                (window.turn_number + 8, left - 8, discarded(&window) + 8)
-            );
-            assert_declaration_refused(&window, 9);
-        }
+        assert_declaration_refused(&window, left + 1);
     }
 }
 
@@ -11074,7 +11108,7 @@ fn a_recorded_cleanup_discard_window_is_offered_the_lesser_of_its_named_hand_and
 #[test]
 fn a_discard_or_graveyard_reader_keeps_the_recorded_discard_window_unoffered() {
     let Some(db) = shared_card_db() else { return };
-    let (mirage, _) = first_discard_offer(
+    let (mirage, _, _) = first_discard_offer(
         25,
         |scenario| {
             scenario.add_enchantment_from_oracle(
@@ -11087,7 +11121,7 @@ fn a_discard_or_graveyard_reader_keeps_the_recorded_discard_window_unoffered() {
         db,
     );
     assert_eq!(mirage, None);
-    let (wurm, window) = first_discard_offer(
+    let (wurm, window, _) = first_discard_offer(
         25,
         |scenario| {
             scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
@@ -11110,6 +11144,38 @@ fn a_discard_or_graveyard_reader_keeps_the_recorded_discard_window_unoffered() {
         "reach: the Wurm survives to the window"
     );
     assert_eq!(wurm, None);
+
+    // Bone Miser reads each discarded card's type, so its windows keep the hand bound.
+    let windows = warp_windows(25, &["Bone Miser"], 9, db);
+    let offered = |turn: u32| {
+        windows
+            .iter()
+            .find(|(window, _)| window.turn_number == turn)
+            .unwrap_or_else(|| panic!("no window at turn {turn}"))
+            .1
+    };
+    assert_eq!(
+        (3..=8).map(offered).collect::<Vec<_>>(),
+        vec![Some(5), Some(4), Some(3), Some(2), Some(1), None]
+    );
+    let recorded: Vec<Option<u32>> = windows
+        .iter()
+        .filter(|(window, _)| {
+            window.players[0]
+                .graveyard
+                .iter()
+                .any(|id| window.objects[id].name == "Island")
+        })
+        .map(|(_, count)| *count)
+        .collect();
+    assert!(
+        !recorded.is_empty(),
+        "reach: a window past a recorded discard"
+    );
+    assert!(
+        recorded.iter().all(|count| *count == Some(6)),
+        "{recorded:?}"
+    );
 }
 
 /// Cauldron Familiar ("When this creature enters, each opponent loses 1 life and you gain 1 life.
@@ -15291,6 +15357,9 @@ struct KikiRun {
     kiki: ObjectId,
     arbor: ObjectId,
     untap: ObjectId,
+    /// Each repetition's trigger targets in prompt order; past its end, the untap target.
+    aims: Vec<ObjectId>,
+    aimed: usize,
 }
 
 fn kiki_run(board: KikiBoard) -> KikiRun {
@@ -15330,12 +15399,14 @@ fn kiki_run(board: KikiBoard) -> KikiRun {
         kiki,
         arbor,
         untap,
+        aims: Vec::new(),
+        aimed: 0,
     }
 }
 
 impl KikiRun {
     /// Answers every prompt until the stack is empty at P0's priority or an offer stands; whether
-    /// it is an offer. Kiki-Jiki copies Dryad Arbor, the untap aims at Kiki-Jiki's untapper, and
+    /// it is an offer. Kiki-Jiki copies Dryad Arbor, triggers aim as [`KikiRun::aims`] says, and
     /// triggers are put on the stack in printed order.
     fn settle(&mut self) -> bool {
         let pick = |legal: &[TargetRef], preferred: ObjectId| {
@@ -15364,8 +15435,10 @@ impl KikiRun {
                     GameAction::SelectModes { indices: vec![0] }
                 }
                 WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                    let aim = self.aims.get(self.aimed).copied().unwrap_or(self.untap);
+                    self.aimed += 1;
                     GameAction::ChooseTarget {
-                        target: Some(pick(&target_slots[0].legal_targets, self.untap)),
+                        target: Some(pick(&target_slots[0].legal_targets, aim)),
                     }
                 }
                 WaitingFor::TargetSelection { target_slots, .. } => GameAction::ChooseTarget {
@@ -15391,6 +15464,7 @@ impl KikiRun {
 
     /// One repetition by hand; whether it ended at an offer.
     fn repetition(&mut self) -> bool {
+        self.aimed = 0;
         act(
             &mut self.runner,
             GameAction::ActivateAbility {
@@ -15420,17 +15494,85 @@ fn kiki_offered(board: KikiBoard, after: usize) -> KikiRun {
 /// `board`'s offer after the `after`th repetition is `Fixed(count)`, and its take of `count`
 /// delivers `count`; the runner after the take.
 fn kiki_counted_row(board: KikiBoard, after: usize, count: u32) -> GameRunner {
+    kiki_counted_offer(board, after, count).1
+}
+
+/// [`kiki_counted_row`], with the offer's [`announced_points`].
+fn kiki_counted_offer(
+    board: KikiBoard,
+    after: usize,
+    count: u32,
+) -> (Vec<(String, Vec<String>)>, GameRunner) {
     let mut run = kiki_offered(board, after);
     assert_eq!(offered_fixed(run.runner.state()), count, "{board:?}");
+    let points = announced_points(run.runner.state());
+    assert_eq!(delivered_take(&mut run.runner, count).0, count, "{board:?}");
+    (points, run.runner)
+}
+
+/// A take of `count`; what its last cost record delivered and applied.
+fn delivered_take(runner: &mut GameRunner, count: u32) -> (u32, u32) {
     engine::game::perf_counters::reset_take_cost();
-    take(&mut run.runner, count);
+    take(runner, count);
     let records = engine::game::perf_counters::take_cost_records();
-    assert_eq!(
-        records.last().map(|record| record.delivered),
-        Some(count),
-        "{board:?}"
-    );
-    run.runner
+    let record = records.last().expect("the take records its cost");
+    (record.delivered, record.applied)
+}
+
+/// The legal targets of each `AnnouncedTarget` point the offer publishes for `source`.
+fn announced_by(points: &[(String, Vec<String>)], source: &str) -> Vec<Vec<String>> {
+    points
+        .iter()
+        .filter(|(name, _)| name == source)
+        .map(|(_, legal)| legal.clone())
+        .collect()
+}
+
+/// Each `AnnouncedTarget` point the offer publishes: its source's name and its legal targets'.
+fn announced_points(state: &GameState) -> Vec<(String, Vec<String>)> {
+    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+        panic!("no offer: {}", state.waiting_for.variant_name());
+    };
+    let name = |id: &ObjectId| state.objects[id].name.clone();
+    schema
+        .points
+        .iter()
+        .filter(|point| point.slot.point == ChoicePoint::AnnouncedTarget)
+        .map(|point| {
+            let YieldTarget::ThisObject { source_id, .. } = &point.slot.source else {
+                panic!("an announced target's source is an object: {point:?}");
+            };
+            let DecisionPointKind::Targets { legal_targets, .. } = &point.kind else {
+                panic!("an announced target publishes its targets: {point:?}");
+            };
+            let legal = legal_targets
+                .iter()
+                .map(|target| match target {
+                    TargetRef::Object(id) => name(id),
+                    TargetRef::Player(player) => format!("{player:?}"),
+                })
+                .collect();
+            (name(source_id), legal)
+        })
+        .collect()
+}
+
+/// The `counter`s on the nontoken permanent named `name`.
+fn card_counters(state: &GameState, name: &str, counter: CounterType) -> u32 {
+    let id = state
+        .battlefield
+        .iter()
+        .find(|id| state.objects[*id].name == name && !state.objects[*id].is_token)
+        .unwrap_or_else(|| panic!("no {name}"));
+    state.objects[id]
+        .counters
+        .get(&counter)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn quest() -> CounterType {
+    CounterType::Generic("quest".to_string())
 }
 
 /// `board`'s offer after the first repetition is `Fixed(1000)` with `axes` unbounded.
@@ -15832,32 +15974,150 @@ fn beside_b11_scute_and_chatterfang_alarm_two_forests() {
     );
 }
 
-// Earthbender Ascension's reflexive trigger and Rosie Cotton's trigger choose a target the record
-// never made; the count awaits phase 8b, which answers that choice.
+/// CR 603.3d + CR 732.2a: Earthbender Ascension ("When you do, if it has four or more quest
+/// counters on it, put a +1/+1 counter on target creature you control.") targets each time a
+/// Scute Swarm copy lands; the record never made that choice, so the offer publishes it as a point
+/// the take answers.
+fn earthbender_row(untapper: Untapper, forests: usize, scutes: usize) {
+    let (points, runner) = kiki_counted_offer(
+        KikiBoard::new(untapper, forests, true, &["Earthbender Ascension"]),
+        1,
+        8,
+    );
+    assert_eq!(
+        announced_by(&points, "Earthbender Ascension"),
+        [["Kiki-Jiki, Mirror Breaker"]]
+    );
+    let state = runner.state();
+    assert_eq!(
+        (
+            card_counters(state, "Kiki-Jiki, Mirror Breaker", CounterType::Plus1Plus1),
+            card_counters(state, "Earthbender Ascension", quest()),
+            named_on_battlefield(state, "Scute Swarm"),
+        ),
+        (6, 9, scutes)
+    );
+}
+
 #[test]
 fn beside_b11_scute_and_earthbender_ascension_alarm_two_forests() {
-    kiki_counted_row(
-        KikiBoard::new(Untapper::Alarm, 2, true, &["Earthbender Ascension"]),
-        1,
-        2,
-    );
+    earthbender_row(Untapper::Alarm, 2, 128);
 }
 
 #[test]
 fn beside_b11_scute_and_earthbender_ascension_retreat_three_forests() {
-    kiki_counted_row(
-        KikiBoard::new(Untapper::Retreat, 3, true, &["Earthbender Ascension"]),
+    earthbender_row(Untapper::Retreat, 3, 256);
+}
+
+/// CR 603.3d: Rosie Cotton ("Whenever you create a token, put a +1/+1 counter on target creature
+/// you control other than Rosie Cotton.") aims each repetition's counter at Dryad Arbor, as the
+/// record answered it.
+#[test]
+fn beside_b11_scute_and_rosie_cotton_alarm_two_forests() {
+    let runner = kiki_counted_row(
+        KikiBoard::new(Untapper::Alarm, 2, true, &["Rosie Cotton of South Lane"]),
         1,
-        2,
+        7,
+    );
+    let state = runner.state();
+    assert_eq!(
+        (
+            card_counters(state, "Dryad Arbor", CounterType::Plus1Plus1),
+            card_counters(state, "Kiki-Jiki, Mirror Breaker", CounterType::Plus1Plus1),
+            named_on_battlefield(state, "Scute Swarm"),
+        ),
+        (73, 0, 64)
     );
 }
 
+/// CR 603.3d + CR 732.2a: without Scute Swarm, Earthbender Ascension's landfall target is still
+/// the choice the record never made; the cards set no count, so the engine cap is offered, and the
+/// take answers the published point and batches its repetitions.
 #[test]
-fn beside_b11_scute_and_rosie_cotton_alarm_two_forests() {
-    kiki_counted_row(
-        KikiBoard::new(Untapper::Alarm, 2, true, &["Rosie Cotton of South Lane"]),
-        1,
+fn an_earthbender_ascension_period_without_scute_swarm_is_offered_the_cap_and_batched() {
+    let mut run = kiki_offered(
+        KikiBoard::new(Untapper::Alarm, 2, false, &["Earthbender Ascension"]),
         2,
+    );
+    assert_eq!(offered_fixed(run.runner.state()), 1000);
+    assert_eq!(
+        announced_by(
+            &announced_points(run.runner.state()),
+            "Earthbender Ascension"
+        ),
+        [["Kiki-Jiki, Mirror Breaker"]]
+    );
+    let (delivered, applied) = delivered_take(&mut run.runner, 12);
+    assert_eq!(delivered, 12);
+    assert!(applied > 0, "the take batches its repetitions");
+    let state = run.runner.state();
+    assert_eq!(
+        (
+            card_counters(state, "Kiki-Jiki, Mirror Breaker", CounterType::Plus1Plus1),
+            card_counters(state, "Earthbender Ascension", quest()),
+        ),
+        (11, 14)
+    );
+}
+
+/// CR 603.3d: under Parallel Lives ("If an effect would create one or more tokens under your
+/// control, it creates twice that many of those tokens instead.") Rosie Cotton triggers twice a
+/// repetition, aimed by hand at Dryad Arbor and then Kiki-Jiki; each recorded target is spent at
+/// its own trigger, so the take keeps the split.
+#[test]
+fn a_parallel_lives_rosie_cotton_period_spends_each_recorded_target_at_its_own_trigger() {
+    let mut run = kiki_run(KikiBoard::new(
+        Untapper::Alarm,
+        2,
+        false,
+        &["Rosie Cotton of South Lane", "Parallel Lives"],
+    ));
+    run.aims = vec![run.arbor, run.kiki];
+    assert!(!run.repetition(), "not offered after repetition 1");
+    assert!(run.repetition(), "offered after repetition 2");
+    let counters = |state: &GameState| {
+        (
+            card_counters(state, "Kiki-Jiki, Mirror Breaker", CounterType::Plus1Plus1),
+            card_counters(state, "Dryad Arbor", CounterType::Plus1Plus1),
+        )
+    };
+    assert_eq!(offered_fixed(run.runner.state()), 1000);
+    assert_eq!(counters(run.runner.state()), (2, 1));
+    assert_eq!(delivered_take(&mut run.runner, 12).0, 12);
+    assert_eq!(counters(run.runner.state()), (14, 13));
+}
+
+/// CR 603.3d + CR 732.2a: beside Rosie Cotton, whose targets the record answered, Earthbender
+/// Ascension's landfall target is the only choice the record never made, so it alone is published
+/// and answered while Rosie's counters keep their recorded split.
+#[test]
+fn a_rosie_cotton_and_earthbender_ascension_period_selects_only_the_unrecorded_trigger() {
+    let mut run = kiki_run(KikiBoard::new(
+        Untapper::Alarm,
+        2,
+        true,
+        &["Rosie Cotton of South Lane", "Earthbender Ascension"],
+    ));
+    run.aims = vec![run.arbor, run.kiki];
+    assert!(run.repetition(), "offered after repetition 1");
+    assert_eq!(offered_fixed(run.runner.state()), 7);
+    assert_eq!(
+        announced_by(
+            &announced_points(run.runner.state()),
+            "Earthbender Ascension"
+        ),
+        [["Kiki-Jiki, Mirror Breaker"]]
+    );
+    assert_eq!(delivered_take(&mut run.runner, 7).0, 7);
+    let state = run.runner.state();
+    assert_eq!(
+        (
+            card_counters(state, "Kiki-Jiki, Mirror Breaker", CounterType::Plus1Plus1),
+            card_counters(state, "Dryad Arbor", CounterType::Plus1Plus1),
+            card_counters(state, "Earthbender Ascension", quest()),
+            named_on_battlefield(state, "Scute Swarm"),
+        ),
+        (13, 65, 8, 64)
     );
 }
 
@@ -16322,6 +16582,189 @@ fn an_optional_own_trigger_milled_by_liliana_stays_a_decision_window() {
             matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
             "{card}"
         );
+    }
+}
+
+/// [`altar_board`] beside Liliana the Repentant with 30 more Swamps in P0's library, a Narcomoeba
+/// on top and another at index 30; the Altar, Gravecrawler and the two Narcomoebas.
+fn narcomoeba_board(db: &CardDatabase) -> (GameRunner, (ObjectId, ObjectId), [ObjectId; 2]) {
+    let (mut runner, altar, gravecrawler) = altar_board(Some("Liliana the Repentant"), db);
+    let state = runner.state_mut();
+    let swamp = db.get_face_by_name("Swamp").expect("card in fixture");
+    for _ in 0..30 {
+        engine::game::deck_loading::create_object_from_card_face(state, swamp, P0);
+    }
+    let face = db.get_face_by_name("Narcomoeba").expect("card in fixture");
+    let narcomoebas =
+        [(); 2].map(|()| engine::game::deck_loading::create_object_from_card_face(state, face, P0));
+    let library = &mut state.players[0].library;
+    library.retain(|id| !narcomoebas.contains(id));
+    library.push_front(narcomoebas[0]);
+    library.insert(30, narcomoebas[1]);
+    (runner, (altar, gravecrawler), narcomoebas)
+}
+
+/// The Narcomoeba board driven to its offer: the first Narcomoeba's may is answered with `stored`
+/// remembered for the same card, or declined unremembered; whether its prompt offered the
+/// same-card choice.
+fn narcomoeba_offered(
+    db: &CardDatabase,
+    stored: Option<AutoMayChoice>,
+) -> (GameRunner, [ObjectId; 2], bool) {
+    let (mut runner, (altar, gravecrawler), narcomoebas) = narcomoeba_board(db);
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
+    };
+    cast(&mut runner, gravecrawler, vec![], CastPaymentMode::Auto);
+    let mut available = None;
+    for _ in 0..400 {
+        match &runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice {
+                same_card_may_trigger_choice_available,
+                ..
+            } => {
+                available = Some(*same_card_may_trigger_choice_available);
+                let action = match stored {
+                    Some(choice) => GameAction::DecideOptionalEffectAndRemember {
+                        choice,
+                        scope: MayTriggerAutoChoiceScope::SameCard,
+                    },
+                    None => GameAction::DecideOptionalEffect { accept: false },
+                };
+                act(&mut runner, action);
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            _ => answer(&mut runner, &score),
+        }
+    }
+    let available = available.expect("reach: the first Narcomoeba asks its may");
+    let offered = (0..6).any(|_| {
+        [true, false].into_iter().any(|activates| {
+            if activates {
+                let index = ability(runner.state(), altar, true);
+                activate(&mut runner, altar, index);
+            } else {
+                cast(&mut runner, gravecrawler, vec![], CastPaymentMode::Auto);
+            }
+            settle(&mut runner, &score);
+            is_offer(runner.state())
+        })
+    });
+    assert!(offered, "{stored:?}: {:?}", latest_verdict(runner.state()));
+    (runner, narcomoebas, available)
+}
+
+/// CR 603.5 + CR 400.7e + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from
+/// your library, you may put it onto the battlefield.") asks from the graveyard it moved to, where
+/// its controller may remember the answer for the same card; a Liliana the Repentant take answers
+/// a later Narcomoeba's may with that stored answer, and with none stops before the repetition that
+/// mills it, since the proposal cannot state a choice the mill's outcome decides (CR 732.2a).
+#[test]
+fn a_liliana_take_answers_a_milled_narcomoeba_with_the_stored_same_card_answer() {
+    let Some(db) = shared_card_db() else { return };
+    let library = |state: &GameState| state.players[0].library.len();
+
+    let (mut runner, [_, planted], available) = narcomoeba_offered(db, Some(AutoMayChoice::Accept));
+    assert!(available, "reach: the same-card choice is offered");
+    let before = library(runner.state());
+    take(&mut runner, 15);
+    let after = runner.state();
+    assert_eq!(before - library(after), 32);
+    assert_eq!(after.objects[&planted].zone, Zone::Battlefield);
+    assert!(matches!(
+        after.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+
+    let (runner, [first, planted], _) = narcomoeba_offered(db, Some(AutoMayChoice::Decline));
+    assert_eq!(runner.state().objects[&first].zone, Zone::Graveyard);
+    let (after, split) = taken_split(&runner, 15);
+    assert_eq!(library(runner.state()) - library(&after), 30);
+    assert_eq!(after.objects[&planted].zone, Zone::Graveyard);
+    assert_eq!(split, (15, 4, 11));
+
+    let (mut runner, [_, planted], _) = narcomoeba_offered(db, None);
+    take(&mut runner, 15);
+    let after = runner.state();
+    assert_eq!(after.objects[&planted].zone, Zone::Library);
+    assert!(matches!(
+        after.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+/// CR 603.5 + CR 400.7e: Pawn of Ulamog ("Whenever this creature or another nontoken creature you
+/// control dies, you may create a 0/1 colorless Eldrazi Spawn creature token.") sacrificed while
+/// Walking Corpse's death trigger waits answers that trigger from its graveyard, as a new object
+/// whose trigger is not about its own move there, so the same-card choice is not offered.
+#[test]
+fn a_dead_pawn_of_ulamogs_trigger_for_another_creature_offers_no_same_card_choice() {
+    let Some(db) = shared_card_db() else { return };
+    for hostile in [false, true] {
+        let (mut runner, altar, _) = altar_board(Some("Pawn of Ulamog"), db);
+        let named = |runner: &GameRunner, name: &str| {
+            let state = runner.state();
+            state
+                .battlefield
+                .iter()
+                .copied()
+                .find(|id| state.objects[id].name == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+        };
+        let (corpse, pawn) = (
+            named(&runner, "Walking Corpse"),
+            named(&runner, "Pawn of Ulamog"),
+        );
+        let sacrifice = |runner: &mut GameRunner, victim: ObjectId| {
+            let index = ability(runner.state(), altar, true);
+            activate(runner, altar, index);
+            let score = |action: &GameAction| {
+                2 * names(&[victim])(action) + chooses_color(ManaType::Black)(action)
+            };
+            for _ in 0..20 {
+                if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                    return;
+                }
+                answer(runner, &score);
+            }
+            panic!("the sacrifice did not settle");
+        };
+        sacrifice(&mut runner, corpse);
+        if hostile {
+            sacrifice(&mut runner, pawn);
+            assert_eq!(runner.state().objects[&pawn].zone, Zone::Graveyard);
+        }
+        let mut prompts = Vec::new();
+        for _ in 0..400 {
+            let state = runner.state();
+            match &state.waiting_for {
+                WaitingFor::OptionalEffectChoice {
+                    same_card_may_trigger_choice_available,
+                    ..
+                } => {
+                    prompts.push((*same_card_may_trigger_choice_available, state.stack.len()));
+                    act(
+                        &mut runner,
+                        GameAction::DecideOptionalEffect { accept: false },
+                    );
+                }
+                WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().expect("the holding team passes");
+                }
+                other => panic!("unhandled prompt {}", other.variant_name()),
+            }
+        }
+        // The last prompt is Walking Corpse's, answered with the stack empty.
+        assert_eq!(
+            prompts.last(),
+            Some(&(!hostile, 0)),
+            "hostile {hostile}: {prompts:?}"
+        );
+        assert_eq!(prompts.len(), 1 + usize::from(hostile));
     }
 }
 

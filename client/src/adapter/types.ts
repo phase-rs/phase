@@ -4609,7 +4609,8 @@ export type DecisionPointKind =
   | { ManaColor: { color: ManaColor } }
   | { Order: { pos: number; positions: number } }
   | "MayChoice"
-  | "UnlessBreak";
+  | "UnlessBreak"
+  | "CleanupDiscard";
 
 /**
  * Mirrors `engine::analysis::decision_template::ChoicePoint` (serde unit variants ⇒ bare
@@ -4627,7 +4628,8 @@ export type ChoicePoint =
   | "Mode"
   | "UnlessBreak"
   | "ReplacementOrder"
-  | "AttackTarget";
+  | "AttackTarget"
+  | "CleanupDiscard";
 
 /**
  * Mirrors `engine::analysis::decision_template::DecisionSlot` (`index` is Rust `u8`).

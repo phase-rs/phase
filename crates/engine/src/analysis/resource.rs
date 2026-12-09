@@ -776,6 +776,19 @@ pub struct CleanupPair {
     pub to_cleanup: i64,
     /// The hand's growth across one period.
     pub growth: i64,
+    /// Whether the cleanup discard bounds the count or is answered by the proposal.
+    #[serde(default)]
+    pub discard: CleanupBound,
+}
+
+/// CR 514.1 + CR 732.2a: whether a turn-cycle period's cleanup discard ends its count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CleanupBound {
+    /// The hand bounds the count: no repetition's cleanup discards.
+    #[default]
+    Bounds,
+    /// The proposal answers each discard, and nothing reads which cards it discards.
+    Answered,
 }
 
 impl CleanupPair {
@@ -796,12 +809,16 @@ impl CleanupPair {
         Some(Self {
             to_cleanup: hand(turn_end)? - hand(window)?,
             growth: hand(current)? - hand(window)?,
+            discard: CleanupBound::Bounds,
         })
     }
 
     /// CR 402.2 + CR 514.1: the most repetitions after none of which `caster`'s cleanup discards,
     /// each repetition passing one cleanup; `None` when nothing bounds the hand.
     fn repetitions(self, state: &GameState, caster: PlayerId) -> Option<i64> {
+        if self.discard == CleanupBound::Answered {
+            return None;
+        }
         let max_hand = crate::game::turns::maximum_hand_size(state, caster)? as i64;
         let hand = state.players.iter().find(|p| p.id == caster)?.hand.len() as i64;
         ResourceVector::narrowed_repetitions([(
@@ -4852,9 +4869,14 @@ pub(crate) fn certify_instructed_library_departure(
     // may not see, while a hand-functioning observer in the proposer's OWN hand legitimately
     // still vetoes. An observer whose every firing is a fixed life loss is admitted, and its
     // firings on hidden cards are charged below.
-    if !functioning_board_triggers(current)
-        .all(|(source, def)| class.excludes(def) || admitted_departure_loss(source, def).is_some())
-    {
+    // CR 603.2 + CR 701.17a: an observer of its own move whose source is outside every library
+    // never matches a mill, which moves only library cards.
+    if !functioning_board_triggers(current).all(|(source, def)| {
+        class.excludes(def)
+            || admitted_departure_loss(source, def).is_some()
+            || (def.valid_card == Some(crate::types::ability::TargetFilter::SelfRef)
+                && source.zone != Zone::Library)
+    }) {
         return None;
     }
     // CR 401.2: a hidden card is assumed to fire the observer; a known one fires it only if it
@@ -6341,13 +6363,8 @@ pub(crate) fn turn_cycle_covers(
     let mut read = None;
     let discarded = discards_since(prior, &copy, caster);
     if !discarded.is_empty() {
-        const DISCARDS: [HistoryMember; 3] = [
-            HistoryMember::CardsDiscardedThisTurnByPlayer,
-            HistoryMember::PlayersWhoDiscardedCardThisTurn,
-            HistoryMember::PlayerGraveyards,
-        ];
         let reads = *read.insert(frame_history_reads(prior, current, executed));
-        if DISCARDS.iter().any(|member| reads.reads(*member))
+        if reads_discard_history_member(reads)
             || discards_restored(prior, &mut copy, caster, &discarded).is_none()
         {
             return false;
@@ -6374,6 +6391,36 @@ pub(crate) fn turn_cycle_covers(
         return false;
     }
     covers_modulo_resources(prior, &copy) || history_covers_reading(prior, &copy, reads)
+}
+
+/// CR 514.1: whether `reads` names a history member a cleanup discard writes.
+fn reads_discard_history_member(reads: HistoryReads) -> bool {
+    [
+        HistoryMember::CardsDiscardedThisTurnByPlayer,
+        HistoryMember::PlayersWhoDiscardedCardThisTurn,
+        HistoryMember::PlayerGraveyards,
+    ]
+    .into_iter()
+    .any(|member| reads.reads(member))
+}
+
+/// CR 514.1 + CR 732.2a: whether the proposal answers a turn-cycle period's cleanup discards on
+/// `frame`'s board. A card face down at the offer may be discarded (CR 401.2), so the answer is
+/// predictable only where nothing reads the discard history and no trigger reads a discarded card.
+pub(crate) fn cleanup_discard_bound(frame: &GameState) -> CleanupBound {
+    use crate::types::triggers::TriggerMode;
+    let discard_trigger = functioning_board_triggers(frame).any(|(_, def)| {
+        matches!(
+            def.mode,
+            TriggerMode::Discarded | TriggerMode::DiscardedAll | TriggerMode::CycledOrDiscarded
+        )
+    });
+    // CR 701.9a: who discarded this turn, how many, or what a graveyard holds.
+    if discard_trigger || reads_discard_history_member(frame_history_reads(frame, frame, None)) {
+        CleanupBound::Bounds
+    } else {
+        CleanupBound::Answered
+    }
 }
 
 /// CR 121.1 + CR 401.2: `current` with the cards the caster drew since `prior` put back where
@@ -27664,6 +27711,7 @@ mod tests {
         let drawing = Some(CleanupPair {
             to_cleanup: 0,
             growth: 1,
+            discard: CleanupBound::Bounds,
         });
         assert_eq!(
             count(3, 24, None),
@@ -27683,6 +27731,7 @@ mod tests {
                 Some(CleanupPair {
                     to_cleanup: 1,
                     growth: 1,
+                    discard: CleanupBound::Bounds,
                 })
             ),
             Some((4, 0)),

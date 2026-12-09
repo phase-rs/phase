@@ -174,7 +174,7 @@ pub(crate) fn cast(
 }
 
 /// Answers a prompt with the highest-scoring non-pass legal action.
-fn answer(runner: &mut GameRunner, score: &dyn Fn(&GameAction) -> i32) {
+pub(crate) fn answer(runner: &mut GameRunner, score: &dyn Fn(&GameAction) -> i32) {
     let best = legal_actions(runner.state())
         .into_iter()
         .filter(|action| {

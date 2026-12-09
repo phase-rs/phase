@@ -20,8 +20,8 @@ use crate::analysis::loop_check::{LoopCertificate, WinKind};
 use crate::analysis::resource::{
     admitted_only_as_self_multiplying, certify_instructed_library_departure,
     driving_resources_non_decreasing_carried, frame_without, survived_repetitions,
-    CertifiedInstructedDeparture, CleanupPair, CounterClass, ExecutedSources, ObjectClass,
-    ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover, ResourceVector,
+    CertifiedInstructedDeparture, CleanupBound, CleanupPair, CounterClass, ExecutedSources,
+    ObjectClass, ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover, ResourceVector,
 };
 use crate::game::engine::{
     announced_target_pins, apply_for_seat_with_mode, certify_object_growth_frames,
@@ -105,6 +105,26 @@ pub(crate) struct PeriodItem {
     /// CR 603.3b: for a trigger order, the triggers it placed, in the order it placed them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ordered: Option<Vec<Label>>,
+    /// CR 603.3d: for a trigger's target answer, the trigger's source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trigger_source: Option<ObjectId>,
+}
+
+impl PeriodItem {
+    /// CR 400.7: an object the period minted before this item was recorded is the replay's object
+    /// minted at the same point; every other object is the one recorded.
+    fn rebound_id(&self, id: ObjectId, replay: &GameState) -> ObjectId {
+        if (self.minted_since..self.next_object_id).contains(&id.0) {
+            ObjectId(id.0.wrapping_add(replay.next_object_id.wrapping_sub(self.next_object_id)))
+        } else {
+            id
+        }
+    }
+
+    /// The source of the trigger this target answer was made for, as `replay` names it.
+    fn rebound_trigger_source(&self, replay: &GameState) -> Option<ObjectId> {
+        self.trigger_source.map(|id| self.rebound_id(id, replay))
+    }
 }
 
 /// CR 732.2a: the plays and answers of a confirmed period, as an offer carries them to its take.
@@ -820,40 +840,45 @@ fn period_items(
                     cost_move: None,
                     point: None,
                     ordered: None,
+                    trigger_source: None,
                 });
             }
             let minted_since = entries[at.saturating_sub(len)].next_object_id;
-            let (action, play, cost_move, mandatory_answer, point, ordered) = match &entry.kind {
-                EntryKind::Play { action, .. } => (
-                    action,
-                    Some((entry.depth, entry.prompt)),
-                    None,
-                    false,
-                    None,
-                    None,
-                ),
-                EntryKind::Answer {
-                    action: GameAction::PassPriority,
-                    ..
-                } if entry.prompt == PromptClass::Priority => return None,
-                EntryKind::Answer {
-                    action,
-                    cost_move,
-                    optional,
-                    point,
-                    ordered,
-                    ..
-                } => (
-                    action,
-                    None,
-                    cost_move.clone(),
-                    *optional == AnswerOptionality::Mandatory,
-                    *point,
-                    ordered.clone(),
-                ),
-                // The certificate's standing answers answer it again (CR 603.5, CR 603.3b).
-                EntryKind::Resolution { .. } | EntryKind::Remembered { .. } => return None,
-            };
+            let (action, play, cost_move, mandatory_answer, point, ordered, trigger_source) =
+                match &entry.kind {
+                    EntryKind::Play { action, .. } => (
+                        action,
+                        Some((entry.depth, entry.prompt)),
+                        None,
+                        false,
+                        None,
+                        None,
+                        None,
+                    ),
+                    EntryKind::Answer {
+                        action: GameAction::PassPriority,
+                        ..
+                    } if entry.prompt == PromptClass::Priority => return None,
+                    EntryKind::Answer {
+                        action,
+                        cost_move,
+                        optional,
+                        point,
+                        ordered,
+                        trigger_source,
+                        ..
+                    } => (
+                        action,
+                        None,
+                        cost_move.clone(),
+                        *optional == AnswerOptionality::Mandatory,
+                        *point,
+                        ordered.clone(),
+                        *trigger_source,
+                    ),
+                    // The certificate's standing answers answer it again (CR 603.5, CR 603.3b).
+                    EntryKind::Resolution { .. } | EntryKind::Remembered { .. } => return None,
+                };
             Some(PeriodItem {
                 seat: entry.seat,
                 action: action.clone(),
@@ -864,6 +889,7 @@ fn period_items(
                 cost_move,
                 point,
                 ordered,
+                trigger_source,
             })
         })
         .collect()
@@ -872,15 +898,7 @@ fn period_items(
 /// CR 400.7: the recorded action with each object the period minted before it replaced by the
 /// replay's object minted at the same point; every other object is the one recorded.
 fn rebound(item: &PeriodItem, replay: &GameState) -> GameAction {
-    let shift = replay.next_object_id.wrapping_sub(item.next_object_id);
-    let map = |id: ObjectId| {
-        if (item.minted_since..item.next_object_id).contains(&id.0) {
-            ObjectId(id.0.wrapping_add(shift))
-        } else {
-            id
-        }
-    };
-    renamed(&item.action, map, replay)
+    renamed(&item.action, |id| item.rebound_id(id, replay), replay)
 }
 
 /// `action` with each object it names replaced by the one `map` gives for it. CR 400.7: a mana
@@ -1003,6 +1021,13 @@ struct FrameEnd {
     seats: BTreeSet<PlayerId>,
     /// CR 603.3b: each order the record made, by the triggers it ordered, as the run applied it.
     related: std::cell::RefCell<Vec<Vec<OrderKey>>>,
+    /// CR 514.1 + CR 732.2a: whether the run answers its holder's cleanup discard by selection.
+    cleanup: CleanupBound,
+    /// CR 603.3d + CR 732.2a: the target answers the run gave triggers the record does not answer.
+    announced: std::cell::RefCell<Vec<PinnedDecision>>,
+    /// CR 732.2a: in the confirmer's runs, the start frame's next object id; only objects below it
+    /// are selected.
+    selects_below: Option<u64>,
 }
 
 /// CR 603.3b: a trigger an ordering prompt asks about, by its source and its ability with the
@@ -1108,6 +1133,24 @@ impl FrameEnd {
             top: top_of_stack(frame),
             seats: seats(frame),
             related: Default::default(),
+            cleanup: CleanupBound::Bounds,
+            announced: Default::default(),
+            selects_below: None,
+        }
+    }
+
+    /// The confirmer's run from `frame`, which answers the cleanup discard as `cleanup` says and
+    /// selects the targets of triggers the record does not answer.
+    fn confirming(
+        frame: &GameState,
+        holder: PlayerId,
+        reach: PeriodReach,
+        cleanup: CleanupBound,
+    ) -> Self {
+        Self {
+            cleanup,
+            selects_below: Some(frame.next_object_id),
+            ..Self::of(frame, holder, reach)
         }
     }
 
@@ -2092,7 +2135,8 @@ fn decision_prompt(replay: &GameState, limit: usize) -> Option<(PromptKey, Vec<P
         | ChoicePoint::ConvokeTaps
         | ChoicePoint::Mode
         | ChoicePoint::UnlessBreak
-        | ChoicePoint::AttackTarget => None,
+        | ChoicePoint::AttackTarget
+        | ChoicePoint::CleanupDiscard => None,
     }
 }
 
@@ -2327,6 +2371,19 @@ fn replay_cycle_ordered(
                 )?;
                 continue;
             }
+            // CR 514.1 + CR 732.2a: a cleanup discard the record does not answer.
+            if let Some(action) =
+                declared_cleanup_discard(replay, end, items, &mut done, choices, declared)?
+            {
+                step(
+                    replay,
+                    end.holder,
+                    action,
+                    OfferRefusal::UnanswerablePrompt,
+                    events,
+                )?;
+                continue;
+            }
             // CR 603.3b + CR 732.2a: an order the record made answers the triggers it names.
             if let Some((order, seat)) =
                 related_order(replay, end, items, &mut done).zip(replay.waiting_for.acting_player())
@@ -2335,6 +2392,17 @@ fn replay_cycle_ordered(
                     replay,
                     seat,
                     order,
+                    OfferRefusal::UnanswerablePrompt,
+                    events,
+                )?;
+                continue;
+            }
+            // CR 603.3d + CR 732.2a: a trigger's target past the record.
+            if let Some((action, seat)) = unrecorded_target(replay, end, items, choices, declared) {
+                step(
+                    replay,
+                    seat,
+                    action,
                     OfferRefusal::UnanswerablePrompt,
                     events,
                 )?;
@@ -2359,6 +2427,222 @@ fn replay_cycle_ordered(
         }
     }
     Err(OfferRefusal::NoRecurrence)
+}
+
+/// A recorded answer made at a cleanup discard prompt: a selection of cards that is neither a
+/// cost's nor a choice at a decision point.
+fn recorded_discard(item: &PeriodItem) -> bool {
+    matches!(item.action, GameAction::SelectCards { .. })
+        && item.play.is_none()
+        && item.cost_move.is_none()
+        && item.point.is_none()
+}
+
+/// CR 514.1: the period's cleanup point, keyed by the card its first play plays, as a convoke is
+/// keyed by the card cast.
+fn cleanup_discard_pin(state: &GameState, items: &[PeriodItem]) -> Option<PinnedDecision> {
+    let play = items.iter().find(|item| item.play.is_some())?;
+    let card_id = match rebound(play, state) {
+        GameAction::CastSpell { card_id, .. } => card_id,
+        action => {
+            let id = action.related_object_ids().into_iter().next()?;
+            state.objects.get(&id)?.card_id
+        }
+    };
+    Some(PinnedDecision::CleanupDiscard {
+        slot: DecisionSlot::first(
+            YieldTarget::AllCopies {
+                card_id,
+                trigger_description: None,
+            },
+            ChoicePoint::CleanupDiscard,
+        ),
+    })
+}
+
+/// CR 514.1 + CR 732.2a: the holder's cleanup discard made with the newest cards in hand that no
+/// period item names. Nothing in a period whose discard is answered reads which cards they are,
+/// so the result is predictable.
+fn cleanup_discard_selection(
+    replay: &GameState,
+    items: &[PeriodItem],
+    holder: PlayerId,
+) -> Option<GameAction> {
+    let WaitingFor::DiscardToHandSize {
+        player,
+        count,
+        cards,
+    } = &replay.waiting_for
+    else {
+        return None;
+    };
+    if *player != holder {
+        return None;
+    }
+    let named: BTreeSet<ObjectId> = items
+        .iter()
+        .flat_map(|item| rebound(item, replay).related_object_ids())
+        .collect();
+    let mut chosen: Vec<ObjectId> = (cards.iter().rev())
+        .filter(|id| !named.contains(id))
+        .take(*count)
+        .copied()
+        .collect();
+    if chosen.len() != *count {
+        return None;
+    }
+    chosen.reverse();
+    Some(GameAction::SelectCards { cards: chosen })
+}
+
+/// CR 514.1 + CR 732.2a: the selection answering the holder's cleanup discard where the record
+/// does not, when the declaration pins the period's cleanup point, or in a confirmer's run of a
+/// period whose discard is answered, which records the pin. A recorded discard it stands for is
+/// made.
+fn declared_cleanup_discard(
+    replay: &GameState,
+    end: &FrameEnd,
+    items: &[PeriodItem],
+    done: &mut [bool],
+    choices: &mut Vec<PinnedDecision>,
+    declared: Declared<'_>,
+) -> Result<Option<GameAction>, OfferRefusal> {
+    if !matches!(replay.waiting_for, WaitingFor::DiscardToHandSize { player, .. } if player == end.holder)
+    {
+        return Ok(None);
+    }
+    let Some(pin) = cleanup_discard_pin(replay, items) else {
+        return Ok(None);
+    };
+    let answered = match declared {
+        Some((template, iteration)) => crate::analysis::decision_template::take_answer(
+            template,
+            iteration,
+            replay,
+            ChoicePoint::CleanupDiscard,
+            |source| *source == pin.slot().source,
+        )
+        .is_some(),
+        None => end.cleanup == CleanupBound::Answered,
+    };
+    if !answered {
+        return Ok(None);
+    }
+    let Some(action) = cleanup_discard_selection(replay, items, end.holder) else {
+        return Ok(None);
+    };
+    if declared.is_none() {
+        record_choice(choices, Some(pin))?;
+    }
+    if let Some(at) = pending_answers(items, done)
+        .and_then(|mut candidates| candidates.find(|&at| !done[at] && recorded_discard(&items[at])))
+    {
+        done[at] = true;
+    }
+    Ok(Some(action))
+}
+
+/// CR 603.3d + CR 601.2c + CR 732.2a: the answer to a one-target prompt of a trigger the record
+/// does not answer here: the declaration's pin for its source, else the record's answer to that
+/// source in this repetition, else the run's; failing those, only in a confirmer's run with no
+/// declaration and only for a source no recorded answer names, the lowest-id legal object present
+/// at the run's start, kept as the run's answer. A pin that no longer resolves to a legal target
+/// refuses and is never replaced (CR 400.7).
+fn unrecorded_target(
+    replay: &GameState,
+    end: &FrameEnd,
+    items: &[PeriodItem],
+    choices: &[PinnedDecision],
+    declared: Declared<'_>,
+) -> Option<(GameAction, PlayerId)> {
+    use crate::analysis::decision_template::{resolve_target_ref, take_answer};
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        source_id: Some(source_id),
+        target_slots,
+        ..
+    } = &replay.waiting_for
+    else {
+        return None;
+    };
+    let (player, source_id) = (*player, *source_id);
+    // CR 115.3: one object may fill several slots, so a per-slot rule would be a choice of its own.
+    let [slot] = target_slots.as_slice() else {
+        return None;
+    };
+    let prompted = |source: &crate::analysis::decision_template::DecisionSource| {
+        crate::game::engine::slot_source_prompted(replay, source, source_id)
+    };
+    // CR 732.2a: the proposal covers "the predictable results of the sequence of choices", so an
+    // occurrence the repetition's own events add takes its source's one pin.
+    if let Some((template, iteration)) = declared {
+        if let Some(decision) = take_answer(
+            template,
+            iteration,
+            replay,
+            ChoicePoint::AnnouncedTarget,
+            prompted,
+        ) {
+            let targets = pinned_targets(decision).ok()?;
+            return Some((GameAction::SelectTargets { targets }, player));
+        }
+    }
+    let held = |pins: &[PinnedDecision]| {
+        pins.iter()
+            .find(|pin| {
+                matches!(pin, PinnedDecision::Targets { slot, .. }
+                    if slot.point == ChoicePoint::AnnouncedTarget && prompted(&slot.source))
+            })
+            .cloned()
+    };
+    let answered = held(choices).or_else(|| held(&end.announced.borrow()));
+    if let Some(PinnedDecision::Targets {
+        slot: pinned,
+        targets,
+    }) = answered
+    {
+        let targets = (targets.iter())
+            .map(|pin| resolve_target_ref(pin, &pinned, 0, replay))
+            .collect::<Option<Vec<_>>>()
+            .filter(|targets| {
+                targets
+                    .iter()
+                    .all(|target| slot.legal_targets.contains(target))
+            })?;
+        return Some((GameAction::SelectTargets { targets }, player));
+    }
+    // CR 732.2a: a source the player answered keeps the player's own choices.
+    if items
+        .iter()
+        .any(|item| item.rebound_trigger_source(replay) == Some(source_id))
+    {
+        return None;
+    }
+    // CR 732.2a: the proposal is stated at the offer, where no object a repetition
+    // creates exists, and the lowest id makes every selecting run choose alike.
+    let below = end.selects_below.filter(|_| declared.is_none())?;
+    #[expect(clippy::disallowed_methods, reason = "lowest legal object id")]
+    let chosen = (slot.legal_targets.iter())
+        .filter_map(|target| match target {
+            TargetRef::Object(id) if id.0 < below => Some(*id),
+            TargetRef::Object(_) | TargetRef::Player(_) => None,
+        })
+        .min()?;
+    end.announced.borrow_mut().push(PinnedDecision::Targets {
+        slot: DecisionSlot::first(
+            object_decision_source(replay, source_id)?,
+            ChoicePoint::AnnouncedTarget,
+        ),
+        targets: vec![TargetPin::ByIdentity(object_decision_source(
+            replay, chosen,
+        )?)],
+    });
+    Some((
+        GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(chosen)],
+        },
+        player,
+    ))
 }
 
 /// CR 616.1: the answer to the replacement-order prompt at `replay` that applies first the
@@ -2771,11 +3055,24 @@ fn answer(
     choices: &mut Vec<PinnedDecision>,
     events: &mut Vec<GameEvent>,
 ) -> Result<bool, OfferRefusal> {
+    let prompt_trigger = match &replay.waiting_for {
+        WaitingFor::TriggerTargetSelection { source_id, .. } => *source_id,
+        _ => None,
+    };
     for at in candidates.clone() {
         if done[at] {
             continue;
         }
         let item = &items[at];
+        // CR 603.3d + CR 601.2c: a target answer belongs to the trigger it was announced for, or
+        // to the cast or activation (CR 602.2b) when it was announced for none.
+        if matches!(
+            item.action,
+            GameAction::ChooseTarget { .. } | GameAction::SelectTargets { .. }
+        ) && item.rebound_trigger_source(replay) != prompt_trigger
+        {
+            continue;
+        }
         if matches!(item.action, GameAction::TapForConvoke { .. }) {
             let convoked = convoke_choice(replay);
             if rebind_convoke(replay, events)?.is_some() {
@@ -2837,6 +3134,26 @@ fn answer(
         };
         match stepped {
             Ok(()) => {}
+            // CR 514.1 + CR 732.2a: a recorded discard of cards no longer in hand is made by the
+            // selection in a confirmer's run of a period whose discard is answered.
+            Err(OfferRefusal::UnanswerablePrompt)
+                if end.cleanup == CleanupBound::Answered && recorded_discard(item) =>
+            {
+                let Some(selection) = cleanup_discard_selection(replay, items, end.holder) else {
+                    continue;
+                };
+                let pin = cleanup_discard_pin(replay, items);
+                step(
+                    replay,
+                    end.holder,
+                    selection,
+                    OfferRefusal::UnanswerablePrompt,
+                    events,
+                )?;
+                done[at] = true;
+                record_choice(choices, pin)?;
+                return Ok(true);
+            }
             Err(OfferRefusal::UnanswerablePrompt) => continue,
             Err(refusal) => return Err(refusal),
         }
@@ -3161,8 +3478,13 @@ impl ReplayedPeriod {
 }
 
 /// CR 732.2a: replays the span `span` of the current trace twice from `frame`, a priority frame;
-/// the first cycle's refusal refuses, and the second's is kept for the reader.
-fn replay_period(frame: &GameState, span: NamedSpan) -> Result<ReplayedPeriod, OfferRefusal> {
+/// the first cycle's refusal refuses, and the second's is kept for the reader. `confirming` is the
+/// confirmer's cleanup verdict, whose runs select (`FrameEnd::confirming`).
+fn replay_period(
+    frame: &GameState,
+    span: NamedSpan,
+    confirming: Option<CleanupBound>,
+) -> Result<ReplayedPeriod, OfferRefusal> {
     let WaitingFor::Priority { player: holder } = frame.waiting_for else {
         return Err(OfferRefusal::UnanswerablePrompt);
     };
@@ -3185,7 +3507,10 @@ fn replay_period(frame: &GameState, span: NamedSpan) -> Result<ReplayedPeriod, O
     crate::game::perf_counters::record_play_trace(|counters| counters.confirm_drives += 1);
     let probe = SimulationProbeGuard::enter();
     let mut s_n = replay_base(frame, holder);
-    let end = FrameEnd::of(&s_n, holder, span.reach);
+    let end = match confirming {
+        Some(cleanup) => FrameEnd::confirming(&s_n, holder, span.reach, cleanup),
+        None => FrameEnd::of(&s_n, holder, span.reach),
+    };
     let mut replay = s_n.clone();
     let mut choices = Vec::new();
     let (mut frames, mut events) = (Vec::new(), Vec::new());
@@ -3319,7 +3644,12 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
 }
 
 fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
-    let replayed = replay_period(frame, span)?;
+    // The recorded span keeps no frames, so the cleanup verdict is read on the confirming frame.
+    let replayed = replay_period(
+        frame,
+        span,
+        Some(crate::analysis::resource::cleanup_discard_bound(frame)),
+    )?;
     let representable = replayed.representable_repetitions(frame);
     // CR 405.5 + CR 608.1: the cover reads the floors the replayed frames keep.
     let floors = replayed.floors();
@@ -3343,6 +3673,11 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         second_from,
         _probe,
     } = replayed;
+    // CR 603.3d + CR 732.2a: the confirmer's selections, its floors' third cycle included, are
+    // points the offer publishes.
+    for pin in end.announced.borrow().iter() {
+        record_choice(&mut choices, Some(pin.clone()))?;
+    }
     // CR 104.2a + CR 732.2a: the holder won in the first repetition, so that one repetition is the
     // count the offer states.
     if s_n1.game_end.is_some() {
@@ -3564,8 +3899,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     let count_by_replay = |choices: &[PinnedDecision],
                            limit: u32|
      -> Result<Confirmation, OfferRefusal> {
-        let points = pinned_decisions_to_points(choices, frame, holder)
-            .ok_or(OfferRefusal::UnanswerablePrompt)?;
+        let mut choices = choices.to_vec();
         let mut frames = Vec::new();
         replay_cycle(
             &mut prior.clone(),
@@ -3619,7 +3953,14 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             count.departures.extend(counted.departures);
             (last, last_events) = (counted.last, counted.last_events);
             performed_on = Some(on);
+            // CR 603.3d + CR 732.2a: the counting run's own selections are points too.
+            let confirmed = end.announced.borrow().len();
+            for pin in run.0.announced.borrow().iter().skip(confirmed) {
+                record_choice(&mut choices, Some(pin.clone()))?;
+            }
         }
+        let points = pinned_decisions_to_points(&choices, frame, holder)
+            .ok_or(OfferRefusal::UnanswerablePrompt)?;
         // CR 508.1b + CR 732.2a: a defender the record cannot name is the proposal's; each
         // candidate's declaration is performed from the offer frame under the counting replay's
         // charge, and the one reaching furthest is published with its record.
@@ -3762,11 +4103,30 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 Some(second_frames) if !grows => second_frames,
                 _ => first_frames,
             };
-            // CR 514.1: a turn-cycle period's count is bounded by its cleanup discard.
+            // CR 514.1: a turn-cycle period's count is bounded by its cleanup discard, unless the
+            // proposal answers it (CR 732.2a).
+            let discard_pin = cleanup_discard_pin(frame, &items)
+                .filter(|_| end.cleanup == CleanupBound::Answered);
             let cleanup = (verdict
                 == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::TurnCycle)))
             .then(|| CleanupPair::measure(frames, holder))
-            .flatten();
+            .flatten()
+            .map(|pair| CleanupPair {
+                discard: if discard_pin.is_some() {
+                    CleanupBound::Answered
+                } else {
+                    CleanupBound::Bounds
+                },
+                ..pair
+            });
+            if let Some(pin) = discard_pin.filter(|_| {
+                cleanup.is_some()
+                    && !choices
+                        .iter()
+                        .any(|pin| matches!(pin, PinnedDecision::CleanupDiscard { .. }))
+            }) {
+                choices.push(pin);
+            }
             let (takes, orders) = if growth_read {
                 ((Vec::new(), Vec::new()), Vec::new())
             } else {
@@ -4219,7 +4579,7 @@ pub(crate) fn mandatory_period_holds(
             second: CycleEnd::CameRound,
             ..
         },
-    ) = replay_period(frame, span)
+    ) = replay_period(frame, span, None)
     else {
         return None;
     };
@@ -5062,8 +5422,18 @@ impl<'a> Repetition<'a> {
 pub(crate) struct TakeRun(FrameEnd);
 
 impl TakeRun {
+    /// CR 603.3d + CR 732.2a: the run answers each target point the offer published as it stated.
     pub(crate) fn of(state: &GameState, period: &ConfirmedPeriod, holder: PlayerId) -> Self {
-        Self(FrameEnd::of(state, holder, period.reach))
+        let run = Self(FrameEnd::of(state, holder, period.reach));
+        run.0.announced.borrow_mut().extend(
+            (period.choices.iter())
+                .filter(|pin| {
+                    matches!(pin, PinnedDecision::Targets { slot, .. }
+                        if slot.point == ChoicePoint::AnnouncedTarget)
+                })
+                .cloned(),
+        );
+        run
     }
 
     /// The run `of` would be after applying `related`, the orders an earlier stretch of it applied.
@@ -6203,7 +6573,7 @@ mod tests {
         let projections = loop_detect_cost().projected_clones as usize;
         assert!(held.is_some(), "the period holds over the buried reader");
         // Replayed after the measured window so its projections are not counted above.
-        let period = replay_period(&frame, span).expect("the period replays");
+        let period = replay_period(&frame, span, None).expect("the period replays");
         assert_eq!(
             period
                 .performed
@@ -6538,6 +6908,7 @@ mod tests {
             cost_move: None,
             point: None,
             ordered: None,
+            trigger_source: None,
         };
         let items = [answer.clone(), answer];
         let mut done = [false; 2];
@@ -6640,6 +7011,7 @@ mod tests {
             cost_move: None,
             point: None,
             ordered: None,
+            trigger_source: None,
         };
         let alternating = [item(false, true), item(false, true)];
         assert!(!cycle_complete(&alternating, &[true, false]));
@@ -6961,6 +7333,7 @@ mod tests {
                 cost_move: None,
                 point: None,
                 ordered: None,
+                trigger_source: None,
             },
         );
         assert_eq!(

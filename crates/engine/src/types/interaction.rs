@@ -921,6 +921,8 @@ pub enum InteractionShortcutPointKind {
     UnlessBreak,
     ManaColor,
     Order,
+    /// CR 514.1: the cleanup discard, whose cards are chosen live.
+    CleanupDiscard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

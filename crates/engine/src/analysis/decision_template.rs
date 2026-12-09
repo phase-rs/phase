@@ -186,7 +186,8 @@ impl DecisionTemplate {
                 | PinnedDecision::MayChoice { .. }
                 | PinnedDecision::UnlessBreak { .. }
                 | PinnedDecision::ManaColor { .. }
-                | PinnedDecision::ConvokeTaps { .. } => {}
+                | PinnedDecision::ConvokeTaps { .. }
+                | PinnedDecision::CleanupDiscard { .. } => {}
             }
         }
         Some(points)
@@ -246,6 +247,8 @@ pub enum ChoicePoint {
     ReplacementOrder,
     /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks.
     AttackTarget,
+    /// CR 514.1: which cards the active player discards to their maximum hand size.
+    CleanupDiscard,
 }
 
 /// Identifies one free choice within a group, on three axes answering three different
@@ -346,6 +349,9 @@ pub enum PinnedDecision {
         slot: DecisionSlot,
         color: ManaColor,
     },
+    /// CR 514.1 + CR 401.2: discard to maximum hand size with the cards one selection authority
+    /// chooses live each repetition, so the pin names no card, which may be face down at the offer.
+    CleanupDiscard { slot: DecisionSlot },
 }
 
 /// CR 732.2a: whether an offer's producer measured a repetition threshold.
@@ -559,6 +565,8 @@ pub enum DecisionPointKind {
     /// CR 616.1: the place `pos` among `positions` replacement effects at which the affected
     /// player applies this slot's effect.
     Order { pos: u8, positions: u8 },
+    /// CR 514.1: the cleanup discard, stated read-only; its cards are chosen live.
+    CleanupDiscard,
 }
 
 /// CR 115.2 + CR 601.2c: WHO one announcement names, stored in re-bindable form. The
@@ -812,6 +820,8 @@ pub enum ConcreteDecision {
         slot: DecisionSlot,
         creatures: Vec<(ObjectId, ManaType)>,
     },
+    /// CR 514.1: the cleanup discard, whose cards the replay chooses at the prompt.
+    CleanupDiscard { slot: DecisionSlot },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -974,6 +984,10 @@ fn resolve_pin(
                 }),
                 None => Err(ReplayFailure::UnpayableConvoke { slot: slot.clone() }),
             }
+        }
+        // CR 514.1: no card is latched; the replay's selection chooses them at the prompt.
+        PinnedDecision::CleanupDiscard { slot } => {
+            Ok(ConcreteDecision::CleanupDiscard { slot: slot.clone() })
         }
     }
 }
@@ -1209,7 +1223,8 @@ fn evaluate_schedule(
             | ChoicePoint::ConvokeTaps
             | ChoicePoint::Mode
             | ChoicePoint::UnlessBreak
-            | ChoicePoint::ReplacementOrder => resolve_ability_instance(&slot.source, state)
+            | ChoicePoint::ReplacementOrder
+            | ChoicePoint::CleanupDiscard => resolve_ability_instance(&slot.source, state)
                 .and_then(|src_id| state.objects.get(&src_id).map(|o| (src_id, o.controller)))
                 .filter(|(src_id, ctrl)| {
                     crate::game::targeting::player_is_legal_target(state, *p, *src_id, *ctrl)
@@ -1315,7 +1330,8 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { slot, .. }
             | PinnedDecision::UnlessBreak { slot, .. }
             | PinnedDecision::ManaColor { slot, .. }
-            | PinnedDecision::ConvokeTaps { slot } => slot,
+            | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::CleanupDiscard { slot } => slot,
         }
     }
 
@@ -1331,7 +1347,8 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { .. }
             | PinnedDecision::UnlessBreak { .. }
             | PinnedDecision::ManaColor { .. }
-            | PinnedDecision::ConvokeTaps { .. } => None,
+            | PinnedDecision::ConvokeTaps { .. }
+            | PinnedDecision::CleanupDiscard { .. } => None,
         }
     }
 
@@ -1346,7 +1363,8 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { slot, .. }
             | PinnedDecision::UnlessBreak { slot, .. }
             | PinnedDecision::ManaColor { slot, .. }
-            | PinnedDecision::ConvokeTaps { slot } => slot,
+            | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::CleanupDiscard { slot } => slot,
         };
         let occurrence = earlier
             .iter()
@@ -1373,6 +1391,7 @@ fn pin_answers_point(pin: &PinnedDecision, point: &DecisionPoint) -> bool {
         | (PinnedDecision::UnlessBreak { .. }, DecisionPointKind::UnlessBreak)
         | (PinnedDecision::ManaColor { .. }, DecisionPointKind::ManaColor { .. })
         | (PinnedDecision::ConvokeTaps { .. }, DecisionPointKind::ConvokeTaps { .. })
+        | (PinnedDecision::CleanupDiscard { .. }, DecisionPointKind::CleanupDiscard)
         | (PinnedDecision::Order { .. }, DecisionPointKind::Order { .. }) => true,
         // A right-slot pin of the wrong kind answers a different question than the point
         // asks. A trigger-order pin is refused by the slot test above, because no published
@@ -1384,13 +1403,15 @@ fn pin_answers_point(pin: &PinnedDecision, point: &DecisionPoint) -> bool {
             | PinnedDecision::MayChoice { .. }
             | PinnedDecision::UnlessBreak { .. }
             | PinnedDecision::ManaColor { .. }
-            | PinnedDecision::ConvokeTaps { .. },
+            | PinnedDecision::ConvokeTaps { .. }
+            | PinnedDecision::CleanupDiscard { .. },
             DecisionPointKind::Targets { .. }
             | DecisionPointKind::Mode { .. }
             | DecisionPointKind::MayChoice
             | DecisionPointKind::UnlessBreak
             | DecisionPointKind::ManaColor { .. }
             | DecisionPointKind::ConvokeTaps { .. }
+            | DecisionPointKind::CleanupDiscard
             | DecisionPointKind::Order { .. },
         ) => false,
     }
@@ -1609,6 +1630,18 @@ pub fn validate_pins(
                     .find(|point| point.slot == *slot)
                     .ok_or_else(|| PinValidation::UnexposedSlot { slot: slot.clone() })?;
                 if !matches!(point.kind, DecisionPointKind::ConvokeTaps { .. }) {
+                    return Err(PinValidation::IllegalPinValue { slot: slot.clone() });
+                }
+            }
+            // CR 514.1: the discarded cards are chosen live, but the pin must name the exposed
+            // cleanup point.
+            PinnedDecision::CleanupDiscard { slot } => {
+                let point = schema
+                    .points
+                    .iter()
+                    .find(|point| point.slot == *slot)
+                    .ok_or_else(|| PinValidation::UnexposedSlot { slot: slot.clone() })?;
+                if !matches!(point.kind, DecisionPointKind::CleanupDiscard) {
                     return Err(PinValidation::IllegalPinValue { slot: slot.clone() });
                 }
             }
@@ -3878,6 +3911,71 @@ mod tests {
             &state,
         );
         assert!(matching.is_ok());
+    }
+
+    /// CR 514.1: the cleanup point serializes externally tagged, and a cleanup pin answers only
+    /// an exposed cleanup point.
+    #[test]
+    fn a_cleanup_discard_pin_answers_only_its_exposed_cleanup_point() {
+        assert_eq!(
+            serde_json::to_value(DecisionPointKind::CleanupDiscard).expect("serialize"),
+            serde_json::json!("CleanupDiscard")
+        );
+        let source = all_copies(7);
+        let cleanup = DecisionSlot::first(source.clone(), ChoicePoint::CleanupDiscard);
+        let schema = |kind: DecisionPointKind| ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
+            iteration_count: IterationCount::Fixed(1),
+            repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
+            deliverable_capacity: 1,
+            headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
+            convoke_tappable_count: 0,
+            points: vec![DecisionPoint {
+                slot: cleanup.clone(),
+                kind,
+            }],
+        };
+        let declared = |slot: DecisionSlot| DecisionTemplate {
+            owner: PlayerId(0),
+            decisions: vec![PinnedDecision::CleanupDiscard { slot }],
+            replay: ReplayMode::Scheduled {
+                count: IterationCount::Fixed(1),
+            },
+            key: DecisionGroupKey::from_sources(
+                std::slice::from_ref(&source),
+                DecisionKind::LoopChoice,
+            ),
+        };
+        let state = GameState::new_two_player(1);
+        assert!(validate_pins(
+            &schema(DecisionPointKind::CleanupDiscard),
+            &declared(cleanup.clone()),
+            1,
+            &state
+        )
+        .is_ok());
+        assert!(matches!(
+            validate_pins(
+                &schema(DecisionPointKind::MayChoice),
+                &declared(cleanup.clone()),
+                1,
+                &state
+            ),
+            Err(PinValidation::IllegalPinValue { .. })
+        ));
+        assert!(matches!(
+            validate_pins(
+                &schema(DecisionPointKind::CleanupDiscard),
+                &declared(DecisionSlot::first(
+                    all_copies(8),
+                    ChoicePoint::CleanupDiscard
+                )),
+                1,
+                &state
+            ),
+            Err(PinValidation::UnexposedSlot { .. })
+        ));
     }
 
     /// **R9 leg 5 — repetition is ANSWERED under a declared identity, not refused.**

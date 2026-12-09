@@ -372,6 +372,8 @@ pub enum EntryKind {
         point: Option<crate::analysis::decision_template::ChoicePoint>,
         /// CR 603.3b: for a trigger order, the triggers it placed, in the order it placed them.
         ordered: Option<Vec<crate::game::period_confirm::Label>>,
+        /// CR 603.3d: for a trigger's target answer, the trigger's source.
+        trigger_source: Option<crate::types::identifiers::ObjectId>,
     },
     /// CR 603.5: an optional answer a stored preference gave, which a replay answers again from
     /// the same store.
@@ -1521,6 +1523,10 @@ pub(crate) fn begin_action(
             Choice::Answer(answer) => {
                 let optional = answer_optionality(&state.waiting_for, answer);
                 let point = state.waiting_for.option_point();
+                let trigger_source = match &state.waiting_for {
+                    WaitingFor::TriggerTargetSelection { source_id, .. } => *source_id,
+                    _ => None,
+                };
                 let ordered = match action {
                     GameAction::OrderTriggers { order } => {
                         crate::game::period_confirm::ordered_labels(state, order)
@@ -1540,6 +1546,7 @@ pub(crate) fn begin_action(
                         cost_move: None,
                         point,
                         ordered,
+                        trigger_source,
                     },
                     depth,
                     prompt,

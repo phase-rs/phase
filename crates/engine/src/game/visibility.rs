@@ -558,6 +558,7 @@ fn pins_name_hidden_source(
         | PinnedDecision::MayChoice { slot, .. }
         | PinnedDecision::UnlessBreak { slot, .. }
         | PinnedDecision::ConvokeTaps { slot }
+        | PinnedDecision::CleanupDiscard { slot }
         | PinnedDecision::ManaColor { slot, .. } => slot_source_hidden(slot),
     })
 }
@@ -2884,6 +2885,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                             pos: *pos,
                             positions: *positions,
                         },
+                        DecisionPointKind::CleanupDiscard => DecisionPointKind::CleanupDiscard,
                     };
                     DecisionPoint {
                         slot: point.slot.clone(),

@@ -4897,7 +4897,8 @@ pub(crate) fn pin_observed_declaration(
             | DecisionPointKind::UnlessBreak
             | DecisionPointKind::ConvokeTaps { .. }
             | DecisionPointKind::ManaColor { .. }
-            | DecisionPointKind::Order { .. } => return None,
+            | DecisionPointKind::Order { .. }
+            | DecisionPointKind::CleanupDiscard => return None,
         });
     }
     // (4) The template. `ReplayMode::Static` is the UNSTAMPED shape: the driving count comes off
@@ -4974,6 +4975,11 @@ pub(crate) fn pinned_decisions_to_points(
                     kind: DecisionPointKind::ConvokeTaps { tappable },
                 }
             }
+            // CR 514.1 + CR 401.2: the discard is stated, never its cards, which are chosen live.
+            PinnedDecision::CleanupDiscard { slot } => DecisionPoint {
+                slot: slot.clone(),
+                kind: DecisionPointKind::CleanupDiscard,
+            },
             // CR 508.1b: a defender point's legal set is every player, planeswalker and battle the
             // active player may attack, whichever one the pin names.
             PinnedDecision::Targets { slot, .. }

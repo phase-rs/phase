@@ -133,7 +133,7 @@ export type InteractionShortcutOutcomeKind = "LethalDamage" | "PoisonLoss" | "De
 
 export type InteractionShortcutOutcome = { count: number | null, kind: InteractionShortcutOutcomeKind, };
 
-export type InteractionShortcutPointKind = "targets" | "defender" | "convokeTaps" | "mode" | "mayChoice" | "unlessBreak" | "manaColor" | "order";
+export type InteractionShortcutPointKind = "targets" | "defender" | "convokeTaps" | "mode" | "mayChoice" | "unlessBreak" | "manaColor" | "order" | "cleanupDiscard";
 
 export type InteractionShortcutPoint = { group: number, kind: InteractionShortcutPointKind, min: number, max: number, unique: boolean, ordered: boolean, readOnly: boolean, candidateIds: Array<InteractionChoiceId>, };
 

@@ -3611,7 +3611,8 @@ fn targets_point_kind(
         | ChoicePoint::ConvokeTaps
         | ChoicePoint::Mode
         | ChoicePoint::UnlessBreak
-        | ChoicePoint::ReplacementOrder => InteractionShortcutPointKind::Targets,
+        | ChoicePoint::ReplacementOrder
+        | ChoicePoint::CleanupDiscard => InteractionShortcutPointKind::Targets,
     }
 }
 
@@ -4276,7 +4277,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
             PinnedDecision::ManaColor { .. } => {}
             // Its own doc records that the concrete creatures are re-bound LIVE each iteration
             // and no per-iteration creature is latched, so the pin states no answer to publish.
-            PinnedDecision::ConvokeTaps { .. } => {}
+            PinnedDecision::ConvokeTaps { .. } | PinnedDecision::CleanupDiscard { .. } => {}
             // CR 616.1 + CR 732.2b: the order a declaration names for a replacement prompt is
             // stated to every responder, chooser or not, once, at place 0.
             PinnedDecision::Order { slot, pos: 0 }
@@ -4681,6 +4682,16 @@ fn loop_shortcut_projection(
                 }
                 (InteractionShortcutPointKind::Order, 0, 0, true, true, true)
             }
+            // CR 514.1 + CR 401.2: stated read-only, with no candidate, since its cards are
+            // chosen live.
+            DecisionPointKind::CleanupDiscard => (
+                InteractionShortcutPointKind::CleanupDiscard,
+                0,
+                0,
+                true,
+                false,
+                true,
+            ),
         };
         if candidates.len() > MAX_INTERACTION_LIST_LEN {
             return Err(InteractionReasonCode::PayloadTooLarge);
@@ -11719,6 +11730,11 @@ fn materialize_loop_shortcut_response(
                         slot: point.slot.clone(),
                     });
                 }
+                InteractionShortcutPointKind::CleanupDiscard => {
+                    decisions.push(PinnedDecision::CleanupDiscard {
+                        slot: point.slot.clone(),
+                    });
+                }
                 InteractionShortcutPointKind::ManaColor => {
                     let [candidate_index] = point.candidate_indices.as_slice() else {
                         return Err(InteractionReasonCode::InvalidAuthorityState);
@@ -11886,7 +11902,8 @@ fn materialize_loop_shortcut_response(
             InteractionShortcutPointKind::ConvokeTaps
             | InteractionShortcutPointKind::ManaColor
             | InteractionShortcutPointKind::MayChoice
-            | InteractionShortcutPointKind::Order => {
+            | InteractionShortcutPointKind::Order
+            | InteractionShortcutPointKind::CleanupDiscard => {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
         }

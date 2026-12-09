@@ -7505,6 +7505,110 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
     );
 }
 
+/// CR 514.1: the cleanup discard is published read-only, and the human ingress states its pin
+/// without a submitted answer.
+#[test]
+fn loop_shortcut_human_ingress_states_the_read_only_cleanup_discard_pin() {
+    use engine::analysis::decision_template::PinnedDecision;
+
+    let mut scenario = GameScenario::new();
+    let source = scenario.add_creature(P0, "Cleanup Source", 1, 1).id();
+    let mut runner = scenario.build();
+    let incarnation = runner.state().objects[&source].incarnation;
+    let slot = DecisionSlot {
+        source: engine::types::game_state::YieldTarget::ThisObject {
+            source_id: source,
+            incarnation: Some(incarnation),
+            trigger_description: None,
+        },
+        point: ChoicePoint::CleanupDiscard,
+        index: 0,
+    };
+    runner.state_mut().waiting_for = WaitingFor::LoopShortcut {
+        proposer: P0,
+        predicted_winner: Some(P0),
+        certificate: engine::analysis::loop_check::LoopCertificate {
+            unbounded: Vec::new(),
+            rising: Vec::new(),
+            win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
+            win_kind_at: None,
+            mandatory: false,
+            residual_board_delta: engine::analysis::resource::BoardDelta::default(),
+            per_cycle: None,
+        },
+        schema: ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
+            iteration_count: IterationCount::Fixed(2),
+            repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
+            deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
+            points: vec![DecisionPoint {
+                slot: slot.clone(),
+                kind: DecisionPointKind::CleanupDiscard,
+            }],
+            convoke_tappable_count: 0,
+        },
+        declaration: None,
+        counted_take: Default::default(),
+        period: Default::default(),
+    };
+    bind(runner.state_mut(), "cleanup-discard-read-only");
+
+    let view = priority_view(runner.state());
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { points, .. },
+        candidates,
+    } = &view.opportunities[0].response
+    else {
+        panic!("the loop shortcut offer uses a shortcut schema");
+    };
+    assert_eq!(
+        points
+            .iter()
+            .map(|point| (point.kind, point.read_only, point.candidate_ids.len()))
+            .collect::<Vec<_>>(),
+        vec![(InteractionShortcutPointKind::CleanupDiscard, true, 0)]
+    );
+    assert!(candidates.is_empty());
+
+    let decode = |pins: Vec<InteractionShortcutPin>| {
+        resolve_interaction_response(
+            runner.state(),
+            P0,
+            &InteractionSubmission {
+                interaction_id: view.opportunities[0].interaction_id.clone(),
+                response: InteractionResponse::Shortcut {
+                    decision: InteractionShortcutDecision::AcceptSuggested,
+                    pins,
+                },
+            },
+        )
+    };
+    let GameAction::DeclareShortcut {
+        template: Some(template),
+        ..
+    } = decode(Vec::new()).expect("the read-only point needs no submitted answer")
+    else {
+        panic!("a shortcut acceptance over a published point materializes a template");
+    };
+    assert_eq!(
+        template.decisions,
+        vec![PinnedDecision::CleanupDiscard { slot }]
+    );
+    assert_eq!(
+        decode(vec![InteractionShortcutPin {
+            group: 0,
+            choice_ids: Vec::new(),
+            amounts: Vec::new(),
+        }])
+        .err()
+        .map(|error| error.code),
+        Some(InteractionReasonCode::ConstraintUnsatisfied),
+        "a read-only point refuses a submitted answer"
+    );
+}
+
 #[test]
 fn coin_flip_sequence_supports_multi_keep_and_rejects_duplicates() {
     let mut state = GameState::new_two_player(42);
@@ -8676,6 +8780,7 @@ fn point_of_published_kind(kind: &DecisionPointKind) -> ChoicePoint {
         DecisionPointKind::UnlessBreak => ChoicePoint::UnlessBreak,
         DecisionPointKind::ManaColor { .. } => ChoicePoint::ManaColor,
         DecisionPointKind::Order { .. } => ChoicePoint::ReplacementOrder,
+        DecisionPointKind::CleanupDiscard => ChoicePoint::CleanupDiscard,
     }
 }
 

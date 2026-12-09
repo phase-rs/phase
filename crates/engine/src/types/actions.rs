@@ -2071,6 +2071,7 @@ fn push_decision_template(ids: &mut Vec<ObjectId>, template: &DecisionTemplate) 
             | PinnedDecision::MayChoice { slot, .. }
             | PinnedDecision::UnlessBreak { slot, .. }
             | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::CleanupDiscard { slot }
             | PinnedDecision::ManaColor { slot, .. } => {
                 push_decision_slot(ids, slot);
             }

@@ -4327,9 +4327,22 @@ struct F4Allocation {
 ///
 /// A test function composing real-board drives pays at most three of them, at most two of them accepts.
 fn f4_allocation_offer(state: &mut GameState) -> F4Allocation {
-    use engine::analysis::decision_template::{
-        AnnouncementSubject, PinnedDecision, TargetPin, TargetSchedule,
-    };
+    use engine::analysis::decision_template::{TargetPin, TargetSchedule};
+    f4_allocation_offer_aimed(state, |pins| match pins {
+        Some([TargetPin::Scheduled(TargetSchedule::Constant(ranking))]) => ranking.clone(),
+        other => panic!("the declaration pins one scheduled constant seat, got {other:?}"),
+    })
+}
+
+/// [`f4_allocation_offer`], reading the pre-announced seat as the head of the ranking `aim` takes
+/// from the published declaration's pins at the `Targets` slot.
+fn f4_allocation_offer_aimed(
+    state: &mut GameState,
+    aim: impl FnOnce(
+        Option<&[engine::analysis::decision_template::TargetPin]>,
+    ) -> engine::analysis::decision_template::Ranking,
+) -> F4Allocation {
+    use engine::analysis::decision_template::{AnnouncementSubject, PinnedDecision};
     use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
     use engine::game::visibility::filter_state_for_viewer;
     use engine::types::interaction::{
@@ -4368,17 +4381,15 @@ fn f4_allocation_offer(state: &mut GameState) -> F4Allocation {
     // "the seat that lost one extra cycle" would make every sum leg below unfalsifiable.
     let target_slot = &schema.points[target_group].slot;
     let declaration = offer_declaration(state).expect("the offer publishes a declaration");
-    let preannounced = match declaration.decisions.iter().find_map(|pin| match pin {
+    let ranking = aim(declaration.decisions.iter().find_map(|pin| match pin {
         PinnedDecision::Targets { slot, targets } if slot == target_slot => {
             Some(targets.as_slice())
         }
         _ => None,
-    }) {
-        Some([TargetPin::Scheduled(TargetSchedule::Constant(ranking))]) => match ranking.head() {
-            AnnouncementSubject::Seat(seat) => *seat,
-            other => panic!("the announced pin is a seat, got {other:?}"),
-        },
-        other => panic!("the declaration pins one scheduled constant seat, got {other:?}"),
+    }));
+    let preannounced = match ranking.head() {
+        AnnouncementSubject::Seat(seat) => *seat,
+        other => panic!("the announced pin is a seat, got {other:?}"),
     };
     let rate = -per_cycle
         .delta
@@ -8663,21 +8674,96 @@ fn kraken_at_offer(accept: bool) -> GameState {
 
 /// CR 118.3 + CR 603.12 + CR 603.3b + CR 732.2a: paying Kraken's {1} each time it can be paid, P0
 /// stacks Kraken's trigger above Human Torch's, which takes its sole legal target once two
-/// opponents are gone; accepting an unpayable {1} does nothing and its "when you do" trigger never
-/// fires, so the offer counts the 87 cards left, not the repetition where Torch was not asked.
+/// opponents are gone. The 88-card frame is offered because Torch's second trigger in a replayed
+/// repetition, which the record answered once, is answered with the pin the record gave Torch's
+/// source in that repetition (CR 603.3d + CR 601.2c). The take draws through the library and stops
+/// at its last card, so P0 survives (CR 121.4 + CR 704.5b).
 #[test]
 fn a_kraken_paid_while_it_can_be_is_offered_the_library_it_draws_through() {
+    use engine::analysis::decision_template::{
+        AnnouncementSubject, PinnedDecision, Ranking, TargetPin, TargetSchedule,
+    };
+    use engine::game::interaction::resolve_interaction_response;
+    use engine::types::interaction::{
+        InteractionResponse, InteractionShortcutDecision, InteractionShortcutPin,
+        InteractionSubmission,
+    };
     let mut state = kraken_at_offer(true);
     assert_eq!(
         state.library_of(P0).len(),
-        87,
+        88,
         "reach-guard: the offer frame"
     );
     let (_, _, schema) = offer_parts(&state);
-    assert_eq!(schema.iteration_count, IterationCount::Fixed(87));
-    f4_accept_suggested(&mut state);
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(70));
+    let torch_slot = schema
+        .points
+        .iter()
+        .find(|point| matches!(point.kind, DecisionPointKind::Targets { .. }))
+        .expect("reach-guard: Torch's Targets point")
+        .slot
+        .clone();
+    let torch_pin = |decisions: &[PinnedDecision]| {
+        decisions
+            .iter()
+            .find_map(|pin| match pin {
+                PinnedDecision::Targets { slot, targets } if *slot == torch_slot => {
+                    Some(targets.clone())
+                }
+                _ => None,
+            })
+            .expect("the template pins Torch")
+    };
+    let seat = |player| Ranking::one(AnnouncementSubject::Seat(player));
+    let declared = torch_pin(&offer_declaration(&state).expect("a declaration").decisions);
+    assert_eq!(
+        declared,
+        vec![TargetPin::Scheduled(TargetSchedule::Piecewise(vec![
+            (0, seat(P1)),
+            (19, seat(P2)),
+        ]))]
+    );
+    let offer = f4_allocation_offer_aimed(&mut state, |pins| match pins {
+        Some([TargetPin::Scheduled(TargetSchedule::Piecewise(segments))]) => segments[0].1.clone(),
+        other => panic!("the declaration pins Torch piecewise, got {other:?}"),
+    });
+    let mut pins = offer.other_pins.clone();
+    pins.push(InteractionShortcutPin {
+        group: offer.target_group,
+        choice_ids: Vec::new(),
+        amounts: Vec::new(),
+    });
+    let action = resolve_interaction_response(
+        &state,
+        offer.proposer,
+        &InteractionSubmission {
+            interaction_id: offer.interaction_id.clone(),
+            response: InteractionResponse::Shortcut {
+                decision: InteractionShortcutDecision::AcceptSuggested,
+                pins,
+            },
+        },
+    )
+    .expect("AcceptSuggested with an empty Torch pin is admitted");
+    let GameAction::DeclareShortcut {
+        count: IterationCount::Fixed(70),
+        template: Some(template),
+    } = &action
+    else {
+        panic!("expected a declaration of 70, got {action:?}");
+    };
+    assert_eq!(torch_pin(&template.decisions), declared);
+    apply(&mut state, offer.proposer, action).expect("the declaration is dispatched");
+    assert!(
+        accept_all_opponents(&mut state) > 0,
+        "the reply window opens"
+    );
     assert_eq!(state.library_of(P0).len(), 0);
     assert!(!f4_eliminated(&state, P0));
+    assert_eq!(
+        state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
+        vec![40, 0, 0, 29]
+    );
 }
 
 /// CR 603.5 + CR 732.2a: declining Kraken's "may" leaves the 88-card period's count.
