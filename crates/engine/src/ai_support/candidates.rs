@@ -3691,8 +3691,9 @@ pub fn candidate_actions_broad_with_probe(
         // CR 510.1d + CR 702.22k: A banded blocker's damage is divided by the
         // ACTIVE player among the attackers it blocks. AI heuristic: dump the
         // blocker's full power onto the first (lowest-ObjectId, deterministic)
-        // blocked attacker. The handler validates only total conservation and
-        // blocked-attacker membership (no lethal rule), so this is always legal.
+        // blocked attacker. The handler validates total conservation,
+        // blocked-attacker membership and distinct recipients (no lethal
+        // rule), so this is always legal.
         WaitingFor::AssignBlockerDamage {
             player,
             total_damage,

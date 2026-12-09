@@ -21,7 +21,7 @@ audit = []
 forge = []
 proptest = ["dep:proptest"]
 # Exposes raw zone placement for test crates; never enabled by production consumers.
-test-support = ["phase-ast/test-support", "phase-parser/test-support", "serde_json/raw_value", "dep:crc32fast", "dep:flate2"]
+test-support = ["phase-ast/test-support", "phase-parser/test-support", "dep:crc32fast", "dep:flate2"]
 # The bracket corpus harness + fixture loader. Gated out of the shipped lib /
 # WASM surface (it does std::fs I/O and carries no game behavior), exactly as
 # `combo-verify` gates `analysis::corpus`. Enabled for test builds through the
@@ -54,7 +54,7 @@ crc32fast = { version = "1", optional = true }
 flate2 = { version = "1", optional = true }
 
 nom = "8.0"
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 strum = { version = "0.27", features = ["derive"] }
 web-time = "1"

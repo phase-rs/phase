@@ -917,6 +917,7 @@ fn build_state_update_message(
     if source.decision.is_none() {
         derived.pass_destination = None;
         derived.pass_submission = None;
+        derived.pass_turn_submission = None;
         derived.auto_pass_refusal = Some(AutoPassRefusal::NoDecision);
         viewer_interaction.auto_pass_recommended = false;
     }
@@ -16329,7 +16330,8 @@ mod state_transport_derived_tests {
                                 player_id,
                                 amount,
                                 new_total,
-                            } => Some((*player_id, *amount, new_total.0)),
+                                ..
+                            } => Some((*player_id, *amount, new_total.total())),
                             _ => None,
                         })
                         .collect();
@@ -16529,6 +16531,7 @@ mod state_transport_derived_tests {
         let source = game_executor::StateUpdateSource::from_result(&result, session.state_revision)
             .guarded(&code)
             .expect("broadcastable land play");
+        let mut playable_pass_turn = None;
         for seat in [host, guest] {
             let message =
                 build_state_update_message(&source, &full_key, seat, session.rewind_options(), &[]);
@@ -16543,7 +16546,16 @@ mod state_transport_derived_tests {
                 panic!("expected a StateUpdate")
             };
             assert_eq!(derived.auto_pass_refusal, None);
+            if seat == host {
+                playable_pass_turn = derived.pass_turn_submission;
+            }
         }
+        // The holder's playable frame publishes the Pass turn install, so its
+        // absence below is the intermediate clear, not an empty channel.
+        assert!(
+            playable_pass_turn.is_some(),
+            "the playable frame offers the holder a Pass turn install"
+        );
 
         // An intermediate frame has the same board and holder as the playable
         // frame, but intentionally carries no decision inputs.
@@ -16568,6 +16580,7 @@ mod state_transport_derived_tests {
         };
         assert!(derived.pass_destination.is_none());
         assert!(derived.pass_submission.is_none());
+        assert!(derived.pass_turn_submission.is_none());
         assert_eq!(derived.auto_pass_refusal, Some(AutoPassRefusal::NoDecision));
         assert!(!auto_pass_recommended && !viewer_interaction.auto_pass_recommended);
         assert!(legal_actions.is_empty());

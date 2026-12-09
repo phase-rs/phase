@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePreferencesStore, type ArtChainEntry } from "../../../../stores/preferencesStore.ts";
 import { loadScryfallData, type PrintingEntry } from "../../../scryfall.ts";
+import { printingsFixtureResponse } from "../../../__tests__/printingsFixture.ts";
 import { VisualPackStorageRefusalError } from "../../backend.ts";
 import { planCuratedPack } from "../../curatedPack.ts";
 import { estimatedImageBytes, IMAGE_RUNG_MEDIAN_BYTES, minimumImageBytes } from "../../types.ts";
@@ -155,7 +156,8 @@ const fetchStub = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
     return new Response(new Uint8Array(BULK_BODY), { status: 200, headers: { "Content-Type": "application/gzip" } });
   }
   if (source === "/scryfall-data.json") return jsonResponse(CARDS);
-  if (source === "/scryfall-printings.json") return jsonResponse(PRINTINGS);
+  const printings = printingsFixtureResponse(PRINTINGS, source);
+  if (printings) return printings;
   if (source.startsWith("https://cards.scryfall.io/")) {
     return new Response(new TextEncoder().encode(source), { status: 200, headers: { "Content-Type": "image/jpeg" } });
   }

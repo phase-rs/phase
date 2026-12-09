@@ -129,10 +129,19 @@ fn offered_tap(runner: &GameRunner, land: ObjectId) -> Option<GameAction> {
 
 fn assert_extort_offer(runner: &GameRunner, blind_obedience: ObjectId) {
     match &runner.state().waiting_for {
-        WaitingFor::OptionalEffectChoice { source_id, .. } => {
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => {
             assert_eq!(
                 *source_id, blind_obedience,
                 "the offer is Blind Obedience's extort"
+            );
+            assert_eq!(
+                source_display_name.get().as_deref(),
+                Some("Blind Obedience"),
+                "the restored offer keeps the captured source name"
             );
         }
         other => panic!("extort offer expected, got {other:?}"),
@@ -1617,4 +1626,130 @@ fn the_offer_prompt_handed_to_a_mana_ability_replays_from_the_journal() {
     assert_eq!(owner(&replay), Some(OptionalEffectPromptOwner::ManaAbility));
     assert_eq!(replay.waiting_for, live.waiting_for);
     assert_eq!(replay.resolution_stack, live.resolution_stack);
+}
+
+/// CR 708.5: a face-down extort source is named only in the controller's
+/// projections; the parked mana-color resume must not leak it to opponents, and
+/// answering the color choice restores the named offer for its controller.
+#[test]
+fn a_face_down_extort_source_is_redacted_from_the_parked_color_prompt() {
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::game_state::ManaChoice;
+    use engine::types::mana::ManaType;
+
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Forest"; 5]);
+    scenario.with_library_top(P1, &["Island"; 5]);
+    let parasite = scenario.add_real_card(P0, "Thrull Parasite", Zone::Battlefield, db);
+    let birds = scenario.add_real_card(P0, "Birds of Paradise", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let bears = scenario.add_vanilla(P0, 2, 2);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let cyber = scenario.add_real_card(P1, "Cyber Conversion", Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let card_id = runner.state().objects[&growth].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: growth,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is offered");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .expect("the vanilla creature is a legal target");
+    }
+
+    // While extort is on the stack, the opponent turns the source face down.
+    let mut cast_cyber = false;
+    for _ in 0..20 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { player } if player == P1 && !cast_cyber => {
+                runner.cast(cyber).target_object(parasite).commit();
+                cast_cyber = true;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority pass is accepted");
+            }
+            _ => break,
+        }
+        if cast_cyber && !runner.state().stack.iter().any(|entry| entry.id == cyber) {
+            break;
+        }
+    }
+    assert!(cast_cyber, "the opponent casts the answer");
+    assert!(runner.state().objects[&parasite].face_down);
+
+    pass_until_extort_offer(&mut runner);
+    let opponent_offer =
+        serde_json::to_value(&filter_state_for_viewer(runner.state(), P1).waiting_for)
+            .expect("the offer serializes");
+    assert!(
+        !opponent_offer.to_string().contains("Thrull Parasite"),
+        "the active offer must not name a face-down source: {opponent_offer}"
+    );
+
+    let activation =
+        offered_activation(&runner, birds).expect("the Birds' mana ability is offered");
+    let waiting = runner
+        .act(activation)
+        .expect("the Birds' mana ability activates at the extort offer");
+    assert!(
+        matches!(waiting.waiting_for, WaitingFor::ChooseManaColor { .. }),
+        "the activation asks its own color question, got {:?}",
+        waiting.waiting_for
+    );
+
+    let opponent = serde_json::to_value(&filter_state_for_viewer(runner.state(), P1).waiting_for)
+        .expect("the parked color prompt serializes");
+    assert!(
+        !opponent.to_string().contains("Thrull Parasite"),
+        "CR 708.5: the parked color prompt must not leak the face-down source: {opponent}"
+    );
+    let controller = serde_json::to_value(&filter_state_for_viewer(runner.state(), P0).waiting_for)
+        .expect("the controller projection serializes");
+    assert!(
+        controller.to_string().contains("Thrull Parasite"),
+        "the controller keeps the captured name: {controller}"
+    );
+
+    // Answering the color choice returns to the extort offer, still named for
+    // the controller.
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::White),
+            count: 1,
+        })
+        .expect("white is a legal answer");
+    match &runner.state().waiting_for {
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => {
+            assert_eq!(*source_id, parasite);
+            assert_eq!(
+                source_display_name.get().as_deref(),
+                Some("Thrull Parasite"),
+                "the restored offer keeps the captured name for its controller"
+            );
+        }
+        other => panic!("extort offer expected, got {other:?}"),
+    }
 }

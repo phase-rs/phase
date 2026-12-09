@@ -32,6 +32,10 @@ interface HudPlateProps {
    *  participates in debug highlighting. */
   playerId?: PlayerId;
   density?: "default" | "compact";
+  /** The seat's life readout, on the name's row (mock-up `life-bar.html`). */
+  life?: ReactNode;
+  /** The life bar, directly under the name row, as wide as the row. */
+  lifeBar?: ReactNode;
 }
 
 const TONE_CLASSES: Record<HudTone, string> = {
@@ -63,6 +67,8 @@ export function HudPlate({
   avatarIdentity,
   playerId,
   density = "default",
+  life,
+  lifeBar,
 }: HudPlateProps) {
   const { t } = useTranslation("game");
   const avatar = usePlayerAvatarImage(avatarIdentity ?? null);
@@ -127,7 +133,10 @@ export function HudPlate({
         />
       ) : null}
       <div className={`relative flex min-w-0 flex-col items-center justify-center ${contentGap}`}>
-        <div className={`flex min-w-0 items-center justify-center ${contentGap}`}>
+        {/* Mock-up: one width for every name. With a bar the default plate's name
+            row keeps the mock-up's 118px floor. The compact plate has none (the
+            bar is hidden where it cannot be shown reliably, `useLifeBarFits`). */}
+        <div data-hud-name-row="" className={`flex items-center ${contentGap} ${lifeBar ? (compact ? "min-w-0 justify-between" : "min-w-[7.4rem] justify-between") : "min-w-0 justify-center"}`}>
           {!hasAvatarIdentity && seatColor && (
             <span
               aria-hidden
@@ -141,7 +150,9 @@ export function HudPlate({
           >
             {label}
           </span>
+          {life ? <div className="shrink-0">{life}</div> : null}
         </div>
+        {lifeBar ? <div className="w-full min-w-0">{lifeBar}</div> : null}
         <div className={`flex min-w-0 items-center justify-center ${childGap}`}>
           {children}
         </div>

@@ -3,7 +3,7 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement, combat_object_damage_result_chooser,
+    apply_damage_after_replacement, combat_object_damage_result_chooser, owed_toxic_poison,
     pre_replacement_damage_gate, settle_parked_player_damage_results,
     tally_map_from_record_entries, wither_infect_post_counter_core, DamageContext,
     DamageGateOutcome, DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
@@ -1767,8 +1767,54 @@ pub fn combat_damage_to_defender(
     attacker_id: ObjectId,
     blockers: &[ObjectId],
 ) -> i32 {
+    let mut total = 0;
+    visit_defender_damage(state, attacker_id, blockers, |_, amount| total += amount);
+    total as i32
+}
+
+/// The immediate player results of an attacker's projected combat damage.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DefenderDamageForecast {
+    pub life_loss: u32,
+    pub poison: u32,
+    pub damage: u32,
+}
+
+/// CR 120.3a + CR 120.3b + CR 120.3g: project life loss and immediate poison per damage step. The
+/// forecast uses assigned damage before replacements. Poisonous uses a separate
+/// triggered ability (CR 702.70a).
+pub fn forecast_defender_damage(
+    state: &GameState,
+    attacker_id: ObjectId,
+    blockers: &[ObjectId],
+) -> DefenderDamageForecast {
+    let mut result = DefenderDamageForecast::default();
+    visit_defender_damage(state, attacker_id, blockers, |step_state, amount| {
+        if amount == 0 {
+            return;
+        }
+        let Some(context) = DamageContext::from_source(step_state, attacker_id) else {
+            return;
+        };
+        result.damage += amount;
+        if context.has_infect {
+            result.poison += amount;
+        } else {
+            result.life_loss += amount;
+        }
+        result.poison += owed_toxic_poison(&context, amount, true);
+    });
+    result
+}
+
+fn visit_defender_damage(
+    state: &GameState,
+    attacker_id: ObjectId,
+    blockers: &[ObjectId],
+    mut record_step: impl FnMut(&GameState, u32),
+) {
     let Some(attacker) = state.objects.get(&attacker_id) else {
-        return 0;
+        return;
     };
     // CR 510.1a + CR 613.11: `combat_damage_amount` is the resolver's authority for
     // how much a creature assigns — power normally, toughness under a Doran-style
@@ -1777,7 +1823,7 @@ pub fn combat_damage_to_defender(
     // CR 510.1a: a creature assigning 0 or less assigns no combat damage at all.
     let power = combat_damage_amount(attacker);
     if power == 0 {
-        return 0;
+        return;
     }
     let trample = combat_trample_kind(attacker);
     let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -1789,7 +1835,11 @@ pub fn combat_damage_to_defender(
     // `resolve_combat_damage` does (`double_strike_deals_damage_twice`: an unblocked
     // 3/3 double striker deals 6). Plain first strike assigns in one step only.
     if blockers.is_empty() {
-        return if has_double_strike { power * 2 } else { power } as i32;
+        record_step(state, power);
+        if has_double_strike {
+            record_step(state, power);
+        }
+        return;
     }
 
     // CR 702.7b: which blockers assign their damage in the first-strike step.
@@ -1799,7 +1849,6 @@ pub fn combat_damage_to_defender(
         .filter(|b| b.has_keyword(&Keyword::FirstStrike) || b.has_keyword(&Keyword::DoubleStrike))
         .collect();
 
-    let mut to_player = 0;
     // CR 510.2: the damage marked during the first-strike step carries into the
     // regular step (CR 120.6), after state-based actions remove any destroyed creatures.
     let mut first_step_hits = Vec::new();
@@ -1850,10 +1899,13 @@ pub fn combat_damage_to_defender(
                         amount: step.to_player,
                     }],
                 };
-                to_player += excess_assignments
-                    .iter()
-                    .map(|assignment| assignment.amount)
-                    .sum::<u32>();
+                record_step(
+                    state,
+                    excess_assignments
+                        .iter()
+                        .map(|assignment| assignment.amount)
+                        .sum(),
+                );
                 assignments.extend(
                     excess_assignments
                         .into_iter()
@@ -1926,17 +1978,17 @@ pub fn combat_damage_to_defender(
     let regular_state = preview.as_ref().map_or(state, |(preview, _)| preview);
     if !has_departed(attacker_id) {
         let Some(attacker) = regular_state.objects.get(&attacker_id) else {
-            return to_player as i32;
+            return;
         };
         // CR 510.4: a first-step participant must still have double strike to assign again.
         if attacker_strikes_first && !attacker.has_keyword(&Keyword::DoubleStrike) {
-            return to_player as i32;
+            return;
         }
         // CR 510.1a + CR 613.11: the regular step assigns from the attacker as the first
         // step left it (an umbra armor Aura it lost no longer pumps it); 0 assigns nothing.
         let power = combat_damage_amount(attacker);
         if power == 0 {
-            return to_player as i32;
+            return;
         }
         let has_trample = combat_trample_kind(attacker).is_some();
         let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -1966,10 +2018,11 @@ pub fn combat_damage_to_defender(
                     (bid, owed)
                 }),
         );
-        to_player += assign_step_to_defender(&slots, power, has_trample).to_player;
+        record_step(
+            regular_state,
+            assign_step_to_defender(&slots, power, has_trample).to_player,
+        );
     }
-
-    to_player as i32
 }
 
 /// CR 510.2 + CR 120.3b + CR 120.3g + CR 702.70a: the board after each unblocked attacker deals one step of combat damage to its player and the selected triggers that damage fires resolve, on a copy; None when either stops for a choice.
@@ -5499,7 +5552,8 @@ mod tests {
                     player_id,
                     amount,
                     new_total,
-                } if *player_id == PlayerId(1) => Some((*amount, new_total.0)),
+                    ..
+                } if *player_id == PlayerId(1) => Some((*amount, new_total.total())),
                 _ => None,
             })
             .collect();

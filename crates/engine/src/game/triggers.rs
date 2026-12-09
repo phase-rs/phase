@@ -29,7 +29,7 @@ use crate::types::game_state::{
     DistributionUnit, GameState, LatchedBatchedTrigger, LatchedSuppressTrigger,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MayTriggerAutoChoiceKey,
     MayTriggerOrigin, PersistedRestoreError, ProductionOverride, StackEntry, StackEntryKind,
-    StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance,
+    StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance, TapsForManaOccurrence,
     TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime, TriggerSourceContext,
     TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
 };
@@ -6492,6 +6492,19 @@ pub(super) fn inline_tap_mana_trigger_abilities(
                 Some(&definition_ref),
             );
             ability.ability_index = Some(active.live_index);
+            // CR 603.4 (intervening-if: Barbflare Gremlin) + CR 603.2 (a "while"
+            // qualifier is part of the trigger event: Regal Behemoth): a triggered
+            // mana ability triggers only if its condition holds when the mana event
+            // occurs; the inline coupling uses the same condition authority as
+            // ordinary trigger collection.
+            if !FiringConditions::printed(trigger_definition, Some(&definition_ref)).hold(
+                state,
+                ability.controller,
+                &source_context,
+                tap_event,
+            ) {
+                continue;
+            }
             if mana_production_admits_trigger(tap_event, &ability)
                 && super::mana_abilities::is_triggered_mana_ability(&ability, Some(tap_event))
             {
@@ -6503,9 +6516,10 @@ pub(super) fn inline_tap_mana_trigger_abilities(
 }
 
 /// CR 605.4a: the inline pass settles every marked, choice-free coupled
-/// occurrence. A mixed tap echo additionally needs its exact selected trigger
-/// under the activation that produced this tap. Mana nodes are recorded even
-/// without a play trace; no optional observer history is consulted.
+/// occurrence whose chain only adds mana. A mixed tap echo additionally needs
+/// its exact selected trigger under the activation that produced this tap.
+/// Mana nodes are recorded even without a play trace; no optional observer
+/// history is consulted.
 fn inline_mana_trigger_already_resolved(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -6523,6 +6537,11 @@ fn inline_mana_trigger_already_resolved(
         } => None,
         _ => return false,
     };
+    // CR 605.1b + CR 605.4a: the inline pass leaves an occurrence whose chain
+    // does more than add mana (Overabundance's damage) to the fixed point.
+    if !super::mana_abilities::chain_is_all_mana(ability) {
+        return false;
+    }
     if !super::mana_abilities::echo_body_owes_type_choice(ability, Some(event)) {
         return true;
     }
@@ -6559,6 +6578,125 @@ fn inline_mana_trigger_already_resolved(
         })
 }
 
+/// CR 608.2d + CR 106.12a: whether a stored `selection` is a production the
+/// coupled `ability` may make for `tap_event`. An echo that owes a type
+/// ("one mana of any type that land produced" after a multi-type tap) accepts
+/// only a single type that tap produced; every other selected producer
+/// accepts its selection as made.
+fn tap_selection_is_valid(
+    ability: &ResolvedAbility,
+    tap_event: &GameEvent,
+    selection: &ProductionOverride,
+) -> bool {
+    if !super::mana_abilities::echo_body_owes_type_choice(ability, Some(tap_event)) {
+        return true;
+    }
+    match selection {
+        ProductionOverride::SingleColor(color) => {
+            super::mana_abilities::echo_distinct_types(tap_event).contains(color)
+        }
+        ProductionOverride::Combination(_) => false,
+    }
+}
+
+/// The occurrence `ability` resolves for: its trigger definition and the
+/// source whose tap (`tap_event`) set it off.
+fn tap_selection_key(
+    ability: &ResolvedAbility,
+    tap_event: &GameEvent,
+) -> Option<TapsForManaOccurrence> {
+    let tapped_source = match tap_event {
+        GameEvent::TappedForMana { source_id, .. }
+        | GameEvent::ManaAbilityProduced { source_id, .. } => *source_id,
+        _ => return None,
+    };
+    Some(TapsForManaOccurrence {
+        definition: ability.trigger_definition_ref.clone()?,
+        tapped_source,
+    })
+}
+
+/// CR 608.2d: the valid stored selection for this occurrence, left in place.
+fn peek_valid_tap_selection<'a>(
+    state: &'a GameState,
+    ability: &ResolvedAbility,
+    tap_event: &GameEvent,
+) -> Option<&'a ProductionOverride> {
+    let key = tap_selection_key(ability, tap_event)?;
+    state
+        .pending_taps_for_mana_overrides
+        .get(&key)
+        .filter(|selection| tap_selection_is_valid(ability, tap_event, selection))
+}
+
+/// CR 608.2d: consume the valid stored selection for this occurrence. A
+/// selection belongs to one occurrence, so the one that uses it removes it;
+/// an invalid entry stays for the owner's range release.
+fn take_valid_tap_selection(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    tap_event: &GameEvent,
+) -> Option<ProductionOverride> {
+    let key = tap_selection_key(ability, tap_event)?;
+    let valid = state
+        .pending_taps_for_mana_overrides
+        .get(&key)
+        .is_some_and(|selection| tap_selection_is_valid(ability, tap_event, selection));
+    if !valid {
+        return None;
+    }
+    state.pending_taps_for_mana_overrides.remove(&key)
+}
+
+/// CR 608.2d: release every selection written for a tap in `events`. The
+/// owner that settles a tap's event range calls this once that range is
+/// settled (paused or not), so a selection never outlives its own tap and the
+/// enclosing taps' selections stay in place.
+pub(super) fn release_tap_selections(state: &mut GameState, events: &[GameEvent]) {
+    if state.pending_taps_for_mana_overrides.is_empty() {
+        return;
+    }
+    let tapped: HashSet<ObjectId> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TappedForMana { source_id, .. }
+            | GameEvent::ManaAbilityProduced { source_id, .. } => Some(*source_id),
+            _ => None,
+        })
+        .collect();
+    state
+        .pending_taps_for_mana_overrides
+        .retain(|occurrence, _| !tapped.contains(&occurrence.tapped_source));
+}
+
+/// CR 605.4a: whether the inline pass left a coupled triggered mana ability
+/// of an unclaimed tap in `events[start..]` unresolved (a chain that does more
+/// than add mana, or an echo that owes a type). That occurrence still owes
+/// its resolution immediately after the mana ability that triggered it.
+/// Read-only: run it right after `resolve_tap_mana_triggers_inline`, which
+/// readies the layers and the trigger index it reads.
+pub(super) fn tap_mana_frame_left_occurrence(
+    state: &GameState,
+    events: &[GameEvent],
+    start: usize,
+) -> bool {
+    unclaimed_mana_frame_events(state, events, start)
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::TappedForMana { .. } | GameEvent::ManaAbilityProduced { .. }
+            )
+        })
+        .any(|event| {
+            let candidates = super::trigger_index::candidates_for_event(state, event);
+            inline_tap_mana_trigger_abilities(state, event, candidates)
+                .iter()
+                .any(|(_, ability)| !inline_mana_trigger_already_resolved(state, ability, event))
+        })
+}
+
 /// CR 605.4a: Resolve `TapsForMana` triggered mana abilities inline, immediately
 /// after the mana abilities that triggered them.
 ///
@@ -6571,6 +6709,10 @@ fn inline_mana_trigger_already_resolved(
 /// triggers are deliberately left untouched so they go on the stack via the
 /// deferred post-action trigger scan (CR 603.3) rather than being placed there
 /// mid-payment, where a modal/targeted trigger could corrupt the in-flight cast.
+/// A coupled ability whose chain does more than add mana, or a choice-owing
+/// echo with no valid selection, is left for the fixed point of the owner that
+/// settles this range; a selection is removed only by the occurrence that
+/// uses it, and the owner releases the rest with the range.
 ///
 /// `events[events_before..]` is the batch produced by auto-tap. Every freshly
 /// produced `FromTap` `TappedForMana` event in that range is flipped to
@@ -6653,38 +6795,33 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                 indexed_matches.len(),
             );
         }
-        for (definition_ref, ability) in coupled {
+        for (_, ability) in coupled {
+            // CR 605.1b + CR 605.4a: a triggered mana ability whose chain does
+            // more than add mana (Overabundance's damage) can raise a
+            // replacement question (CR 616.1) or another interaction. Leave
+            // it for the fixed-point authority, which owns its real pause and
+            // resume, exactly like a choice-owing echo below.
+            if !super::mana_abilities::chain_is_all_mana(&ability) {
+                continue;
+            }
             // CR 608.2d + CR 106.12a: a mana-echo body resolving from a
             // multi-type tap event owes exactly one type. Resolve a valid
             // preselection here; otherwise leave this occurrence for the
-            // fixed-point authority, which owns its real pause and resume.
-            // Other selected producers still resolve with their own choices.
-            if super::mana_abilities::echo_body_owes_type_choice(&ability, Some(&tap_event)) {
-                let valid_selection = state
-                    .pending_taps_for_mana_overrides
-                    .get(&definition_ref)
-                    .is_some_and(|selection| match selection {
-                        ProductionOverride::SingleColor(color) => {
-                            super::mana_abilities::echo_distinct_types(&tap_event).contains(color)
-                        }
-                        ProductionOverride::Combination(_) => false,
-                    });
-                if !valid_selection {
-                    continue;
-                }
+            // fixed-point authority. Other selected producers still resolve
+            // with their own choices; unselected producers keep normal
+            // resolution.
+            let selection = take_valid_tap_selection(state, &ability, &tap_event);
+            if selection.is_none()
+                && super::mana_abilities::echo_body_owes_type_choice(&ability, Some(&tap_event))
+            {
+                continue;
             }
-            // Reuse the exact live occurrence's selected production, including
-            // a validated echo type. Unselected producers retain normal resolution.
-            let color_override = state
-                .pending_taps_for_mana_overrides
-                .get(&definition_ref)
-                .cloned();
             super::mana_abilities::resolve_triggered_mana_ability_inline(
                 state,
                 &ability,
                 Some(&tap_event),
                 events,
-                color_override,
+                selection,
             );
         }
     }
@@ -6707,11 +6844,6 @@ pub(super) fn resolve_tap_mana_triggers_inline(
             *trigger_state = ManaAbilityTriggerState::InlineResolved;
         }
     }
-
-    // The aura color overrides stored by `auto_tap_mana_sources_inner` were
-    // consumed in Pass 1. Clear them now so the map is always empty outside the
-    // synchronous auto-tap + trigger-resolution window.
-    state.pending_taps_for_mana_overrides.clear();
 }
 
 /// CR 605.4a + CR 603.3b: collect the normal and delayed triggers of one mana
@@ -6759,6 +6891,20 @@ fn unclaimed_mana_frame_events(
     unclaimed
 }
 
+/// CR 603.2 + CR 603.3b: collect the normal and delayed triggers of the
+/// unclaimed suffix `events[start..]` of one mana frame, partitioned through
+/// the one triggered-mana classifier.
+fn collect_unclaimed_mana_frame_triggers(
+    state: &mut GameState,
+    events: &[GameEvent],
+    start: usize,
+) -> (Vec<AcceptedTriggeredMana>, Vec<PendingTriggerContext>) {
+    let unclaimed = unclaimed_mana_frame_events(state, events, start);
+    super::layers::flush_layers(state);
+    super::trigger_index::ensure_ready(state);
+    collect_mana_frame_triggers(state, &events[start..], Some(&unclaimed))
+}
+
 /// CR 605.4a + CR 608.2d: what one accepted triggered-mana firing may do at a
 /// pre-spend settlement boundary.
 ///
@@ -6766,31 +6912,40 @@ fn unclaimed_mana_frame_events(
 /// preview and the live rootless settlement, so "the preview counts it" and
 /// "the payment can resolve it without a continuation" cannot drift apart.
 pub(crate) enum ChoiceFreeManaFiring {
-    /// A delayed, mandatory, unrestricted production that owes no type choice:
-    /// a fixed, colorless, mixed, or single-type `TriggerEventManaType` echo.
-    ChoiceFreeDelayed,
+    /// A mandatory, unrestricted production that owes no type choice and that
+    /// the inline pass did not resolve: a delayed firing, a CR 603.2d
+    /// additional instance, or a battlefield firing the inline pass left. Its
+    /// production is a fixed, colorless, mixed, or single-type
+    /// `TriggerEventManaType` echo.
+    ChoiceFree,
     /// An unrestricted echo that owes a type choice. `options` are the distinct
     /// types it may produce (empty when the firing event carries no types).
     ChoiceOwing {
         options: Vec<crate::types::mana::ManaType>,
     },
-    /// A restricted, optional, stored-choice, or non-delayed production. A
-    /// rootless boundary must not resolve it.
+    /// A restricted, optional, or stored-choice production. A rootless
+    /// boundary must not resolve it.
     Unresolved,
 }
 
 /// CR 106.4 + CR 605.4a + CR 608.2d: classify one accepted triggered-mana
 /// context for a pre-spend settlement.
 ///
-/// Only a delayed deterministic production is settled without a prompt.
-/// Battlefield deterministic triggers were already resolved by
-/// `resolve_tap_mana_triggers_inline`, so applying a normal one again would
-/// double the bonus. `AnyOneColor` / `AnyCombination` / the `ChoiceAmong*`
+/// CR 605.4a + CR 603.2d: collection removes every occurrence the inline pass
+/// resolved (`collect_pending_triggers_with_collection`, the
+/// `inline_mana_trigger_already_resolved` guard), so an accepted context
+/// reaching here was left; resolving its deterministic production cannot
+/// double a bonus. `AnyOneColor` / `AnyCombination` / the `ChoiceAmong*`
 /// shapes and a multi-type `TriggerEventManaType` echo choose a type;
 /// `ChosenColor` / `NotedType` read a stored choice and are left out because an
 /// unset readback can surface a prompt. A restricted bonus cannot generally
-/// fund an arbitrary cost, so it is never counted optimistically.
-fn classify_choice_free_mana_firing(view: &AcceptedTriggeredMana) -> ChoiceFreeManaFiring {
+/// fund an arbitrary cost, so it is never counted optimistically. A
+/// multi-type echo whose own tap carries a valid stored selection (an
+/// auto-tapped Gruul Turf's selected type) owes no choice (CR 608.2d).
+fn classify_choice_free_mana_firing(
+    state: &GameState,
+    view: &AcceptedTriggeredMana,
+) -> ChoiceFreeManaFiring {
     // CR 106.12a: the "is tapped for mana" firing event carries the produced
     // set the echo reads.
     let trigger_event = view
@@ -6809,38 +6964,35 @@ fn classify_choice_free_mana_firing(view: &AcceptedTriggeredMana) -> ChoiceFreeM
     if restricted {
         return ChoiceFreeManaFiring::Unresolved;
     }
-    if super::mana_abilities::echo_body_owes_type_choice(
-        &view.context.pending.ability,
-        Some(trigger_event),
-    ) {
+    let ability = &view.context.pending.ability;
+    let owes_type = super::mana_abilities::echo_body_owes_type_choice(ability, Some(trigger_event));
+    let selected = owes_type && peek_valid_tap_selection(state, ability, trigger_event).is_some();
+    if owes_type && !selected {
         let mut options = super::mana_abilities::echo_distinct_types(trigger_event);
         options.sort();
         options.dedup();
         return ChoiceFreeManaFiring::ChoiceOwing { options };
     }
-    let deterministic_production = match &view.context.pending.ability.effect {
-        Effect::Mana {
-            produced:
-                crate::types::ability::ManaProduction::Fixed { .. }
-                | crate::types::ability::ManaProduction::Colorless { .. }
-                | crate::types::ability::ManaProduction::Mixed { .. },
-            ..
-        } => true,
-        Effect::Mana {
-            produced: crate::types::ability::ManaProduction::TriggerEventManaType,
-            ..
-        } => super::mana_abilities::echo_distinct_types(trigger_event).len() == 1,
-        _ => false,
-    };
+    let deterministic_production = selected
+        || match &view.context.pending.ability.effect {
+            Effect::Mana {
+                produced:
+                    crate::types::ability::ManaProduction::Fixed { .. }
+                    | crate::types::ability::ManaProduction::Colorless { .. }
+                    | crate::types::ability::ManaProduction::Mixed { .. },
+                ..
+            } => true,
+            Effect::Mana {
+                produced: crate::types::ability::ManaProduction::TriggerEventManaType,
+                ..
+            } => super::mana_abilities::echo_distinct_types(trigger_event).len() == 1,
+            _ => false,
+        };
     if deterministic_production
-        && matches!(
-            view.context.dispatch_origin,
-            PendingTriggerDispatchOrigin::Delayed
-        )
         && !view.context.pending.ability.optional
         && view.context.pending.ability.optional_for.is_none()
     {
-        ChoiceFreeManaFiring::ChoiceFreeDelayed
+        ChoiceFreeManaFiring::ChoiceFree
     } else {
         ChoiceFreeManaFiring::Unresolved
     }
@@ -6849,7 +7001,7 @@ fn classify_choice_free_mana_firing(view: &AcceptedTriggeredMana) -> ChoiceFreeM
 /// CR 605.4a + CR 608.2d + CR 601.2g-h: result of applying every choice-free
 /// firing in one collected mana frame.
 pub(crate) struct ChoiceFreeManaSettlement {
-    /// Number of delayed choice-free firings resolved into the pool.
+    /// Number of choice-free firings resolved into the pool.
     pub(crate) settled: usize,
     /// One entry per choice-owing echo firing, each entry the distinct types
     /// that firing may choose among (empty when the event carries none).
@@ -6860,16 +7012,20 @@ pub(crate) struct ChoiceFreeManaSettlement {
     pub(crate) carried: Vec<PendingTriggerContext>,
 }
 
-/// CR 605.4a + CR 608.2d: resolve every choice-free delayed firing in
-/// `accepted` into `state`, and report the work that still needs a player
-/// interaction.
+/// CR 605.4a + CR 608.2d: resolve every choice-free firing in `accepted` into
+/// `state`, and report the work that still needs a player interaction.
 ///
 /// Resolution goes through `resolve_triggered_mana_ability_inline`, the same
 /// inline triggered-mana authority the battlefield tap pass uses, so a
 /// deterministic bonus lands in the pool exactly once.
+///
+/// Each settled body's events are appended to `events`; the caller decides
+/// whether they are observed (the live rootless settlement) or dropped (a
+/// disposable preview).
 fn settle_choice_free_mana_firings(
     state: &mut GameState,
     accepted: Vec<AcceptedTriggeredMana>,
+    events: &mut Vec<GameEvent>,
 ) -> ChoiceFreeManaSettlement {
     let mut outcome = ChoiceFreeManaSettlement {
         settled: 0,
@@ -6877,8 +7033,8 @@ fn settle_choice_free_mana_firings(
         carried: Vec::new(),
     };
     for view in accepted {
-        match classify_choice_free_mana_firing(&view) {
-            ChoiceFreeManaFiring::ChoiceFreeDelayed => {
+        match classify_choice_free_mana_firing(state, &view) {
+            ChoiceFreeManaFiring::ChoiceFree => {
                 let trigger_event = view
                     .context
                     .pending
@@ -6890,13 +7046,14 @@ fn settle_choice_free_mana_firings(
                     outcome.carried.push(view.context);
                     continue;
                 };
-                let mut scratch = Vec::new();
+                let selection =
+                    take_valid_tap_selection(state, &view.context.pending.ability, &trigger_event);
                 super::mana_abilities::resolve_triggered_mana_ability_inline(
                     state,
                     &view.context.pending.ability,
                     Some(&trigger_event),
-                    &mut scratch,
-                    None,
+                    events,
+                    selection,
                 );
                 outcome.settled += 1;
             }
@@ -6913,14 +7070,12 @@ fn settle_choice_free_mana_firings(
 /// CR 605.4a + CR 608.2d + CR 601.2g-h: preview helper for the synchronous
 /// payment affordability probe.
 ///
-/// Deterministic delayed mana production — a fixed `{R}` (Molten Tide's "add an
+/// Deterministic mana production — a fixed `{R}` (Molten Tide's "add an
 /// additional {R}") or a single-type `TriggerEventManaType` echo (Selesnya's
 /// "add one mana of any type that land produced" after a single-type tap) —
 /// owes no type choice, so it is resolved straight into the disposable preview
 /// `state` through the same inline triggered-mana authority the live payment
-/// uses, and the caller re-reads the pool. Only delayed deterministic contexts
-/// are applied: battlefield deterministic triggers were already resolved by
-/// `resolve_tap_mana_triggers_inline`.
+/// uses, and the caller re-reads the pool.
 ///
 /// Choice-owing firings are reported as one entry per owed echo firing, each
 /// entry the distinct bonus types that firing may choose among. Collection runs
@@ -6934,10 +7089,14 @@ pub(crate) fn settle_echo_bonuses_for_preview(
     state: &mut GameState,
     events: &[GameEvent],
 ) -> ChoiceFreeManaSettlement {
-    super::layers::flush_layers(state);
-    super::trigger_index::ensure_ready(state);
-    let (accepted, _ordinary) = collect_mana_frame_triggers(state, events, None);
-    let mut settlement = settle_choice_free_mana_firings(state, accepted);
+    // CR 605.4a: a firing an earlier boundary on this clone already settled
+    // (the auto-tap loop's activation boundary) is claimed; collect only the
+    // unclaimed ones, so the preview settles exactly what the live payment
+    // settles, once.
+    let (accepted, _ordinary) = collect_unclaimed_mana_frame_triggers(state, events, 0);
+    let mut settled_events = Vec::new();
+    let mut settlement = settle_choice_free_mana_firings(state, accepted, &mut settled_events);
+    release_tap_selections(state, events);
     // The preview only reasons about firings that can actually contribute a
     // bonus; an echo event with no produced types is still carried by the live
     // rootless boundary, so keep it in the count rather than dropping it.
@@ -6947,11 +7106,11 @@ pub(crate) fn settle_echo_bonuses_for_preview(
     settlement
 }
 
-/// CR 605.4a + CR 608.2d + CR 603.3b: settle delayed choice-free mana for a
-/// payment that cannot suspend for a player interaction.
+/// CR 605.4a + CR 608.2d + CR 603.3b: settle choice-free mana for a payment
+/// that cannot suspend for a player interaction.
 ///
-/// Every choice-free delayed firing in the frame is resolved into the pool,
-/// whether or not other firings in the same frame owe a choice. A firing this
+/// Every choice-free firing in the frame is resolved into the pool, whether or
+/// not other firings in the same frame owe a choice. A firing this
 /// boundary cannot resolve — a choice-owing echo or a restricted/optional
 /// production — is carried to the owner's next release boundary through the
 /// same deferred-trigger authority that carries ordinary observers, instead of
@@ -6960,32 +7119,65 @@ pub(crate) fn settle_echo_bonuses_for_preview(
 /// re-enters the inline triggered-mana authority, so a carried mana ability
 /// still resolves without using the stack and pauses for its real choice there.
 ///
-/// The completed frame is claimed once, exactly as the resumable settlement
+/// The settled bodies' events are appended to `events`, like the inline pass's,
+/// and observed once after the frame's own collection. The completed frame,
+/// both ranges, is then claimed once, exactly as the resumable settlement
 /// does, so the suppressed post-action scan cannot collect it a second time.
-pub(crate) fn settle_choice_free_delayed_mana(
+pub(crate) fn settle_choice_free_mana(
     state: &mut GameState,
-    events: &[GameEvent],
+    events: &mut Vec<GameEvent>,
     events_before: usize,
 ) -> Result<(), super::engine::EngineError> {
     if events_before >= events.len() {
         return Ok(());
     }
-    let unclaimed = unclaimed_mana_frame_events(state, events, events_before);
-    super::layers::flush_layers(state);
-    super::trigger_index::ensure_ready(state);
-    let (accepted, ordinary) =
-        collect_mana_frame_triggers(state, &events[events_before..], Some(&unclaimed));
-    let settlement = settle_choice_free_mana_firings(state, accepted);
+    // Snapshot for the backstop below: taken before collection, which records
+    // admission ledgers, and before the settled bodies append to `events`.
+    let entry = state.clone();
+    let entry_len = events.len();
+    let (accepted, ordinary) = collect_unclaimed_mana_frame_triggers(state, events, events_before);
+    let settled_start = events.len();
+    let settlement = settle_choice_free_mana_firings(state, accepted, events);
+    // CR 608.2d: this frame's selections belong to its own taps. Released
+    // before the backstop below, so a restore to `entry` restores them too.
+    release_tap_selections(state, &events[events_before..entry_len]);
     if settlement.settled == 0 && settlement.carried.is_empty() && ordinary.is_empty() {
         return Ok(());
     }
     defer_rejected_mana_frame_contexts(state, ordinary);
     defer_rejected_mana_frame_contexts(state, settlement.carried);
+    // CR 603.2 + CR 605.4a: a settled body's own events (Barbflare Gremlin's
+    // damage, its life loss) are observed once, here, before the frame is
+    // claimed. An accepted firing they produce is carried to the release
+    // boundary like every firing this boundary does not resolve.
+    if events.len() > settled_start {
+        let (children, emitted_ordinary) =
+            collect_unclaimed_mana_frame_triggers(state, events, settled_start);
+        defer_rejected_mana_frame_contexts(state, emitted_ordinary);
+        defer_rejected_mana_frame_contexts(
+            state,
+            children.into_iter().map(|view| view.context).collect(),
+        );
+    }
     claim_mana_frame_batch(state, events, events_before);
     // CR 118.12 + CR 605.3b + CR 616.1: a replacement choice surfaced by the
     // settlement's own resolution is an in-progress payment this rootless
     // boundary cannot resume.
     if super::casting::mana_ability_cost_payment_is_paused(state) {
+        return Err(super::engine::EngineError::InvalidAction(
+            "Mana payment is awaiting a replacement choice".to_string(),
+        ));
+    }
+    // CR 605.4a + CR 616.1: a firing this rootless boundary resolved left an
+    // interaction it cannot carry (tracker #11908). Fail closed: restore the
+    // state from before collection and drop the settled bodies' events, so no
+    // parked replacement question, half-resolved body, deferral or claim
+    // survives. The frame `events[events_before..entry_len]` stays unclaimed,
+    // so the owner's post-action scan collects it. The effect-payment
+    // preflight refuses such a source before paying, so this is a backstop.
+    if mana_frame_left_interaction_unanswered(&entry, state) {
+        *state = entry;
+        events.truncate(entry_len);
         return Err(super::engine::EngineError::InvalidAction(
             "Mana payment is awaiting a replacement choice".to_string(),
         ));
@@ -7023,15 +7215,24 @@ fn claim_mana_frame_batch(state: &mut GameState, events: &[GameEvent], events_be
 /// constrained admissions (once-per-turn ledgers) at match time, so dropping an
 /// admitted context would strand it while a later scan rejects it as already
 /// fired. The exact-occurrence claim stops the post-action scan rediscovering
-/// the same occurrences. Accepted echo work runs immediately; a
-/// `ChooseManaColor` pause returns `Some` with `pending_triggered_mana_resume`
-/// stored, otherwise `None`.
+/// the same occurrences. Accepted work runs immediately; a pause on a
+/// whitelisted interaction (an echo's `ChooseManaColor`, or a
+/// `ReplacementChoice` for Overabundance's damage) returns `Some` with
+/// `pending_triggered_mana_resume` stored. While a carrier is already live it
+/// returns that carrier's wait without collecting or claiming. Otherwise
+/// `None`.
 pub(crate) fn settle_skipped_echo_before_spend(
     state: &mut GameState,
     events: &[GameEvent],
     events_before: usize,
     outer_resume: crate::types::game_state::ManaTriggerFixedPointResume,
 ) -> Option<WaitingFor> {
+    // CR 605.4a + CR 601.2h: an occurrence an auto-tap activation boundary
+    // paused on still owes its resolution, and its carrier resumes this
+    // payment once it finishes. Nothing is spent, or collected, before then.
+    if triggered_mana_carrier_owns_interrupted_payment(state) {
+        return Some(state.waiting_for.clone());
+    }
     let unclaimed = unclaimed_mana_frame_events(state, events, events_before);
     let pause = settle_collected_mana_action_triggers(
         state,
@@ -12888,7 +13089,7 @@ pub fn drain_order_triggers_with_identity(
 /// same question and must not answer it differently. Neither may push the
 /// question to the display layer, which is not allowed to derive game-facing
 /// content.
-fn trigger_source_display_name(
+pub(crate) fn trigger_source_display_name(
     state: &GameState,
     source_id: ObjectId,
     ability: &ResolvedAbility,
@@ -12908,6 +13109,33 @@ fn trigger_source_display_name(
         return object.name.clone();
     }
     description.unwrap_or_default().to_string()
+}
+
+/// The display name for a prompt raised while a triggered ability resolves.
+///
+/// Prefer the source name recorded when the trigger was put on the stack. The
+/// triggered ability exists independently of its source (CR 113.7a). The prompt
+/// keeps the recorded display name if the live object changes.
+/// Non-trigger prompts fall back to the shared live/captured authority.
+pub(crate) fn prompt_source_display_name(
+    state: &GameState,
+    source_id: ObjectId,
+    ability: &ResolvedAbility,
+    description: Option<&str>,
+) -> Option<String> {
+    if let Some(entry) = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == source_id)
+    {
+        if let StackEntryKind::TriggeredAbility { source_name, .. } = &entry.kind {
+            if !source_name.is_empty() {
+                return Some(source_name.clone());
+            }
+        }
+    }
+    let fallback = trigger_source_display_name(state, source_id, ability, description);
+    (!fallback.is_empty()).then_some(fallback)
 }
 
 fn build_next_order_triggers_prompt(
@@ -17067,6 +17295,23 @@ fn is_accepted_triggered_mana_pause(waiting_for: &WaitingFor) -> bool {
     )
 }
 
+/// CR 605.3b + CR 605.4a + CR 616.1: whether resolving a mana frame from
+/// `before` to `after` left an interaction unanswered: a whitelisted wait the
+/// frame raised, or an open replacement question. It reads the frame, not who
+/// raised it, so it covers a triggered mana ability (Overabundance's damage
+/// under Furnace of Rath and Torbran) and an activated mana ability's own
+/// effect (Battlefield Forge's damage under Urza's Armor and Furnace of Rath)
+/// alike. A payment with no resume root can carry neither (tracker #11908).
+pub(crate) fn mana_frame_left_interaction_unanswered(
+    before: &GameState,
+    after: &GameState,
+) -> bool {
+    (after.waiting_for != before.waiting_for
+        && is_accepted_triggered_mana_pause(&after.waiting_for))
+        || (after.pending_replacement.is_some()
+            && after.pending_replacement != before.pending_replacement)
+}
+
 /// CR 605.4a: rebind one accepted occurrence's rules-execution node together
 /// with the equal accepted-occurrence marker and its occurrence-local
 /// production override, for exactly one lexical extent.
@@ -17287,6 +17532,10 @@ fn settle_collected_mana_action_triggers(
     let (accepted, ordinary) = collect_mana_frame_triggers(state, raw_batch, unclaimed);
     let pause = run_accepted_triggered_mana_fixed_point(state, accepted, outer_resume, events_out);
     defer_rejected_mana_frame_contexts(state, ordinary);
+    // CR 608.2d: the batch's selections belong to its own taps. A paused
+    // occurrence carries its own in the carrier; each tail occurrence makes
+    // its own choice when it becomes current.
+    release_tap_selections(state, raw_batch);
     pause
 }
 
@@ -17448,9 +17697,24 @@ fn run_accepted_triggered_mana_fixed_point(
     while !accepted.is_empty() {
         let current = accepted.remove(0);
         let context_for_resume = current.context.clone();
+        // CR 608.2d: the occurrence resolves with the selection made for its
+        // own tap (the offered row's or the auto-tap planner's), if any.
+        let production_override =
+            current
+                .context
+                .pending
+                .trigger_event
+                .as_ref()
+                .and_then(|tap_event| {
+                    take_valid_tap_selection(state, &current.context.pending.ability, tap_event)
+                });
         let emitted_start = events_out.len();
-        let (disposition, node) =
-            dispatch_accepted_triggered_mana(state, current, None, events_out);
+        let (disposition, node) = dispatch_accepted_triggered_mana(
+            state,
+            current,
+            production_override.clone(),
+            events_out,
+        );
         if matches!(disposition, TriggerDispatchDisposition::Paused) {
             let waiting_for = state.waiting_for.clone();
             // CR 605.4a: the occurrence's own scopes have already restored (they
@@ -17472,7 +17736,7 @@ fn run_accepted_triggered_mana_fixed_point(
             state.pending_triggered_mana_resume =
                 Some(Box::new(crate::types::game_state::TriggeredManaResume {
                     current: Box::new(context_for_resume),
-                    current_override: None,
+                    current_override: production_override,
                     rules_execution_node: node,
                     accepted_tail: accepted.into_iter().map(|view| view.context).collect(),
                     collected_batches,
@@ -17712,6 +17976,14 @@ pub(crate) fn finish_accepted_triggered_mana_action(
         wait: Box::new(wait),
         settled_direct_priority_root,
     })
+}
+
+/// CR 605.4a + CR 605.3b / CR 601.2h: while an accepted triggered mana ability
+/// is paused, the tap or payment it interrupted belongs to its carrier, which
+/// resumes it exactly once when the occurrence finishes. Every payment-resume
+/// stage a nested answer can reach defers while this holds.
+pub(crate) fn triggered_mana_carrier_owns_interrupted_payment(state: &GameState) -> bool {
+    state.pending_triggered_mana_resume.is_some()
 }
 
 /// What one sidecar-aware handler's readiness hook concluded.
@@ -29853,6 +30125,7 @@ pub mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: controller,
             source_id,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -35731,6 +36004,7 @@ pub mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
             source_id,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -41150,6 +41424,7 @@ pub mod tests {
             player_id: opponent,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         let mut ability = ResolvedAbility::new(
             Effect::Draw {
@@ -47155,6 +47430,7 @@ pub mod tests {
             player_id,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
 
         // Reach-guard: with an event that NAMES a player, the arm resolves and
@@ -47894,6 +48170,7 @@ pub mod tests {
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
         );
         assert!(
@@ -50582,6 +50859,7 @@ pub mod tests {
             player_id: opponent,
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         state.active_player = controller;
         assert!(!check_trigger_constraint(
@@ -50622,6 +50900,7 @@ pub mod tests {
             player_id: controller,
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         state.active_player = controller;
         assert!(!check_trigger_constraint(
@@ -57248,6 +57527,7 @@ pub mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -58605,6 +58885,7 @@ pub mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: observer,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: Some("paused".to_string()),
                 may_trigger_key: None,
@@ -58806,6 +59087,7 @@ pub mod tests {
             player_id: PlayerId(0),
             amount: 1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         for mode in [LoopDetectionMode::Off, LoopDetectionMode::Interactive] {
             for ability in [pr625_sound_ability(), pr625_sibling_mutable_ability()] {
@@ -58851,11 +59133,13 @@ pub mod tests {
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         let ev_b = Some(GameEvent::LifeChanged {
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
 
         // OFF arm — must PROMPT.
@@ -59072,11 +59356,13 @@ pub mod tests {
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         let ev_b = Some(GameEvent::LifeChanged {
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         let mut on = setup();
         on.loop_detection = LoopDetectionMode::Interactive;
@@ -63637,6 +63923,7 @@ pub mod tests {
             constraints: vec![],
             mode_costs: vec![],
             mode_pawprints: vec![],
+            pawprint_block: None,
             entwine_cost: None,
             chooser: PlayerFilter::Controller,
             selection: crate::types::ability::TargetSelectionMode::Chosen,
@@ -69687,6 +69974,7 @@ pub mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -69696,6 +69984,7 @@ pub mod tests {
                 player: PlayerId(1),
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: Default::default(),
                 description: None,
                 remaining: Vec::new(),
             },

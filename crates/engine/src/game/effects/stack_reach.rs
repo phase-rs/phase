@@ -1002,6 +1002,7 @@ fn proposed_events(
                 player_id,
                 amount: 1,
                 applied: Default::default(),
+                damage_source: Default::default(),
             })
             .collect(),
         // CR 614.1a: "instead" effects may replace the gain (Boon Reflection,

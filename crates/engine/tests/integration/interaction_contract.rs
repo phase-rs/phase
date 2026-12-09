@@ -372,7 +372,10 @@ fn ankh_trigger_invalidates_the_land_players_queued_pass_but_not_a_fresh_pass() 
         state,
         P0,
         GameAction::SetPriorityPassingMode {
-            mode: engine::types::game_state::PriorityPassingMode::AutoPass,
+            // Full control holds the window over the opponent's Ankh trigger. Auto-pass
+            // no longer does (it passes responses to opposing abilities too), and this
+            // test is about what a bound pass is admitted against, not the mode.
+            mode: engine::types::game_state::PriorityPassingMode::FullControl,
         },
     )
     .unwrap();
@@ -403,7 +406,7 @@ fn ankh_trigger_invalidates_the_land_players_queued_pass_but_not_a_fresh_pass() 
             },
         }
     };
-    assert!(priority_view(state).auto_pass_recommended);
+    assert!(!priority_view(state).auto_pass_recommended);
     let queued = pass(state);
     let card_id = state.objects[&island].card_id;
     apply(
@@ -445,7 +448,7 @@ fn ankh_trigger_invalidates_the_land_players_queued_pass_but_not_a_fresh_pass() 
             .as_ref(),
         Some(&fresh)
     );
-    assert!(state.priority_passing_interrupted(P0));
+    assert!(!state.priority_passing_interrupted(P0));
     assert!(state.priority_passes.is_empty());
     submit_interaction(state, P0, fresh).expect("the player explicitly passes on the trigger");
     assert!(!state.priority_passing_interrupted(P0));

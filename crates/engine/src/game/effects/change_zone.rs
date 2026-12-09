@@ -2725,7 +2725,20 @@ pub(super) fn resolve_with_arrivals(
                 )
                 .expect("muzzled ChangeZone member remains in its original zone");
         }
-        let requests = change_zone_member_requests(&ctx, &staged_members);
+        let mut requests = change_zone_member_requests(&ctx, &staged_members);
+        // CR 608.2c: each revealer performs their own member of the move.
+        if super::reveal_top::is_revealed_card_move(&ability.effect) {
+            if let Some(reveal) = ability.context.revealed_cards_by_player.as_deref() {
+                for request in &mut requests {
+                    if let Some((player, _)) = reveal.cards.iter().find(|(_, card)| {
+                        card.as_ref()
+                            .is_some_and(|card| card.object_id == request.object_id)
+                    }) {
+                        request.mods.performed_by = Some(*player);
+                    }
+                }
+            }
+        }
         let selected: Vec<ObjectId> = staged_members
             .iter()
             .map(|member| member.object_id)

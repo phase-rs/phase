@@ -5626,13 +5626,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         result.optional_for = None;
     }
 
-    // CR 608.2c PRECONDITION (not a card-name suppression): "the card revealed by
-    // the OTHER player" DENOTES a card only when the same assembled chain carries a
-    // multi-player reveal fan-out. `ObjectScope::OtherRevealedCard` is well-formed
-    // only when a sibling `RevealTop` distributes to >=2 players (`multi_target`
-    // present). Applied on the FINAL tree (this chokepoint sees the complete
-    // structure regardless of when `multi_target` was attached), so the presence
-    // check is robustly correct.
+    // CR 608.2c: the final tree must prove a multiplayer reveal for the
+    // "card revealed by the other player" reader.
     gate_other_revealed_card_on_multiplayer_reveal(&mut result);
 
     // CR 608.2c + CR 611.2f: a lingering cast grant's "If you do" rider is
@@ -5970,20 +5965,29 @@ fn reconcile_object_choice_durability(result: &mut AbilityDefinition, ir: &Effec
 
 /// R2 — CR 608.2c + CR 401.4: linked-exile-cast bottom cleanup.
 ///
-/// After an optional `CastFromZone` from a linked exile, the trailing "put it on the
-/// bottom" cleanup is normalized in place AND stashed as `prev.else_ability`.
+/// After a linked-exile `CastFromZone` whose choice is made during this
+/// resolution — an optional cast or a resolution-scoped free-cast window — the
+/// trailing "put the rest on the bottom" cleanup is normalized in place: to the
+/// current-batch random-bottom move for a current-resolution window, otherwise to
+/// the `ExiledBySource` ledger form (`normalize_linked_exile_cast_bottom_cleanup`).
+/// An optional cast also stashes the cleanup as `prev.else_ability`.
 ///
-/// DELIBERATE, DO NOT "FIX": `chain` is cloned into `else_ability` here and is ALSO
-/// linked as `prev`'s sub by the caller below, so the node is reachable via two paths.
-/// That duplication is the existing behavior; preserving it is the point of C4.
+/// DELIBERATE, DO NOT "FIX" (optional path): `chain` is cloned into `else_ability`
+/// here and is ALSO linked as `prev`'s sub by the caller below, so the node is
+/// reachable via two paths. That duplication is the existing behavior; preserving
+/// it is the point of C4.
 /// Returns whether the repair fired.
 fn normalize_linked_exile_cast_pair(
     prev: &mut AbilityDefinition,
     chain: &mut AbilityDefinition,
 ) -> bool {
-    if prev.optional && is_linked_exile_cast_bottom_cleanup(&prev.effect, &chain.effect) {
-        normalize_linked_exile_cast_bottom_cleanup(&mut chain.effect);
-        prev.else_ability = Some(Box::new(chain.clone()));
+    if is_linked_exile_cast_bottom_cleanup(prev, &chain.effect) {
+        normalize_linked_exile_cast_bottom_cleanup(prev, &mut chain.effect);
+        // CR 608.2d: only an `OptionalEffectChoice` has a decline branch; the
+        // resolution window's continuation runs the cleanup on every path.
+        if prev.optional {
+            prev.else_ability = Some(Box::new(chain.clone()));
+        }
         return true;
     }
     // CR 608.2c + CR 701.13a: Jodah, the Unifier / The Borg Queen — the

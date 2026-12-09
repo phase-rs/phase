@@ -243,6 +243,7 @@ pub fn build_resolved_from_def_with_targets(
     resolved.linked_exile_role = def.linked_exile_role.clone();
     resolved.declares_return_result = def.declares_return_result;
     resolved.reads_return_result = def.reads_return_result.clone();
+    resolved.instruction_card_type = def.reads_instruction_card_type.map(|_| Default::default());
     resolved.context.face_down_in_exile = def.face_down_in_exile;
     resolved.context.ability_tag = def.ability_tag;
     resolved.context.granting_object = def.granting_object;
@@ -4785,6 +4786,15 @@ impl DistributionCoverage {
     }
 }
 
+/// The total of a submitted division's portions, or `None` if it exceeds
+/// `u32::MAX`. The combat-damage (CR 510.1e) and distribution (CR 601.2d /
+/// CR 608.2d) validators of client-submitted divisions sum through this, so
+/// a crafted portion cannot wrap the total onto the required amount in a
+/// build without overflow checks.
+pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> Option<u32> {
+    amounts.into_iter().try_fold(0u32, u32::checked_add)
+}
+
 /// CR 601.2d + CR 608.2d + CR 115.7f: the single validator for a submitted
 /// division, shared by both `DistributionScope`s. Each entry names a distinct
 /// legal recipient and receives at least one, the portions sum to the whole
@@ -4797,9 +4807,7 @@ pub(crate) fn validate_distribution(
     legal: &[TargetRef],
     coverage: DistributionCoverage,
 ) -> Result<(), crate::types::ability::EffectError> {
-    let actual_total = distribution
-        .iter()
-        .try_fold(0u32, |sum, (_, amount)| sum.checked_add(*amount))
+    let actual_total = checked_division_total(distribution.iter().map(|(_, amount)| *amount))
         .ok_or_else(|| EffectError::InvalidParam("Distribution total overflows".to_string()))?;
     if actual_total != total {
         return Err(EffectError::InvalidParam(format!(
@@ -19059,6 +19067,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         }
     }
@@ -22983,6 +22992,7 @@ mod tests {
             max_choices: 1,
             mode_count: 3,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(!verdict(&one_point_budget, &[0]));
@@ -22999,6 +23009,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(verdict(&two_point_budget_repeatable, &[1, 2]));
@@ -23109,6 +23120,7 @@ mod tests {
                 max_choices: budget,
                 mode_count: 2,
                 mode_pawprints: vec![1, 1],
+                pawprint_block: None,
                 constraints: vec![ModalSelectionConstraint::DifferentTargetPlayers],
                 ..Default::default()
             },
@@ -23212,6 +23224,7 @@ mod tests {
         // spends the whole budget.
         let weighted = ModalChoice {
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..one_required.clone()
         };
         assert!(predicate(&two_player, source_two, &weighted, &modes, &[]));
@@ -23255,6 +23268,7 @@ mod tests {
         let repeatable = ModalChoice {
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..choose_two.clone()
         };
         assert!(!predicate(

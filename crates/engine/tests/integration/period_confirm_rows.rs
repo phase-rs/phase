@@ -11527,6 +11527,7 @@ fn a_shortened_two_headed_giant_take_refuses_only_the_shorteners_auto_pass() {
     let arm = GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
         },
     };
     for viewer in [P0, P1, p2, p3] {

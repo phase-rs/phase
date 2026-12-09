@@ -44,7 +44,7 @@ use crate::types::card_printing::SharedPrinting;
 use crate::types::card_type::CoreType;
 use crate::types::counter::{positive_counter_entries, CounterType};
 use crate::types::display_only::{CanonicalDigest, DisplayOnly};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
     CastingVariant, CombatDamageSplit, CombatDamageSubStep, DepartedStackSpell, GameState,
@@ -626,6 +626,17 @@ pub enum PassDestination {
     Unknown,
 }
 
+/// CR 117.1 + CR 117.4: why the viewer's own Resolve All run is waiting on
+/// the viewer's explicit pass at a window the viewer answers. The run's
+/// overlay stays up, so the display offers the pass beside the run's cancel.
+/// Whether that pass can be sent now is `DerivedViews::pass_destination`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StackRunPause {
+    /// CR 117.1: the viewer holds Full Control, which no session passes for
+    /// them, so each window they answer in the run takes their own pass.
+    FullControl,
+}
+
 /// Why the viewer cannot arm an end-of-turn auto-pass from the published frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutoPassRefusal {
@@ -680,6 +691,19 @@ pub struct DerivedViews {
     /// The same opaque pass as the exact choice, even if that list was omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_submission: Option<InteractionSubmission>,
+    /// The viewer's engine-authored reaction-aware "Pass turn" install, bound by
+    /// the engine to the semantic seat the reducer would store it under. It does
+    /// not depend on the manual pass: a teammate who already passed has no pass
+    /// left and may still arm the request. Omitted unless the live prompt admits
+    /// the install for this viewer specifically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_turn_submission: Option<InteractionSubmission>,
+    /// The viewer's own Resolve All run is paused at a window the viewer
+    /// answers (their own seat, or a seat they control under CR 723.5) and
+    /// waits on their explicit pass. Visibility only: whether the pass is
+    /// offered now is `pass_destination`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_run_pause: Option<StackRunPause>,
     /// Why this viewer cannot arm an end-of-turn `SetAutoPass` on this frame. It
     /// is not the manual pass: a teammate who already passed has no pass left
     /// and may still arm the preference, so nothing is published for them.
@@ -1158,6 +1182,12 @@ pub struct DerivedViews {
     /// Members are collected once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_life: Vec<SharedLifeView>,
+    /// Per-seat life projection (tier and bar numbers). Shared sides repeat the
+    /// side's projection on each living member. Seats with no life total are
+    /// absent; an unbounded seat, and a departed seat of a shared side, carries
+    /// the tier and no bar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub life_projections: BTreeMap<PlayerId, LifeProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnView>,
 
@@ -1274,6 +1304,9 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     root.remove("resolving_stack_metadata");
     root.remove("resolved_rules_journal");
     root.remove("stack_resolution_session");
+    // The client never reads the reaction-aware Pass turn record; the engine
+    // publishes only the derived `passTurnResponseTo` field.
+    root.remove("pass_turn_shortcuts");
     // CR 605.4a + CR 117.3c: Defense in depth. Both are trusted persistence
     // authorities, never client schema.
     root.remove("pending_triggered_mana_resume");
@@ -1299,6 +1332,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
                 "firing",
                 "firing_classification",
                 "damage_delivery_owner",
+                "revealed_cards_by_player",
                 "trigger_firing",
                 "stack_trigger_firings",
                 "resolving_trigger_firing",
@@ -1884,6 +1918,36 @@ fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView
     (individual, shared)
 }
 
+/// The life projection each seat's plate is drawn from, through the same
+/// authority as `LifeChanged.new_total`. A seat marked unbounded in
+/// `life_magnitude` has no finite total to measure.
+fn life_projections(
+    state: &GameState,
+    life_magnitude: &BTreeMap<PlayerId, DisplayMagnitude>,
+) -> BTreeMap<PlayerId, LifeProjection> {
+    state
+        .players
+        .iter()
+        .filter_map(|player| {
+            let finite = match crate::game::players::reported_life(state, player.id)?.projection {
+                Some(projection) => projection,
+                // A departed seat of a shared side has no `shared_life` entry, so
+                // its plate shows the seat's stored life: tier that number, no bar.
+                None if !player.has_no_life_total => LifeProjection {
+                    bar: None,
+                    ..LifeProjection::of(player.life, state.starting_life_total(player.id))?
+                },
+                None => return None,
+            };
+            let projection = match life_magnitude.get(&player.id) {
+                Some(DisplayMagnitude::Unbounded) => LifeProjection::UNBOUNDED,
+                Some(DisplayMagnitude::Finite) | None => finite,
+            };
+            Some((player.id, projection))
+        })
+        .collect()
+}
+
 /// CR 102.1 + CR 103.1 + CR 103.8 + CR 805.4a + CR 800.4j: absent before the first turn
 /// (including through the mulligans and opening-hand actions, CR 103.5 + CR 103.6),
 /// then individual, shared (even singleton), or explicitly ownerless.
@@ -1940,6 +2004,10 @@ fn derive_views_with_authority(
         pass_submission: viewer
             .filter(|_| pass_destination.is_some())
             .and_then(|actor| super::interaction::pass_submission(authority, actor)),
+        pass_turn_submission: viewer
+            .and_then(|actor| super::interaction::pass_turn_submission(authority, actor)),
+        stack_run_pause: viewer
+            .and_then(|viewer| super::engine::stack_run_pause(authority, viewer)),
         auto_pass_refusal: viewer
             .and_then(|actor| super::engine::end_turn_auto_pass_refusal(authority, actor)),
         scry_prompt_id: viewer
@@ -2319,6 +2387,10 @@ fn derive_views_with_authority(
         }
         _ => None,
     };
+
+    // After the row loop above, which fills `life_magnitude`, and above the Commander
+    // short-circuit below for the same reason as the channels above.
+    views.life_projections = life_projections(state, &views.life_magnitude);
 
     if state.format_config.commander_damage_threshold.is_none() {
         return views;
@@ -3160,9 +3232,13 @@ fn player_status_views(state: &GameState) -> Vec<PlayerStatusView> {
                 }
             }
             // CR 508.1c: a "can't attack" prohibition is enforced only at the
-            // declare-attackers gate; it has no cast/activate HUD badge, so no
-            // player-status row is produced for it.
-            ProhibitedActivity::Attack { .. } => continue,
+            // declare-attackers gate. CR 509.1b: a "can't block with more than
+            // N creatures" cap is enforced only at the declare-blockers gate.
+            // Neither has a cast/activate HUD badge, so no player-status row is
+            // produced for them.
+            ProhibitedActivity::Attack { .. } | ProhibitedActivity::BlockWithMoreThan { .. } => {
+                continue
+            }
             // CR 116.2a: "can't play cards from <zone>" is enforced at the cast
             // and play-land gates; no dedicated HUD badge yet, so no status row.
             ProhibitedActivity::ProhibitPlayFromZone { .. } => continue,
@@ -9605,6 +9681,55 @@ mod tests {
             state.stack_resolution_session.is_some(),
             "projection must not mutate the authoritative session"
         );
+    }
+
+    /// The reaction-aware Pass turn record is engine-private: the trusted state
+    /// carries it, no client envelope does (the client reads only the derived
+    /// `passTurnResponseTo`).
+    #[test]
+    fn pass_turn_shortcuts_never_reach_any_client_envelope() {
+        use crate::types::game_state::{AutoPassMode, PassTurnShortcut, TurnBoundary};
+
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.pass_turn_shortcuts.insert(
+            PlayerId(0),
+            PassTurnShortcut {
+                installer: PlayerId(0),
+                mode: AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+                consumed_step: None,
+                held_for: None,
+                passed_triggers: Vec::new(),
+                released_window: None,
+            },
+        );
+        let trusted = serde_json::to_value(&state).expect("serialize trusted state");
+        assert!(
+            trusted
+                .as_object()
+                .expect("trusted state is an object")
+                .contains_key("pass_turn_shortcuts"),
+            "test precondition: trusted persistence retains the record"
+        );
+
+        let owner_view = crate::game::visibility::filter_state_for_viewer(&state, PlayerId(0));
+        let projections = [
+            serde_json::to_value(ClientGameStateRef::wrap(&state, Some(PlayerId(0))))
+                .expect("direct wrap serializes"),
+            serde_json::to_value(ClientGameStateRef::wrap_filtered(
+                &state,
+                &owner_view,
+                Some(PlayerId(0)),
+            ))
+            .expect("filtered wrap serializes"),
+        ];
+        for (index, projection) in projections.iter().enumerate() {
+            assert!(
+                projection["state"].get("pass_turn_shortcuts").is_none(),
+                "projection {index} leaked the private Pass turn record"
+            );
+        }
     }
 
     // ---------------------------------------------------------------------

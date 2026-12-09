@@ -760,9 +760,10 @@ pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
         reads_chosen_group: _, // bound selected targets, no new choice
         linked_exile_role: _, // the linked operand is deterministic
         declares_return_result: _, // publication itself does not prompt
+        instruction_card_type: _,
         reads_return_result: _, // consumes a settled value without a prompt
-        source_id: _, // object id
-        cast_occurrence: _, // finalized-cast provenance, no resolution-time choice
+        source_id: _,           // object id
+        cast_occurrence: _,     // finalized-cast provenance, no resolution-time choice
         cycling_occurrence: _,
         source_incarnation: _, // self-transform epoch latch, no resolution-time choice
         announced_source_incarnation: _, // announcement-time source epoch, no resolution-time choice

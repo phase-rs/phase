@@ -2189,6 +2189,7 @@ mod tests {
             player_id: PlayerId(1),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         state.current_trigger_events = state.current_trigger_event.clone().into_iter().collect();
         let root = ResolvedAbility::new(

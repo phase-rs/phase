@@ -239,6 +239,7 @@
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
     "pass": "Pasar turno",
+    "stopPassing": "Dejar de pasar",
     "passToEndTooltip": "Pasar automáticamente hasta el paso final a menos que lo interrumpa una elección, una parada o el Control total. Atajo: Intro.",
     "autoPassing": "Pasando automáticamente al paso final...",
     "resolvingStack": "Resolviendo la pila..."
@@ -466,7 +467,8 @@
     "creaturesLeft_one": "{{count}} criatura restante",
     "creaturesLeft_few": "{{count}} criaturas restantes",
     "creaturesLeft_many": "{{count}} criaturas restantes",
-    "creaturesLeft_other": "{{count}} criaturas restantes"
+    "creaturesLeft_other": "{{count}} criaturas restantes",
+    "surplus": "{{life}} de vida, {{surplus}} por encima del total inicial"
   },
   "phaseStop": {
     "untapLabel": "Paso de enderezar",
@@ -3181,7 +3183,7 @@
       "FullControl": "Se detiene cada vez que recibes prioridad.",
       "Standard": "Se detiene cuando puedes actuar y en las paradas que hayas marcado.",
       "SkipLowUseWindows": "También pasa el mantenimiento, el robo y el final con la pila vacía en cada turno, aunque tengas un instantáneo o una habilidad que usar. Tus paradas siguen aplicándose.",
-      "AutoPass": "Pasa hasta que un oponente ponga un hechizo o habilidad en la pila, tengas que elegir o lo desactives."
+      "AutoPass": "Pasa en todas las ventanas de prioridad, incluidas las respuestas a hechizos y habilidades de tus oponentes. Solo se detiene ante decisiones que el juego te exige o hasta que lo desactives."
     }
   }
 }

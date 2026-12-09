@@ -296,6 +296,7 @@ fn cleanup_discard_fires_persistent_delayed_trigger_exactly_once() {
                 trigger: Box::new(TriggerDefinition::new(TriggerMode::DiscardedAll)),
                 expiry: WheneverEventExpiry::UntilControllersNextTurn {
                     after: TurnGate::After(creation_turn),
+                    ends: engine::types::ability::NextTurnExpiryBoundary::Start,
                 },
             },
             Box::new(ability),

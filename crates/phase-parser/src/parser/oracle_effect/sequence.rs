@@ -36,14 +36,14 @@ use crate::parser::oracle_quantity::{
 };
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
-    CastingPermission, ChoiceAssignmentSide, ChoiceType, Chooser, ContinuousModification,
-    ControllerRef, CopyRetargetPermission, CounterSourceRider, DigRestOrder, DigRestRemainder,
-    DigSecondKeep, DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment,
-    FaceDownBody, FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition,
-    ManaSpendRestriction, MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue,
-    QuantityExpr, QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement,
-    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause,
-    TokenAttackDestination, TypeFilter, TypedFilter,
+    CastingPermission, ChoiceAssignmentSide, ChoiceType, Chooser, ChosenGroupId,
+    ContinuousModification, ControllerRef, CopyRetargetPermission, CounterSourceRider,
+    DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource, Duration, Effect, EffectScope,
+    ExcessRecipient, ExileConcealment, FaceDownBody, FaceDownProfile, FilterProp,
+    ForEachCategoryAction, LibraryPosition, ManaSpendRestriction, MultiTargetSpec, ObjectScope,
+    PermissionGrantee, PlayerFilter, PtValue, QuantityExpr, QuantityRef, RevealUntilDisposition,
+    SpellStackToGraveyardReplacement, StaticDefinition, SubAbilityLink, TargetChoiceTiming,
+    TargetFilter, ThisWayCause, TokenAttackDestination, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -1215,11 +1215,13 @@ fn append_definition_to_sub_chain(ability: &mut AbilityDefinition, mut next: Abi
     let mut cursor = ability;
     loop {
         if cursor.sub_ability.is_none() {
-            if cursor.optional
-                && super::lower::is_linked_exile_cast_bottom_cleanup(&cursor.effect, &next.effect)
-            {
-                super::lower::normalize_linked_exile_cast_bottom_cleanup(&mut next.effect);
-                cursor.else_ability = Some(Box::new(next.clone()));
+            if super::lower::is_linked_exile_cast_bottom_cleanup(cursor, &next.effect) {
+                super::lower::normalize_linked_exile_cast_bottom_cleanup(cursor, &mut next.effect);
+                // CR 608.2d: only an `OptionalEffectChoice` has a decline branch;
+                // the resolution window's continuation runs the cleanup on every path.
+                if cursor.optional {
+                    cursor.else_ability = Some(Box::new(next.clone()));
+                }
             } else if super::lower::is_exile_until_hit_bottom_cleanup(
                 &head_effect,
                 &cursor.effect,
@@ -1400,6 +1402,138 @@ pub(super) fn promote_labeled_card_predicate_choices_for_chosen_kind(def: &mut A
     if let Some(else_ability) = def.else_ability.as_mut() {
         promote_labeled_card_predicate_choices_for_chosen_kind(else_ability);
     }
+}
+
+/// CR 205.2a + CR 608.2c: An immediately following type-dependent instruction
+/// establishes the meaning of an otherwise opaque card-type list.
+#[inline(never)]
+pub(super) fn bind_labeled_card_type_sequence(def: &mut AbilityDefinition) {
+    if let Some(sub) = def.sub_ability.as_deref_mut() {
+        let target = bind_labeled_card_type_consumer(def.effect.as_mut(), sub);
+        bind_labeled_card_type_sequence(sub);
+        if let Some((target, group)) = target {
+            let mut declaration = AbilityDefinition::new(def.kind, Effect::TargetOnly { target });
+            declaration.description = def.description.clone();
+            declaration.declares_chosen_group = group;
+            let chooser = std::mem::replace(def, declaration);
+            def.sub_ability = Some(Box::new(chooser));
+            def.sub_link = SubAbilityLink::SequentialSibling;
+        }
+    }
+    if let Some(otherwise) = def.else_ability.as_deref_mut() {
+        bind_labeled_card_type_sequence(otherwise);
+    }
+}
+
+#[inline(never)]
+fn bind_labeled_card_type_consumer(
+    chooser: &mut Effect,
+    consumer: &mut AbilityDefinition,
+) -> Option<(TargetFilter, Option<ChosenGroupId>)> {
+    use crate::types::ability::InstructionCardTypeReader;
+
+    let Effect::Choose {
+        choice_type,
+        persist,
+        ..
+    } = chooser
+    else {
+        return None;
+    };
+    let ChoiceType::Labeled { options } = choice_type else {
+        return None;
+    };
+    let types = crate::parser::oracle::labeled_card_type_options(options)?;
+    match consumer.effect.as_mut() {
+        Effect::DestroyAll { target, .. } => {
+            if let Some(prop) = chosen_type_property(target) {
+                *prop = FilterProp::IsChosenCardType;
+                *choice_type = ChoiceType::card_type_from(types);
+                *persist = false;
+                consumer.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            }
+            None
+        }
+        Effect::ChooseOneOf { branches, .. }
+            if !branches.is_empty()
+                && branches
+                    .iter()
+                    .all(|branch| chosen_type_tap_population(branch).is_some()) =>
+        {
+            // CR 115.1a: An explicit "target player" in the population declares
+            // the spell's player target. The card type and tap-or-untap choice
+            // are made during resolution (CR 608.2d).
+            let mut declarations = branches.iter().enumerate().filter_map(|(index, branch)| {
+                chosen_type_tap_population(branch)
+                    .is_some_and(|filter| filter.controller == Some(ControllerRef::TargetPlayer))
+                    .then_some(index)
+            });
+            let declared_player = declarations.next();
+            if declarations.next().is_some() {
+                return None;
+            }
+            let group =
+                declared_player.and_then(|index| branches[index].declares_chosen_group.take());
+            for (index, branch) in branches.iter_mut().enumerate() {
+                let Effect::SetTapState {
+                    target: TargetFilter::Typed(filter),
+                    ..
+                } = branch.effect.as_mut()
+                else {
+                    unreachable!("all branches were checked for a typed tap population");
+                };
+                if let Some(group) = group.filter(|_| declared_player == Some(index)) {
+                    filter.controller = Some(ControllerRef::DeclaredPlayer { group });
+                }
+                if let Some(prop) = filter
+                    .properties
+                    .iter_mut()
+                    .find(|prop| is_chosen_type_property(prop))
+                {
+                    *prop = FilterProp::IsChosenCardType;
+                }
+                branch.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            }
+            *choice_type = ChoiceType::card_type_from(types);
+            *persist = false;
+            consumer.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            declared_player.map(|_| (TargetFilter::Player, group))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn chosen_type_tap_population(branch: &AbilityDefinition) -> Option<&TypedFilter> {
+    let Effect::SetTapState {
+        target: TargetFilter::Typed(filter),
+        scope: EffectScope::All,
+        ..
+    } = branch.effect.as_ref()
+    else {
+        return None;
+    };
+    filter
+        .properties
+        .iter()
+        .any(is_chosen_type_property)
+        .then_some(filter)
+}
+
+fn is_chosen_type_property(prop: &FilterProp) -> bool {
+    matches!(
+        prop,
+        FilterProp::IsChosenCreatureType | FilterProp::IsChosenCardType
+    )
+}
+
+fn chosen_type_property(target: &mut TargetFilter) -> Option<&mut FilterProp> {
+    let TargetFilter::Typed(filter) = target else {
+        return None;
+    };
+    filter
+        .properties
+        .iter_mut()
+        .find(|prop| is_chosen_type_property(prop))
 }
 
 /// CR 701.20b + CR 608.2c: In a reorder-only look instruction ("look at the

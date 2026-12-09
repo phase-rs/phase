@@ -5,14 +5,19 @@ import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/us
 import { usePlayerDesignations } from "../../hooks/usePlayerDesignations.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { getWaitingForPlayerChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { ScoreBadge } from "../draft/ScoreBadge.tsx";
 import { ManualManaToggle } from "../board/ManualManaToggle.tsx";
 import { SandboxLifeCorrection } from "../board/SandboxLifeCorrection.tsx";
 import { UndoButton } from "../board/UndoButton.tsx";
+import { LifeBarTrack } from "../controls/LifeBar.tsx";
+import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { ManaPoolSummary } from "./ManaPoolSummary.tsx";
 import { PhaseIndicatorLeft, PhaseIndicatorRight } from "../controls/PhaseStopBar.tsx";
@@ -33,7 +38,10 @@ interface PlayerHudProps {
 export function PlayerHud({ ref }: PlayerHudProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
-  const isMyTurn = useGameStore((s) => s.gameState?.active_player === playerId);
+  // CR 805.4a: the engine's turn owner, resolved by the one display model, so a
+  // teammate's shared turn marks this plate and an ownerless turn marks none.
+  const stateDisplay = useStateDisplay();
+  const isMyTurn = seatTurnTone(stateDisplay, playerId) !== null;
   const speed = useGameStore((s) => s.gameState?.players[playerId]?.speed ?? 0);
   const poisonCounters = useGameStore((s) => s.gameState?.players[playerId]?.poison_counters ?? 0);
   const radCounters = useGameStore((s) => s.gameState?.players[playerId]?.player_counters?.Rad ?? 0);
@@ -54,6 +62,10 @@ export function PlayerHud({ ref }: PlayerHudProps) {
   const dispatch = useGameStore((s) => s.dispatch);
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
+  const lifeBarFits = useLifeBarFits();
+  // Decided from the model, not the element: a seat with no bar (∞, Horde, no published
+  // starting total) must not reserve the bar row or the plate's bar minimum width.
+  const { model: lifeBarModelForSeat } = useLifeBarModel(playerId);
   const compact = isMobile || isCompactHeight;
 
   const canActForWaitingState = useCanActForWaitingState();
@@ -102,6 +114,8 @@ export function PlayerHud({ ref }: PlayerHudProps) {
         density={compact ? "compact" : "default"}
         onClick={isValidTarget ? handleTargetClick : undefined}
         cornerBadge={<NextUpBadge playerId={playerId} compact={compact} />}
+        life={<LifeTotal playerId={playerId} size={compact ? "sm" : "lg"} hideLabel pop />}
+        lifeBar={lifeBarFits && lifeBarModelForSeat ? <LifeBarTrack model={lifeBarModelForSeat} /> : undefined}
         trailing={
           <>
             <EnchantmentsBadge playerId={playerId} />
@@ -156,7 +170,6 @@ export function PlayerHud({ ref }: PlayerHudProps) {
         }
       >
         <div className={`flex min-w-0 items-center ${compact ? "gap-1" : "gap-2"}`}>
-          <LifeTotal playerId={playerId} size={compact ? "sm" : "lg"} hideLabel />
           <PlayerLatency playerId={playerId} />
           <ManaPoolSummary playerId={playerId} size={compact ? "sm" : "default"} />
         </div>

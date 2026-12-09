@@ -1145,8 +1145,14 @@ pub(crate) fn apply_damage_after_replacement(
                 }
             } else {
                 // CR 120.3a: Damage to a player causes life loss.
-                if super::life::apply_damage_life_loss(state, *player_id, actual_amount, events)
-                    .is_err()
+                if super::life::apply_damage_life_loss(
+                    state,
+                    *player_id,
+                    ctx.source_id,
+                    actual_amount,
+                    events,
+                )
+                .is_err()
                 {
                     // CR 616.1: the loss paused — co-applicable life-loss
                     // replacements, or the Horde damage→mill redirect parking a
@@ -1326,7 +1332,7 @@ fn record_player_damage_at_counter_pause(
 /// damage, else 0. The single predicate shared by the synchronous toxic step
 /// and the park sites, so a parked leg owes exactly what the unpaused leg
 /// would give.
-fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_combat: bool) -> u32 {
+pub(crate) fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_combat: bool) -> u32 {
     if is_combat && actual_amount > 0 && ctx.source_is_creature {
         ctx.combat_damage_poison
     } else {

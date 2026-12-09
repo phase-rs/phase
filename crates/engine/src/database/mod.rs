@@ -44,7 +44,7 @@ mod unearth_tests;
 pub use bracket_lists::{
     BracketCardClass, BracketLists, BracketSignals, CuratedList, LoadedList, PolicySource,
 };
-pub use card_db::CardDatabase;
+pub use card_db::{CardDataLoadError, CardDatabase};
 pub use combo_table::{
     combo_cardinality, detect_combos, ComboCardinality, ComboCoverage, ComboEntry,
     ComboFilterCounts, ComboMatch, ComboOmission, ComboOutcome, ComboPiece, ComboPieceZone,

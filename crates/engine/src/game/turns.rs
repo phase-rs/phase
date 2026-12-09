@@ -5,7 +5,8 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     ControlWindow, DelayedTriggerCondition, Duration, EffectKind, GameRestriction,
-    ReplacementDefinition, RestrictionExpiry, TargetFilter, TurnGate, WheneverEventExpiry,
+    NextTurnExpiryBoundary, ReplacementDefinition, RestrictionExpiry, TargetFilter, TurnGate,
+    WheneverEventExpiry,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -2522,6 +2523,11 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 .is_none_or(|&rep| rep != active_rep),
         },
     });
+    // No record survives the turn: a live one lost its request above, and a
+    // kept window has none.
+    state
+        .pass_turn_shortcuts
+        .retain(|pid, record| state.auto_pass.get(pid) == Some(&record.mode));
 
     events.push(GameEvent::TurnStarted {
         player_id: state.active_player,
@@ -2936,6 +2942,18 @@ fn untap_permanents(
     hold_turn_based_action_triggers(state, events, untap_start);
 }
 
+/// CR 805.4 + CR 805.4a: A teammate's next turn is the team's next shared turn.
+fn delayed_trigger_controller_turn(
+    state: &GameState,
+    controller: PlayerId,
+    active: PlayerId,
+) -> bool {
+    use super::topology::normalize_shared_turn_recipient;
+
+    normalize_shared_turn_recipient(state, controller)
+        == normalize_shared_turn_recipient(state, active)
+}
+
 /// CR 611.2a: end the durations whose deadline is the start of `active`'s
 /// turn, as that turn's untap step begins (with the untap-step
 /// casting-permission deadline, CR 500.4, which that seam also runs).
@@ -2964,9 +2982,11 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
                 DelayedTriggerCondition::WheneverEvent {
                     expiry: WheneverEventExpiry::UntilControllersNextTurn {
                         after: TurnGate::After(floor),
+                        ends: NextTurnExpiryBoundary::Start,
                     },
                     ..
-                } if trigger.controller == active && turn_number > *floor
+                } if turn_number > *floor
+                    && delayed_trigger_controller_turn(state, trigger.controller, active)
             ) {
                 expired.push(trigger);
             } else {
@@ -4396,17 +4416,23 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
                     ..
                 }
             )
-            // CR 603.7b: a `WheneverEvent` with a stated "until your next turn"
-            // duration must survive the CREATING turn's cleanup — it fires on the
-            // intervening (opponents') turns and is instead purged at the
-            // controller's next turn start (see `execute_untap_with_choices`).
-            || matches!(
-                &trigger.condition,
+            // CR 603.7b + CR 514.2: Next-turn triggers survive cleanup until
+            // their controller reaches the stated boundary.
+            || match &trigger.condition {
                 Cond::WheneverEvent {
-                    expiry: WheneverEventExpiry::UntilControllersNextTurn { .. },
+                    expiry: WheneverEventExpiry::UntilControllersNextTurn { after, ends },
                     ..
+                } => {
+                    *ends == NextTurnExpiryBoundary::Start
+                        || !matches!(after, TurnGate::After(floor) if state.turn_number > *floor)
+                        || !delayed_trigger_controller_turn(
+                            state,
+                            trigger.controller,
+                            state.active_player,
+                        )
                 }
-            );
+                _ => false,
+            };
         if retain {
             survivors.push(trigger);
         } else {
@@ -5096,6 +5122,12 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     }
     if step_skip(state, step).is_none() {
         state.steps_started_this_turn.record(step);
+    }
+    // A stop that held in the previous step is a new stop in this one, and the
+    // engine takes a trigger seen in an earlier step as a new one.
+    for record in state.pass_turn_shortcuts.values_mut() {
+        record.consumed_step = None;
+        record.passed_triggers.clear();
     }
 }
 
@@ -6513,6 +6545,7 @@ mod tests {
             GameAction::SetAutoPass {
                 mode: crate::types::game_state::AutoPassRequest::UntilTurnBoundary {
                     until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: Default::default(),
                 },
             },
         )
@@ -12745,6 +12778,74 @@ card into your hand at the beginning of your next end step.";
         exiled
     }
 
+    #[test]
+    fn delayed_trigger_next_turn_expiry_respects_its_boundary() {
+        let mut state = setup();
+        let controller = state.active_player;
+        assert_delayed_trigger_next_turn_boundaries(&mut state, controller);
+    }
+
+    #[test]
+    fn delayed_trigger_next_turn_expiry_uses_the_controllers_shared_turn() {
+        let mut state = GameState::new(crate::types::FormatConfig::two_headed_giant(), 4, 42);
+        // CR 805.4a: P1 is on P0's active team and shares its turn.
+        assert_eq!(state.active_player, PlayerId(0));
+        assert_delayed_trigger_next_turn_boundaries(&mut state, PlayerId(1));
+    }
+
+    fn assert_delayed_trigger_next_turn_boundaries(state: &mut GameState, controller: PlayerId) {
+        let active = state.active_player;
+        let source = create_object(
+            state,
+            CardId(1),
+            controller,
+            "Source".to_owned(),
+            Zone::Battlefield,
+        );
+        for ends in [NextTurnExpiryBoundary::Start, NextTurnExpiryBoundary::End] {
+            state.delayed_triggers.push(DelayedTrigger::new(
+                DelayedTriggerCondition::WheneverEvent {
+                    trigger: Box::new(TriggerDefinition::new(TriggerMode::SpellCast)),
+                    expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                        after: TurnGate::After(state.turn_number),
+                        ends,
+                    },
+                },
+                Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    source,
+                    controller,
+                )),
+                controller,
+                source,
+                false,
+            ));
+        }
+        let mut events = Vec::new();
+        state.phase = Phase::Cleanup;
+        execute_cleanup(state, &mut events);
+        assert_eq!(state.delayed_triggers.len(), 2);
+
+        state.turn_number += 2;
+        state.phase = Phase::Untap;
+        expire_next_turn_durations(state, active);
+        assert_eq!(state.delayed_triggers.len(), 1);
+        assert!(matches!(
+            state.delayed_triggers[0].condition,
+            DelayedTriggerCondition::WheneverEvent {
+                expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                    ends: NextTurnExpiryBoundary::End,
+                    ..
+                },
+                ..
+            }
+        ));
+        state.phase = Phase::Cleanup;
+        execute_cleanup(state, &mut events);
+        assert!(state.delayed_triggers.is_empty());
+    }
+
     /// P0's untap step on turn 3, with one of each duration whose deadline is
     /// P0's next turn in place, plus a play permission that lasts until the
     /// next untap step. Returns the state and the objects to read.
@@ -12793,6 +12894,7 @@ card into your hand at the beginning of your next end step.";
                 trigger: Box::new(TriggerDefinition::new(TriggerMode::DamageDone)),
                 expiry: WheneverEventExpiry::UntilControllersNextTurn {
                     after: TurnGate::After(1),
+                    ends: NextTurnExpiryBoundary::Start,
                 },
             },
             Box::new(ResolvedAbility::new(Effect::NoOp, vec![], foe, PlayerId(0))),

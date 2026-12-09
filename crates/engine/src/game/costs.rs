@@ -1736,9 +1736,10 @@ fn pay_ability_cost_inner(
                 // CR 118.12 + CR 605.3b + CR 616.1: only an `EffectPayCost`
                 // root can suspend for a choice-owing pre-spend echo. A
                 // `ReplacementMayCost` payment has no resume channel, so its
-                // preview counts only the choice-free delayed bonuses the
-                // rootless boundary settles and still refuses a payment that
-                // depends on a choice-owing bonus.
+                // preview counts only the choice-free bonuses the rootless
+                // boundary settles, and refuses a payment that depends on a
+                // choice-owing bonus or whose mana frame leaves an interaction
+                // unanswered.
                 let paused = match cost_move_root {
                     ResolutionCostMoveRoot::EffectPayCost => PausedManaPayment::Resumable,
                     ResolutionCostMoveRoot::ReplacementMayCost => PausedManaPayment::Unresumable,

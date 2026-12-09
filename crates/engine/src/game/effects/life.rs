@@ -8,12 +8,13 @@ use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
 };
-use crate::types::events::{GameEvent, LifeTotalReading};
+use crate::types::events::{DamageResultSource, GameEvent, LifeTotalReading};
 use crate::types::game_state::{
     GameState, IngressLifeWindow, PendingEffectResolutionEvent, PendingEffectResolved,
     PendingLifeTotalAssignment, ResidentDrainPolicy, StagedLifeGainSubstitute, StagedLifeGains,
     UnrepresentablePolicy, WaitingFor,
 };
+use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::{ResolvedPlayerEdit, ResolvedPlayerEditReplayInvariantError};
@@ -305,6 +306,7 @@ pub(crate) fn proposed_life_loss(
         player_id,
         amount,
         applied: HashSet::new(),
+        damage_source: Default::default(),
     })
 }
 
@@ -789,7 +791,8 @@ fn settle_life_gain(
         amount: arithmetic::u32_to_i32_saturating(gain_amount),
         // CR 119.3 + CR 810.9a: each settled event carries its intermediate
         // displayed total, including the shared pool rather than a stored share.
-        new_total: LifeTotalReading(crate::game::players::displayed_life_total(state, pid)),
+        new_total: LifeTotalReading(crate::game::players::reported_life(state, pid)),
+        damage_source: Default::default(),
     });
     Ok(gain_amount)
 }
@@ -1023,6 +1026,15 @@ pub fn apply_life_loss(
     let Some(proposed) = proposed_life_loss(state, player_id, amount) else {
         return Ok(0);
     };
+    apply_ordinary_life_loss(state, proposed, events)
+}
+
+/// Runs a proposed loss through replacement under the ordinary entries' contract.
+fn apply_ordinary_life_loss(
+    state: &mut GameState,
+    proposed: ProposedEvent,
+    events: &mut Vec<GameEvent>,
+) -> Result<u32, ReplacementDeferred> {
     ordinary_life_outcome(apply_life_change_core(
         state,
         proposed,
@@ -1062,13 +1074,23 @@ pub(crate) fn try_apply_life_loss_with_prohibition_board(
 /// CR 120.3a: Damage dealt to a player normally causes that player to lose
 /// that much life. This damage-specific seam delegates the resulting life-loss
 /// event to the generic CR 119.3 authority.
+///
+/// The proposed loss names `source_id`, the damage's source, so the settled
+/// `LifeChanged` says which hit it is the result of, a parked loss included.
 pub fn apply_damage_life_loss(
     state: &mut GameState,
     player_id: PlayerId,
+    source_id: ObjectId,
     amount: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, ReplacementDeferred> {
-    apply_life_loss(state, player_id, amount, events)
+    let Some(mut proposed) = proposed_life_loss(state, player_id, amount) else {
+        return Ok(0);
+    };
+    if let ProposedEvent::LifeLoss { damage_source, .. } = &mut proposed {
+        *damage_source = DamageResultSource(Some(source_id));
+    }
+    apply_ordinary_life_loss(state, proposed, events)
 }
 
 /// CR 119.3: Settle a post-replacement `ProposedEvent::LifeLoss`: the loss twin
@@ -1082,6 +1104,7 @@ fn settle_life_loss(
     let ProposedEvent::LifeLoss {
         player_id: pid,
         amount: loss_amount,
+        damage_source,
         ..
     } = event
     else {
@@ -1152,7 +1175,8 @@ fn settle_life_loss(
         amount: -arithmetic::u32_to_i32_saturating(loss_amount),
         // CR 119.3 + CR 810.9a: read the displayed pool after this individual
         // loss, not the final snapshot or the changed seat's stored share.
-        new_total: LifeTotalReading(crate::game::players::displayed_life_total(state, pid)),
+        new_total: LifeTotalReading(crate::game::players::reported_life(state, pid)),
+        damage_source,
     });
     Ok(loss_amount)
 }
@@ -1623,6 +1647,25 @@ pub fn resolve_set_life_total(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A parked `LifeLoss` saved before `damage_source` existed decodes with none.
+    #[test]
+    fn a_life_loss_record_decodes_with_and_without_a_damage_source() {
+        let decode = |value: serde_json::Value| {
+            let loss: ProposedEvent = serde_json::from_value(value).unwrap();
+            match loss {
+                ProposedEvent::LifeLoss { damage_source, .. } => damage_source.0,
+                other => panic!("expected a LifeLoss, got {other:?}"),
+            }
+        };
+        let old = serde_json::json!({
+            "LifeLoss": { "player_id": 0, "amount": 2, "applied": [] }
+        });
+        assert_eq!(decode(old.clone()), None);
+        let mut named = old;
+        named["LifeLoss"]["damage_source"] = serde_json::json!(7);
+        assert_eq!(decode(named), Some(crate::types::identifiers::ObjectId(7)));
+    }
 
     #[test]
     fn optional_life_loss_classifies_an_announced_player_but_not_an_unbound_group() {
@@ -2149,7 +2192,8 @@ mod tests {
                     player_id,
                     amount,
                     new_total,
-                } if *player_id == PlayerId(0) => Some((*amount, new_total.0)),
+                    ..
+                } if *player_id == PlayerId(0) => Some((*amount, new_total.total())),
                 _ => None,
             })
             .collect();
@@ -2228,7 +2272,8 @@ mod tests {
         );
 
         let mut events = Vec::new();
-        let lost = apply_damage_life_loss(&mut state, PlayerId(0), 4, &mut events).unwrap();
+        let lost =
+            apply_damage_life_loss(&mut state, PlayerId(0), ObjectId(100), 4, &mut events).unwrap();
 
         assert_eq!(lost, 0);
         assert_eq!(state.players[0].life, 20);
@@ -3755,6 +3800,7 @@ mod tests {
                 player_id: player,
                 amount: 3,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             };
             let mut events = Vec::new();
 

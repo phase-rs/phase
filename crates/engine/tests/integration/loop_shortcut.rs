@@ -13135,6 +13135,7 @@ fn a_drain_crowned_after_an_auto_pass_advance_reaches_its_match() {
     let arm = || GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: Default::default(),
+            first_pass: Default::default(),
         },
     };
     let mut got = Vec::new();
