@@ -1133,11 +1133,29 @@ export type CollectEvidenceResume =
   | { type: "Resolution"; data: { source_id: ObjectId } }
   | { type: "ManaAbility"; data: unknown };
 
+type AdditionalCostOrigin =
+  | "Kicker"
+  | "Casualty"
+  | "Offspring"
+  | "Squad"
+  | "Replicate"
+  | "Conspire"
+  | "Bargain"
+  | "Teamwork"
+  | "Gift"
+  | "Printed"
+  | "Other";
+
 // CR 118.12 + CR 601.2b + CR 605.3b + CR 702.37e: resumption context after a `PayCost`
 // choice. The frontend treats the inner pending payload as opaque pass-through.
 export type CostResume =
   | { type: "Spell"; Spell: PendingCast }
-  | { type: "SpellCost"; Spell: PendingCast; cost: unknown; source: "Other" | "Offering" | "Emerge" }
+  | {
+      type: "SpellCost";
+      Spell: PendingCast;
+      cost: unknown;
+      source: "Other" | "Offering" | "Emerge" | { Additional: AdditionalCostOrigin };
+    }
   | { type: "Resolution" }
   | { type: "ManaAbility"; ManaAbility: unknown }
   | {

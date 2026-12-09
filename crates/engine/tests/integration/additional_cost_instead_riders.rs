@@ -5,7 +5,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -1092,4 +1092,116 @@ fn scorn_counters_the_announced_spell_or_offers_its_controller_payment() {
         );
         assert_eq!(runner.state().stack.len(), if pay { 2 } else { 1 });
     }
+}
+
+#[test]
+fn flash_behold_cost_paid_object_has_printed_origin() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Upkeep);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Molten Exhale",
+            false,
+            "You may cast this spell as though it had flash if you behold a Dragon as an additional cost to cast it. (To behold a Dragon, choose a Dragon you control or reveal a Dragon card from your hand.)\nMolten Exhale deals 4 damage to target creature or planeswalker.",
+        )
+        .with_mana_cost(ManaCost::Cost { generic: 1, shards: vec![ManaCostShard::Red] })
+        .id();
+    let dragon = scenario
+        .add_creature_to_hand(P0, "Dragon Card", 4, 4)
+        .with_subtypes(vec!["Dragon"])
+        .id();
+    scenario.add_creature(P1, "Target", 2, 5);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    scenario.add_basic_land(P0, ManaColor::Red);
+
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: runner.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Molten Exhale during upkeep");
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::PayCost { player: P0, kind: PayCostKind::Behold { .. }, choices, .. }
+            if choices == &[dragon]
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![dragon],
+        })
+        .expect("reveal the Dragon to pay for flash");
+
+    let snapshot = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == spell)
+        .find_map(|entry| entry.ability()?.cost_paid_object.as_ref())
+        .expect("paid behold");
+    assert_eq!(snapshot.object_id, dragon);
+    assert_eq!(snapshot.cost_origin, AdditionalCostOrigin::Printed);
+}
+
+#[test]
+fn kicker_discard_cost_paid_object_has_kicker_origin() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pet = scenario
+        .add_creature_to_hand(P0, "Dralnu's Pet", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .from_oracle_text_with_keywords(
+            &["Kicker"],
+            "Kicker—{2}{B}, Discard a creature card. (You may pay {2}{B} and discard a creature card in addition to any other costs as you cast this spell.)\nIf this creature was kicked, it enters with flying and with X +1/+1 counters on it, where X is the discarded card's mana value.",
+        )
+        .id();
+    let discarded = scenario
+        .add_creature_to_hand(P0, "Discard Fodder", 2, 2)
+        .id();
+    let kept = scenario
+        .add_creature_to_hand(P0, "Kept Creature", 1, 1)
+        .id();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: pet,
+            card_id: runner.state().objects[&pet].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Dralnu's Pet");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("accept kicker");
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::PayCost { player: P0, kind: PayCostKind::Discard, choices, .. }
+            if choices.len() == 2 && choices.contains(&discarded) && choices.contains(&kept)
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![discarded],
+        })
+        .expect("discard to pay kicker");
+
+    let snapshot = runner.state().objects[&pet]
+        .cast_cost_paid_object
+        .as_ref()
+        .expect("paid discard");
+    assert_eq!(snapshot.object_id, discarded);
+    assert_eq!(snapshot.cost_origin, AdditionalCostOrigin::Kicker);
 }

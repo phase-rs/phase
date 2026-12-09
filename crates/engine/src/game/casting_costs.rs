@@ -3191,7 +3191,14 @@ fn handle_decide_kicker_cost(
         pending.declared_kickers_to_pay.push(variant);
         return finish_pending_cost_or_cast(state, player, pending, events);
     }
-    pay_additional_cost(state, player, cost, pending, events)
+    pay_additional_cost_with_source(
+        state,
+        player,
+        cost,
+        SpellCostSource::Additional(AdditionalCostOrigin::Kicker),
+        pending,
+        events,
+    )
 }
 
 fn next_kicker_option(
@@ -4151,7 +4158,14 @@ pub(crate) fn finish_pending_cost_or_cast(
         }
         if pending.deferred_modal_choice.is_none() {
             if let Some(cost) = next_declared_kicker_cost(&mut pending) {
-                return pay_additional_cost(state, player, cost, pending, events);
+                return pay_additional_cost_with_source(
+                    state,
+                    player,
+                    cost,
+                    SpellCostSource::Additional(AdditionalCostOrigin::Kicker),
+                    pending,
+                    events,
+                );
             }
         }
         if let Some((_, current_cost, repeatability)) =
@@ -13199,12 +13213,13 @@ fn check_additional_cost_or_pay_with_kept_cost(
         .objects
         .get(&object_id)
         .and_then(|obj| obj.additional_cost.clone());
-    let obj_additional = printed_additional.clone().or(flash_additional);
-    let (obj_additional, modal_additional) = if printed_additional.is_some() {
-        (obj_additional, modal_additional)
+    let has_printed_additional = printed_additional.is_some();
+    let own_additional = printed_additional.or(flash_additional);
+    let (obj_additional, modal_additional) = if has_printed_additional {
+        (own_additional.clone(), modal_additional)
     } else {
         (
-            merge_required_additional_cost(obj_additional, modal_additional),
+            merge_required_additional_cost(own_additional.clone(), modal_additional),
             None,
         )
     };
@@ -13267,7 +13282,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
         effective_offering_additional_cost(state, player, object_id)
     };
 
-    let object_source = match printed_additional {
+    let object_source = match own_additional {
         Some(AdditionalCost::Kicker { .. }) | None => SpellCostSource::Other,
         // Buyback's synthesized legacy mirror has no queue key.
         Some(AdditionalCost::Optional {
@@ -36966,8 +36981,7 @@ its replicate cost was paid.)\nDraw a card.";
             .unwrap_or(0)
     }
 
-    /// The resolved ability's `cost_paid_object` snapshot, read off the spell's
-    /// stack entry after the blight cost has been paid.
+    /// The resolved ability's `cost_paid_object` snapshot on the spell's stack entry.
     fn stack_cost_paid_object(
         state: &GameState,
         spell_id: ObjectId,

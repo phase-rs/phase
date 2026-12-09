@@ -1056,16 +1056,11 @@ pub(crate) fn legacy_incarnation() -> u64 {
 }
 
 impl CostPaidObjectSnapshot {
-    /// CR 608.2k: A supplemental payment cannot replace the spell's own
-    /// cost referent. A legacy nonmoving binding predates cost provenance.
+    /// CR 608.2k: A printed payment can always bind the cost referent.
+    /// Supplemental payments can bind an empty slot or replace a non-printed binding.
     pub(crate) fn can_replace_cost_referent(&self, bound: Option<&Self>) -> bool {
         self.cost_origin == AdditionalCostOrigin::Printed
-            || bound.is_none_or(|bound| {
-                bound.cost_origin != AdditionalCostOrigin::Printed
-                    && (bound.cost_origin != AdditionalCostOrigin::Other
-                        || bound.resolution_read_zone.is_none()
-                        || self.resolution_read_zone.is_some())
-            })
+            || bound.is_none_or(|bound| bound.cost_origin != AdditionalCostOrigin::Printed)
     }
 
     /// CR 400.7j + CR 608.2k: Capture the cost-paid referent from a
