@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Carry spell-to-graveyard replacements on elected timed casting permissions"
+  "reason": "Carry spell-to-graveyard replacements on elected timed casting permissions and identify installed cast-granted redirects by typed purpose"
 }

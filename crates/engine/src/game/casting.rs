@@ -9907,7 +9907,7 @@ fn prepare_casting_variant(
 ) -> Result<PreparedCastingVariant, EngineError> {
     let mut transformed_state = state.clone();
     apply_casting_variant_characteristics(&mut transformed_state, object_id, variant)?;
-    let prepared = prepare_spell_cast_announced(
+    let mut prepared = prepare_spell_cast_announced(
         &transformed_state,
         player,
         object_id,
@@ -9918,6 +9918,10 @@ fn prepare_casting_variant(
         announcement,
         election,
     )?;
+    if variant == CastingVariant::FaceDown {
+        prepared.restore_face_down_in_origin_zone =
+            state.objects.get(&object_id).map(|obj| obj.face_down);
+    }
     Ok(PreparedCastingVariant {
         transformed_state,
         prepared,
@@ -10546,9 +10550,9 @@ impl CastingCandidate {
         }
     }
 
-    fn object_permission(index: CastingPermissionIndex) -> Self {
+    fn object_permission(variant: CastingVariant, index: CastingPermissionIndex) -> Self {
         Self {
-            variant: CastingVariant::Normal,
+            variant,
             announcement: Some(CastPermissionAnnouncement::Object(index)),
             alternative_cost_keyword: None,
         }
@@ -10742,19 +10746,30 @@ fn casting_candidates(
         }
     }
 
-    let object_grants: Vec<_> = if obj.zone == Zone::Graveyard
-        || exile_redirect_grant_supports_cast(state, obj, player)
-    {
-        obj.casting_permissions
-            .iter()
-            .enumerate()
-            .map(|(index, _)| CastingPermissionIndex(index))
-            .filter(|&index| indexed_object_grant_supports_normal_cast(state, obj, player, index))
-            .map(CastingCandidate::object_permission)
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let object_grants: Vec<_> =
+        if obj.zone == Zone::Graveyard || exile_redirect_grant_supports_cast(state, obj, player) {
+            // CR 702.37c + CR 702.168b: Each normal-cost graveyard grant also
+            // permits morph or disguise. Both methods carry the exact grant.
+            let can_offer_face_down = obj.zone == Zone::Graveyard
+                && object_has_effective_face_down_keyword(state, object_id);
+            obj.casting_permissions
+                .iter()
+                .enumerate()
+                .map(|(index, permission)| (CastingPermissionIndex(index), permission))
+                .filter(|&(index, _)| {
+                    indexed_object_grant_supports_normal_cast(state, obj, player, index)
+                })
+                .flat_map(|(index, permission)| {
+                    let normal = CastingCandidate::object_permission(CastingVariant::Normal, index);
+                    let face_down = (can_offer_face_down
+                        && permission.is_normal_cost_authority_for_rider())
+                    .then(|| CastingCandidate::object_permission(CastingVariant::FaceDown, index));
+                    std::iter::once(normal).chain(face_down)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
     if obj.zone == Zone::Graveyard {
         // CR 601.2a + CR 601.2b + CR 118.9b: a graveyard permission contributes
@@ -11360,21 +11375,23 @@ fn prepare_spell_cast_announced_inner(
                     ..
                 }
             ) && exile_alt_cost_permission_supports_cast(state, obj, player, permission, None);
-        let standing_offer = variant_override == Some(CastingVariant::Normal)
-            && indexed_object_grant_supports_normal_cast(state, obj, player, index);
-        if !(resolution_offer || standing_offer) {
+        let standing_offer = indexed_object_grant_supports_normal_cast(state, obj, player, index);
+        let standing_face_down_offer = variant_override == Some(CastingVariant::FaceDown)
+            && standing_offer
+            && permission.is_normal_cost_authority_for_rider();
+        if !(resolution_offer
+            || standing_face_down_offer
+            || (variant_override == Some(CastingVariant::Normal) && standing_offer))
+        {
             return Err(EngineError::ActionNotAllowed(
                 "The casting permission selected for this offer no longer authorizes the cast"
                     .to_string(),
             ));
         }
-        // CR 118.9a + CR 601.2b: this offer is BOUND to that permission, and
-        // the permission is itself an alternative cost ("without paying its
-        // mana cost"). A sibling normal-cost grant is not the route this cast
-        // takes, so it cannot lend authority to a method that brings its own
-        // alternative cost — `castable_zone`'s sibling fallback below would
-        // otherwise admit the rider on the strength of a grant never used.
-        if alt_rider_variant {
+        // CR 118.9a + CR 601.2b: An indexed resolution offer binds the
+        // cast to that permission's cost. A face-down method can use an
+        // indexed standing normal-cost grant as zone authority and pay {3}.
+        if alt_rider_variant && !standing_face_down_offer {
             return Err(EngineError::ActionNotAllowed(
                 "This spell was offered without paying its mana cost, so it can't also be cast \
                  for an alternative cost of its own"
@@ -11501,7 +11518,8 @@ fn prepare_spell_cast_announced_inner(
             .into_iter()
             .find_map(|p| match p {
                 crate::types::ability::CastingPermission::ExileWithAltCost { cost, .. }
-                    if exile_alt_cost_permission_supports_cast(state, obj, player, p, None) =>
+                    if variant_override != Some(CastingVariant::FaceDown)
+                        && exile_alt_cost_permission_supports_cast(state, obj, player, p, None) =>
                 {
                     Some(resolve_exile_with_alt_cost_permission_mana_cost(cost, obj))
                 }

@@ -12570,6 +12570,7 @@ pub(super) fn begin_required_cost_before_targets(
         player,
         object_id,
         casting_variant,
+        casting_permission_index,
         origin_zone,
         &mut ability,
     )?;
@@ -12594,8 +12595,9 @@ pub(super) fn begin_required_cost_before_targets(
 }
 
 /// CR 601.2a + CR 118.9a: a card cast from the graveyard for its OWN alternative
-/// cost (Blitz, Bestow) records that rider in `casting_variant`, so the
-/// permission that admitted it is elected here — once, as costs begin and
+/// cost (Blitz, Bestow) records that rider in `casting_variant`. An indexed
+/// object grant is already elected. A static permission that admitted the
+/// cast is elected here — once, as costs begin and
 /// before any mana ability can change the board — and carried on the ability's
 /// context. The extra-cost lookup and `finalize_cast` read this record instead
 /// of re-electing, so a permission source that leaves during payment
@@ -12615,10 +12617,12 @@ fn record_graveyard_rider_authority(
     player: PlayerId,
     object_id: ObjectId,
     casting_variant: CastingVariant,
+    casting_permission_index: Option<CastingPermissionIndex>,
     origin_zone: Zone,
     ability: &mut ResolvedAbility,
 ) -> Result<(), EngineError> {
     if origin_zone != Zone::Graveyard
+        || casting_permission_index.is_some()
         || !casting_variant.is_independent_alternative_cost_rider()
         || ability.context.graveyard_permission_authority.is_some()
     {
@@ -12703,12 +12707,14 @@ fn cast_permission_additional_extra_cost(
         // CR 601.2a: read from the permission this cast commits to, the same
         // election `finalize_cast` spends, so the rider charged here is the
         // rider of the permission actually used.
-        Some(Zone::Graveyard) => super::casting::graveyard_static_permission_extra_cost(
-            state,
-            player,
-            object_id,
-            casting_variant,
-        ),
+        Some(Zone::Graveyard) if casting_permission_index.is_none() => {
+            super::casting::graveyard_static_permission_extra_cost(
+                state,
+                player,
+                object_id,
+                casting_variant,
+            )
+        }
         // CR 601.2a: Bind to the source this cast commits to so the additional
         // rider is read from the elected permission, never a second active
         // permission for the same exiled spell. A non-`ExilePermission` exile
@@ -13139,6 +13145,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
         player,
         object_id,
         casting_variant,
+        casting_permission_index,
         origin_zone,
         &mut ability,
     )?;
@@ -18507,16 +18514,15 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // still spends its slot and its "enters with a counter" rider still applies,
     // even if the board changed during payment. Re-electing here would hand the
     // cast to another permission when the recorded one's source left mid-payment.
-    // A rider cast with no record is refused rather than finalized unattributed
-    // (the action boundary rolls the whole cast back). Every other graveyard
-    // cast already names its authority in `casting_variant`, either as
-    // `GraveyardPermission` or as a keyword route that is its own authority
-    // (flashback, escape, …), so it is left alone.
+    // A rider cast must have either its elected object grant index or a
+    // recorded static authority. Other graveyard casts name their authority
+    // in `casting_variant` (for example, flashback or escape).
     //
     // CR 601.2a + CR 601.2b: a printed-cost `GraveyardPermission` cast spends
     // the authority recorded as it was announced too, the same one its
     // `casting_variant` names.
     let permission_authority = if source_zone == Zone::Graveyard
+        && casting_permission_index.is_none()
         && casting_variant.is_independent_alternative_cost_rider()
     {
         recorded_graveyard_authority.ok_or_else(|| {
@@ -19583,15 +19589,23 @@ pub(super) fn withdraw_legacy_spell_graveyard_replacement(state: &mut GameState,
 }
 
 fn is_spell_graveyard_replacement(replacement: &ReplacementDefinition) -> bool {
-    replacement.event == ReplacementEvent::Moved
-        && replacement.destination_zone == Some(Zone::Graveyard)
-        && replacement.valid_card == Some(TargetFilter::SelfRef)
-        && replacement
-            .description
-            .as_deref()
-            .is_some_and(|description| {
-                description.starts_with(SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX)
-            })
+    use crate::types::ability::ReplacementPurpose;
+
+    match replacement.purpose {
+        Some(ReplacementPurpose::CastGrantedGraveyardRedirect) => true,
+        // Saved riders from before purpose was serialized used this label.
+        None => {
+            replacement.event == ReplacementEvent::Moved
+                && replacement.destination_zone == Some(Zone::Graveyard)
+                && replacement.valid_card == Some(TargetFilter::SelfRef)
+                && replacement
+                    .description
+                    .as_deref()
+                    .is_some_and(|description| {
+                        description.starts_with(SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX)
+                    })
+        }
+    }
 }
 
 const SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX: &str =
@@ -19626,14 +19640,17 @@ fn spell_graveyard_replacement_def(
             "put it on its owner's library instead.",
         ),
     };
-    ReplacementDefinition::new(ReplacementEvent::Moved)
+    let mut replacement = ReplacementDefinition::new(ReplacementEvent::Moved)
         .valid_card(TargetFilter::SelfRef)
         .destination_zone(Zone::Graveyard)
         .active_zones(vec![Zone::Stack])
         .execute(AbilityDefinition::new(AbilityKind::Spell, execute_effect))
         .description(format!(
             "{SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX}{description}"
-        ))
+        ));
+    replacement.purpose =
+        Some(crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect);
+    replacement
 }
 
 /// CR 614.1a: a self-scoped `ChangeZone` move to `destination` — the redirect

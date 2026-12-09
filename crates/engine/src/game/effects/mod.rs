@@ -13723,6 +13723,7 @@ fn replacement_matchers_read_filter_population(
         valid_card,
         // A captured recipient pin contains no filter-population operand.
         triggering_spell: _,
+        purpose: _,
         description: _,
         condition,
         destination_zone: _,

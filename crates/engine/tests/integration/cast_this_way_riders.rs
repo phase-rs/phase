@@ -652,8 +652,7 @@ fn gearhulk_offer(mut scenario: GameScenario, db: &CardDatabase, instant: Object
     runner
 }
 
-#[test]
-fn gearhulk_rider_is_retired_after_remand_and_does_not_follow_a_recast() {
+fn gearhulk_bolt_on_stack() -> (GameRunner, ObjectId, ObjectId) {
     let db = fixture();
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -686,10 +685,53 @@ fn gearhulk_rider_is_retired_after_remand_and_does_not_follow_a_recast() {
         })
         .expect("choose free Bolt's target");
     assert_eq!(runner.state().objects[&bolt].zone, Zone::Stack);
+    let redirects = &runner.state().objects[&bolt].replacement_definitions;
+    assert_eq!(redirects.len(), 1);
     assert_eq!(
-        runner.state().objects[&bolt].replacement_definitions.len(),
-        1
+        redirects[0].purpose,
+        Some(engine::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect)
     );
+    (runner, bolt, remand)
+}
+
+#[test]
+fn gearhulk_rider_is_retired_after_remand_and_does_not_follow_a_recast() {
+    let (mut runner, bolt, remand) = gearhulk_bolt_on_stack();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&bolt)
+        .unwrap()
+        .replacement_definitions[0]
+        .description = None;
+    remand_gearhulk_bolt_and_recast(&mut runner, bolt, remand);
+}
+
+#[test]
+fn loads_and_retires_a_legacy_committed_gearhulk_rider() {
+    use engine::types::game_state::PersistedGameState;
+
+    let (mut runner, bolt, remand) = gearhulk_bolt_on_stack();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&bolt)
+        .unwrap()
+        .replacement_definitions[0]
+        .purpose = None;
+    let save = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("save the committed cast");
+    assert!(!save.contains("\"purpose\""));
+    let restored: PersistedGameState = serde_json::from_str(&save).expect("load legacy save");
+    let mut runner = GameRunner::from_state(restored.into_game_state().expect("restore the cast"));
+    let card = &runner.state().objects[&bolt];
+    assert_eq!(card.zone, Zone::Stack);
+    assert_eq!(card.replacement_definitions.len(), 1);
+    assert_eq!(card.replacement_definitions[0].purpose, None);
+    remand_gearhulk_bolt_and_recast(&mut runner, bolt, remand);
+}
+
+fn remand_gearhulk_bolt_and_recast(runner: &mut GameRunner, bolt: ObjectId, remand: ObjectId) {
     runner
         .act(GameAction::PassPriority)
         .expect("give opponent priority");
@@ -1042,4 +1084,133 @@ fn a_gearhulk_granted_split_face_resolves_into_exile() {
     // CR 614.1a: the granted Ice resolves, and the rider sends it to exile.
     assert!(runner.state().objects[&bears].tapped);
     assert_eq!(runner.state().objects[&split].zone, Zone::Exile);
+}
+
+#[test]
+fn emry_graveyard_grant_offers_morph_cards_face_up_and_face_down() {
+    use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind};
+
+    let db = fixture();
+    for (name, printed_cost) in [("Proteus Machine", 3), ("Witness of the Ages", 6)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        seed_mana(&mut scenario, P0, &[ManaType::Colorless; 6]);
+        let emry = scenario.add_real_card(P0, "Emry, Lurker of the Loch", Zone::Battlefield, db);
+        let card = scenario.add_real_card(P0, name, Zone::Graveyard, db);
+        let mut runner = scenario.build();
+        runner.activate(emry, 0).target_object(card).resolve();
+
+        announce_spell(&mut runner, card, CastPaymentMode::Auto)
+            .expect("announce the artifact from the graveyard");
+        let WaitingFor::CastingVariantChoice { options, .. } = &runner.state().waiting_for else {
+            panic!("expected face-up and face-down choices for {name}");
+        };
+        assert_eq!(options.len(), 2);
+        let grant = options[0].casting_permission_index.expect("Emry's grant");
+        for (variant, face_down, mana) in [
+            (CastingVariant::Normal, false, printed_cost),
+            (CastingVariant::FaceDown, true, 3),
+        ] {
+            let index = options
+                .iter()
+                .position(|option| option.variant == variant)
+                .expect("casting method must be offered");
+            assert_eq!(options[index].casting_permission_index, Some(grant));
+            assert_eq!(options[index].casting_permission_source, Some(emry));
+            assert_eq!(options[index].mana_cost.mana_value(), mana);
+            let mut elected = GameRunner::from_state(runner.state().clone());
+            elected
+                .act(GameAction::ChooseCastingVariant { index })
+                .expect("cast using Emry's grant");
+            let spell = &elected.state().objects[&card];
+            assert_eq!(spell.zone, Zone::Stack);
+            assert_eq!(spell.face_down, face_down);
+            assert!(matches!(
+                &elected.state().stack.back().expect("spell on stack").kind,
+                StackEntryKind::Spell { casting_variant, actual_mana_spent, .. }
+                    if *casting_variant == variant && *actual_mana_spent == mana
+            ));
+            elected.advance_until_stack_empty();
+            let permanent = &elected.state().objects[&card];
+            assert_eq!(permanent.zone, Zone::Battlefield);
+            assert_eq!(permanent.face_down, face_down);
+        }
+    }
+}
+
+#[test]
+fn rejecting_resulting_mana_value_withdraws_a_legacy_tentative_rider() {
+    use engine::types::ability::{
+        CastPermissionConstraint, CastingPermission, Comparator, PlayerScope, QuantityExpr,
+        QuantityRef, ReplacementDefinition,
+    };
+
+    let (mut runner, split, _, bears) = gearhulk_split_offer();
+    // Exercise the late CR 601.2e check with a dynamic limit. The chosen
+    // target remains legal, and the limit is evaluated at finalization.
+    let limit = Some(CastPermissionConstraint::ManaValue {
+        comparator: Comparator::GT,
+        value: QuantityExpr::Ref {
+            qty: QuantityRef::LifeTotal {
+                player: PlayerScope::Controller,
+            },
+        },
+    });
+    let card = runner.state_mut().objects.get_mut(&split).unwrap();
+    let [CastingPermission::ExileWithAltCost {
+        constraint,
+        resolution_cleanup: Some(cleanup),
+        ..
+    }] = card.casting_permissions.as_mut_slice()
+    else {
+        panic!("expected the elected resolution cast permission");
+    };
+    *constraint = limit.clone();
+    cleanup.face_policy.constraint = limit;
+
+    // Older saves could have installed the redirect at face election,
+    // without a purpose tag or a committed spell as its source.
+    let legacy_rider: ReplacementDefinition = serde_json::from_value(serde_json::json!({
+        "event": "Moved",
+        "destination_zone": "Graveyard",
+        "valid_card": { "type": "SelfRef" },
+        "active_zones": ["Stack"],
+        "execute": {
+            "kind": "Spell",
+            "effect": { "type": "ChangeZone", "target": { "type": "SelfRef" }, "destination": "Exile" }
+        },
+        "description": "CR 614.1a: if this spell would be put into its owner's graveyard, exile it instead."
+    }))
+    .expect("load the former replacement shape");
+    card.replacement_definitions.push(legacy_rider);
+    let card = &runner.state().objects[&split];
+    assert_eq!(card.replacement_definitions.len(), 1);
+    assert_eq!(card.replacement_definitions[0].purpose, None);
+    assert_eq!(card.replacement_definitions[0].source_object, None);
+    assert!(
+        !runner.state().stack.is_empty(),
+        "Ice must have been announced"
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .expect("accept the legal target and reject Ice at the resulting mana value check");
+
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(
+        runner.state().stack.is_empty(),
+        "rejection must unwind the announcement"
+    );
+    assert!(!runner.state().objects[&bears].tapped);
+    let card = &runner.state().objects[&split];
+    assert_eq!(card.zone, Zone::Graveyard);
+    assert!(
+        card.replacement_definitions.is_empty(),
+        "resulting-mana-value rejection must withdraw the legacy tentative rider"
+    );
 }
