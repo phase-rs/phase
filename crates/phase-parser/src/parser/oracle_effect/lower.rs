@@ -12695,9 +12695,16 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         let consumed = after_lower.len() - rem.len();
         let amount_text = &after[consumed..];
         let amount_lower = amount_text.to_lowercase();
-        let (_, before_to) = take_until::<_, _, OracleError<'_>>(" to ")
-            .parse(amount_lower.as_str())
-            .ok()?;
+        // CR 608.2c + CR 614.15: A replacement can restate only the
+        // amount. The existing empty-recipient branch reuses the parent target.
+        let (recipient, before_to) =
+            match terminated(take_until::<_, _, OracleError<'_>>(" to "), tag(" to "))
+                .parse(amount_lower.as_str())
+            {
+                Ok(parts) => parts,
+                Err(_) if ctx.parent_target_available => ("", amount_lower.as_str()),
+                Err(_) => return None,
+            };
         let qty_text = amount_text[..before_to.len()].trim();
         // CR 120.1 + CR 601.2c + CR 208.1 + CR 608.2: Multi-source per-power
         // damage — "(each) deal damage equal to their power to <recipient>". The
@@ -12753,7 +12760,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
             },
             None => return None,
         };
-        (qty, &amount_text[before_to.len() + 4..])
+        (qty, &amount_text[amount_text.len() - recipient.len()..])
     } else {
         return None;
     };

@@ -5584,6 +5584,8 @@ fn reveal_until_object_context_from_events(events: &[GameEvent]) -> Option<CostP
             subject: Some(subject),
             ..
         } => Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: subject.identity.object_id,
             lki: LKISnapshot {
                 name: subject.name.clone(),
