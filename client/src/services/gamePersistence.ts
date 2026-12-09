@@ -571,6 +571,10 @@ export function hasRetainedDraftRoomClosure(gameId: string, lifetime: string): b
   }
 }
 
+export function loadDraftRoomHostSessionStrict(gameId: string): Promise<PersistedP2PHostSession | null> {
+  return withGameWriteLock(gameId, () => loadP2PHostSessionStrict(gameId));
+}
+
 export async function loadDraftRoomHostResumeStrict(gameId: string, sessionKey: string, lifetime: string) {
   return withGameWriteLock(gameId, async () => {
     const session = await loadP2PHostSessionStrict(gameId);
@@ -597,12 +601,15 @@ export async function saveDraftRoomHostStrict(
       const cleanup = store.get(cleanupKey(gameId));
       const previous = store.get(key);
       previous.onsuccess = () => {
-        if (cleanup.result !== undefined || !ownsWrite()) {
+        const retained = previous.result as PersistedP2PHostSession | undefined;
+        // A new session must never displace a room that appeared before this
+        // transaction, even if its own session lease is still current.
+        if (cleanup.result !== undefined || !ownsWrite()
+          || (retained !== undefined && retained?.sessionKey !== session.sessionKey)) {
           reject(new Error("Draft room authority is no longer current"));
           store.transaction.abort();
           return;
         }
-        const retained = previous.result as PersistedP2PHostSession | undefined;
         const room = session.draftRoom;
         const lifetime = room?.admission?.binding?.lifetime;
         const priorRoom = lifetime && retained?.draftRoom?.admission?.binding?.lifetime === lifetime

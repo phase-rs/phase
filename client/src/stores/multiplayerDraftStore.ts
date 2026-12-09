@@ -61,7 +61,7 @@ import { processRemoteUpdate } from "../game/dispatch";
 import type { P2PGuestAdapter, P2PHostAdapter } from "../adapter/p2p-adapter";
 import type { SeatKind, SeatMutation } from "../multiplayer/seatTypes";
 import type { HostResult, JoinResult } from "../network/connection";
-import { loadP2PHostSessionStrict } from "../services/gamePersistence";
+import { loadDraftRoomHostSessionStrict } from "../services/gamePersistence";
 import { clearP2PSession, loadP2PSessionStrict } from "../services/p2pSession";
 import { loadP2PTerminalResult } from "../services/p2pTerminalResult";
 import { debugLog } from "../game/debugLog";
@@ -1810,7 +1810,7 @@ function disposeMatchController(): void {
 async function loadDraftGameHost(launch: Extract<DraftMatchLaunch, { type: "HumanHost" }>) {
   const room = launch.roomAdmission;
   if (!room) return null;
-  const saved = await loadP2PHostSessionStrict(draftMatchGameId(launch));
+  const saved = await loadDraftRoomHostSessionStrict(draftMatchGameId(launch));
   if (saved && (saved.draftRoom?.admission.guestVerifier !== room.guestVerifier
     || saved.draftRoom?.admission.binding.lifetime !== room.binding.lifetime
     || saved.draftRoom?.admission.binding.hostEndpoint?.roomId !== room.binding.hostEndpoint?.roomId
@@ -4170,14 +4170,21 @@ export const useMultiplayerDraftStore = create<
           import("../adapter/p2p-adapter"),
         ]);
 
-        const saved = await loadDraftGameHost(matchPairing);
-        assertCurrent();
-        if (saved && (saved.draftRoom?.closed || await loadP2PTerminalResult(saved.sessionKey))) return null;
         assertCurrent();
         const host = await hostRoom(abort.signal, {
           preferredRoomCode: endpoint?.roomId ?? matchPairing.matchRoomCode,
         });
         unowned = host;
+        assertCurrent();
+        // The predecessor can commit Start while this tab waits for the
+        // endpoint. Decide whether to create or resume only after handoff.
+        const saved = await loadDraftGameHost(matchPairing);
+        assertCurrent();
+        if (saved && (saved.draftRoom?.closed || await loadP2PTerminalResult(saved.sessionKey))) {
+          host.destroy();
+          return null;
+        }
+        assertCurrent();
         const hostDeckData = saved?.hostDeckData ?? {
           ...matchPairing.deckPayload,
           player: await submitDeckList({ ...matchPairing.deckPayload.player, ...presentation }, artSnapshot),

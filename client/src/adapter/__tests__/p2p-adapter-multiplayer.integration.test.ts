@@ -1258,7 +1258,7 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
   }
 }, 45_000);
 
-it.each(["disconnect controls", "setup retry", "failed close", "close takeover", "start takeover", "slow restore", "unverified reservation", "unverified token"] as const)(
+it.each(["disconnect controls", "setup retry", "failed close", "close takeover", "start takeover", "empty-row takeover", "slow restore", "unverified reservation", "unverified token"] as const)(
   "handles reserved room %s", async (scenario) => {
   vi.stubGlobal("Worker", class {
     constructor() { throw new Error("force the production main-thread fallback"); }
@@ -1287,7 +1287,35 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
   const events = vi.fn();
   host.onEvent(events);
   let guest: P2PGuestAdapter | undefined;
+  const store = useMultiplayerDraftStore.getState();
+  const takeoverAbort = new AbortController();
+  let takeover: Promise<string | null> | undefined;
+  let releaseEndpoint: (() => void) | undefined;
   try {
+    if (scenario === "empty-row takeover") {
+      const endpoint = {
+        peer, peerId: hostPeerId, roomCode: admission.binding.hostEndpoint!.roomId,
+        onGuestConnected: (handler: typeof accept) => { accept = handler; return () => {}; },
+        destroy() {},
+      };
+      const openEndpoint = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
+        ...endpoint, peerId: peer.id, roomCode: "ABCDE", onGuestConnected: () => () => {},
+      });
+      expect(await store.hostDraft({
+        poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
+        tournamentFormat: "Swiss", podPolicy: "Competitive",
+      })).toEqual({ status: "opened" });
+      useMultiplayerDraftStore.setState({ matchPairing: hostLaunch, seatIndex: hostLaunch.localSeat });
+      const handoff = new Promise<void>((resolve) => { releaseEndpoint = resolve; });
+      openEndpoint.mockImplementationOnce(async () => {
+        await handoff;
+        return endpoint;
+      });
+      expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
+      takeover = store.startMatch(takeoverAbort.signal);
+      await vi.waitFor(() => expect(openEndpoint).toHaveBeenCalledTimes(2));
+      expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
+    }
     await host.initialize();
     if (scenario === "unverified reservation" || scenario === "unverified token") {
       const claimedHost = new LinkedConnection(hostPeerId);
@@ -1326,6 +1354,41 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
     const dial = vi.spyOn(connection, "dialPeer").mockImplementation(() => connectPair(accept, hostPeerId, peer.id).guest);
     await guest.initialize();
     await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "roomFull" })));
+    if (scenario === "empty-row takeover") {
+      await host.startPregameGame();
+      await setup;
+      const committed = await gamePersistence.loadP2PHostSessionStrict(gameId);
+      const retained = await loadP2PSession(gameId);
+      expect(committed?.gameStarted).toBe(true);
+      expect(retained?.playerToken).toBe(committed?.playerTokens[1]);
+      if (!retained || !committed) throw new Error("Expected Start and its delivered token before handoff");
+      guest.dispose();
+      host.dispose();
+      const restore = vi.spyOn(WasmAdapter.prototype, "resumeMultiplayerHostState");
+      releaseEndpoint?.();
+      await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce());
+      await expect(takeover).resolves.toBe(gameId);
+      const returning = connectPair(accept, hostPeerId, peer.id);
+      guest = new P2PGuestAdapter(
+        { player: guestLaunch.localDeck }, peer, hostPeerId, returning.guest, retained.playerToken,
+        undefined, admission.credential, gameId, retained.authority, false, { playerId: 1, binding: admission.binding },
+      );
+      const rejoined = guest.initializeGame();
+      void rejoined.catch(() => {});
+      await guest.initialize();
+      await expect(rejoined).resolves.toMatchObject({ events: expect.any(Array) });
+      expect((await guest.getState()).waiting_for.type).toBe("ChooseStartingPlayer");
+      expect(await returning.host.getSentMessages()).toContainEqual(expect.objectContaining({
+        type: "reconnect_ack", assignedPlayerId: 1,
+      }));
+      await expect(gamePersistence.saveDraftRoomHostStrict({
+        ...committed, sessionKey: crypto.randomUUID(), gameStarted: false, playerTokens: {},
+      }, () => true)).rejects.toThrow("Draft room authority is no longer current");
+      expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toMatchObject({
+        gameStarted: true, sessionKey: committed.sessionKey, playerTokens: committed.playerTokens,
+      });
+      return;
+    }
     if (scenario === "start takeover" || scenario === "slow restore") {
       const stale = await gamePersistence.loadP2PHostSessionStrict(gameId);
       expect(stale?.gameStarted).toBe(false);
@@ -1486,6 +1549,12 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
     }
 
   } finally {
+    if (scenario === "empty-row takeover") {
+      takeoverAbort.abort();
+      releaseEndpoint?.();
+      await takeover;
+      store.reset();
+    }
     guest?.dispose();
     host.dispose();
     await gamePersistence.clearP2PHostSession(gameId);
