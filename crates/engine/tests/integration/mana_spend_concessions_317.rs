@@ -56,55 +56,221 @@ fn choose_mana_recipient(runner: &mut GameRunner, recipient: PlayerId) {
         .unwrap();
 }
 
-#[test]
-fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    // The untap cost lets the same land tap again without leaving the mana
-    // activation window. Paying life prevents the untap ability from recording
-    // an undo of its own.
-    let land = scenario
-        .add_land_from_oracle(
-            P0,
-            "Recipient Mana Land",
-            "{T}: Add {G}.\n{Q}, Pay 1 life: Add {U}.\n{T}: A player of your choice adds {C}.",
-        )
-        .id();
-    let mut runner = scenario.build();
+fn add_ashaya(scenario: &mut GameScenario) {
+    scenario.add_creature_from_oracle(
+        P0,
+        "Ashaya, Soul of the Wild",
+        0,
+        0,
+        "Ashaya's power and toughness are each equal to the number of lands you control.\nNontoken creatures you control are Forest lands in addition to their other types. (They're still affected by summoning sickness.)",
+    );
+}
 
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: land,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .unwrap();
-    assert!(runner.state().objects[&land].tapped);
-    let mut undo_witness = GameRunner::from_state(runner.state().clone());
-    undo_witness
-        .act(GameAction::UntapLandForMana { object_id: land })
-        .expect("the first tap has a live undo");
-    assert!(!undo_witness.state().objects[&land].tapped);
-    assert!(undo_witness.state().players[0].mana_pool.is_empty());
+fn add_valleymaker(scenario: &mut GameScenario) -> ObjectId {
+    scenario.add_creature_from_oracle(
+        P0,
+        "Valleymaker",
+        5,
+        5,
+        "{T}, Sacrifice a Mountain: This creature deals 3 damage to target creature.\n{T}, Sacrifice a Forest: Choose a player. That player adds {G}{G}{G}.",
+    ).id()
+}
 
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: land,
-            ability_index: 1,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .unwrap();
-    assert!(!runner.state().objects[&land].tapped);
+fn add_blood_artists(scenario: &mut GameScenario) -> [ObjectId; 2] {
+    std::array::from_fn(|_| {
+        scenario
+            .add_creature_from_oracle(
+                P0,
+                "Blood Artist",
+                0,
+                1,
+                "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.",
+            )
+            .id()
+    })
+}
+
+fn finish_blood_artist_placement(runner: &mut GameRunner, artists: [ObjectId; 2]) {
+    if let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for {
+        assert_eq!(*player, P0);
+        assert_eq!(triggers.len(), artists.len());
+        for artist in artists {
+            assert_eq!(
+                triggers
+                    .iter()
+                    .filter(|trigger| trigger.source_id == artist)
+                    .count(),
+                1
+            );
+        }
+        runner
+            .act(GameAction::OrderTriggers { order: vec![1, 0] })
+            .unwrap();
+    }
+
+    // The ordering boundary may auto-order identical copies. Both still
+    // require a target before their placement can finish.
+    let mut prompted = Vec::new();
+    for _ in artists {
+        let WaitingFor::TriggerTargetSelection {
+            player: P0,
+            source_id: Some(artist),
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!("expected a Blood Artist target prompt");
+        };
+        prompted.push(artist);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            })
+            .unwrap();
+    }
+    assert_eq!(runner.state().stack.len(), artists.len());
+    for artist in artists {
+        assert_eq!(prompted.iter().filter(|&&id| id == artist).count(), 1);
+        assert_eq!(
+            runner
+                .state()
+                .stack
+                .iter()
+                .filter(|entry| entry.source_id == artist)
+                .count(),
+            1
+        );
+    }
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
+}
+
+#[test]
+fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Ashaya supplies Marvin's reversible Forest tap. Marvin borrows Pili-Pala's
+    // untap-for-mana ability and Valleymaker's recipient ability.
+    add_ashaya(&mut scenario);
+    add_valleymaker(&mut scenario);
+    scenario.add_creature_from_oracle(
+        P0,
+        "Pili-Pala",
+        1,
+        1,
+        "Flying\n{2}, {Q}: Add one mana of any color. ({Q} is the untap symbol.)",
+    );
+    let marvin = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Marvin, Murderous Mimic",
+            2,
+            2,
+            "Marvin has all activated abilities of creatures you control that don't have the same name as this creature.",
+        )
+        .id();
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let ring = scenario
+        .add_artifact_from_oracle(P0, "Sol Ring", "{T}: Add {C}{C}.")
+        .id();
+    let mut runner = scenario.build();
+    engine::game::layers::flush_layers(runner.state_mut());
 
     runner
         .act(GameAction::ActivateAbility {
-            source_id: land,
-            ability_index: 2,
+            source_id: ring,
+            ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    let tap = activatable_land_mana_options(runner.state(), marvin, P0)
+        .into_iter()
+        .find(|row| row.mana_type == ManaType::Green)
+        .expect("Ashaya gives Marvin the intrinsic Forest mana ability");
+    runner
+        .act(GameAction::TapLandForMana {
+            selection: tap.semantic_selection(runner.state()).unwrap(),
+        })
+        .unwrap();
+    assert!(runner.state().objects[&marvin].tapped);
+    let mut undo_witness = GameRunner::from_state(runner.state().clone());
+    undo_witness
+        .act(GameAction::UntapLandForMana { object_id: marvin })
+        .expect("the first tap has a live undo");
+    assert!(!undo_witness.state().objects[&marvin].tapped);
+    assert_eq!(undo_witness.state().players[0].mana_pool.units().count(), 2);
+    assert!(undo_witness.state().players[0]
+        .mana_pool
+        .units()
+        .all(|unit| unit.source_id == ring));
+
+    let borrowed_ability = |runner: &GameRunner, text: &str| {
+        runner.state().objects[&marvin]
+            .abilities
+            .iter()
+            .position(|ability| {
+                ability
+                    .description
+                    .as_deref()
+                    .is_some_and(|description| description.contains(text))
+            })
+            .expect("Marvin has the borrowed mana ability")
+    };
+    let untap = borrowed_ability(&runner, "{2}, {Q}");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: marvin,
+            ability_index: untap,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaAbilityManaPayment { player: P0, .. }
+    ));
+    let ring_pips: Vec<_> = runner.state().players[0]
+        .mana_pool
+        .units()
+        .filter(|unit| unit.source_id == ring)
+        .map(|unit| unit.pip_id)
+        .collect();
+    assert_eq!(ring_pips.len(), 2);
+    for pip_id in ring_pips {
+        runner.act(GameAction::SpendPoolMana { pip_id }).unwrap();
+    }
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseManaColor { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Blue),
+            count: 1,
+        })
+        .unwrap();
+    assert!(!runner.state().objects[&marvin].tapped);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(runner.state().lands_tapped_for_mana[&P0].contains(&marvin));
+
+    let recipient = borrowed_ability(&runner, "Sacrifice a Forest");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: marvin,
+            ability_index: recipient,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::PayCost { choices, .. } if choices.contains(&forest))
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
         })
         .unwrap();
     choose_mana_recipient(&mut runner, P1);
@@ -136,17 +302,17 @@ fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() 
                 .collect::<Vec<_>>())
             .collect::<Vec<_>>(),
         [
-            vec![(land, ManaType::Green), (land, ManaType::Blue)],
-            vec![(land, ManaType::Colorless)]
+            vec![(marvin, ManaType::Green), (marvin, ManaType::Blue)],
+            vec![(marvin, ManaType::Green); 3]
         ]
     );
     assert!(
         runner
-            .act(GameAction::UntapLandForMana { object_id: land })
+            .act(GameAction::UntapLandForMana { object_id: marvin })
             .is_err(),
         "the recipient activation must revoke the earlier tap undo"
     );
-    assert!(runner.state().objects[&land].tapped);
+    assert!(runner.state().objects[&marvin].tapped);
     assert_eq!(pools(&runner), before);
 }
 
@@ -247,21 +413,10 @@ fn victory_chimes_funds_shimmering_grotto_to_cast_lightning_bolt() {
 fn ashaya_land_valleymaker_offers_its_printed_recipient_choice() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(
-        P0,
-        "Ashaya, Soul of the Wild",
-        0,
-        0,
-        "Ashaya's power and toughness are each equal to the number of lands you control.\nNontoken creatures you control are Forest lands in addition to their other types. (They're still affected by summoning sickness.)",
-    );
-    let valleymaker = scenario.add_creature_from_oracle(
-        P0,
-        "Valleymaker",
-        5,
-        5,
-        "{T}, Sacrifice a Mountain: This creature deals 3 damage to target creature.\n{T}, Sacrifice a Forest: Choose a player. That player adds {G}{G}{G}.",
-    ).id();
-    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    add_ashaya(&mut scenario);
+    let valleymaker = add_valleymaker(&mut scenario);
+    let artists = add_blood_artists(&mut scenario);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let mut runner = scenario.build();
     engine::game::layers::flush_layers(runner.state_mut());
     assert!(runner.state().objects[&valleymaker]
@@ -281,15 +436,17 @@ fn ashaya_land_valleymaker_offers_its_printed_recipient_choice() {
         .act(GameAction::ActivateManaSource { selection })
         .unwrap();
     assert!(
-        matches!(&runner.state().waiting_for, WaitingFor::PayCost { player: P0, choices, .. } if choices.contains(&forest))
+        matches!(&runner.state().waiting_for, WaitingFor::PayCost { player: P0, choices, .. } if choices.contains(&bears))
     );
     runner
-        .act(GameAction::SelectCards {
-            cards: vec![forest],
-        })
+        .act(GameAction::SelectCards { cards: vec![bears] })
         .unwrap();
-    assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
     assert!(runner.state().objects[&valleymaker].tapped);
+    // CR 605.3b + CR 603.3b: Finish choosing and adding mana before ordering
+    // the triggered abilities from paying the activation cost.
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().players[1].mana_pool.is_empty());
     choose_mana_recipient(&mut runner, P1);
     assert!(runner.state().players[0].mana_pool.is_empty());
     assert_eq!(
@@ -300,11 +457,53 @@ fn ashaya_land_valleymaker_offers_its_printed_recipient_choice() {
             .collect::<Vec<_>>(),
         [(valleymaker, ManaType::Green); 3]
     );
+    finish_blood_artist_placement(&mut runner, artists);
+}
+
+#[test]
+fn wild_cantor_adds_its_chosen_color_before_its_death_triggers_are_ordered() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let artists = add_blood_artists(&mut scenario);
+    let cantor = scenario.add_creature_from_oracle(
+        P0,
+        "Wild Cantor",
+        1,
+        1,
+        "({R/G} can be paid with either {R} or {G}.)\nSacrifice this creature: Add one mana of any color.",
+    ).id();
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: cantor,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&cantor].zone, Zone::Graveyard);
     assert!(runner.state().stack.is_empty());
-    assert_eq!(
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    // CR 605.3b + CR 608.2d + CR 603.3: The color choice is part of
+    // resolution, which must finish before ordinary triggers go on the stack.
+    assert!(matches!(
         runner.state().waiting_for,
-        WaitingFor::Priority { player: P0 }
+        WaitingFor::ChooseManaColor { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Blue),
+            count: 1,
+        })
+        .unwrap();
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .units()
+            .map(|unit| (unit.source_id, unit.color))
+            .collect::<Vec<_>>(),
+        [(cantor, ManaType::Blue)]
     );
+    finish_blood_artist_placement(&mut runner, artists);
 }
 
 #[test]

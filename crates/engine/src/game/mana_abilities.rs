@@ -2052,9 +2052,9 @@ fn finish_mana_production_choice(
     let node = pending
         .rules_execution_node
         .unwrap_or_else(|| state.begin_activated_mana_journal_node(pending.source_id));
-    // CR 605.4a: the choice action's own live-collection start. The already-paid
-    // cost range was collected by the frame that returned this prompt; this
-    // action owns only what production/completion emits from here.
+    // CR 603.3 + CR 117.5: Cost observers were collected while paying the
+    // costs and are still deferred. Finish producing mana before the resumed
+    // priority boundary can place them together with production observers.
     let choice_action_start = events.len();
     state.with_rules_execution_node(node, |state| {
         with_bound_mana_activation(
@@ -2107,13 +2107,9 @@ fn finish_mana_production_choice(
         &pending.selected_taps_for_mana,
     );
 
-    // CR 603.2 + CR 605.3c + CR 605.4a: the second typed half of the colour
-    // seam. The frame this choice completes is a completed mana frame with an
-    // empty durable ledger, so it runs the SAME collection helper before
-    // returning its resume owner — and before `batch_activate_mana_siblings`
-    // begins the next sibling, each of which performs the same helper on its own
-    // finish path. That is the CR 605.4a pre-pass between siblings, in place of
-    // one aggregate scan after the loop.
+    // CR 603.2 + CR 605.3c + CR 605.4a: Collect production observers and
+    // settle triggered mana before resuming the interrupted owner. Each
+    // batch-activated color sibling settles its own production the same way.
     if let Some(pause) = collect_completed_mana_frame_events(
         state,
         Vec::new(),
@@ -4536,6 +4532,8 @@ fn finish_mana_ability_cost_payment(
             free_entry: None,
         };
         if settles_completed_frame {
+            // CR 603.2 + CR 603.3: Capture the paid costs now and leave
+            // their ordinary triggers queued through the recipient choice.
             if let Some(pause) = collect_completed_mana_frame_events(
                 state,
                 cursor.deferred_cost_events,
@@ -4544,11 +4542,6 @@ fn finish_mana_ability_cost_payment(
                 ManaTriggerFixedPointResume::RecipientChoice(Box::new(prompt.clone())),
             ) {
                 return Ok(pause);
-            }
-            if let Some(order) =
-                super::triggers::preserve_order_triggers_resume(state, prompt.clone())
-            {
-                return Ok(order);
             }
         }
         return Ok(prompt);
@@ -4627,15 +4620,9 @@ fn finish_mana_ability_cost_payment(
                 context: context.clone(),
             };
             if settles_completed_frame {
-                // CR 603.2 + CR 603.3b + CR 605.3b + CR 605.4a: A mana-color
-                // choice returns before the ordinary post-action pipeline
-                // runs, so the already-paid cost range needs its one normal
-                // trigger collection here — through the SAME typed
-                // completed-frame seam the durable-ledger root uses, whether
-                // or not that ledger is empty. The empty-ledger shape used to
-                // fall through to a bare `process_triggers`, which dispatched
-                // an ordinary cost observer separately from the frame's own
-                // synthetic reflexive.
+                // CR 603.2 + CR 603.3 + CR 605.3b: Observe the paid
+                // costs in this action's event buffer. Their ordinary
+                // triggers stay deferred across the production choice.
                 debug_assert!(cursor.parent.is_none());
                 if let Some(pause) = collect_completed_mana_frame_events(
                     state,
@@ -4649,11 +4636,6 @@ fn finish_mana_ability_cost_payment(
                     })),
                 ) {
                     return Ok(pause);
-                }
-                if let Some(order_wf) =
-                    super::triggers::preserve_order_triggers_resume(state, resume.clone())
-                {
-                    return Ok(order_wf);
                 }
             }
             return Ok(resume);
@@ -4979,10 +4961,10 @@ fn defer_cost_events_into_active_mana_root(
 ///
 /// This is the resumed-occurrence counterpart of the tails
 /// `finish_mana_ability_cost_payment` and `handle_choose_mana_color` run
-/// synchronously, and it mirrors them exactly — including the paused-payment
-/// early exit and the `preserve_order_triggers_resume` wrap. It never re-defers
-/// a cost-event ledger: the frame that installed this continuation already took
-/// its ledger and journaled its live occurrences before pausing.
+/// synchronously. A production choice continues immediate resolution
+/// (CR 605.3b + CR 608.2d), so any collected ordinary triggers remain deferred.
+/// The frame that installed this continuation already took its ledger and
+/// journaled its live occurrences before pausing.
 pub(crate) fn resume_settled_mana_frame(
     state: &mut GameState,
     outer_resume: ManaTriggerFixedPointResume,
@@ -5013,18 +4995,9 @@ pub(crate) fn resume_settled_mana_frame(
                 choice,
                 context,
             };
-            Ok(Some(
-                super::triggers::preserve_order_triggers_resume(state, resume.clone())
-                    .unwrap_or(resume),
-            ))
+            Ok(Some(resume))
         }
-        ManaTriggerFixedPointResume::RecipientChoice(prompt) => {
-            let prompt = *prompt;
-            Ok(Some(
-                super::triggers::preserve_order_triggers_resume(state, prompt.clone())
-                    .unwrap_or(prompt),
-            ))
-        }
+        ManaTriggerFixedPointResume::RecipientChoice(prompt) => Ok(Some(*prompt)),
     }
 }
 
