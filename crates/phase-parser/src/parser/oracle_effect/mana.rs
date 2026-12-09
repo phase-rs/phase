@@ -3809,7 +3809,11 @@ mod tests {
     /// CR 106.7: a colors clause whose subject the census and referent forms
     /// both reject stays unparsed instead of falling into the any-color arm
     /// and offering every color. The census form on the same head is the
-    /// paired positive.
+    /// paired positive. No printed card has a colors-measure could-produce
+    /// clause with an unbound referent; the nearest printed card is Benthic
+    /// Explorers ("{T}, Untap a tapped land an opponent controls: Add one mana
+    /// of any type that land could produce."), whose types form is pinned by
+    /// `unbound_could_produce_referents_stay_unparsed`.
     #[test]
     fn unparseable_color_could_produce_subject_stays_unparsed() {
         assert!(
