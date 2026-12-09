@@ -27012,7 +27012,7 @@ mod tests {
     }
 
     /// CR 106.7 + CR 616.1e + CR 616.1f, on the read path a Reflecting Pool's
-    /// mana display takes (`display_land_mana_pips` to `types_for_clause` to
+    /// mana display takes (`display_land_mana_pips` to `options_for_clause` to
     /// this authority), at the scale of a legal Legacy board: Doppelgang for
     /// X = 29 copies each of Contamination, Ritual of Subdual, Mana Reflection
     /// and Nyxbloom Ancient 29 times, so thirty of each. An order search would

@@ -1035,6 +1035,14 @@ pub struct CostPaidObjectSnapshot {
     /// stale (fail-closed) rather than silently naming a new object.
     #[serde(default = "legacy_incarnation")]
     pub incarnation: u64,
+    /// CR 608.2h + CR 608.2k: The zone where a choose-or-reveal payment bound this
+    /// object without moving it. A battlefield choice reads the bound
+    /// incarnation at resolution; a hand reveal uses the captured information.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_read_zone: Option<crate::types::zones::Zone>,
+    /// CR 608.2k: the declaration whose payment bound the object.
+    #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+    pub cost_origin: AdditionalCostOrigin,
 }
 
 /// Serde default for [`CostPaidObjectSnapshot::incarnation`] and
@@ -1048,11 +1056,20 @@ pub(crate) fn legacy_incarnation() -> u64 {
 }
 
 impl CostPaidObjectSnapshot {
+    /// CR 608.2k: A printed payment can always bind the cost referent.
+    /// Supplemental payments can bind an empty slot or replace a non-printed binding.
+    pub(crate) fn can_replace_cost_referent(&self, bound: Option<&Self>) -> bool {
+        self.cost_origin == AdditionalCostOrigin::Printed
+            || bound.is_none_or(|bound| bound.cost_origin != AdditionalCostOrigin::Printed)
+    }
+
     /// CR 400.7j + CR 608.2k: Capture the cost-paid referent from a
     /// live object, pinning its current incarnation. The single construction
     /// seam for production binding sites, so no seam can forget the epoch.
     pub fn capture(object: &crate::game::game_object::GameObject, lki: LKISnapshot) -> Self {
         Self {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: object.id,
             lki,
             incarnation: object.incarnation,
@@ -1081,6 +1098,8 @@ impl CostPaidObjectSnapshot {
                 object.incarnation
             });
         Self {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id,
             lki,
             incarnation,
@@ -1097,6 +1116,8 @@ impl CostPaidObjectSnapshot {
     /// carries no source identity, which no live object can match.
     pub fn from_departure_record(record: &crate::types::game_state::ZoneChangeRecord) -> Self {
         Self {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: record.object_id,
             lki: crate::game::effects::lki_snapshot_from_zone_change_record(record),
             incarnation: record
@@ -1179,7 +1200,8 @@ impl CostPaidObjectSnapshot {
     /// already the last thing the game knew.
     pub fn refresh_capture_from_live(&mut self, state: &crate::types::game_state::GameState) {
         if let Some(refreshed) = Self::recapture_from_live(state, self.object_id) {
-            *self = refreshed;
+            self.lki = refreshed.lki;
+            self.incarnation = refreshed.incarnation;
         }
     }
 
@@ -6719,7 +6741,9 @@ impl ResolvedAbility {
     /// the object leaves its zone) and read by cost-paid-object refs during
     /// resolution.
     pub fn set_cost_paid_object_recursive(&mut self, snapshot: CostPaidObjectSnapshot) {
-        self.cost_paid_object = Some(snapshot.clone());
+        if snapshot.can_replace_cost_referent(self.cost_paid_object.as_ref()) {
+            self.cost_paid_object = Some(snapshot.clone());
+        }
         for (_, child) in self.child_links_mut() {
             child.set_cost_paid_object_recursive(snapshot.clone());
         }
@@ -6768,14 +6792,11 @@ impl ResolvedAbility {
     /// publication time; that is belt-and-braces (it prevents even a transient
     /// `Captured` for a hidden card) and agrees with this rule by construction.
     ///
-    /// The SINGULAR `cost_paid_object` referent keeps a plain, UNCONDITIONAL
-    /// re-pin here: unscoped by `moved` and unaffected by `outcome`. That is
-    /// this traversal's whole singular job and it is deliberately narrow — a
-    /// re-pin moves the INCARNATION epoch, never the characteristics. Refreshing
-    /// the singular's CHARACTERISTICS across a deferred payment belongs to the
-    /// pre-move counterpart [`Self::refresh_cost_paid_capture_recursive`],
-    /// which now covers both carriers under one scoping rule; settling is not
-    /// re-capturing, and the two must not be merged.
+    /// CR 400.7j + CR 608.2k: Re-pin the singular referent only when
+    /// its origin and moved object both match this payment. A choice or reveal
+    /// keeps the incarnation bound by its own payment. Refreshing captured
+    /// characteristics across deferred payment belongs to
+    /// [`Self::refresh_cost_paid_capture_recursive`].
     ///
     /// This is the SINGLE traversal authority for cost-paid provenance
     /// settlement: it covers the singular `cost_paid_object` referent AND every
@@ -6794,8 +6815,13 @@ impl ResolvedAbility {
         state: &crate::types::game_state::GameState,
         moved: &[ObjectId],
         outcome: CostMoveOutcome,
+        origin: AdditionalCostOrigin,
     ) {
-        if let Some(snapshot) = self.cost_paid_object.as_mut() {
+        if let Some(snapshot) = self.cost_paid_object.as_mut().filter(|snapshot| {
+            snapshot.resolution_read_zone.is_none()
+                && snapshot.cost_origin == origin
+                && moved.contains(&snapshot.object_id)
+        }) {
             snapshot.repin_to_current_incarnation(state);
         }
         for record in self.cost_paid_objects.iter_mut() {
@@ -6804,12 +6830,12 @@ impl ResolvedAbility {
             }
         }
         for (_, child) in self.child_links_mut() {
-            child.settle_cost_paid_provenance_recursive(state, moved, outcome);
+            child.settle_cost_paid_provenance_recursive(state, moved, outcome, origin);
         }
     }
 
     /// CR 608.2h + CR 601.2h: RE-CAPTURE this ability's cost-paid provenance
-    /// for `object_ids` from the live objects, immediately BEFORE the payment
+    /// for the selected payments from the live objects, immediately BEFORE the payment
     /// seam that moves them. Covers BOTH carriers — the singular
     /// `cost_paid_object` referent and every `Captured` entry of the plural
     /// `cost_paid_objects` authority.
@@ -6830,9 +6856,8 @@ impl ResolvedAbility {
     /// recently existed — so the record must be re-captured at the ACTUAL
     /// payment seam rather than frozen at selection.
     ///
-    /// Scoped by `object_ids` on purpose, and IDENTICALLY for both carriers:
-    /// only the objects THIS deferred payment is about to move may be
-    /// re-captured. A referent outside that set belongs to a cost component
+    /// Only the objects these deferred payments are about to move may be
+    /// re-captured. A singular referent must also match the payment's origin. A referent outside that set belongs to a cost component
     /// that already completed its own move and settled, and re-capturing it
     /// would overwrite a correct post-move LKI with a live read.
     /// `MembershipOnly` records are never touched — they have no snapshot and
@@ -6856,23 +6881,26 @@ impl ResolvedAbility {
     pub fn refresh_cost_paid_capture_recursive(
         &mut self,
         state: &crate::types::game_state::GameState,
-        object_ids: &[ObjectId],
+        selected: &[(ObjectId, AdditionalCostOrigin)],
     ) {
-        if object_ids.is_empty() {
+        if selected.is_empty() {
             return;
         }
         if let Some(snapshot) = self.cost_paid_object.as_mut() {
-            if object_ids.contains(&snapshot.object_id) {
+            if snapshot.resolution_read_zone.is_none()
+                && selected.contains(&(snapshot.object_id, snapshot.cost_origin))
+                && snapshot.is_current(state)
+            {
                 snapshot.refresh_capture_from_live(state);
             }
         }
         for record in self.cost_paid_objects.iter_mut() {
-            if object_ids.contains(&record.object_id()) {
+            if selected.iter().any(|(id, _)| *id == record.object_id()) {
                 record.refresh_capture_from_live(state);
             }
         }
         for (_, child) in self.child_links_mut() {
-            child.refresh_cost_paid_capture_recursive(state, object_ids);
+            child.refresh_cost_paid_capture_recursive(state, selected);
         }
     }
 

@@ -9049,6 +9049,8 @@ mod tests {
         let snapshot = {
             let exiled = state.objects.get(&exiled_id).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: exiled_id,
                 lki: exiled.snapshot_for_mana_spent(),
                 incarnation: 0,
