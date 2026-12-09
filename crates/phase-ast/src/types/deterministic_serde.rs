@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
@@ -263,6 +263,45 @@ where
     deserializer.deserialize_map(NumericHashMapVisitor(PhantomData))
 }
 
+/// Ordered counterpart of [`deserialize_numeric_hash_map`]: reads a map whose
+/// numeric keys may arrive as strings, as they do through a buffered (tagged)
+/// container.
+pub fn deserialize_numeric_btree_map<'de, K, V, D>(
+    deserializer: D,
+) -> Result<BTreeMap<K, V>, D::Error>
+where
+    K: Ord + NumericMapKey,
+    V: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    struct NumericBTreeMapVisitor<K, V>(PhantomData<(K, V)>);
+
+    impl<'de, K, V> Visitor<'de> for NumericBTreeMapVisitor<K, V>
+    where
+        K: Ord + NumericMapKey,
+        V: Deserialize<'de>,
+    {
+        type Value = BTreeMap<K, V>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map with canonical unsigned numeric keys")
+        }
+
+        fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut values = BTreeMap::new();
+            while let Some((NumericKey(key), value)) = access.next_entry()? {
+                values.insert(key, value);
+            }
+            Ok(values)
+        }
+    }
+
+    deserializer.deserialize_map(NumericBTreeMapVisitor(PhantomData))
+}
+
 pub fn deserialize_option_numeric_hash_map<'de, K, V, D>(
     deserializer: D,
 ) -> Result<Option<HashMap<K, V>>, D::Error>
@@ -523,7 +562,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap, HashSet};
 
     use serde::de::value::{Error as ValueError, MapAccessDeserializer, SeqAccessDeserializer};
     use serde::de::{DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess};
@@ -819,6 +858,10 @@ mod tests {
             )]
             values: HashMap<PlayerId, String>,
         },
+        OrderedPlayer {
+            #[serde(deserialize_with = "super::deserialize_numeric_btree_map")]
+            values: BTreeMap<PlayerId, Option<PlayerId>>,
+        },
     }
 
     #[test]
@@ -900,6 +943,28 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "numeric map key 256 is out of range for phase_ast::types::player::PlayerId"
+        );
+
+        let ordered = BufferedNumericMap::OrderedPlayer {
+            values: BTreeMap::from([(PlayerId(3), Some(PlayerId(0))), (PlayerId(1), None)]),
+        };
+        let ordered_value = serde_json::to_value(&ordered).unwrap();
+        assert_eq!(
+            ordered_value["data"]["values"],
+            serde_json::json!({"1": null, "3": 0})
+        );
+        assert_eq!(
+            serde_json::from_value::<BufferedNumericMap>(ordered_value).unwrap(),
+            ordered,
+            "string keys from the buffered container must reach the numeric BTreeMap adapter"
+        );
+        assert!(
+            serde_json::from_value::<BufferedNumericMap>(serde_json::json!({
+                "type": "OrderedPlayer",
+                "data": {"values": {"01": null}}
+            }))
+            .is_err(),
+            "the ordered adapter keeps the strict canonical-key rule"
         );
     }
 
