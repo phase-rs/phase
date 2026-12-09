@@ -4031,13 +4031,7 @@ export const useMultiplayerDraftStore = create<
 
   recoverDraftMatch: async (gameId, signal) => {
     if (!gameId.startsWith("draft-match-") || signal.aborted) return { status: "unavailable" };
-    if (draftCloseResponders.has(gameId)) {
-      const handoff = installedDraftOwner?.lifetime.closedMatchHandoff;
-      if (handoff?.gameId === gameId && handoff.status === "abandoned") {
-        handoff.status = "pending";
-      }
-      return { status: "closed" };
-    }
+    if (draftCloseResponders.has(gameId)) return { status: "closed" };
     const attached = get().matchAdapter;
     if (attached) {
       const runtime = useGameStore.getState();
@@ -4831,6 +4825,14 @@ export function abandonRecoveredDraftPod(): void {
   if (handoff?.status === "pending") {
     handoff.status = "abandoned";
     retireAbandonedDraftPod();
+  }
+}
+
+/** Navigation returned to the pod destination while its page may still be loading. */
+export function renewRecoveredDraftPodHandoff(): void {
+  const handoff = installedDraftOwner?.lifetime.closedMatchHandoff;
+  if (handoff?.status === "abandoned" && draftCloseResponders.has(handoff.gameId)) {
+    handoff.status = "pending";
   }
 }
 

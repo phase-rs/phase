@@ -1702,6 +1702,7 @@ it.each([
   "keeps the recovered pod while its lazy route loads past responder expiry",
   "answers the opponent after abandoning the lazy pod route before expiry",
   "keeps the recovered pod when Back requests the lazy redirect again",
+  "keeps the recovered pod when Back returns directly from Home",
 ] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
     vi.stubGlobal("Worker", class {
@@ -1747,7 +1748,8 @@ it.each([
     const leavesStandings = scenario === "clears the departed room after acknowledged standings exit";
     const completesBeforeEntry = leavesStandings || scenario === "shows completed standings from the reconnect ACK and answers the opponent";
     const concedesBeforeInstall = scenario === "settles an opponent concession before the open room runtime installs";
-    const returnsViaBack = scenario === "keeps the recovered pod when Back requests the lazy redirect again";
+    const returnsFromHome = scenario === "keeps the recovered pod when Back returns directly from Home";
+    const returnsViaBack = returnsFromHome || scenario === "keeps the recovered pod when Back requests the lazy redirect again";
     const delayedEntry = returnsViaBack || scenario === "keeps the recovered pod while its lazy route loads past responder expiry";
     const offlineEntry = scenario === "keeps the next match after offline guest pod entry";
     const explicitEntry = offlineEntry || scenario === "keeps the next match after guest pod entry" ? "guest"
@@ -1845,7 +1847,7 @@ it.each([
             createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
             createElement(Route, {
               path: "/draft-pod",
-              // Commit the destination fallback so Back remounts GamePage.
+              // Commit the destination fallback before navigating Back.
               element: returnsViaBack
                 ? createElement(Suspense, { fallback: "Loading pod page" }, createElement(DraftPodPage))
                 : createElement("div", { "data-testid": "pod-route" },
@@ -1981,11 +1983,16 @@ it.each([
           const back = page.getByRole("button", { name: "Browser Back" });
           expect(back).toHaveAttribute("data-pathname", "/draft-pod");
           const firstRedirect = back.getAttribute("data-location-key");
+          if (returnsFromHome) {
+            await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
+            expect(page.getByText("Home destination")).toBeInTheDocument();
+          }
           expect(Date.now()).toBeLessThan(recoverUntil);
           await act(async () => { back.click(); });
           await vi.waitFor(() => {
             expect(back).toHaveAttribute("data-pathname", "/draft-pod");
-            expect(back).not.toHaveAttribute("data-location-key", firstRedirect);
+            if (returnsFromHome) expect(back).toHaveAttribute("data-location-key", firstRedirect);
+            else expect(back).not.toHaveAttribute("data-location-key", firstRedirect);
           });
           expect(page.getByText("Loading pod page")).toBeInTheDocument();
           expect(openMatch).toHaveBeenCalledOnce();
