@@ -40,6 +40,9 @@ const GOLEM_ARTISAN_ORACLE: &str = "{2}: Target artifact creature gets +1/+1 unt
      end of turn.\n{2}: Target artifact creature gains your choice of flying, \
      trample, or haste until end of turn.";
 
+const WALKING_SPONGE_ORACLE: &str =
+    "{T}: Target creature loses your choice of flying, first strike, or trample until end of turn.";
+
 /// The choice ability is the SECOND printed ability (index 1); index 0 is the
 /// +1/+1 pump.
 const CHOICE_ABILITY_INDEX: usize = 1;
@@ -209,5 +212,48 @@ fn golem_artisan_three_way_choice_can_target_opponent_artifact_creature() {
     assert!(
         !runner.state().objects[&golem].has_keyword(&Keyword::Haste),
         "the untargeted source must not gain the keyword"
+    );
+}
+
+/// Walking Sponge drives the same resolution-time choice pipeline in the
+/// removal direction. Choosing Flying must remove only Flying from the
+/// targeted creature while leaving the other listed keywords intact.
+#[test]
+fn walking_sponge_three_way_choice_removes_only_the_chosen_keyword() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for pid in [P0, P1] {
+        scenario.with_library_top(pid, &["Lib A", "Lib B", "Lib C", "Lib D"]);
+    }
+    let sponge = scenario
+        .add_creature_from_oracle(P0, "Walking Sponge", 1, 1, WALKING_SPONGE_ORACLE)
+        .id();
+    let target = scenario.add_creature(P1, "Keyword Bear", 2, 2).id();
+
+    let mut runner = scenario.build();
+    {
+        let object = runner.state_mut().objects.get_mut(&target).unwrap();
+        for keyword in [Keyword::Flying, Keyword::FirstStrike, Keyword::Trample] {
+            object.base_keywords.push(keyword.clone());
+            object.keywords.push(keyword);
+        }
+    }
+    evaluate_layers(runner.state_mut());
+
+    runner.activate(sponge, 0).target_object(target).resolve();
+    choose_branch_and_settle(&mut runner, "Flying");
+
+    let target_object = runner.state().objects.get(&target).unwrap();
+    assert!(
+        !target_object.has_keyword(&Keyword::Flying),
+        "the chosen keyword (flying) must be removed from the target"
+    );
+    assert!(
+        target_object.has_keyword(&Keyword::FirstStrike),
+        "the unchosen keyword (first strike) must remain on the target"
+    );
+    assert!(
+        target_object.has_keyword(&Keyword::Trample),
+        "the unchosen keyword (trample) must remain on the target"
     );
 }
