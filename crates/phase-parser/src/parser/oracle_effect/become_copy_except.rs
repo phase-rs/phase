@@ -60,8 +60,12 @@
 //! - `<possessive> power|toughness is equal to <quantity>`
 //!   → [`ContinuousModification::SetPowerDynamic`] /
 //!   [`ContinuousModification::SetToughnessDynamic`] (CR 707.9b).
-//! - `it has {keyword[, keyword, ...]}`
-//!   → [`ContinuousModification::AddKeyword`] per recognised keyword.
+//! - `it has {keyword[, keyword, ...]}` (and the subject-elided `has` /
+//!   `have` form)
+//!   → [`ContinuousModification::AddKeyword`] per recognised keyword; a list
+//!   member `this ability` ("it has flying and this ability", "and has this
+//!   ability") yields the same retain modification as the pronoun form below
+//!   (CR 707.9a).
 //! - `<subject pronoun> has this ability`
 //!   → [`ContinuousModification::RetainPrintedTriggerFromSource`] when
 //!   `current_trigger_index` is set (triggered abilities), or
@@ -292,7 +296,8 @@ fn parse_except_bodies<'a>(
 ///     SetColor / subtype replacement per the type-list helper
 ///   - `<possessive> starting loyalty is N`                    → SetStartingLoyalty
 ///   - `it has "<triggered/activated/static ability>"`         → GrantTrigger/GrantAbility/etc.
-///   - `it has {keyword[, keyword, ...]}`                      → AddKeyword per kw
+///   - `it has {keyword[, keyword, ...]}` / `has {keyword…}`   → AddKeyword per kw, and the
+///     retain modification for a `this ability` list member (CR 707.9a)
 pub(crate) fn parse_except_body<'a>(
     input: &'a str,
     card_name: &str,
@@ -355,13 +360,13 @@ pub(crate) fn parse_except_body<'a>(
     if let Some((rest, modifications)) = parse_it_has_quoted_ability(input) {
         return Some((rest, modifications));
     }
-    if let Some((rest, modifications)) = parse_it_has_keywords_then_quoted_ability(input) {
+    if let Some((rest, modifications)) = parse_it_has_keywords_then_quoted_ability(input, ctx) {
         return Some((rest, modifications));
     }
-    if let Some((rest, keywords)) = parse_it_has_keywords(input) {
+    if let Some((rest, keywords)) = parse_it_has_keywords(input, ctx) {
         return Some((rest, keywords));
     }
-    if let Some((rest, keywords)) = parse_has_keywords(input) {
+    if let Some((rest, keywords)) = parse_has_keywords(input, ctx) {
         return Some((rest, keywords));
     }
     None
@@ -378,21 +383,53 @@ pub(crate) fn parse_except_body<'a>(
 /// haste" conjunct re-enters this dispatch chain with the plural subject
 /// ("they") already consumed by the prior body — exactly the shape this arm
 /// exists for, just with "have" instead of "has".
-fn parse_has_keywords(input: &str) -> Option<(&str, Vec<ContinuousModification>)> {
+///
+/// The list members are read by [`has_list_modifications`], so a subject-elided
+/// "and has this ability" (Mimeoplasm, Revered One: "except it's 0/0 and has
+/// this ability") retains the enclosing printed ability (CR 707.9a).
+fn parse_has_keywords<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, Vec<ContinuousModification>)> {
     let (rest, _) = alt((tag::<_, _, OracleError<'_>>("has "), tag("have ")))
         .parse(input)
         .ok()?;
     let (kw_text, remainder) = split_at_body_boundary(rest);
-    let mut modifications = Vec::new();
-    for part in split_keyword_list(kw_text) {
-        if let Some(keyword) = parse_granted_keyword_fragment(part.trim()) {
-            modifications.push(ContinuousModification::AddKeyword { keyword });
-        }
-    }
+    let modifications = has_list_modifications(kw_text, ctx);
     if modifications.is_empty() {
         return None;
     }
     Some((remainder, modifications))
+}
+
+/// CR 707.9a: read each member of a copy exception's "has/have" grant list.
+/// A keyword member becomes [`ContinuousModification::AddKeyword`]; the member
+/// "this ability" names the printed ability that contains the copy effect
+/// (CR 603.1 / CR 602.1) and becomes its retain modification through
+/// [`parse_this_ability_retain`], so it is part of the copy's copiable values
+/// alongside the granted keywords. Class: Likeness Looter ("it has flying and
+/// this ability"), Hulkling, Young Avenger ("he has flying and this ability"),
+/// Kimahri, Valiant Guardian ("it has vigilance and this ability"), Lazav,
+/// Dimir Mastermind ("it has hexproof and this ability"), and Mimeoplasm,
+/// Revered One's subject-elided "and has this ability".
+///
+/// A member that is neither is skipped (the module's fail-soft semantics); a
+/// "this ability" member with no ability index in `ctx` is skipped the same
+/// way, exactly as the pronoun arm [`parse_has_this_ability`] declines.
+fn has_list_modifications(list_text: &str, ctx: &ParseContext) -> Vec<ContinuousModification> {
+    split_keyword_list(list_text)
+        .iter()
+        .filter_map(|part| {
+            let part = part.trim();
+            parse_this_ability_retain(part, ctx)
+                .filter(|(rest, _)| rest.is_empty())
+                .map(|(_, retain)| retain)
+                .or_else(|| {
+                    parse_granted_keyword_fragment(part)
+                        .map(|keyword| ContinuousModification::AddKeyword { keyword })
+                })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1281,8 +1318,9 @@ fn parse_has_source_other_abilities(input: &str) -> Option<(&str, ContinuousModi
     ))
 }
 
-/// CR 707.9a: "<subject pronoun> has this ability" — emit a retain modification
-/// keyed to the printed ability that contains the `BecomeCopy` effect.
+/// CR 707.9a + CR 603.1 / CR 602.1: "this ability" inside a copy exception's
+/// grant — emit a retain modification keyed to the printed ability that
+/// contains the `BecomeCopy` effect.
 ///
 /// "this ability" inside a triggered ability's body refers to that very
 /// trigger (CR 603.1); inside an activated ability it refers to that activated
@@ -1292,25 +1330,22 @@ fn parse_has_source_other_abilities(input: &str) -> Option<(&str, ContinuousModi
 /// `GrantAbility` would require a pre-built definition, which we cannot
 /// construct mid-parse without a forward reference to the partial ability.
 ///
-/// When neither `ctx.current_trigger_index` nor `ctx.current_ability_index`
-/// is set (e.g. parsing inside a replacement effect), the arm declines so the
-/// surrounding except clause continues parsing.
+/// The single producer of the retain for "this ability": reached from the
+/// pronoun arm [`parse_has_this_ability`] ("it has this ability") and from the
+/// has-list member reader [`has_list_modifications`] ("it has flying and this
+/// ability", "and has this ability").
 ///
-/// Subject pronouns accepted: `he`, `she`, `it` (and `they` for plural). All
-/// are treated identically — this clause is a self-reference to the ability
-/// containing it.
-fn parse_has_this_ability<'a>(
+/// When neither `ctx.current_trigger_index` nor `ctx.current_ability_index`
+/// is set (e.g. parsing inside a replacement effect), the producer declines so
+/// the surrounding except clause continues parsing. The trigger index takes
+/// precedence when both are set.
+fn parse_this_ability_retain<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> Option<(&'a str, ContinuousModification)> {
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("he has this ability"),
-        tag("she has this ability"),
-        tag("it has this ability"),
-        tag("they have this ability"),
-    ))
-    .parse(input)
-    .ok()?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("this ability")
+        .parse(input)
+        .ok()?;
     if let Some(source_trigger_index) = ctx.current_trigger_index {
         return Some((
             rest,
@@ -1326,6 +1361,29 @@ fn parse_has_this_ability<'a>(
             source_ability_index,
         },
     ))
+}
+
+/// CR 707.9a: "<subject pronoun> has this ability" — the pronoun form of the
+/// "this ability" retain. Consumes the subject and delegates to
+/// [`parse_this_ability_retain`], which selects the retained printed trigger or
+/// activated ability from `ctx` and declines when neither index is set.
+///
+/// Subject pronouns accepted: `he`, `she`, `it` (and `they` for plural). All
+/// are treated identically — this clause is a self-reference to the ability
+/// containing it.
+fn parse_has_this_ability<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, ContinuousModification)> {
+    let (rest, _) = alt((
+        tag::<_, _, OracleError<'_>>("he has "),
+        tag("she has "),
+        tag("it has "),
+        tag("they have "),
+    ))
+    .parse(input)
+    .ok()?;
+    parse_this_ability_retain(rest, ctx)
 }
 
 /// CR 707.9b + CR 205.1b: "it's a(n) {type word list} in addition to its
@@ -1662,7 +1720,10 @@ pub(super) fn parse_becomes_type_loses_all(
     Some(result)
 }
 
-/// "it has {keyword[, keyword, ...]}" — each keyword becomes `AddKeyword`.
+/// "it has {keyword[, keyword, ...]}" — each keyword becomes `AddKeyword`, and a
+/// "this ability" member becomes the retain modification (CR 707.9a; Likeness
+/// Looter's "it has flying and this ability"), both read by
+/// [`has_list_modifications`].
 /// Terminates at the next body separator (" and it ", end-of-string, or '.').
 ///
 /// CR 702.63a: a numeric grant carrying a trailing condition (Flesh Duplicate's
@@ -1674,7 +1735,10 @@ pub(super) fn parse_becomes_type_loses_all(
 /// CR 702.63c: Multiple vanishing instances each work separately, so in the rare
 /// copy-a-vanishing-creature case we only over-grant a redundant, benign
 /// instance rather than producing wrong behavior.
-fn parse_it_has_keywords(input: &str) -> Option<(&str, Vec<ContinuousModification>)> {
+fn parse_it_has_keywords<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, Vec<ContinuousModification>)> {
     // CR 707.9a: accept the same subject alternation the two quoted-ability arms
     // beside this one already use (`parse_it_has_quoted_ability`,
     // `parse_it_has_keywords_then_quoted_ability`). Without the plural "they
@@ -1693,12 +1757,7 @@ fn parse_it_has_keywords(input: &str) -> Option<(&str, Vec<ContinuousModificatio
     .ok()?;
     // Keyword list terminates at " and it " (next body), the period, or end.
     let (kw_text, remainder) = split_at_body_boundary(rest);
-    let mut modifications = Vec::new();
-    for part in split_keyword_list(kw_text) {
-        if let Some(keyword) = parse_granted_keyword_fragment(part.trim()) {
-            modifications.push(ContinuousModification::AddKeyword { keyword });
-        }
-    }
+    let modifications = has_list_modifications(kw_text, ctx);
     if modifications.is_empty() {
         return None;
     }
@@ -1740,9 +1799,10 @@ fn parse_it_has_quoted_ability(input: &str) -> Option<(&str, Vec<ContinuousModif
 /// keyword list and silently drops the quoted ability; this arm peels the
 /// quoted-ability suffix off at ` and "` so both the keyword(s) and the quoted
 /// ability reach the modification set.
-fn parse_it_has_keywords_then_quoted_ability(
-    input: &str,
-) -> Option<(&str, Vec<ContinuousModification>)> {
+fn parse_it_has_keywords_then_quoted_ability<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, Vec<ContinuousModification>)> {
     let (rest, _) = alt((
         tag::<_, _, OracleError<'_>>("it has "),
         tag("he has "),
@@ -1764,12 +1824,7 @@ fn parse_it_has_keywords_then_quoted_ability(
             .ok()?;
     let (quoted_text, remainder) = split_single_quoted_ability(quoted_region)?;
 
-    let mut modifications = Vec::new();
-    for part in split_keyword_list(keyword_text) {
-        if let Some(keyword) = parse_granted_keyword_fragment(part.trim()) {
-            modifications.push(ContinuousModification::AddKeyword { keyword });
-        }
-    }
+    let mut modifications = has_list_modifications(keyword_text, ctx);
     modifications.extend(parse_quoted_ability_modifications(quoted_text));
     if modifications.is_empty() {
         return None;
@@ -2686,6 +2741,138 @@ mod tests {
                 source_trigger_index: 0
             }
         )));
+    }
+
+    /// CR 707.9a + CR 602.1: Likeness Looter — "{X}: This creature becomes a
+    /// copy of target creature card in your graveyard with mana value X, except
+    /// it has flying and this ability." The has-list carries a keyword AND
+    /// "this ability"; both are part of the copy's copiable values. Base:
+    /// `[AddKeyword(Flying)]` — the "this ability" member was dropped by the
+    /// keyword-only list reader.
+    #[test]
+    fn has_list_keyword_and_this_ability_retains_activated_ability() {
+        let ctx = ParseContext {
+            current_ability_index: Some(1),
+            ..Default::default()
+        };
+        let (rest, mods) = parse_except_clause(
+            ", except it has flying and this ability.",
+            "Likeness Looter",
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            mods,
+            vec![
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Flying
+                },
+                ContinuousModification::RetainPrintedAbilityFromSource {
+                    source_ability_index: 1,
+                },
+            ]
+        );
+    }
+
+    /// CR 707.9a + CR 707.9b + CR 603.1: Kimahri, Valiant Guardian — "…you may
+    /// have Kimahri become a copy of that creature, except its name is Kimahri,
+    /// Valiant Guardian and it has vigilance and this ability." Inside a
+    /// triggered ability "this ability" is the trigger itself.
+    #[test]
+    fn has_list_after_name_override_retains_trigger() {
+        let ctx = ParseContext {
+            current_trigger_index: Some(0),
+            ..Default::default()
+        };
+        let (rest, mods) = parse_except_clause(
+            ", except its name is ~ and it has vigilance and this ability.",
+            "Kimahri, Valiant Guardian",
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            mods,
+            vec![
+                ContinuousModification::SetName {
+                    name: "Kimahri, Valiant Guardian".to_string()
+                },
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Vigilance
+                },
+                ContinuousModification::RetainPrintedTriggerFromSource {
+                    source_trigger_index: 0,
+                },
+            ]
+        );
+    }
+
+    /// CR 707.9a + CR 707.9b + CR 603.1: Lazav, Dimir Mastermind — "…except its
+    /// name is Lazav, Dimir Mastermind, it's legendary in addition to its other
+    /// types, and it has hexproof and this ability." The comma-separated body
+    /// list reaches the has-list last; SetName and AddSupertype ahead of it are
+    /// the reach-guard that the earlier bodies were read.
+    #[test]
+    fn has_list_after_comma_bodies_retains_trigger() {
+        let ctx = ParseContext {
+            current_trigger_index: Some(0),
+            ..Default::default()
+        };
+        let (rest, mods) = parse_except_clause(
+            ", except its name is ~, it's legendary in addition to its other types, and it has hexproof and this ability.",
+            "Lazav, Dimir Mastermind",
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            mods,
+            vec![
+                ContinuousModification::SetName {
+                    name: "Lazav, Dimir Mastermind".to_string()
+                },
+                ContinuousModification::AddSupertype {
+                    supertype: Supertype::Legendary
+                },
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Hexproof
+                },
+                ContinuousModification::RetainPrintedTriggerFromSource {
+                    source_trigger_index: 0,
+                },
+            ]
+        );
+    }
+
+    /// CR 707.9a + CR 707.9b + CR 602.1: Mimeoplasm, Revered One — "{2}:
+    /// Mimeoplasm becomes a copy of target creature card exiled with it, except
+    /// it's 0/0 and has this ability." The subject is elided before "has", so
+    /// the pronoun arm cannot see the member; the subject-less has-list reader
+    /// must. Base: `[SetPower(0), SetToughness(0)]`.
+    #[test]
+    fn subject_elided_has_this_ability_retains_activated_ability() {
+        let ctx = ParseContext {
+            current_ability_index: Some(0),
+            ..Default::default()
+        };
+        let (rest, mods) = parse_except_clause(
+            ", except it's 0/0 and has this ability.",
+            "Mimeoplasm, Revered One",
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            mods,
+            vec![
+                ContinuousModification::SetPower { value: 0 },
+                ContinuousModification::SetToughness { value: 0 },
+                ContinuousModification::RetainPrintedAbilityFromSource {
+                    source_ability_index: 0,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -3723,18 +3910,31 @@ mod tests {
         );
     }
 
-    /// CR 707.9b: `parse_subject_pt_only`'s remainder proof — Hulkling, Young
-    /// Avenger's bare P/T body must hand the trailing ", and he has flying and
-    /// this ability." conjunct back to `parse_except_clause`'s loop rather
-    /// than swallowing it. Base: `[SetName, AddKeyword(Flying)]` — the P/T
-    /// override was silently dropped.
+    /// CR 707.9a + CR 707.9b: Hulkling, Young Avenger — "Whenever you cast a
+    /// noncreature spell, Hulkling becomes a copy of up to one other target
+    /// creature until end of turn, except his name is Hulkling, Young Avenger,
+    /// he's 4/4, and he has flying and this ability." Parsed under the
+    /// trigger's index (CR 603.1: "this ability" is the trigger). The name
+    /// (SetName) and the bare P/T (SetPower + SetToughness) are modified
+    /// characteristics (CR 707.9b); flying and this ability are gained as part
+    /// of the copying process (CR 707.9a). `parse_subject_pt_only`'s remainder
+    /// proof: SetPower/SetToughness followed by the has-list mods show the bare
+    /// P/T body handed the trailing ", and he has flying and this ability."
+    /// conjunct back to `parse_except_clause`'s loop rather than swallowing it.
     #[test]
     fn except_bare_pt_body_leaves_following_conjunct_to_the_loop() {
+        let ctx = ParseContext {
+            current_trigger_index: Some(0),
+            ..Default::default()
+        };
+        let (_, mods) = parse_except_clause(
+            ", except his name is ~, he's 4/4, and he has flying and this ability.",
+            "Hulkling, Young Avenger",
+            &ctx,
+        )
+        .unwrap();
         assert_eq!(
-            mods_of(
-                ", except his name is ~, he's 4/4, and he has flying and this ability.",
-                "Hulkling, Young Avenger"
-            ),
+            mods,
             vec![
                 ContinuousModification::SetName {
                     name: "Hulkling, Young Avenger".to_string()
@@ -3743,6 +3943,9 @@ mod tests {
                 ContinuousModification::SetToughness { value: 4 },
                 ContinuousModification::AddKeyword {
                     keyword: Keyword::Flying
+                },
+                ContinuousModification::RetainPrintedTriggerFromSource {
+                    source_trigger_index: 0,
                 },
             ]
         );

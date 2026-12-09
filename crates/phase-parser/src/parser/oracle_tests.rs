@@ -32886,8 +32886,11 @@ fn become_copy_except_this_ability_resolves_printed_slot_at_finish() {
 /// CR 707.9a: the `finish()` stamp must reach the retain modification through the
 /// SECOND real receiver carrier, `Effect::CopyTokenOf.additional_modifications`
 /// (token.rs), not only through `BecomeCopy`. The sole producer
-/// `parse_has_this_ability` lands `RetainPrinted*FromSource` in exactly two
-/// carriers under a real `ParseContext` (become-copy and token-copy); this drives
+/// `parse_this_ability_retain` (reached from the pronoun arm
+/// `parse_has_this_ability` and the has-list member `has_list_modifications`)
+/// lands `RetainPrinted*FromSource` in three carriers under a real
+/// `ParseContext` (become-copy, token-copy, and spell-copy via `imperative.rs`'s
+/// `split_except_clause`); this drives
 /// the token-copy path end-to-end so a `CopyTokenOf` arm that skipped its inner
 /// vec — or stamped the wrong slot — is caught.
 ///
@@ -32959,6 +32962,219 @@ fn token_copy_except_this_ability_resolves_printed_slot_at_finish() {
         resolved, 1,
         "CR 707.9a: finish() must resolve the CopyTokenOf printed slot to the \
          trigger's source-ordered index (1)"
+    );
+}
+
+/// Walk an ability chain (`sub_ability` links) to its `BecomeCopy` and return the
+/// copy's `additional_modifications`. Reach-guard for the copy-exception slot
+/// tests below: no link of the chain may be `Effect::Unimplemented`.
+fn chain_become_copy_mods(
+    def: &crate::types::ability::AbilityDefinition,
+) -> &[ContinuousModification] {
+    let mut link = Some(def);
+    while let Some(current) = link {
+        assert!(
+            !matches!(*current.effect, Effect::Unimplemented { .. }),
+            "reach-guard: the copy-carrying chain must not degrade to Unimplemented: {current:?}"
+        );
+        if let Effect::BecomeCopy {
+            additional_modifications,
+            ..
+        } = current.effect.as_ref()
+        {
+            return additional_modifications;
+        }
+        link = current.sub_ability.as_deref();
+    }
+    panic!("expected a BecomeCopy in the ability chain: {def:?}");
+}
+
+/// CR 707.9a + CR 602.1: Likeness Looter (full verbatim Oracle text). The copy
+/// exception "except it has flying and this ability" retains the {X} ability
+/// itself. Abilities: `[{T} loot (slot 0), {X} copy (slot 1)]`.
+///
+/// DISCRIMINATING: the retained slot must be the printed slot 1 (the placeholder
+/// is 0), so this pins both the has-list member reader and the `finish()` stamp.
+/// Base: the copy's mods were `[AddKeyword(Flying)]` only.
+#[test]
+fn likeness_looter_copy_except_retains_its_own_activated_ability() {
+    let parsed = parse_oracle_text(
+        "Flying\n{T}: Draw a card, then discard a card.\n{X}: This creature becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.",
+        "Likeness Looter",
+        &["flying".to_string()],
+        &["Creature".to_string()],
+        &["Faerie".to_string(), "Shapeshifter".to_string()],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        2,
+        "expected [loot, copy]: {:?}",
+        parsed.abilities
+    );
+    assert!(
+        matches!(parsed.abilities[0].effect.as_ref(), Effect::Draw { .. }),
+        "slot 0 must be the {{T}} loot ability: {:?}",
+        parsed.abilities[0]
+    );
+    assert_eq!(
+        chain_become_copy_mods(&parsed.abilities[1]),
+        [
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Flying
+            },
+            ContinuousModification::RetainPrintedAbilityFromSource {
+                source_ability_index: 1,
+            },
+        ]
+    );
+}
+
+/// CR 707.9a + CR 707.9b + CR 603.1: Hulkling, Young Avenger (full verbatim
+/// Oracle text). "…except his name is Hulkling, Young Avenger, he's 4/4, and he
+/// has flying and this ability." — "this ability" is the cast trigger (slot 0).
+/// Base: the retain was missing.
+#[test]
+fn hulkling_copy_except_retains_its_own_trigger() {
+    let parsed = parse_oracle_text(
+        "Flying\nWhenever you cast a noncreature spell, Hulkling becomes a copy of up to one other target creature until end of turn, except his name is Hulkling, Young Avenger, he's 4/4, and he has flying and this ability.",
+        "Hulkling, Young Avenger",
+        &["flying".to_string()],
+        &["Creature".to_string()],
+        &["Kree".to_string(), "Skrull".to_string(), "Hero".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "{:?}", parsed.triggers);
+    let execute = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Hulkling's cast trigger must have an execute body");
+    assert_eq!(
+        chain_become_copy_mods(execute),
+        [
+            ContinuousModification::SetName {
+                name: "Hulkling, Young Avenger".to_string()
+            },
+            ContinuousModification::SetPower { value: 4 },
+            ContinuousModification::SetToughness { value: 4 },
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Flying
+            },
+            ContinuousModification::RetainPrintedTriggerFromSource {
+                source_trigger_index: 0,
+            },
+        ]
+    );
+}
+
+/// CR 707.9a + CR 707.9b + CR 603.1: Kimahri, Valiant Guardian (full verbatim
+/// Oracle text). The copy sits in the trigger's "Then you may …" sub-ability;
+/// "this ability" is still the whole Ronso Rage trigger (slot 0). Keyword names
+/// as the production loader passes them (MTGJSON, lowercased; the ability word
+/// "Ronso Rage" is listed there too). Base: the retain was missing.
+#[test]
+fn kimahri_copy_except_retains_its_own_trigger_from_sub_ability() {
+    let parsed = parse_oracle_text(
+        "Vigilance\nRonso Rage — At the beginning of combat on your turn, put a +1/+1 counter on Kimahri and tap target creature an opponent controls. Then you may have Kimahri become a copy of that creature, except its name is Kimahri, Valiant Guardian and it has vigilance and this ability.",
+        "Kimahri, Valiant Guardian",
+        &["ronso rage".to_string(), "vigilance".to_string()],
+        &["Creature".to_string()],
+        &["Cat".to_string(), "Warrior".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "{:?}", parsed.triggers);
+    let execute = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Ronso Rage must have an execute body");
+    assert_eq!(
+        chain_become_copy_mods(execute),
+        [
+            ContinuousModification::SetName {
+                name: "Kimahri, Valiant Guardian".to_string()
+            },
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Vigilance
+            },
+            ContinuousModification::RetainPrintedTriggerFromSource {
+                source_trigger_index: 0,
+            },
+        ]
+    );
+}
+
+/// CR 707.9a + CR 707.9b + CR 603.1: Lazav, Dimir Mastermind (full verbatim
+/// Oracle text). "…except its name is Lazav, Dimir Mastermind, it's legendary in
+/// addition to its other types, and it has hexproof and this ability." Base: the
+/// retain was missing.
+#[test]
+fn lazav_dimir_mastermind_copy_except_retains_its_own_trigger() {
+    let parsed = parse_oracle_text(
+        "Hexproof\nWhenever a creature card is put into an opponent's graveyard from anywhere, you may have Lazav become a copy of that card, except its name is Lazav, Dimir Mastermind, it's legendary in addition to its other types, and it has hexproof and this ability.",
+        "Lazav, Dimir Mastermind",
+        &["hexproof".to_string()],
+        &["Creature".to_string()],
+        &["Shapeshifter".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "{:?}", parsed.triggers);
+    let execute = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Lazav's graveyard trigger must have an execute body");
+    assert_eq!(
+        chain_become_copy_mods(execute),
+        [
+            ContinuousModification::SetName {
+                name: "Lazav, Dimir Mastermind".to_string()
+            },
+            ContinuousModification::AddSupertype {
+                supertype: crate::types::card_type::Supertype::Legendary
+            },
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Hexproof
+            },
+            ContinuousModification::RetainPrintedTriggerFromSource {
+                source_trigger_index: 0,
+            },
+        ]
+    );
+}
+
+/// CR 707.9a + CR 707.9b + CR 602.1: Mimeoplasm, Revered One (full verbatim
+/// Oracle text). The subject-elided "except it's 0/0 and has this ability"
+/// retains the {2} copy ability. Its first printed line ("As Mimeoplasm enters
+/// …") occupies ability slot 0 and stays `Unimplemented` (`enters_with_clause`,
+/// not this change's root cause), so the copy ability is slot 1 — and the
+/// retained slot must be 1, not the placeholder 0. Base: the retain was missing.
+#[test]
+fn mimeoplasm_subject_elided_copy_except_retains_its_own_activated_ability() {
+    let parsed = parse_oracle_text(
+        "As Mimeoplasm enters, exile up to X creature cards from your graveyard. It enters with three +1/+1 counters on it for each creature card exiled this way.\n{2}: Mimeoplasm becomes a copy of target creature card exiled with it, except it's 0/0 and has this ability.",
+        "Mimeoplasm, Revered One",
+        &[],
+        &["Creature".to_string()],
+        &["Ooze".to_string()],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        2,
+        "expected [enters line, copy]: {:?}",
+        parsed.abilities
+    );
+    assert!(
+        matches!(
+            parsed.abilities[0].effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "enters_with_clause"
+        ),
+        "slot 0 is the unsupported \"As Mimeoplasm enters\" line: {:?}",
+        parsed.abilities[0]
+    );
+    assert_eq!(
+        chain_become_copy_mods(&parsed.abilities[1]),
+        [
+            ContinuousModification::SetPower { value: 0 },
+            ContinuousModification::SetToughness { value: 0 },
+            ContinuousModification::RetainPrintedAbilityFromSource {
+                source_ability_index: 1,
+            },
+        ]
     );
 }
 
