@@ -1919,8 +1919,9 @@ Trample";
 
     #[test]
     fn additional_cost_instead_declines_mismatched_reveal_or_choose() {
-        // Dragon's Fire names Dragon in both legs. A mismatched Goblin leg tests
-        // that the grammar rejects different filters instead of dropping one leg.
+        // Synthetic: every printed choose-or-reveal cost names the same quality in
+        // both legs (nearest: Dragon's Fire). A mismatched Goblin leg tests that
+        // the grammar rejects different filters instead of dropping one leg.
         let raw = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Goblin you control.";
         let cost = parse_additional_cost_line(&raw.to_ascii_lowercase(), raw);
         assert!(
