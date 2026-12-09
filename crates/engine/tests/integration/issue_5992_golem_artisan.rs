@@ -69,6 +69,14 @@ fn make_artifact_creature(runner: &mut GameRunner, id: ObjectId) {
 /// the branch whose description names `keyword`, then drive priority until the
 /// stack empties and layers settle.
 fn choose_branch_and_settle(runner: &mut GameRunner, keyword: &str) {
+    choose_branch_and_settle_with_branch_count(runner, keyword, 3);
+}
+
+fn choose_branch_and_settle_with_branch_count(
+    runner: &mut GameRunner,
+    keyword: &str,
+    expected_branch_count: usize,
+) {
     let index = match &runner.state().waiting_for {
         WaitingFor::ChooseOneOfBranch {
             branch_descriptions,
@@ -77,8 +85,8 @@ fn choose_branch_and_settle(runner: &mut GameRunner, keyword: &str) {
         } => {
             assert_eq!(
                 branches.len(),
-                3,
-                "the 3-way 'flying, trample, or haste' choice must offer 3 branches, got {:?}",
+                expected_branch_count,
+                "the keyword choice must offer {expected_branch_count} legal branches, got {:?}",
                 branch_descriptions
             );
             branch_descriptions
@@ -216,8 +224,10 @@ fn golem_artisan_three_way_choice_can_target_opponent_artifact_creature() {
 }
 
 /// Walking Sponge drives the same resolution-time choice pipeline in the
-/// removal direction. Choosing Flying must remove only Flying from the
-/// targeted creature while leaving the other listed keywords intact.
+/// removal direction. CR 608.2d means only listed abilities the target
+/// currently has are legal choices; with Flying present but First Strike and
+/// Trample absent, the prompt must have one branch, and resolving it must
+/// remove only Flying.
 #[test]
 fn walking_sponge_three_way_choice_removes_only_the_chosen_keyword() {
     let mut scenario = GameScenario::new();
@@ -233,7 +243,7 @@ fn walking_sponge_three_way_choice_removes_only_the_chosen_keyword() {
     let mut runner = scenario.build();
     {
         let object = runner.state_mut().objects.get_mut(&target).unwrap();
-        for keyword in [Keyword::Flying, Keyword::FirstStrike, Keyword::Trample] {
+        for keyword in [Keyword::Flying, Keyword::Haste] {
             object.base_keywords.push(keyword.clone());
             object.keywords.push(keyword);
         }
@@ -241,7 +251,7 @@ fn walking_sponge_three_way_choice_removes_only_the_chosen_keyword() {
     evaluate_layers(runner.state_mut());
 
     runner.activate(sponge, 0).target_object(target).resolve();
-    choose_branch_and_settle(&mut runner, "Flying");
+    choose_branch_and_settle_with_branch_count(&mut runner, "Flying", 1);
 
     let target_object = runner.state().objects.get(&target).unwrap();
     assert!(
@@ -249,11 +259,7 @@ fn walking_sponge_three_way_choice_removes_only_the_chosen_keyword() {
         "the chosen keyword (flying) must be removed from the target"
     );
     assert!(
-        target_object.has_keyword(&Keyword::FirstStrike),
-        "the unchosen keyword (first strike) must remain on the target"
-    );
-    assert!(
-        target_object.has_keyword(&Keyword::Trample),
-        "the unchosen keyword (trample) must remain on the target"
+        target_object.has_keyword(&Keyword::Haste),
+        "an unrelated keyword must remain on the target"
     );
 }

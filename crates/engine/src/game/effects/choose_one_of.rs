@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::players;
 use crate::types::ability::{
-    AbilityDefinition, ChooseOneOfKind, Effect, EffectError, EffectKind, ResolvedAbility,
-    TargetFilter, TargetRef,
+    AbilityDefinition, ChooseOneOfKind, ContinuousModification, Effect, EffectError, EffectKind,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -22,12 +22,18 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (chooser, branches) = match &ability.effect {
+    let (chooser, mut branches) = match &ability.effect {
         Effect::ChooseOneOf {
             chooser, branches, ..
         } => (chooser, branches.clone()),
         _ => return Err(EffectError::MissingParam("ChooseOneOf".to_string())),
     };
+
+    // CR 608.2d: Walking Sponge / Urborg offer only abilities the targeted
+    // creature currently has. The parser intentionally keeps this as the
+    // general keyword-removal branch shape, so the live legality check belongs
+    // at the shared choice prompt rather than in card-specific parser code.
+    branches = legal_keyword_removal_branches(state, ability, branches);
 
     if branches.is_empty() {
         events.push(GameEvent::EffectResolved {
@@ -74,6 +80,73 @@ pub fn resolve(
         subject: None,
     });
     Ok(())
+}
+
+/// CR 608.2d + CR 613.1f: restrict a keyword-removal choice to keywords held
+/// by the announced target. This is deliberately structural: it recognizes the
+/// same one-static-definition `RemoveKeyword` branch emitted by the parser for
+/// the whole "loses your choice of ..." class, while leaving keyword grants and
+/// unrelated branch choices untouched.
+fn legal_keyword_removal_branches(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    branches: Vec<AbilityDefinition>,
+) -> Vec<AbilityDefinition> {
+    if !ability
+        .targets
+        .iter()
+        .any(|target| matches!(target, TargetRef::Object(_)))
+    {
+        return branches;
+    }
+
+    let removal_keywords: Vec<_> =
+        branches
+            .iter()
+            .map(|branch| match branch.effect.as_ref() {
+                Effect::GenericEffect {
+                    static_abilities,
+                    target: None,
+                    ..
+                } if static_abilities.len() == 1 => static_abilities[0]
+                    .modifications
+                    .iter()
+                    .find_map(|modification| match modification {
+                        ContinuousModification::RemoveKeyword { keyword } => Some(keyword.clone()),
+                        _ => None,
+                    }),
+                _ => None,
+            })
+            .collect();
+    if removal_keywords.iter().any(Option::is_none) {
+        return branches;
+    }
+
+    let target_ids =
+        crate::game::targeting::resolved_targets(ability, &TargetFilter::ParentTarget, state)
+            .into_iter()
+            .filter_map(|target| match target {
+                TargetRef::Object(id) => Some(id),
+                TargetRef::Player(_) => None,
+            })
+            .collect::<Vec<_>>();
+
+    branches
+        .into_iter()
+        .zip(removal_keywords)
+        .filter(|(_, keyword)| {
+            keyword.as_ref().is_some_and(|keyword| {
+                target_ids.iter().any(|id| {
+                    state.objects.get(id).is_some_and(|object| {
+                        object.keywords.iter().any(|candidate| {
+                            crate::game::keywords::keyword_matches_removal(candidate, keyword)
+                        })
+                    })
+                })
+            })
+        })
+        .map(|(branch, _)| branch)
+        .collect()
 }
 
 pub(crate) struct PromptRequest {
