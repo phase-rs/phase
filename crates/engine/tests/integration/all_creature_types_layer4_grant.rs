@@ -955,3 +955,102 @@ fn every_creature_type_grant_waits_for_effects_that_change_its_set_or_existence(
         vec!["Bear".to_string()]
     );
 }
+
+/// CR 613.8b + CR 205.3d + CR 611.2c: Volatile Claws ("creatures you control
+/// gain all creature types") + Life and Limb ("All Forests and all Saprolings
+/// are 1/1 green Saproling creatures") form a dependency loop. When Flickerwisp
+/// exiles Life and Limb and it returns (newer timestamp, CR 613.7d), the loop
+/// resolves in timestamp order: Claws (older) applies first when the Forest is
+/// not yet a creature, so CR 205.3d prevents it from granting creature types to
+/// the Forest. Life and Limb then applies, making the Forest a Saproling. The
+/// Flickerwisp, which was a creature when Claws resolved, gets every creature
+/// type from Claws.
+#[test]
+fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // P0 controls Life and Limb and a Forest
+    let life_and_limb = scenario.add_real_card(P0, "Life and Limb", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    // Flickerwisp in hand to target Life and Limb
+    let flickerwisp = scenario.add_real_card(P0, "Flickerwisp", Zone::Hand, db());
+    // Volatile Claws in hand to cast in response
+    let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[
+                ManaType::White,
+                ManaType::White,
+                ManaType::Colorless,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Red,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    // Premise: Forest is a 1/1 Saproling creature due to Life and Limb
+    assert!(has_subtype(&runner, forest, "Saproling"));
+    assert_eq!(pt(&runner, forest), (Some(1), Some(1)));
+
+    // Cast Flickerwisp targeting Life and Limb
+    runner.cast(flickerwisp).target_object(life_and_limb).resolve();
+    // Flickerwisp ETB trigger goes on stack targeting Life and Limb
+    runner.advance_until_stack_empty();
+
+    // In response, cast Volatile Claws
+    runner.cast(claws).resolve();
+    runner.advance_until_stack_empty();
+
+    // Flickerwisp is on battlefield, Forest is a creature (Life and Limb still there)
+    // Volatile Claws gives both +2/+0 and all creature types
+    let flickerwisp_obj = runner.state().objects[&flickerwisp].clone();
+    assert!(flickerwisp_obj.card_types.core_types.contains(&CoreType::Creature));
+    // Flickerwisp should have many creature types from Claws
+    assert!(flickerwisp_obj.card_types.subtypes.len() > 5);
+
+    // Let Flickerwisp's ETB trigger resolve, exiling Life and Limb
+    // (This happens when we advance to the next phase/step)
+    runner.advance_to_phase(Phase::End);
+    runner.advance_until_stack_empty();
+
+    // Life and Limb is exiled, Forest is no longer a creature
+    // (Life and Limb's effect is gone)
+    // But Volatile Claws' affected set was fixed at resolution (CR 611.2c)
+    // so it still applies to Forest and Flickerwisp
+
+    // Now advance to end step where Life and Limb returns
+    // (Flickerwisp's delayed return trigger fires at beginning of end step)
+    runner.advance_to_phase(Phase::End);
+    runner.advance_until_stack_empty();
+
+    // Life and Limb has returned with a newer timestamp (CR 613.7d)
+    // Dependency loop: Claws (older timestamp) vs Life and Limb (newer)
+    // CR 613.8b: apply in timestamp order -> Claws first, then Life and Limb
+    // When Claws applies first, Forest is not yet a creature (Life and Limb
+    // hasn't applied in this pass), so CR 205.3d prevents creature types
+    // Then Life and Limb applies, making Forest a Saproling
+
+    // After Life and Limb returns and before cleanup:
+    let forest_obj = &runner.state().objects[&forest];
+    // Forest should only have Saproling as creature subtype (from Life and Limb)
+    let creature_subtypes: Vec<_> = forest_obj
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| {
+            // Filter to creature types (simplified check)
+            matches!(s.as_str(), "Saproling" | "Merfolk" | "Goblin" | "Elf" | "Human" | "Zombie" | "Spirit" | "Wizard" | "Soldier" | "Knight" | "Rogue" | "Cleric" | "Shaman" | "Warrior" | "Berserker" | "Assassin" | "Advisor" | "Archer" | "Barbarian" | "Citizen" | "Druid" | "Monk" | "Ninja" | "Pirate" | "Samurai" | "Scout" | "Warlock" | "Werewolf" | "Vampire" | "Dragon" | "Angel" | "Demon" | "Hydra" | "Sphinx" | "Beast" | "Horror" | "Construct" | "Plant" | "Fungus" | "Insect" | "Spider" | "Snake" | "Lizard" | "Dinosaur" | "Cat" | "Dog" | "Wolf" | "Bear" | "Boar" | "Ox" | "Elephant" | "Rhino" | "Hippo" | "Whale" | "Fish" | "Crab" | "Jellyfish" | "Leviathan" | "Octopus" | "Serpent" | "Kraken" | "Eldrazi" | "Mutant" | "Ooze" | "Sliver" | "Thopter" | "Myr" | "Golem" | "Scarecrow" | "Squirrel" | "Rat" | "Mouse" | "Bat" | "Bird" | "Eagle" | "Hawk" | "Owl" | "Raven" | "Phoenix" | "Djinn" | "Efreet" | "Elemental" | "Weird" | "Avatar" | "God" | "Demigod" | "Champion" | "Hero" | "Villain" | "Minion" | "Peasant" | "Noble" | "King" | "Queen" | "Prince" | "Princess" | "Wizard" | "Warlock" | "Shaman" | "Druid" | "Cleric" | "Monk" | "Advisor" | "Noble" | "Peasant" | "Citizen" | "Rogue" | "Assassin" | "Pirate" | "Mercenary" | "Soldier" | "Warrior" | "Knight" | "Samurai" | "Barbarian" | "Berserker" | "Archer" | "Scout" | "Wizard" | "Shaman" | "Druid" | "Cleric" | "Monk")
+        })
+        .cloned()
+        .collect();
+    // Should only have Saproling (from Life and Limb), not all creature types
+    assert_eq!(creature_subtypes, vec!["Saproling".to_string()], "Forest should only have Saproling: {:?}", forest_obj.card_types.subtypes);
+
+    // Flickerwisp should have every creature type (from Volatile Claws)
+    let flickerwisp_obj = &runner.state().objects[&flickerwisp];
+    assert!(flickerwisp_obj.card_types.subtypes.len() > 20, "Flickerwisp should have many creature types: {:?}", flickerwisp_obj.card_types.subtypes);
+}

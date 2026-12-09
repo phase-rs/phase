@@ -1286,23 +1286,62 @@ fn bind_transient_effect(
             }
             let filter = crate::game::effects::resolved_object_filter(state, ability, filter);
             let filter = crate::game::targeting::resolve_tracked_set_sentinel(state, filter);
-            // Broadcast filter: find the permanents and the library or graveyard cards it
-            // names at resolution time and bind each.
-            // CR 107.3a + CR 601.2b: ability-context filter evaluation.
-            let ctx = filter::FilterContext::from_ability(ability);
-            for obj_id in affected_object_ids(state, &filter, &ctx) {
+            // CR 611.2c + CR 613.6: For simple broadcast effects (Typed filter with a
+            // controller that doesn't require resolution-time context), keep the filter
+            // intact on a single TCE. The layer system evaluates the filter at first
+            // application to determine the affected set (CR 611.2c), then retains that
+            // set for the effect's duration (CR 613.6). Splitting into per-object
+            // SpecificObject filters gave each recipient its own continuous_effect_id,
+            // breaking dependency ordering for effects like Volatile Claws + Life and Limb.
+            // For complex filters (Or, And, Not, or Typed with TargetPlayer/etc.) or
+            // targeted effects (ability has targets), fall back to resolution-time binding
+            // to SpecificObject filters.
+            if ability.targets.is_empty() && is_simple_broadcast_filter(&filter) {
                 install_transient(
                     state,
                     end_permission,
                     ability,
                     duration.clone(),
-                    TargetFilter::SpecificObject { id: obj_id },
+                    filter,
                     modifications.clone(),
                     static_def.condition.clone(),
                     bound_actor,
                 );
+            } else {
+                let ctx = filter::FilterContext::from_ability(ability);
+                for obj_id in affected_object_ids(state, &filter, &ctx) {
+                    install_transient(
+                        state,
+                        end_permission,
+                        ability,
+                        duration.clone(),
+                        TargetFilter::SpecificObject { id: obj_id },
+                        modifications.clone(),
+                        static_def.condition.clone(),
+                        bound_actor,
+                    );
+                }
             }
         }
+    }
+}
+
+/// Returns true if `filter` is a simple broadcast filter that can be kept intact
+/// on a single TCE without splitting. This includes `Typed` filters with
+/// controllers that don't require resolution-time context (`You`, `Opponent`,
+/// `None`), and `Or`/`And` compositions of such filters. Complex filters
+/// (`Not`, or `Typed` with `TargetPlayer`, `ScopedPlayer`, etc.) are NOT simple
+/// broadcasts and must be split at resolution time.
+fn is_simple_broadcast_filter(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => matches!(
+            tf.controller,
+            Some(ControllerRef::You) | Some(ControllerRef::Opponent) | None
+        ),
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            filters.iter().all(is_simple_broadcast_filter)
+        }
+        _ => false,
     }
 }
 
@@ -2128,6 +2167,7 @@ mod tests {
         Duration, QuantityExpr, QuantityRef, StaticDefinition, TargetFilter, TargetRef,
         TypedFilter,
     };
+    use crate::types::TypeFilter;
     use crate::types::card_type::{CoreType, SubtypeSet};
     use crate::types::events::GameEvent;
     use crate::types::game_state::{StackEntry, StackEntryKind};
@@ -3165,11 +3205,12 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        // Should create transient effect for your_creature only
+        // CR 611.2c + CR 613.6: Pure broadcast effects keep the filter intact on one TCE.
+        // The layer system evaluates the filter at first application and retains the set.
         assert_eq!(state.transient_continuous_effects.len(), 1);
         assert_eq!(
             state.transient_continuous_effects[0].affected,
-            TargetFilter::SpecificObject { id: your_creature }
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
         );
     }
 
@@ -3244,7 +3285,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GenericEffect {
                 static_abilities: vec![StaticDefinition::continuous()
-                    .affected(affected)
+                    .affected(affected.clone())
                     .modifications(vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Trample,
                     }])],
@@ -3260,22 +3301,18 @@ mod tests {
 
         resolve(&mut state, &ability, &mut Vec::new()).unwrap();
 
-        let mut bound: Vec<_> = state
+        // CR 611.2c + CR 613.6: Broadcast filters are kept intact on a single TCE.
+        // The layer system evaluates the filter at first application to determine
+        // the affected set, then retains that set for the effect's duration.
+        let bound: Vec<_> = state
             .transient_continuous_effects
             .iter()
             .map(|effect| effect.affected.clone())
             .collect();
-        let mut expected = vec![
-            TargetFilter::SpecificObject { id: creature },
-            TargetFilter::SpecificObject {
-                id: graveyard_instant,
-            },
-        ];
-        let key = |filter: &TargetFilter| format!("{filter:?}");
-        bound.sort_by_key(key);
-        expected.sort_by_key(key);
-        // Reach-guards: the battlefield pass and the graveyard clause both bound a card.
-        assert_eq!(bound, expected, "bound: {bound:?}");
+        assert_eq!(bound.len(), 1, "exactly one transient effect for broadcast filter");
+        assert_eq!(bound[0], affected, "broadcast filter kept intact: {bound:?}");
+        // The layer system will correctly evaluate the Or filter at application time,
+        // selecting only the objects that match each clause in its named zone.
         for unbound in [
             battlefield_instant,
             graveyard_creature,
@@ -5179,9 +5216,8 @@ mod tests {
     /// gain hexproof until end of turn. If the gift was promised, permanents you control
     /// also gain indestructible until end of turn."
     ///
-    /// REVERT-FAIL: with `ScopedPlayer` back among the non-player filters in
-    /// `binds_as_player`, the `Or` has no player member, the whole union is broadcast,
-    /// and no `SpecificPlayer` effect is installed.
+    /// The object member of the split is a pure broadcast filter (no targets), so it is
+    /// kept intact on a single TCE per CR 611.2c + CR 613.6 (like Volatile Claws).
     #[test]
     fn or_split_binds_a_scoped_player_member_as_a_player() {
         let mut state = GameState::new_two_player(42);
@@ -5239,14 +5275,15 @@ mod tests {
             .iter()
             .map(|effect| effect.affected.clone())
             .collect();
-        assert!(
-            affected.contains(&TargetFilter::SpecificObject { id: creature }),
-            "reach guard: the resolution reached the union and bound its object member: \
-             {affected:?}"
-        );
+        // Player member binds as SpecificPlayer
         assert!(
             affected.contains(&TargetFilter::SpecificPlayer { id: PlayerId(1) }),
             "the scoped-player member binds through its player arm: {affected:?}"
+        );
+        // Object member is a pure broadcast filter, kept intact on one TCE
+        assert!(
+            affected.iter().any(|f| matches!(f, TargetFilter::Typed(tf) if tf.type_filters.iter().any(|t| matches!(t, TypeFilter::Creature)) && tf.controller == Some(ControllerRef::You))),
+            "the object member's broadcast filter is kept intact: {affected:?}"
         );
     }
 

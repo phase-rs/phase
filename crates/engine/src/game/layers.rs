@@ -14826,13 +14826,23 @@ pub(crate) fn apply_type_or_color_modification(
         ContinuousModification::RemoveSupertype { supertype } => {
             obj.card_types.supertypes.retain(|s| s != supertype);
         }
-        // CR 205.3d: Creature types a recipient has no card type for are
-        // removed by `finish_creature_subtype_cda` once the type layer ends,
-        // so a later animation in layer 4 keeps the ordered grant.
+        // CR 205.3d: An object can't gain a subtype that doesn't correspond to
+        // one of its types. Only add creature types if the object currently has
+        // a card type that owns creature subtypes (Creature, Kindred, Tribal).
+        // This respects dependency ordering (CR 613.8b): in a loop with Life and
+        // Limb, Volatile Claws applies first when the Forest is not yet a
+        // creature, so it must not grant creature types then.
         ContinuousModification::AddAllCreatureTypes => {
-            for subtype in all_creature_types {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push(subtype.clone());
+            if obj
+                .card_types
+                .core_types
+                .iter()
+                .any(|ct| core_type_subtype_set(*ct) == Some(SubtypeSet::Creature))
+            {
+                for subtype in all_creature_types {
+                    if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
+                        obj.card_types.subtypes.push(subtype.clone());
+                    }
                 }
             }
         }
