@@ -190,12 +190,14 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       let settled = false;
       let ended = false;
       const replay = (event: MouseEvent) => {
-        held.style.pointerEvents = "none";
+        // The whole picture is out of the hit test, whatever its descendants say about pointer events.
+        held.style.display = "none";
         const target = document.elementFromPoint(event.clientX, event.clientY);
-        held.style.pointerEvents = "";
-        if (!target) return;
-        if (event.type === "pointerdown") target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
-        target.dispatchEvent(new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event));
+        held.style.display = "flex";
+        if (target && !held.contains(target)) {
+          if (event.type === "pointerdown") target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
+          target.dispatchEvent(new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event));
+        }
         if (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel") abandon();
         else if (event.type === "pointerup") {
           // The click that follows a release is still to come.

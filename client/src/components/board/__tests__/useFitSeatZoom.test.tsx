@@ -111,8 +111,10 @@ describe("useFitSeatZoom", () => {
     await pass(910);
     const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
     expect(hold.querySelector("button")!.getAttribute("tabindex")).toBe("-1");
-    // The picture is over the button; the test DOM has no hit-testing, so the point is answered with the real button.
-    vi.spyOn(document, "elementFromPoint").mockReturnValue(button);
+    // The picture is over the button (and, as in the viewer's seat, its controls take pointers): a hit test answers the picture's
+    // button unless the whole picture is out of the way.
+    const picture = hold.querySelector("button")!;
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? button : picture));
     for (const type of ["pointerdown", "pointerup", "click"]) {
       hold.querySelector("button")!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
     }
@@ -121,6 +123,21 @@ describe("useFitSeatZoom", () => {
     await pass(60);
     expect(seen).toEqual(["pointerdown", "pointerup", "click"]);
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
+  });
+
+  it("lets go of the picture when the gesture is cancelled where nothing is hit", async () => {
+    const { container, getByTestId } = render(<Seat strayLand />);
+    await pass(5000);
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(null);
+    const button = hold.querySelector("button")!;
+    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    button.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true }));
+    await pass(60);
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+    expect(getByTestId("content").hasAttribute("data-seat-held")).toBe(false);
   });
 
   it("fits a mounted split pane again when Mutavault animates, and gives the size back when it stops", async () => {
