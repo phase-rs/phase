@@ -1,8 +1,9 @@
 //! Between-games sideboard submissions whose client-supplied copy counts do not fit in `u32`
 //! are refused and leave the match untouched.
 //!
-//! CR 100.4: sideboarding exchanges cards between the deck and the sideboard between games of
-//! a match, so a submission is legal only when its partition is exactly the registered pool.
+//! CR 100.4: a player may modify their deck with their sideboard between games of a match.
+//! Phase validates a submission as a partition of the registered match pool, so it is accepted
+//! only when that partition equals the pool exactly.
 //! CR 100.2a / CR 100.2b + CR 100.5 set the main deck's minimum size, CR 100.4a caps a
 //! constructed sideboard at fifteen cards, and CR 100.4b leaves a limited sideboard uncapped.
 //! Each of those checks sums submitted counts, so each sum must be checked instead of wrapping.

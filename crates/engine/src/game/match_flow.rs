@@ -472,8 +472,9 @@ pub fn handle_submit_sideboard(
         }
     }
 
-    // CR 100.4: sideboarding exchanges cards between the deck and the sideboard
-    // between games, so the submitted partition must be exactly the registered pool.
+    // CR 100.4: a player may modify their deck with their sideboard between
+    // games of a match. Phase validates the submission as a partition of the
+    // registered match pool, so it must equal that pool exactly.
     let submitted_pool_map = checked_name_counts(
         main.iter()
             .chain(&sideboard)
