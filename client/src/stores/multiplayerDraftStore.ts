@@ -4294,6 +4294,7 @@ export const useMultiplayerDraftStore = create<
 
         await matchAdapter.initialize();
         if (draftRoom && matchAdapter.isDraftRoomUnavailable()) {
+          await matchAdapter.waitForDraftRoomCloseDelivery();
           built.release();
           return null;
         }

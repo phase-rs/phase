@@ -1228,7 +1228,6 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
     await useMultiplayerDraftStore.getState().reportActiveMatchGameResult(1);
     expect(await draftPersistence.loadDraftSettlementOutbox(hostLaunch.binding)).toMatchObject({ winnerSeat: 3 });
     await draftPersistence.clearDraftSettlementOutbox(hostLaunch.binding);
-    await clearP2PSession(tokenKey);
     if (kind === "Sealed") {
       const currentSession = await gamePersistence.loadP2PHostSessionStrict(gameId);
       const currentState = await gamePersistence.loadGameStrict(gameId);
@@ -1245,9 +1244,35 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
       void setup.catch(() => {});
       await refused.guest.initialize();
       await expect(setup).rejects.toThrow("Invalid draft room credential");
+      store.reset();
+      expect(await draftPersistence.loadDraftRoomLaunch(owner, gameId)).toEqual(guestLaunch);
+      expect(await loadP2PSession(tokenKey)).toMatchObject({ playerToken: token?.playerToken });
     }
     await host.terminateGame();
     expect((await gamePersistence.loadP2PHostSession(gameId))?.draftRoom?.closed).toBe(true);
+    if (kind === "Sealed") {
+      // The retained guest missed the farewell on its dropped connection.
+      // Re-enter through the store so the definitive wire response must
+      // clear both pieces of recovery state.
+      host = openHost();
+      const oldAccept = accept;
+      await host.initialize();
+      expect(accept).not.toBe(oldAccept);
+      const returning = connectPair(accept, hostPeerId, peer.id);
+      dial.mockResolvedValue({
+        conn: returning.guest, peer, closeConn: () => returning.guest.close(), destroyPeer: () => {},
+      });
+      expect(await store.recoverDraftMatch(gameId, signal)).toBeNull();
+      expect(await returning.host.getSentMessages()).toContainEqual(expect.objectContaining({
+        type: "reconnect_rejected", roomClosed: true,
+      }));
+      await vi.waitFor(async () => {
+        expect(await draftPersistence.loadDraftRoomLaunch(owner, gameId)).toBeNull();
+        expect(await loadP2PSession(tokenKey)).toBeNull();
+      });
+      expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
+    }
+    await clearP2PSession(tokenKey);
   } finally {
     useMultiplayerDraftStore.getState().reset();
     await draftPersistence.clearActiveDraftGuest();
@@ -1382,12 +1407,46 @@ it.each([
     await guest.initialize();
     await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "roomFull" })));
     if (scenario === "close after empty read") {
+      await host.startPregameGame();
+      await setup;
+      const token = await loadP2PSession(gameId);
+      if (!token) throw new Error("Expected the token delivered by Start");
+      first.host.close();
+      first.guest.close();
+      guest.dispose();
+      const restore = vi.spyOn(WasmAdapter.prototype, "resumeMultiplayerHostState");
       await host.terminateGame();
+      expect(await first.host.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "host_left" }));
       expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toMatchObject({ draftRoom: { closed: true } });
       releaseSuccessor?.();
+      await vi.waitFor(() => expect(subscribeSuccessor).toHaveBeenCalledOnce());
+      const unknown = connectPair(accept, hostPeerId, peer.id);
+      guest = new P2PGuestAdapter(
+        { player: guestLaunch.localDeck }, peer, hostPeerId, unknown.guest, "unknown-token",
+        undefined, admission.credential, gameId, token.authority, false, { playerId: 1, binding: admission.binding },
+      );
+      const invalid = expect(guest.initializeGame()).rejects.toThrow("Unknown token");
+      await guest.initialize();
+      await invalid;
+      expect(await unknown.host.getSentMessages()).toContainEqual({
+        type: "reconnect_rejected", reason: "Unknown token", authority: expect.any(Object),
+      });
+      expect(destroySuccessor).not.toHaveBeenCalled();
+      guest.dispose();
+      const returning = connectPair(accept, hostPeerId, peer.id);
+      guest = new P2PGuestAdapter(
+        { player: guestLaunch.localDeck }, peer, hostPeerId, returning.guest, token.playerToken,
+        undefined, admission.credential, gameId, token.authority, false, { playerId: 1, binding: admission.binding },
+      );
+      const refused = expect(guest.initializeGame()).rejects.toThrow("Draft room is closed");
+      await guest.initialize();
+      await refused;
+      expect(await returning.host.getSentMessages()).toContainEqual(expect.objectContaining({
+        type: "reconnect_rejected", roomClosed: true,
+      }));
       await expect(takeover).resolves.toBeNull();
-      expect(subscribeSuccessor).not.toHaveBeenCalled();
       expect(destroySuccessor).toHaveBeenCalledOnce();
+      expect(restore).not.toHaveBeenCalled();
       expect(useMultiplayerDraftStore.getState().error).toBeNull();
       return;
     }
@@ -1607,6 +1666,17 @@ it.each([
         await host.initialize();
         expect(host.isDraftRoomUnavailable()).toBe(true);
       }
+      const attempted = connectPair(accept, hostPeerId, peer.id);
+      guest = new P2PGuestAdapter(
+        { player: guestLaunch.localDeck }, peer, hostPeerId, attempted.guest, undefined, undefined,
+        admission.credential, gameId, undefined, false, { playerId: 1, binding: admission.binding },
+      );
+      const refused = expect(guest.initializeGame()).rejects.toThrow("Invalid draft room credential");
+      await guest.initialize();
+      await refused;
+      expect(await attempted.host.getSentMessages()).toContainEqual(expect.objectContaining({
+        type: "kick", roomClosed: true,
+      }));
       return;
     }
     if (scenario === "setup retry") {

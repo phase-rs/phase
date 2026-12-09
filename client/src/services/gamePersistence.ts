@@ -592,6 +592,7 @@ export function assertDraftRoomHostBinding(
 type DraftRoomHostStart =
   | { type: "fresh" }
   | { type: "unavailable" }
+  | { type: "closed"; session: PersistedP2PHostSession | null }
   | { type: "resume"; session: PersistedP2PHostSession; state: PersistedGameState | null };
 
 export function loadDraftRoomHostStartStrict(
@@ -609,13 +610,14 @@ export function loadDraftRoomHostStartStrict(
     if (session) assertDraftRoomHostBinding(session, room, roomCode);
     const closed = () => session?.draftRoom?.closed || hasRetainedDraftRoomClosure(gameId, room.binding.lifetime);
     assertLease();
-    if (closed()) return { type: "unavailable" };
+    if (closed()) return { type: "closed", session };
     if (!session) return { type: "fresh" };
 
     const state = session.gameStarted ? await loadGameStrict(gameId) : null;
     const terminal = await loadP2PTerminalResult(session.sessionKey);
     assertLease();
-    if (terminal || closed()) return { type: "unavailable" };
+    if (closed()) return { type: "closed", session };
+    if (terminal) return { type: "unavailable" };
     if (session.gameStarted && !state) throw new Error("Draft room is missing its game checkpoint");
     return { type: "resume", session, state };
   });
