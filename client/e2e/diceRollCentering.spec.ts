@@ -195,9 +195,12 @@ const contactState = {
   ).onTurn(3).build(),
   battlefield: [2, 3, 4, 5, 6, 7, 8, 9, 10],
   next_object_id: 100,
-  // A fixed seed, so every run rolls the same dice; this one has a single
-  // highest roll, so no tie asks which die to ignore.
-  rng_seed: 2,
+  // A fixed seed, so every run rolls the same dice: 5, 8, 5, 7, 3, 9. The
+  // single highest roll is the sixth, so no tie asks which die to ignore, and
+  // all six dice reach the overlay in one batch (a surviving die earlier in the
+  // order would open a result branch, Scry here, before the rest were shown).
+  // A 9 takes the "Draw two cards" branch, which asks nothing.
+  rng_seed: 1035,
 };
 
 /** Restores the board through the shipped Load Game State path and real WASM,
