@@ -7603,9 +7603,9 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
     pairs
 }
 
-/// CR 111.7 + CR 732.2a: `current` without each made token of `remade`, each record naming it
-/// naming its spent twin instead, and each tracked set the period published for made tokens
-/// keyed as the set `prior` published for their twins.
+/// CR 111.7 + CR 732.2a: `current` without each made token of `remade`, its combat records,
+/// carrier targets and tracked-set memberships naming its spent twin instead, and each tracked set
+/// the period published for made tokens keyed as the set `prior` published for their twins.
 fn frame_naming_made_as_spent(
     prior: &GameState,
     current: &GameState,
@@ -7636,7 +7636,7 @@ fn frame_naming_made_as_spent(
                 .for_each(|member| *member = spent);
         }
     }
-    // CR 608.2c: each set `prior` holds and `current` no longer does is paired at most once.
+    // Each set `prior` holds and `current` no longer does is paired at most once.
     let mut unclaimed: Vec<_> = prior
         .tracked_object_sets
         .iter()

@@ -500,8 +500,8 @@ impl PartialEq for CombatState {
 impl Eq for CombatState {}
 
 impl CombatState {
-    /// CR 508.4 + CR 509.1h: every record [`PartialEq`] compares that names `from` names `to`
-    /// instead, for a comparison frame that identifies the two objects.
+    /// CR 508.4 + CR 509.1h: each attack and block record that names `from` names `to` instead,
+    /// for a comparison frame that identifies the two objects.
     pub(crate) fn rename_object_for_loop(&mut self, from: ObjectId, to: ObjectId) {
         let rename = |id: &mut ObjectId| {
             if *id == from {
