@@ -1650,3 +1650,85 @@ select.select-dark option {
     transform: none;
   }
 }
+
+/* Life bar (mock-up overview/life-bar.html). A 5px bar under the name: the
+   current fill, a pale slice of what was just lost that drains after a delay,
+   and one colour layer per further multiple of the starting total. Display
+   only; reduced motion removes every transition. */
+.life-bar {
+  position: relative;
+  align-self: stretch;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.life-bar > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+}
+
+.life-bar-ghost {
+  background: rgba(255, 255, 255, 0.55);
+  transition: width 0.6s 0.35s ease;
+}
+
+.life-bar-now {
+  transition: width 0.25s ease, background-color 0.3s;
+}
+
+/* The completed layer below is placed, never animated: a new layer must appear
+   over an already-full one, not grow in beside it. */
+.life-bar-under {
+  transition: none;
+}
+
+.life-bar-over {
+  transition: width 0.35s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .life-bar > i {
+    transition: none;
+  }
+}
+
+/* The life change amount of overview/life-bar.html (`.pop`): 18px bold, rises
+   26px over 0.9s while fading. Drawn from `data-pop` so it adds no text to the
+   plate; motion off means it is never mounted (LifeTotal checks the preference). */
+.life-pop {
+  pointer-events: none;
+  position: absolute;
+  right: 0.25rem;
+  top: -0.25rem;
+  font-size: 18px;
+  font-weight: 800;
+  text-shadow: 0 2px 6px #000;
+  opacity: 0;
+  animation: life-pop-rise 0.9s cubic-bezier(0.3, 0.7, 0.3, 1) forwards;
+}
+
+.life-pop::before {
+  content: attr(data-pop);
+}
+
+.life-pop-loss {
+  color: #f87171;
+}
+
+.life-pop-gain {
+  color: #4ade80;
+}
+
+@keyframes life-pop-rise {
+  from {
+    opacity: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    translate: 0 -26px;
+  }
+}

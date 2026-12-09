@@ -502,7 +502,8 @@
     "creaturesLeft_one": "{{count}} creature left",
     "creaturesLeft_few": "{{count}} creatures left",
     "creaturesLeft_many": "{{count}} creatures left",
-    "creaturesLeft_other": "{{count}} creatures left"
+    "creaturesLeft_other": "{{count}} creatures left",
+    "surplus": "{{life}} life, {{surplus}} above the starting total"
   },
   "phaseStop": {
     "untapLabel": "Untap step",

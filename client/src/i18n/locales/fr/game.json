@@ -466,7 +466,8 @@
     "creaturesLeft_one": "{{count}} créature restante",
     "creaturesLeft_few": "{{count}} créatures restantes",
     "creaturesLeft_many": "{{count}} créatures restantes",
-    "creaturesLeft_other": "{{count}} créatures restantes"
+    "creaturesLeft_other": "{{count}} créatures restantes",
+    "surplus": "{{life}} points de vie, {{surplus}} au-dessus du total de départ"
   },
   "phaseStop": {
     "untapLabel": "Étape de dégagement",

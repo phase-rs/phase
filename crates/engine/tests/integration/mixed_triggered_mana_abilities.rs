@@ -12,7 +12,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::{GameAction, ReplacementAutoChoice};
-use engine::types::events::{GameEvent, LifeTotalReading};
+use engine::types::events::{GameEvent, LifeTotalReading, ReportedLife};
 use engine::types::game_state::{
     CastPaymentMode, ProductionOverride, ShardChoice, ShardOptions, WaitingFor,
 };
@@ -726,7 +726,7 @@ fn rootless_tyrant_payment_counts_overabundance_under_one_replacement() {
             event,
             GameEvent::LifeChanged {
                 player_id,
-                new_total: LifeTotalReading(Some(14)),
+                new_total: LifeTotalReading(Some(ReportedLife { total: 14, .. })),
                 ..
             } if *player_id == P1
         )),

@@ -466,7 +466,8 @@
     "creaturesLeft_one": "pozostał {{count}} stwór",
     "creaturesLeft_few": "pozostałe {{count}} stwory",
     "creaturesLeft_many": "pozostało {{count}} stworów",
-    "creaturesLeft_other": "pozostało {{count}} stwora"
+    "creaturesLeft_other": "pozostało {{count}} stwora",
+    "surplus": "{{life}} punktów życia, {{surplus}} powyżej wartości początkowej"
   },
   "phaseStop": {
     "untapLabel": "Krok odwracania",

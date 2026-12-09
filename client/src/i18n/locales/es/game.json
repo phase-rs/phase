@@ -466,7 +466,8 @@
     "creaturesLeft_one": "{{count}} criatura restante",
     "creaturesLeft_few": "{{count}} criaturas restantes",
     "creaturesLeft_many": "{{count}} criaturas restantes",
-    "creaturesLeft_other": "{{count}} criaturas restantes"
+    "creaturesLeft_other": "{{count}} criaturas restantes",
+    "surplus": "{{life}} de vida, {{surplus}} por encima del total inicial"
   },
   "phaseStop": {
     "untapLabel": "Paso de enderezar",

@@ -10,7 +10,10 @@ import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useHordeDeckMeta } from "../../hooks/useHordeDeckMeta.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { getWaitingForPlayerChoiceIds, isTeammateSeat } from "../../viewmodel/gameStateView.ts";
+import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
+import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import {
   CityBlessingBadge,
@@ -61,7 +64,10 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   // split-board seat surface, so it must offer exactly the same seats.
   const isValidPlayerTarget =
     canActForWaitingState && getWaitingForPlayerChoiceIds(waitingFor).includes(playerId);
-  const isTheirTurn = gameState?.active_player === playerId;
+  // CR 805.4a: every seat of a shared turn is marked, emerald for a teammate and
+  // rose for an opponent.
+  const stateDisplay = useStateDisplay();
+  const turnTone = seatTurnTone(stateDisplay, playerId);
   // Team display shares legacy OpponentHud's authority (`isTeammateSeat`,
   // perspective seat included) so both views agree in every state.
   const localPlayerId = usePerspectivePlayerId();
@@ -100,8 +106,10 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   // pairs can never cascade against each other again.
   const rootStateChrome = isValidPlayerTarget
     ? "border-white/8 bg-slate-950/64"
-    : isTheirTurn
+    : turnTone === "rose"
       ? "border-rose-300/70 bg-rose-950/58 shadow-[0_10px_26px_rgba(244,63,94,0.28)] after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-rose-300 after:shadow-[0_0_10px_rgba(251,113,133,0.95)]"
+    : turnTone === "emerald"
+      ? "border-emerald-300/70 bg-emerald-950/58 shadow-[0_10px_26px_rgba(16,185,129,0.28)] after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-emerald-300 after:shadow-[0_0_10px_rgba(52,211,153,0.95)]"
       : isTeammate
         ? "border-emerald-400/40 bg-emerald-950/25"
         : "border-white/8 bg-slate-950/64";
@@ -168,6 +176,8 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
         )}
 
         <div className={`flex min-w-0 shrink items-center justify-center ${compact ? "gap-1" : "gap-1.5"}`}>
+          <div className="flex min-w-0 flex-col items-stretch">
+          <div className={`flex min-w-0 items-center justify-center ${compact ? "gap-1" : "gap-1.5"}`}>
           <span
             className={`min-w-0 truncate text-center text-[10px] font-bold uppercase tracking-[0.16em] ${labelWidth}`}
             style={{ color: seatColor }}
@@ -190,7 +200,10 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
               hoverable (tooltips work) except while this seat is a legal
               target, where the header's full-area target button must win. */}
           <div className={isValidPlayerTarget ? "pointer-events-none" : "pointer-events-auto"}>
-            <LifeTotal playerId={playerId} size="sm" hideLabel />
+            <LifeTotal playerId={playerId} size="sm" hideLabel pop />
+          </div>
+          </div>
+          <LifeBar playerId={playerId} />
           </div>
           <PlayerLatency playerId={playerId} />
           {/* The enclosing identity block is pointer-events-none (so the

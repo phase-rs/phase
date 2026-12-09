@@ -466,7 +466,8 @@
     "creaturesLeft_one": "{{count}} Kreatur übrig",
     "creaturesLeft_few": "{{count}} Kreaturen übrig",
     "creaturesLeft_many": "{{count}} Kreaturen übrig",
-    "creaturesLeft_other": "{{count}} Kreaturen übrig"
+    "creaturesLeft_other": "{{count}} Kreaturen übrig",
+    "surplus": "{{life}} Lebenspunkte, {{surplus}} über dem Startwert"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
