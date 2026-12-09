@@ -131,10 +131,16 @@ describe("useFitSeatZoom", () => {
     container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
     await pass(910);
     const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
-    vi.spyOn(document, "elementFromPoint").mockReturnValue(null);
+    // The press reaches the real button; the cancel lands where nothing is hit, and is still owed to the button.
+    const live = getByTestId("content").querySelector("button")!;
+    const seen: string[] = [];
+    for (const type of ["pointerdown", "pointercancel"]) live.addEventListener(type, (event) => seen.push(event.type));
+    vi.spyOn(document, "elementFromPoint").mockReturnValueOnce(live).mockReturnValue(null);
     const button = hold.querySelector("button")!;
     button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
     button.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true }));
+    await pass(60);
+    expect(seen).toEqual(["pointerdown", "pointercancel"]);
     await pass(60);
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
     expect(getByTestId("content").hasAttribute("data-seat-held")).toBe(false);

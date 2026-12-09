@@ -189,12 +189,17 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       const queue: MouseEvent[] = [];
       let settled = false;
       let ended = false;
+      // Where the press landed: the end of the gesture is owed to it, wherever the finger is by then.
+      let pressed: Element | null = null;
       const replay = (event: MouseEvent) => {
         // The whole picture is out of the hit test, whatever its descendants say about pointer events.
         held.style.display = "none";
-        const target = document.elementFromPoint(event.clientX, event.clientY);
+        const hit = document.elementFromPoint(event.clientX, event.clientY);
         held.style.display = "flex";
-        if (target && !held.contains(target)) {
+        const under = hit && !held.contains(hit) ? hit : null;
+        const target = event.type === "pointercancel" ? pressed ?? under : under ?? (event.type === "pointerup" ? pressed : null);
+        if (event.type === "pointerdown") pressed = under;
+        if (target) {
           if (event.type === "pointerdown") target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
           target.dispatchEvent(new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event));
         }
