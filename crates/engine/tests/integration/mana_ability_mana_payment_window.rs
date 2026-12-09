@@ -2495,3 +2495,476 @@ fn quicksilver_elemental_counts_each_flexible_mana_unit_once() {
         }
     }
 }
+
+const GRELL_PHILOSOPHER: &str = "Aberrant Tinkering — When this creature enters and at the beginning of your upkeep, each Horror you control gains all activated abilities of target artifact an opponent controls until end of turn. You may spend blue mana as though it were mana of any color to activate those abilities.";
+const FIRE_NATION_TURRET: &str = "At the beginning of combat on your turn, up to one target creature gets +2/+0 and gains firebending 2 until end of turn.\n{R}: Put a charge counter on this artifact.\nRemove fifty charge counters from this artifact: It deals 50 damage to any target.";
+const TRANSMOGRANT_ALTAR: &str = "{B}, {T}, Sacrifice a creature: Add {C}{C}{C}.\n{2}, {T}, Sacrifice a creature: Create a 3/3 colorless Zombie artifact creature token. Activate only as a sorcery.";
+
+fn grell_in_hand(scenario: &mut GameScenario) -> ObjectId {
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    scenario
+        .add_creature_to_hand_from_oracle(P0, "Grell Philosopher", 1, 4, GRELL_PHILOSOPHER)
+        .with_subtypes(vec!["Horror", "Wizard"])
+        .from_oracle_text(GRELL_PHILOSOPHER)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 2,
+        })
+        .id()
+}
+
+fn add_test_mana(
+    runner: &mut GameRunner,
+    player: engine::types::PlayerId,
+    source: ObjectId,
+    types: &[ManaType],
+) {
+    use engine::types::mana::ManaUnit;
+    for &kind in types {
+        let _ = runner
+            .state_mut()
+            .add_mana_to_pool(player, ManaUnit::new(kind, source, false, vec![]));
+    }
+}
+
+fn cast_grell_and_target(runner: &mut GameRunner, grell: ObjectId, donor: ObjectId) {
+    use engine::types::ability::TargetRef;
+
+    add_test_mana(
+        runner,
+        P0,
+        grell,
+        &[ManaType::Blue, ManaType::Colorless, ManaType::Colorless],
+    );
+    let card_id = runner.state().objects[&grell].card_id;
+    act(
+        runner,
+        GameAction::CastSpell {
+            object_id: grell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.pass_both_players();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    act(
+        runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(donor)),
+        },
+    );
+    runner.pass_both_players();
+    assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+}
+
+#[test]
+fn grell_philosopher_concession_follows_ordinary_and_inline_granted_abilities() {
+    use engine::game::casting::{activated_ability_definitions, can_activate_ability_now};
+    use engine::game::scenario::P1;
+    use engine::types::ability::Effect;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let horror = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Fetid Horror",
+            1,
+            2,
+            "{B}: This creature gets +1/+1 until end of turn.",
+        )
+        .with_subtypes(vec!["Shade", "Horror"])
+        .id();
+    let grell = grell_in_hand(&mut scenario);
+    let second = grell_in_hand(&mut scenario);
+    let turret = scenario
+        .add_artifact_from_oracle(P1, "Fire Nation Turret", FIRE_NATION_TURRET)
+        .id();
+    let altar = scenario
+        .add_artifact_from_oracle(P1, "Transmogrant Altar", TRANSMOGRANT_ALTAR)
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_library_top(P1, &["Island"]);
+    let mut runner = scenario.build();
+    let native = ability(runner.state(), horror, false);
+    cast_grell_and_target(&mut runner, grell, turret);
+    cast_grell_and_target(&mut runner, second, altar);
+    let definitions = activated_ability_definitions(runner.state(), horror);
+    let turret_index = definitions
+        .iter()
+        .find(|(_, def)| matches!(def.effect.as_ref(), Effect::PutCounter { .. }))
+        .expect("Turret counter ability granted")
+        .0;
+    let altar_index = ability(runner.state(), horror, true);
+    assert!(
+        definitions.iter().any(|(_, def)| def
+            .description
+            .as_deref()
+            .is_some_and(|text| text.contains("Zombie"))),
+        "Altar's second ability is also installed"
+    );
+
+    let activation = |ability_index| GameAction::ActivateAbility {
+        source_id: horror,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    add_test_mana(&mut runner, P0, horror, &[ManaType::Green]);
+    assert_refused(&mut runner, &activation(turret_index));
+    let mut green_only = GameRunner::from_state(runner.state().clone());
+    act(
+        &mut green_only,
+        GameAction::ActivateAbility {
+            source_id: horror,
+            ability_index: altar_index,
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
+    assert!(
+        matches!(&green_only.state().waiting_for, WaitingFor::PayCost {
+        player: P0, kind: PayCostKind::Sacrifice, choices, count: 1, ..
+    } if choices.contains(&grell))
+    );
+    act(
+        &mut green_only,
+        GameAction::SelectCards { cards: vec![grell] },
+    );
+    assert!(matches!(
+        green_only.state().waiting_for,
+        WaitingFor::ManaAbilityManaPayment { player: P0, .. }
+    ));
+    let green_pip = green_only.state().players[P0.0 as usize]
+        .mana_pool
+        .units()
+        .next()
+        .expect("green is in the pool")
+        .pip_id;
+    assert_refused(
+        &mut green_only,
+        &GameAction::SpendPoolMana { pip_id: green_pip },
+    );
+    assert_refused(&mut green_only, &GameAction::PassPriority);
+    assert_eq!(green_only.state().objects[&grell].zone, Zone::Battlefield);
+
+    add_test_mana(&mut runner, P0, horror, &[ManaType::Blue, ManaType::Blue]);
+    assert_refused(&mut runner, &activation(native));
+    let mut spell_attempt = GameRunner::from_state(runner.state().clone());
+    let bolt_card_id = spell_attempt.state().objects[&bolt].card_id;
+    act(
+        &mut spell_attempt,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id: bolt_card_id,
+            targets: vec![second],
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
+    if matches!(
+        spell_attempt.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        act(
+            &mut spell_attempt,
+            GameAction::ChooseTarget {
+                target: Some(engine::types::ability::TargetRef::Object(second)),
+            },
+        );
+    }
+    assert!(matches!(
+        spell_attempt.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let blue_pip = spell_attempt.state().players[P0.0 as usize]
+        .mana_pool
+        .units()
+        .find(|unit| unit.color == ManaType::Blue)
+        .expect("blue is in the pool")
+        .pip_id;
+    assert_refused(
+        &mut spell_attempt,
+        &GameAction::SpendPoolMana { pip_id: blue_pip },
+    );
+    assert!(can_activate_ability_now(
+        runner.state(),
+        P0,
+        horror,
+        turret_index,
+    ));
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: horror,
+            ability_index: turret_index,
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let blue_pip = runner.state().players[P0.0 as usize]
+        .mana_pool
+        .units()
+        .find(|unit| unit.color == ManaType::Blue)
+        .expect("blue is available for the manual payment")
+        .pip_id;
+    act(&mut runner, GameAction::SpendPoolMana { pip_id: blue_pip });
+    act(&mut runner, GameAction::PassPriority);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.pass_both_players();
+    assert_eq!(
+        runner.state().objects[&horror]
+            .counters
+            .get(&CounterType::Generic("charge".into())),
+        Some(&1)
+    );
+    assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+
+    // The first grant survives sacrificing its producer as a cost of the second.
+    assert!(can_activate_ability_now(
+        runner.state(),
+        P0,
+        horror,
+        altar_index
+    ));
+    act(&mut runner, activation(altar_index));
+    assert!(matches!(&runner.state().waiting_for, WaitingFor::PayCost {
+        player: P0, kind: PayCostKind::Sacrifice, choices, count: 1, ..
+    } if choices.contains(&grell)));
+    act(&mut runner, GameAction::SelectCards { cards: vec![grell] });
+    assert_eq!(runner.state().objects[&grell].zone, Zone::Graveyard);
+    let pool = &runner.state().players[P0.0 as usize].mana_pool;
+    assert_eq!(
+        pool.count_where(|unit| unit.color == ManaType::Colorless),
+        3
+    );
+    assert_eq!(pool.count_where(|unit| unit.color == ManaType::Blue), 0);
+    assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+
+    add_test_mana(&mut runner, P0, horror, &[ManaType::Blue]);
+    runner.activate(horror, turret_index).resolve();
+    assert_eq!(
+        runner.state().objects[&horror]
+            .counters
+            .get(&CounterType::Generic("charge".into())),
+        Some(&2)
+    );
+
+    runner.advance_to_end_step();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        runner.declare_attackers(&[]).expect("skip combat");
+        runner.advance_to_end_step();
+    }
+    assert_eq!(runner.state().phase, Phase::End);
+    runner.pass_both_players();
+    assert_ne!(
+        runner.state().active_player,
+        P0,
+        "the granting turn reached cleanup"
+    );
+    assert_eq!(
+        activated_ability_definitions(runner.state(), horror).len(),
+        1
+    );
+}
+
+#[test]
+fn grell_philosopher_does_not_enroll_an_identical_grant_from_another_source() {
+    use engine::game::casting::{activated_ability_definitions, can_activate_ability_now};
+    use engine::game::scenario::P1;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let kraj = scenario.add_creature_from_oracle(P0, "Experiment Kraj", 4, 6,
+        "Experiment Kraj has all activated abilities of each other creature with a +1/+1 counter on it.\n{T}: Put a +1/+1 counter on target creature.")
+        .with_subtypes(vec!["Ooze", "Mutant", "Horror"])
+        .id();
+    let donor = scenario.add_creature_from_oracle(P1, "Furnace Hellkite", 5, 5,
+        "Affinity for artifacts (This spell costs {1} less to cast for each artifact you control.)\nFlying\n{R}: This creature gets +1/+0 until end of turn.")
+        .as_artifact_creature()
+        .with_subtypes(vec!["Dragon"])
+        .id();
+    scenario.with_counter(donor, CounterType::Plus1Plus1, 1);
+    scenario.add_artifact_from_oracle(P1, "Transmogrant Altar", TRANSMOGRANT_ALTAR);
+    let grell = grell_in_hand(&mut scenario);
+    let mut runner = scenario.build();
+    cast_grell_and_target(&mut runner, grell, donor);
+    let copies: Vec<_> = activated_ability_definitions(runner.state(), kraj)
+        .into_iter()
+        .filter(|(_, def)| {
+            def.description
+                .as_deref()
+                .is_some_and(|text| text.contains("gets +1/+0"))
+        })
+        .collect();
+    assert_eq!(
+        copies.len(),
+        2,
+        "both identical grant bodies remain addressable"
+    );
+    let (qualified, unqualified): (Vec<_>, Vec<_>) = copies
+        .into_iter()
+        .partition(|(_, def)| def.activation_mana_spend_concession.is_some());
+    assert_eq!(qualified.len(), 1);
+    assert_eq!(unqualified.len(), 1);
+    let qualified = qualified[0].0;
+    let unqualified = unqualified[0].0;
+    add_test_mana(&mut runner, P0, kraj, &[ManaType::Blue]);
+    assert!(!can_activate_ability_now(
+        runner.state(),
+        P0,
+        kraj,
+        unqualified
+    ));
+    assert_refused(
+        &mut runner,
+        &GameAction::ActivateAbility {
+            source_id: kraj,
+            ability_index: unqualified,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    runner.activate(kraj, qualified).resolve();
+    assert_eq!(runner.state().objects[&kraj].power, Some(5));
+    assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+}
+
+#[test]
+fn grell_philosopher_concession_keeps_the_original_beneficiary_after_control_changes() {
+    use engine::game::casting::can_activate_ability_now;
+    use engine::game::scenario::P1;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let horror = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Fetid Horror",
+            1,
+            2,
+            "{B}: This creature gets +1/+1 until end of turn.",
+        )
+        .with_subtypes(vec!["Shade", "Horror"])
+        .id();
+    let grell = grell_in_hand(&mut scenario);
+    let turret = scenario
+        .add_artifact_from_oracle(P1, "Fire Nation Turret", FIRE_NATION_TURRET)
+        .id();
+    scenario.add_artifact_from_oracle(P1, "Transmogrant Altar", TRANSMOGRANT_ALTAR);
+    let turn_against = scenario.add_spell_to_hand_from_oracle(
+        P1,
+        "Turn Against",
+        true,
+        "Devoid (This card has no color.)\nGain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.",
+    ).with_mana_cost(ManaCost::Cost {
+        shards: vec![ManaCostShard::Red],
+        generic: 4,
+    }).id();
+    let path = scenario
+        .add_land_from_oracle(
+            P0,
+            "Homeward Path",
+            "{T}: Add {C}.\n{T}: Each player gains control of all creatures they own.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    cast_grell_and_target(&mut runner, grell, turret);
+    let incarnation = runner.state().objects[&horror].incarnation;
+    let grant_index = runner.state().objects[&horror]
+        .abilities
+        .iter()
+        .position(|def| {
+            matches!(
+                def.effect.as_ref(),
+                engine::types::ability::Effect::PutCounter { .. }
+            )
+        })
+        .expect("Turret's colored activation");
+    act(&mut runner, GameAction::PassPriority);
+    add_test_mana(
+        &mut runner,
+        P1,
+        turn_against,
+        &[
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    runner.cast(turn_against).target_object(horror).resolve();
+    assert_eq!(runner.state().objects[&horror].controller, P1);
+    assert_eq!(runner.state().objects[&horror].incarnation, incarnation);
+    act(&mut runner, GameAction::PassPriority);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    add_test_mana(&mut runner, P1, horror, &[ManaType::Blue]);
+    assert!(!can_activate_ability_now(
+        runner.state(),
+        P1,
+        horror,
+        grant_index
+    ));
+    assert_refused(
+        &mut runner,
+        &GameAction::ActivateAbility {
+            source_id: horror,
+            ability_index: grant_index,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    add_test_mana(&mut runner, P1, horror, &[ManaType::Red]);
+    runner.activate(horror, grant_index).resolve();
+    assert_eq!(
+        runner.state().objects[&horror]
+            .counters
+            .get(&CounterType::Generic("charge".into())),
+        Some(&1)
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let return_index = ability(runner.state(), path, false);
+    runner.activate(path, return_index).resolve();
+    assert_eq!(runner.state().objects[&horror].controller, P0);
+    assert_eq!(runner.state().objects[&horror].incarnation, incarnation);
+    add_test_mana(&mut runner, P0, horror, &[ManaType::Blue]);
+    runner.activate(horror, grant_index).resolve();
+    assert_eq!(
+        runner.state().objects[&horror]
+            .counters
+            .get(&CounterType::Generic("charge".into())),
+        Some(&2)
+    );
+    assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+}

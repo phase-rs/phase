@@ -496,8 +496,7 @@ fn finalize_loyalty_activation(
         pw_id,
         &cost,
         Some(ability_index),
-        &mut resolved.context.cost_removed_counter_amount,
-        &mut resolved.context.loyalty_counters_removed,
+        &mut resolved.context,
         events,
     )? {
         super::casting::PaymentOutcome::Paid => {

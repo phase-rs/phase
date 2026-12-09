@@ -311,6 +311,8 @@ pub enum PaymentContext<'a> {
         /// restriction allows. This is checked before unit restrictions so an
         /// as-though payment permission cannot bypass it.
         mana_color_constraint: ActivationManaColorConstraint,
+        /// CR 609.4b: The payment rider of the exact activated grant.
+        granted_mana_spending: Option<crate::types::ability::GrantedActivationManaSpending>,
     },
     /// Payment for a cost during spell or ability resolution. Current
     /// restriction variants name spell-casting or ability-activation use, so
@@ -347,7 +349,7 @@ impl PaymentContext<'_> {
 /// being paid (for example, "Spend only mana of the chosen color to activate
 /// this ability"). This is an AND gate on the actual `ManaUnit::color`, not a
 /// conversion of the mana's type and not an as-though permission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ActivationManaColorConstraint {
     /// The ability has no color-specific activation-payment rider.
     #[default]
@@ -975,7 +977,7 @@ impl ManaRestriction {
                 source_types,
                 source_subtypes,
                 ability_tag,
-                mana_color_constraint: _,
+                ..
             } => self.allows_activation(source_types, source_subtypes, *ability_tag),
             PaymentContext::Effect => match self {
                 ManaRestriction::CannotCastSpellFromZone(_) => true,
@@ -2823,6 +2825,7 @@ mod tests {
             source_types: &source_types,
             source_subtypes: &source_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Effect));
@@ -3200,12 +3203,14 @@ mod tests {
             source_types: &["Creature".to_string()],
             source_subtypes: &["Human".to_string()],
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(restriction.allows(&PaymentContext::Activation {
             source_types: &["Land".to_string()],
             source_subtypes: &[],
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
     }
@@ -3258,12 +3263,14 @@ mod tests {
             source_types: &artifact_types,
             source_subtypes: &no_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Activation {
             source_types: &creature_types,
             source_subtypes: &no_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Effect));
@@ -3360,6 +3367,7 @@ mod tests {
             source_types: &["Creature".to_string()],
             source_subtypes: &[],
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Effect));
@@ -3391,6 +3399,7 @@ mod tests {
             source_types: &["Creature".to_string()],
             source_subtypes: &[],
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Effect));

@@ -2835,17 +2835,20 @@ fn activation_tap_mana_exclusions(
     let reach = super::mana_sources::player_mana_ability_reach(state, player);
     let all_interact = reach.other_objects != super::mana_sources::OtherObjectUse::None
         || reach.production == super::mana_sources::ProductionAmount::BoardDependent;
-    let activation_context = super::casting::activation_payment_context(
+    let activation_context = super::casting::pending_activation_payment_context(state, pending);
+    let activation_ctx = activation_context.as_payment_context();
+    let permission = super::casting::player_mana_spend_permission_for_payment(
         state,
-        pending.object_id,
-        pending.activation_ability_index,
+        player,
+        Some(pending.object_id),
+        Some(&activation_ctx),
     );
     let pool_can_pay = mana_payment::select_mana_payment(
         &state.players[player.0 as usize].mana_pool,
         mana,
         None,
-        Some(&activation_context.as_payment_context()),
-        None,
+        Some(&activation_ctx),
+        permission,
         None,
         crate::types::mana::LifePaymentColors::EMPTY,
         &[],
@@ -2868,12 +2871,12 @@ fn activation_tap_mana_exclusions(
         &|held| {
             let excluded: HashSet<_> = held.iter().map(|(id, _)| *id).collect();
             if !pool_can_pay
-                && !super::casting::can_pay_ability_mana_cost_after_auto_tap_excluding(
-                    state,
+                && !super::casting::can_pay_mana_cost_after_auto_tap_with_context(
+                    state.clone(),
                     player,
-                    pending.object_id,
-                    pending.activation_ability_index,
+                    Some(pending.object_id),
                     mana,
+                    Some(&activation_ctx),
                     &excluded,
                 )
             {
@@ -6257,8 +6260,7 @@ fn finish_selected_return_to_hand_after_automatic(
             pending.object_id,
             &cost,
             Some(ability_index),
-            &mut pending.ability.context.cost_removed_counter_amount,
-            &mut pending.ability.context.loyalty_counters_removed,
+            &mut pending.ability.context,
             events,
         )? {
             super::casting::PaymentOutcome::Paid => {}
@@ -8166,8 +8168,7 @@ pub(crate) fn handle_sacrifice_for_cost(
                 pending.object_id,
                 &source_legs,
                 pending.activation_ability_index,
-                &mut pending.ability.context.cost_removed_counter_amount,
-                &mut pending.ability.context.loyalty_counters_removed,
+                &mut pending.ability.context,
                 events,
             )? {
                 super::casting::PaymentOutcome::Paid => {}
@@ -8733,8 +8734,7 @@ pub(crate) fn handle_return_to_hand_for_cost(
                     pending.object_id,
                     &cost,
                     Some(ability_index),
-                    &mut pending.ability.context.cost_removed_counter_amount,
-                    &mut pending.ability.context.loyalty_counters_removed,
+                    &mut pending.ability.context,
                     events,
                 )? {
                     super::casting::PaymentOutcome::Paid => {}
@@ -9095,8 +9095,7 @@ fn finish_counter_cost_payment(
                 pending.object_id,
                 &cost,
                 Some(ability_index),
-                &mut pending.ability.context.cost_removed_counter_amount,
-                &mut pending.ability.context.loyalty_counters_removed,
+                &mut pending.ability.context,
                 events,
             )? {
                 super::casting::PaymentOutcome::Paid => {}
@@ -10119,11 +10118,7 @@ pub(crate) fn finish_activated_ability_at_payment_boundary(
 
     if !pending.cost.is_without_paying_mana() {
         return super::casting::finalize_pending_activation_mana_payment(
-            state,
-            player,
-            pending,
-            ability_index,
-            events,
+            state, player, pending, events,
         );
     }
 
@@ -10688,8 +10683,7 @@ fn surface_next_interactive_activation_cost_leg(
                     source_id,
                     &tier_one,
                     ability_index,
-                    &mut pending.ability.context.cost_removed_counter_amount,
-                    &mut pending.ability.context.loyalty_counters_removed,
+                    &mut pending.ability.context,
                     events,
                 )? {
                     super::casting::PaymentOutcome::Paid => {}
@@ -11741,8 +11735,7 @@ pub(super) fn push_activated_ability_to_stack(
                 source_id,
                 cost,
                 Some(ability_index),
-                &mut resolved.context.cost_removed_counter_amount,
-                &mut resolved.context.loyalty_counters_removed,
+                &mut resolved.context,
                 events,
             )?
         {
@@ -21139,10 +21132,9 @@ fn auto_tap_mana_sources_inner(
                 };
                 if let Some(sub_cost) = sub_cost {
                     let prepared_parent = prepared.cost_parent();
-                    let activation_context = super::casting::activation_payment_context(
+                    let activation_context = super::casting::pending_mana_ability_payment_context(
                         state,
-                        option.object_id,
-                        Some(idx),
+                        &prepared_parent.pending,
                     );
                     let activation_ctx = activation_context.as_payment_context();
                     auto_tap_mana_sources_inner(
@@ -23665,7 +23657,7 @@ fn finalize_mana_payment_with_resume(
             {
                 return Ok(waiting);
             }
-        } else if let Some(ability_index) = pending_ref.activation_ability_index {
+        } else if pending_ref.activation_ability_index.is_some() {
             let excluded_sources = pending_ref
                 .activation_cost
                 .as_ref()
@@ -23677,7 +23669,7 @@ fn finalize_mana_payment_with_resume(
                 })
                 .unwrap_or_default();
             let activation_context =
-                super::casting::activation_payment_context(state, source_id, Some(ability_index));
+                super::casting::pending_activation_payment_context(state, pending_ref);
             let activation_ctx = activation_context.as_payment_context();
             if let Some(waiting) = maybe_pause_for_phyrexian_choice(
                 state,
@@ -23836,6 +23828,7 @@ fn finalize_mana_payment_with_resume(
                     None,
                     &mana_resume,
                     manual_payment.is_some(),
+                    &pending,
                 )? {
                     super::casting::ManaCostPayment::Paid(()) => {}
                     super::casting::ManaCostPayment::Paused {
@@ -24284,6 +24277,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                     None,
                     &mana_resume,
                     manual_payment.is_some(),
+                    &pending,
                 )? {
                     super::casting::ManaCostPayment::Paid(()) => {}
                     super::casting::ManaCostPayment::Paused {
@@ -24889,9 +24883,9 @@ fn manual_activation_phyrexian_prompt(
     let Some(pending) = state.pending_cast.as_deref() else {
         return Ok(None);
     };
-    let Some(ability_index) = pending.activation_ability_index else {
+    if pending.activation_ability_index.is_none() {
         return Ok(None);
-    };
+    }
     // A root whose mana is already paid has no Phyrexian payment left to make.
     if pending.cost.is_without_paying_mana()
         || pending
@@ -24911,8 +24905,7 @@ fn manual_activation_phyrexian_prompt(
         .as_ref()
         .map(|cost| super::casting::ability_mana_payment_excluded_sources(cost, source_id))
         .unwrap_or_default();
-    let activation_context =
-        super::casting::activation_payment_context(state, source_id, Some(ability_index));
+    let activation_context = super::casting::pending_activation_payment_context(state, pending);
     let activation_ctx = activation_context.as_payment_context();
     let announced_life = |shard_index: usize| {
         native.iter().any(|record| {

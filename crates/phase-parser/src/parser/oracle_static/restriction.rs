@@ -4467,18 +4467,16 @@ fn strip_self_reference(lower: &str) -> Option<&str> {
 }
 
 fn parse_activation_spend_prefix(input: &str) -> OracleResult<'_, Option<ManaType>> {
-    let (input, _) = opt(tag("you may ")).parse(input)?;
-    let (input, _) = tag("spend ").parse(input)?;
-    let (input, input_type) = opt(nom::sequence::terminated(
-        alt((
-            value(ManaType::Colorless, tag("colorless")),
-            nom::combinator::map(nom_primitives::parse_color, ManaType::from),
-        )),
-        tag(" "),
-    ))
+    let (input, concession) = preceded(
+        opt(tag("you may ")),
+        super::oracle_effect::parse_typed_mana_spend_concession,
+    )
     .parse(input)?;
-    let (input, _) = tag("mana as though it were mana of any color to ").parse(input)?;
-    Ok((input, input_type))
+    if concession.permission != crate::types::ability::ManaSpendPermission::AnyColor {
+        return Err(crate::parser::oracle_nom::error::oracle_err(input));
+    }
+    let (input, _) = tag(" to ").parse(input)?;
+    Ok((input, concession.input_type))
 }
 
 pub(crate) fn is_activation_spend_static(lower: &str) -> bool {

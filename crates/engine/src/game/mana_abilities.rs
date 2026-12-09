@@ -643,6 +643,11 @@ pub(super) fn prepare_mana_ability_excluding(
         ability_index,
         rules_execution_node,
         ability_snapshot: Some(ability_def.clone()),
+        granted_activation_payment: super::casting::snapshot_granted_activation_payment(
+            state,
+            source_id,
+            ability_def,
+        ),
         announced_source_incarnation,
         // CR 602.2a + CR 602.5c: same announcement capture as the manual
         // path above — the resolved def is live here, before any cost.
@@ -1594,6 +1599,8 @@ fn begin_mana_ability_activation(
     // before the inline sub-chain resolves; the source-subject condition gate
     // must read this epoch's exit last-known information instead.
     let announced_source_incarnation = Some(source.incarnation);
+    let granted_activation_payment =
+        super::casting::snapshot_granted_activation_payment(state, source_id, ability_def);
     let rules_execution_node = Some(state.begin_activated_mana_journal_node(source_id));
     advance_mana_ability_activation(
         state,
@@ -1603,6 +1610,7 @@ fn begin_mana_ability_activation(
             ability_index: Some(ability_index),
             rules_execution_node,
             ability_snapshot: Some(ability_def.clone()),
+            granted_activation_payment,
             announced_source_incarnation,
             // CR 602.2a + CR 602.5c: capture the usage key at this same
             // announcement — the resolved def is live here, before any cost
@@ -3301,11 +3309,8 @@ pub(super) fn advance_mana_ability_activation(
                     pending_mana_ability: Box::new(pending),
                 });
             }
-            let activation_context = super::casting::activation_payment_context(
-                state,
-                pending.source_id,
-                pending.ability_index,
-            );
+            let activation_context =
+                super::casting::pending_mana_ability_payment_context(state, &pending);
             let activation_ctx = activation_context.as_payment_context();
             let plans = enumerate_hybrid_payment_plans(state, &pending, sub_cost, &activation_ctx);
             match plans.len() {
@@ -3315,12 +3320,12 @@ pub(super) fn advance_mana_ability_activation(
                         .suspended_chain()
                         .map(|begun| begun.source_id)
                         .collect();
-                    !super::casting::can_pay_ability_mana_cost_after_auto_tap_excluding(
-                        state,
+                    !super::casting::can_pay_mana_cost_after_auto_tap_with_context(
+                        state.clone(),
                         pending.player,
-                        pending.source_id,
-                        pending.ability_index,
+                        Some(pending.source_id),
                         sub_cost,
+                        Some(&activation_ctx),
                         &excluded_sources,
                     )
                 } =>
@@ -3415,8 +3420,7 @@ pub(crate) fn confirm_manual_mana_ability_payment(
     let sub_cost = pending_mana_sub_cost(state, &pending)?.ok_or_else(|| {
         EngineError::InvalidAction("This mana ability has no mana cost to pay".to_string())
     })?;
-    let activation_context =
-        super::casting::activation_payment_context(state, pending.source_id, pending.ability_index);
+    let activation_context = super::casting::pending_mana_ability_payment_context(state, &pending);
     let plans = enumerate_hybrid_payment_plans(
         state,
         &pending,
@@ -6401,8 +6405,12 @@ fn pay_mana_sub_cost(
     // pool's restriction-blind `pay_cost`. Without this, activation-only
     // mana (e.g. Heart of Ramos) would silently pay through for the {R} half
     // of a hypothetical "{R}: Add {G}{G}" mana ability.
-    let activation_context =
-        super::casting::activation_payment_context(state, source_id, ability_index);
+    let activation_context = match parent {
+        Some(parent) => {
+            super::casting::pending_mana_ability_payment_context(state, &parent.pending)
+        }
+        None => super::casting::activation_payment_context(state, source_id, ability_index),
+    };
     let ctx = activation_context.as_payment_context();
     state.restamp_pool_pip_ids(player);
     let spent = select_cost_with_plan(
@@ -10072,6 +10080,7 @@ mod tests {
             source_types: &non_elemental_types,
             source_subtypes: &non_elemental_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: crate::types::mana::ActivationManaColorConstraint::Unrestricted,
         };
         let mut pool_clone2 = pool.clone();
@@ -10087,6 +10096,7 @@ mod tests {
             source_types: &non_elemental_types,
             source_subtypes: &elemental_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: crate::types::mana::ActivationManaColorConstraint::Unrestricted,
         };
         assert!(
@@ -13890,6 +13900,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -13996,6 +14007,7 @@ mod tests {
             player: PlayerId(0),
             source_id: source,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             ability_index: Some(0),
@@ -14215,6 +14227,7 @@ mod tests {
                 ability_index: Some(0),
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,
@@ -14454,6 +14467,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -14566,6 +14580,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -15710,6 +15725,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -16639,6 +16655,7 @@ mod tests {
             player,
             source_id: land,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             ability_index: Some(0),
@@ -17094,6 +17111,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -17665,6 +17683,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -17744,6 +17763,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Black)),
@@ -17881,6 +17901,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Green)),
@@ -17953,6 +17974,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Red)),
@@ -18119,6 +18141,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Green)),

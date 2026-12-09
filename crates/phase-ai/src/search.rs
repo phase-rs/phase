@@ -19841,6 +19841,7 @@ mod tests {
                     ability_index: Some(0),
                     rules_execution_node: None,
                     ability_snapshot: Some(ability),
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,

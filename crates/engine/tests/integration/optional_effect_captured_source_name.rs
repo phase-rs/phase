@@ -276,6 +276,7 @@ fn face_down_source_name_is_redacted_from_the_parked_mana_resume() {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,

@@ -5785,6 +5785,7 @@ fn snow_pool_z_hybrid_context_generic_and_quality_controls() {
             source_types: &[],
             source_subtypes: &[],
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         },
     ];

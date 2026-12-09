@@ -1423,6 +1423,7 @@ pub fn resolve(
                         &crate::game::costs::PaymentScope::Activation {
                             excluded_sources: &HashSet::new(),
                             ability_index: None,
+                            grant_payment: None,
                         },
                     )
                 })

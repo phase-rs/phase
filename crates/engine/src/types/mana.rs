@@ -1678,6 +1678,7 @@ mod tests {
             source_types: &source_types,
             source_subtypes: &source_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Only(ManaColor::Red),
         };
         let mut pool = ManaPool::from_units(vec![

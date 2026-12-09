@@ -43997,15 +43997,39 @@ fn parse_any_mana_word(input: &str) -> OracleResult<'_, ManaSpendPermission> {
 /// single kind of mana and is reported as `ManaSpendRider::SingleKind`. The
 /// rider fold and `mana_spend_concession_is_single_kind` (the standalone gap)
 /// both classify through this, so a single-kind subject is never widened.
+pub(crate) fn parse_typed_mana_spend_concession(
+    input: &str,
+) -> OracleResult<'_, crate::types::ability::ManaSpendConcession> {
+    use crate::types::mana::ManaType;
+    let (input, _) = tag("spend ").parse(input)?;
+    let (input, input_type) = opt(terminated(
+        alt((
+            value(ManaType::Colorless, tag("colorless")),
+            map(nom_primitives::parse_color, ManaType::from),
+        )),
+        tag(" "),
+    ))
+    .parse(input)?;
+    let (input, _) = tag("mana as though it were mana of any ").parse(input)?;
+    let (input, permission) = parse_any_mana_word(input)?;
+    Ok((
+        input,
+        crate::types::ability::ManaSpendConcession {
+            input_type,
+            permission,
+        },
+    ))
+}
+
 fn parse_spend_as_though_any_mana(input: &str) -> OracleResult<'_, ManaSpendRider> {
     alt((
-        map(
-            preceded(
-                tag("spend mana as though it were mana of any "),
-                parse_any_mana_word,
-            ),
-            ManaSpendRider::Concession,
-        ),
+        map(parse_typed_mana_spend_concession, |concession| {
+            if concession.input_type.is_some() {
+                ManaSpendRider::SingleKind
+            } else {
+                ManaSpendRider::Concession(concession.permission)
+            }
+        }),
         value(
             ManaSpendRider::SingleKind,
             (
@@ -44049,6 +44073,18 @@ pub(crate) fn try_parse_mana_spend_rider(text: &str) -> Option<ManaSpendRider> {
         .parse(trimmed)
         .ok()?;
     Some(rider)
+}
+
+fn try_parse_granted_activation_mana_spend_rider(
+    lower: &str,
+) -> Option<crate::types::ability::ManaSpendConcession> {
+    all_consuming(terminated(
+        preceded(tag("you may "), parse_typed_mana_spend_concession),
+        (tag(" to activate those abilities"), opt(tag("."))),
+    ))
+    .parse(lower.trim())
+    .ok()
+    .map(|(_, concession)| concession)
 }
 
 /// CR 118.14 + CR 609.4b: the rider grammar `try_parse_mana_spend_rider` reads,
@@ -54753,7 +54789,10 @@ fn parse_effect_chain_ir_body(
     // released its successor (see `settle_trailing_guard`).
     let mut pending_trailing_guard: Option<usize> = None;
     let mut trailing_guard_released = false;
+    let mut previous_chunk_start = builder.clauses().len();
     'chunks: for (chunk_idx, chunk) in chunks.iter().enumerate() {
+        let clauses_before_previous_chunk =
+            std::mem::replace(&mut previous_chunk_start, builder.clauses().len());
         // CR 608.2c: consume before every early exit. Only a successfully
         // completed compound continuation below may carry this pin again.
         let pending_compound_owner_seed = compound_owner_seed.take();
@@ -55205,6 +55244,38 @@ fn parse_effect_chain_ir_body(
                     .is_optional(is_optional)
                     .push();
                 continue;
+            }
+        }
+
+        // CR 609.4b: "those abilities" refers to the immediately preceding
+        // grant in this ability. Keep the rider's provenance without emitting
+        // a separate instruction or changing the grant's target structure.
+        if let (Some(concession), Some([prior])) = (
+            try_parse_granted_activation_mana_spend_rider(&normalized_text.to_lowercase()),
+            builder
+                .clauses_mut()
+                .get_mut(clauses_before_previous_chunk..),
+        ) {
+            match &mut prior.parsed.effect {
+                Effect::GainActivatedAbilitiesOfTarget {
+                    mana_spend_concession: rider @ None,
+                    ..
+                } if matches!(prior.boundary, Some(ClauseBoundary::Sentence))
+                    && matches!(prior.disposition, ClauseDisposition::Emit { .. })
+                    && prior.parsed.sub_ability.is_none() =>
+                {
+                    *rider = Some(concession);
+                    builder
+                        .clause(
+                            normalized_text,
+                            placeholder_parsed_clause("mana_spend_rider_placeholder"),
+                            chunk.boundary_after,
+                            ClauseDisposition::Continue { continuation: None },
+                        )
+                        .push();
+                    continue;
+                }
+                _ => {}
             }
         }
 

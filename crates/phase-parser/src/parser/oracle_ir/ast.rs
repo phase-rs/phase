@@ -4198,6 +4198,7 @@ mod duration_distribution_tests_7923 {
             target: TargetFilter::Any,
             recipient: TargetFilter::SelfRef,
             scope: GrantedAbilityScope::ActivatedOnly,
+            mana_spend_concession: None,
             duration,
         }
     }

@@ -16607,6 +16607,10 @@ pub struct PendingManaAbility {
     /// chosen-color resume can resolve from LKI even when `source_id` is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_snapshot: Option<AbilityDefinition>,
+    /// CR 605.3b + CR 609.4b: The frozen payment context for an announced grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_activation_payment:
+        Option<Box<crate::types::ability::GrantedActivationPaymentSnapshot>>,
     /// CR 400.7 + CR 602.2a + CR 605.3b: the source's incarnation captured at
     /// this mana ability's announcement — before any cost is paid (CR 601.2h).
     /// A mana ability resolves inline rather than through the stack, but its
@@ -62359,6 +62363,7 @@ mod tests {
                         ability_index: None,
                         rules_execution_node: None,
                         ability_snapshot: None,
+                        granted_activation_payment: None,
                         announced_source_incarnation: None,
                         announced_usage_key: None,
                         color_override: None,
@@ -62478,6 +62483,7 @@ mod tests {
                     ability_index: None,
                     rules_execution_node: None,
                     ability_snapshot: None,
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -70038,6 +70044,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ability_index: Some(0),
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,
@@ -75105,6 +75112,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     ability_index: None,
                     rules_execution_node: None,
                     ability_snapshot: None,
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -75370,6 +75378,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             ability_index: Some(1),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: Some(3),
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Blue)),
@@ -75463,6 +75472,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -81164,6 +81174,7 @@ mod restored_exact_attack_authority_tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -82667,6 +82678,7 @@ mod announcement_in_flight_recipient_tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,

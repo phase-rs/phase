@@ -6141,6 +6141,46 @@ pub enum ManaSpendPermission {
     AnyTypeOrColor,
 }
 
+/// CR 609.4b: Physical input and allowed substitution for a payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ManaSpendConcession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_type: Option<crate::types::mana::ManaType>,
+    pub permission: ManaSpendPermission,
+}
+
+/// CR 113.2c + CR 613.1f: One activated ability installed by a resolving grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ActivatedAbilityGrant {
+    pub transient_id: u64,
+    pub mod_index: usize,
+    pub recipient: ObjectIncarnationRef,
+    pub beneficiary: PlayerId,
+}
+
+/// CR 602.2a + CR 609.4b: The exact announced grant and its payment rider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedActivationManaSpending {
+    pub grant: ActivatedAbilityGrant,
+    pub concession: ManaSpendConcession,
+}
+
+impl AbilityDefinition {
+    /// CR 400.7: Validate the recipient against the activation's announcement epoch.
+    pub fn granted_activation_mana_spending(
+        &self,
+        source: ObjectIncarnationRef,
+    ) -> Option<GrantedActivationManaSpending> {
+        let grant = self
+            .activated_ability_grant
+            .filter(|grant| grant.recipient == source)?;
+        Some(GrantedActivationManaSpending {
+            grant,
+            concession: self.activation_mana_spend_concession?,
+        })
+    }
+}
+
 impl ManaSpendPermission {
     /// CR 118.14 + CR 609.4b: May any mana pay a `required` mana type under this
     /// permission? "Any type" includes colorless (CR 106.1b); "any color" does
@@ -26399,6 +26439,9 @@ pub enum Effect {
         /// `AllOther` (Symbiote's "this card's OTHER abilities").
         #[serde(default)]
         scope: GrantedAbilityScope,
+        /// CR 609.4b: A payment concession for precisely the abilities this effect grants.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mana_spend_concession: Option<ManaSpendConcession>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration: Option<Duration>,
     },
@@ -40112,6 +40155,10 @@ pub struct AbilityDefinition {
     /// CR 106.6: Mana-color payment riders attached to this activated ability.
     /// `None` has the legacy unrestricted meaning.
     pub activation_mana_payment_restriction: Option<ActivationManaPaymentRestriction>,
+    /// CR 609.4b: Rider carried from the resolving grant to its installed ability.
+    pub activation_mana_spend_concession: Option<ManaSpendConcession>,
+    /// CR 113.2c: The independent ability instance installed by layer 6.
+    pub activated_ability_grant: Option<ActivatedAbilityGrant>,
     /// CR 602.2a: Who may begin to activate this ability. `None` = only the
     /// permanent's controller. `Some(All)` = any player. `Some(Opponent)` =
     /// only opponents of the permanent's controller.
@@ -40597,6 +40644,10 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     activation_mana_payment_restriction: &'a Option<ActivationManaPaymentRestriction>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    activation_mana_spend_concession: &'a Option<ManaSpendConcession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activated_ability_grant: &'a Option<ActivatedAbilityGrant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     activator_filter: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     activation_zone: &'a Option<Zone>,
@@ -40695,6 +40746,8 @@ impl Serialize for AbilityDefinition {
             target_prompt,
             activation_restrictions,
             activation_mana_payment_restriction,
+            activation_mana_spend_concession,
+            activated_ability_grant,
             activator_filter,
             activation_zone,
             ability_tag,
@@ -40754,6 +40807,8 @@ impl Serialize for AbilityDefinition {
             target_prompt,
             activation_restrictions,
             activation_mana_payment_restriction,
+            activation_mana_spend_concession,
+            activated_ability_grant,
             activator_filter,
             activation_zone,
             ability_tag,
@@ -40863,6 +40918,10 @@ struct AbilityDefinitionDe {
     activation_restrictions: Vec<ActivationRestriction>,
     #[serde(default)]
     activation_mana_payment_restriction: Option<ActivationManaPaymentRestriction>,
+    #[serde(default)]
+    activation_mana_spend_concession: Option<ManaSpendConcession>,
+    #[serde(default)]
+    activated_ability_grant: Option<ActivatedAbilityGrant>,
     #[serde(default)]
     activator_filter: Option<PlayerFilter>,
     #[serde(default)]
@@ -40982,6 +41041,8 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             target_prompt: de.target_prompt,
             activation_restrictions,
             activation_mana_payment_restriction: de.activation_mana_payment_restriction,
+            activation_mana_spend_concession: de.activation_mana_spend_concession,
+            activated_ability_grant: de.activated_ability_grant,
             activator_filter: de.activator_filter,
             activation_zone: de.activation_zone,
             ability_tag: de.ability_tag,
@@ -41425,6 +41486,8 @@ impl AbilityDefinition {
             target_prompt: None,
             activation_restrictions: Vec::new(),
             activation_mana_payment_restriction: None,
+            activation_mana_spend_concession: None,
+            activated_ability_grant: None,
             activator_filter: None,
             activation_zone: None,
             ability_tag: None,
