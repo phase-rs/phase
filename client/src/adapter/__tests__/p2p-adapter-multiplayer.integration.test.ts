@@ -1695,6 +1695,7 @@ it.each([
   "keeps the next match after host pod entry", "keeps the next match after native pod entry",
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
   "expires after an on-time proof when pod entry shows the host left",
+  "keeps the completed pod displayed after responder expiry",
 ] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
     vi.stubGlobal("Worker", class {
@@ -1736,12 +1737,13 @@ it.each([
     const proofMargin = proofWindow / 3;
     const hostLeftBeforeEntry = scenario === "expires after an on-time proof when pod entry shows the host left";
     const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
+    const completesBeforeEntry = scenario === "keeps the completed pod displayed after responder expiry";
     const offlineEntry = scenario === "keeps the next match after offline guest pod entry";
     const explicitEntry = offlineEntry || scenario === "keeps the next match after guest pod entry" ? "guest"
       : scenario === "keeps the next match after host pod entry" ? "host"
       : scenario === "keeps the next match after native pod entry" ? "native"
       : null;
-    const skipsPodPage = explicitEntry !== null || scenario === "expires without a pod visit" || holdsProof;
+    const skipsPodPage = explicitEntry !== null || completesBeforeEntry || scenario === "expires without a pod visit" || holdsProof;
     const { browserOnline } = useConnectivityStore.getState();
     try {
       await host.initialize();
@@ -1842,6 +1844,27 @@ it.each([
       unblockRead?.();
       await vi.waitFor(() => expect(page?.getByTestId("pod-route")).toBeInTheDocument());
       expect(subscribeMatch).toHaveBeenCalledOnce();
+      if (completesBeforeEntry) {
+        page.unmount();
+        await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+          type: "draft_state_update", view: { ...matchHostView, status: "Complete" },
+        }));
+        await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
+          role: "guest", seatIndex: 2, phase: "complete",
+        }));
+        page = render(createElement(MemoryRouter, { initialEntries: ["/draft-pod"] },
+          createElement(Routes, {},
+            createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
+          ),
+        ));
+        expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
+        await act(async () => { await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1); });
+        expect(destroyMatch).toHaveBeenCalledOnce();
+        expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
+        expect(destroyPod).not.toHaveBeenCalled();
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", seatIndex: 2, phase: "complete" });
+        return;
+      }
       if (explicitEntry) {
         // The first redirect unmounted GamePage before the automatic pod
         // destination mounted. Open an explicit entry on that tab.
