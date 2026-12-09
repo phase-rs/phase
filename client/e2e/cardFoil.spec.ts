@@ -652,7 +652,12 @@ test("foil layers align with a centered preview image at a nonzero offset", asyn
   for (const recipe of ["fracture", "surge"] as const) {
     const index = cards.findIndex((card) => card.recipe === recipe);
     const card = cards[index];
-    await boardImage(page, index).hover();
+    // Hover the loaded board image, not the art fallback that can precede it:
+    // the fallback's label can be a sliver of a card whose layout then moves
+    // out from under the pointer, closing the preview.
+    const source = boardImage(page, index);
+    await expectExactImage(source, card);
+    await source.hover();
     const image = page.locator("[data-card-preview]").getByRole("img", { name: card.name, exact: true });
     await expectExactImage(image, card);
     const overlay = foilOverlay(image);
