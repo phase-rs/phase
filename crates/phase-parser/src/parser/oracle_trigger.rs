@@ -5245,9 +5245,8 @@ fn lift_mana_production_quantities_to_triggering_source(produced: &mut ManaProdu
         | ManaProduction::AnyCombination { count, .. }
         | ManaProduction::ChosenColor { count, .. }
         | ManaProduction::NotedType { count }
-        | ManaProduction::OpponentLandColors { count }
         | ManaProduction::AnyCombinationOfObjectColors { count, .. }
-        | ManaProduction::AnyTypeProduceableBy { count, .. }
+        | ManaProduction::AnyProduceableBy { count, .. }
         | ManaProduction::AnyInCommandersColorIdentity { count, .. }
         | ManaProduction::AnyOneColorAmongPermanents { count, .. } => {
             lift_quantity_expr_shared_quality_parent_target_to_triggering_source(count);

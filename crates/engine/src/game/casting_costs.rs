@@ -22542,8 +22542,7 @@ pub(crate) fn production_override_for_option(
         | crate::types::ability::ManaProduction::AnyCombination { .. }
         | crate::types::ability::ManaProduction::AnyOneColorAmongPermanents { .. }
         | crate::types::ability::ManaProduction::ChoiceAmongExiledColors { .. }
-        | crate::types::ability::ManaProduction::OpponentLandColors { .. }
-        | crate::types::ability::ManaProduction::AnyTypeProduceableBy { .. }
+        | crate::types::ability::ManaProduction::AnyProduceableBy { .. }
         // CR 106.1 + CR 202.2c: Omnath, Locus of All is a one-shot triggered mana
         // effect, not an activatable mana source the cost payer taps, so this is
         // unreachable for the only current printing. Grouped with the dynamic

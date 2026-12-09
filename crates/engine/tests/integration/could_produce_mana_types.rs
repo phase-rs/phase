@@ -1,8 +1,12 @@
 //! CR 106.7 — the class of "could produce" readers, driven through the real
 //! activation pipeline: Reflecting Pool ("any type that a land you control
 //! could produce"), Exotic Orchard ("any color that a land an opponent controls
-//! could produce") and Naga Vitalist, all answered by the one could-produce
-//! authority (`game::could_produce`).
+//! could produce"), Naga Vitalist, Gond Gate ("any color that a Gate you
+//! control could produce"), Plaza of Harmony ("any type that a Gate you control
+//! could produce"), Harvester Druid ("any color that a land you control could
+//! produce") and Star Compass ("any color that a basic land you control could
+//! produce"), all answered by the one could-produce authority
+//! (`game::could_produce`).
 //!
 //! CR 106.7: "The type of mana a permanent could produce at any time includes
 //! any type of mana that an ability of that permanent would produce if the
@@ -20,6 +24,7 @@ use engine::ai_support::legal_actions;
 use engine::game::derived::continuously_revealed_cards;
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::flush_layers;
+use engine::game::mana_sources::display_land_mana_pips;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     inline_mana_preamble, is_mana_ability, AbilityCondition, AbilityKind, ChoiceType, Effect,
@@ -34,7 +39,7 @@ use engine::types::game_state::{
     PayCostKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaPip, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -67,6 +72,22 @@ const UGINS_LABYRINTH: &str = "Imprint — When this land enters, you may exile 
      land, add {C}{C} instead.\n{T}: Return the exiled card to its owner's hand.";
 const SQUANDERED_RESOURCES: &str =
     "Sacrifice a land: Add one mana of any type the sacrificed land could produce.";
+const GOND_GATE: &str = "Gates you control enter untapped.\n{T}: Add {C}.\n{T}: Add one mana of \
+     any color that a Gate you control could produce.";
+const GOND_GATE_COLOR_CLAUSE: &str =
+    "{T}: Add one mana of any color that a Gate you control could produce.";
+const PLAZA_OF_HARMONY: &str = "When this land enters, if you control two or more Gates, you \
+     gain 3 life.\n{T}: Add {C}.\n{T}: Add one mana of any type that a Gate you control could \
+     produce.";
+const PLAZA_OF_HARMONY_TYPE_CLAUSE: &str =
+    "{T}: Add one mana of any type that a Gate you control could produce.";
+const HARVESTER_DRUID: &str =
+    "{T}: Add one mana of any color that a land you control could produce.";
+const STAR_COMPASS: &str = "This artifact enters tapped.\n{T}: Add one mana of any color that a \
+     basic land you control could produce.";
+const BOROS_GUILDGATE: &str = "This land enters tapped.\n{T}: Add {R} or {W}.";
+const GOLGARI_GUILDGATE: &str = "This land enters tapped.\n{T}: Add {B} or {G}.";
+const AZORIUS_GUILDGATE: &str = "This land enters tapped.\n{T}: Add {W} or {U}.";
 
 /// What one activation surfaced: the type prompt's options, or the mana that
 /// arrived without one.
@@ -2702,5 +2723,332 @@ fn your_graveyard_counts_your_legend_an_opponent_stole_and_sacrificed_this_step(
         tap_for_mana(&mut read, board.grafstone),
         Produced::Pool(vec![ManaType::White]),
         "Corrupted Grafstone reads the legend P0 owns"
+    );
+}
+
+/// Adds a Gate (Land — Gate) for `player`, with abilities parsed from its
+/// Oracle text.
+fn add_gate(scenario: &mut GameScenario, player: PlayerId, name: &str, oracle: &str) -> ObjectId {
+    scenario
+        .add_land(player, name)
+        .with_subtypes(vec!["Gate"])
+        .from_oracle_text(oracle)
+        .id()
+}
+
+/// Reach-guard: `source`'s ability at `index` is the printed `clause`.
+fn assert_clause_at(state: &GameState, source: ObjectId, index: usize, clause: &str) {
+    assert_eq!(
+        state.objects[&source].abilities[index]
+            .description
+            .as_deref(),
+        Some(clause),
+        "reach-guard: ability {index} is the could-produce clause"
+    );
+}
+
+/// A fresh read of `state`: activates `source`'s ability at `index` on a copy,
+/// so each read starts from the same untapped board.
+fn read_activation(state: &GameState, source: ObjectId, index: usize) -> Produced {
+    let mut read = GameRunner::from_state(state.clone());
+    activate_for_mana(&mut read, source, index)
+}
+
+/// V1 (CR 106.7 + CR 105.1 + CR 106.5, #11883): Gond Gate alone could produce
+/// only {C} (its own first ability). Colorless is not a color, so its colors
+/// clause defines no mana and adds none. Red at base, where the clause parsed
+/// to a five-color `AnyOneColor` and prompted W/U/B/R/G.
+#[test]
+fn gond_gate_alone_offers_no_color() {
+    let mut scenario = new_scenario();
+    let gond = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    let runner = scenario.build();
+    assert_clause_at(runner.state(), gond, 1, GOND_GATE_COLOR_CLAUSE);
+
+    assert_eq!(
+        read_activation(runner.state(), gond, 0),
+        Produced::Pool(vec![ManaType::Colorless]),
+        "reach-guard: Gond Gate could produce {{C}}"
+    );
+    assert_eq!(
+        read_activation(runner.state(), gond, 1),
+        Produced::Pool(vec![])
+    );
+}
+
+/// V2 (CR 106.7 + CR 109.5, #11883): with Boros ({R}/{W}) and Golgari
+/// ({B}/{G}) Guildgates, Gond Gate offers exactly W, B, R and G. The
+/// opponent's Azorius Guildgate is not a Gate P0 controls and P0's Island is
+/// not a Gate, so neither adds {U}. Red at base, which offered {U} too.
+#[test]
+fn gond_gate_offers_exactly_the_colors_its_controllers_gates_could_produce() {
+    let mut scenario = new_scenario();
+    let gond = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    add_gate(&mut scenario, P0, "Boros Guildgate", BOROS_GUILDGATE);
+    add_gate(&mut scenario, P0, "Golgari Guildgate", GOLGARI_GUILDGATE);
+    add_gate(&mut scenario, P1, "Azorius Guildgate", AZORIUS_GUILDGATE);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    let mut runner = scenario.build();
+    assert_clause_at(runner.state(), gond, 1, GOND_GATE_COLOR_CLAUSE);
+
+    assert_eq!(
+        activate_for_mana(&mut runner, gond, 1),
+        Produced::Prompt(vec![
+            ManaType::White,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Green,
+        ])
+    );
+    assert!(
+        runner
+            .act(GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Blue),
+                count: 1,
+            })
+            .is_err(),
+        "blue is not a color a Gate P0 controls could produce"
+    );
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Black),
+            count: 1,
+        })
+        .expect("black is an offered color");
+    assert_eq!(pool(&runner, P0), vec![ManaType::Black]);
+}
+
+/// V3 (CR 106.7; Reflecting Pool ruling "Multiple Reflecting Pools won't help
+/// each other produce mana"): two Gond Gates survey each other, and each could
+/// produce only {C}, so neither colors clause adds mana.
+#[test]
+fn two_gond_gates_do_not_help_each_other_produce_a_color() {
+    let mut scenario = new_scenario();
+    let first = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    let second = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    let runner = scenario.build();
+    for gond in [first, second] {
+        assert_clause_at(runner.state(), gond, 1, GOND_GATE_COLOR_CLAUSE);
+        assert_eq!(
+            read_activation(runner.state(), gond, 0),
+            Produced::Pool(vec![ManaType::Colorless]),
+            "reach-guard: each Gond Gate could produce {{C}}"
+        );
+        assert_eq!(
+            read_activation(runner.state(), gond, 1),
+            Produced::Pool(vec![])
+        );
+    }
+}
+
+/// V4 (CR 106.7 + CR 106.1b, #11883): Plaza of Harmony, a Land that is not a
+/// Gate, offers each *type* a Gate its controller controls could produce,
+/// {C} included, and its census follows Gond Gate's colors clause across the
+/// two measures. Red at base, where Plaza's clause was unparsed.
+#[test]
+fn plaza_of_harmony_offers_every_type_a_gate_could_produce() {
+    // (a) Plaza + Gond Gate + Boros Guildgate: Gond Gate could produce {C},
+    // {W} and {R}; Boros {R} and {W}.
+    let mut scenario = new_scenario();
+    let plaza = scenario
+        .add_land_from_oracle(P0, "Plaza of Harmony", PLAZA_OF_HARMONY)
+        .id();
+    let gond = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    add_gate(&mut scenario, P0, "Boros Guildgate", BOROS_GUILDGATE);
+    let runner = scenario.build();
+    assert_clause_at(runner.state(), plaza, 1, PLAZA_OF_HARMONY_TYPE_CLAUSE);
+    assert_eq!(
+        read_activation(runner.state(), plaza, 1),
+        Produced::Prompt(vec![ManaType::White, ManaType::Red, ManaType::Colorless])
+    );
+    assert_eq!(
+        read_activation(runner.state(), gond, 1),
+        Produced::Prompt(vec![ManaType::White, ManaType::Red])
+    );
+
+    // (b) Plaza + Gond Gate: Gond Gate could produce only {C}, which Plaza's
+    // types clause offers and Gond Gate's colors clause does not.
+    let mut scenario = new_scenario();
+    let plaza = scenario
+        .add_land_from_oracle(P0, "Plaza of Harmony", PLAZA_OF_HARMONY)
+        .id();
+    let gond = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    let runner = scenario.build();
+    assert_eq!(
+        read_activation(runner.state(), plaza, 1),
+        Produced::Pool(vec![ManaType::Colorless])
+    );
+    assert_eq!(
+        read_activation(runner.state(), gond, 1),
+        Produced::Pool(vec![])
+    );
+
+    // (c) Plaza alone: it is not a Gate, so no Gate anchors its census.
+    let mut scenario = new_scenario();
+    let plaza = scenario
+        .add_land_from_oracle(P0, "Plaza of Harmony", PLAZA_OF_HARMONY)
+        .id();
+    let runner = scenario.build();
+    assert_eq!(
+        read_activation(runner.state(), plaza, 0),
+        Produced::Pool(vec![ManaType::Colorless]),
+        "reach-guard: Plaza's own {{C}} ability"
+    );
+    assert_eq!(
+        read_activation(runner.state(), plaza, 1),
+        Produced::Pool(vec![])
+    );
+}
+
+/// V5 (CR 106.7 + CR 105.1, #11883): Harvester Druid offers the colors lands
+/// its controller controls could produce, never {C}. The opponent's Azorius
+/// Guildgate adds no {U}, and Wastes adds no colorless option. Red at base,
+/// where the clause offered all five colors.
+#[test]
+fn harvester_druid_offers_the_colors_of_lands_its_controller_controls() {
+    let mut scenario = new_scenario();
+    let druid = scenario
+        .add_creature_from_oracle(P0, "Harvester Druid", 1, 1, HARVESTER_DRUID)
+        .id();
+    add_gate(&mut scenario, P0, "Boros Guildgate", BOROS_GUILDGATE);
+    scenario.add_land_from_oracle(P0, "Wastes", WASTES);
+    add_gate(&mut scenario, P1, "Azorius Guildgate", AZORIUS_GUILDGATE);
+    let runner = scenario.build();
+    assert_clause_at(runner.state(), druid, 0, HARVESTER_DRUID);
+    assert_eq!(
+        read_activation(runner.state(), druid, 0),
+        Produced::Prompt(vec![ManaType::White, ManaType::Red])
+    );
+
+    let mut scenario = new_scenario();
+    let druid = scenario
+        .add_creature_from_oracle(P0, "Harvester Druid", 1, 1, HARVESTER_DRUID)
+        .id();
+    let wastes = scenario.add_land_from_oracle(P0, "Wastes", WASTES).id();
+    let runner = scenario.build();
+    assert_eq!(
+        read_activation(runner.state(), wastes, 0),
+        Produced::Pool(vec![ManaType::Colorless]),
+        "reach-guard: the Wastes could produce {{C}}"
+    );
+    assert_eq!(
+        read_activation(runner.state(), druid, 0),
+        Produced::Pool(vec![])
+    );
+}
+
+/// V6 (CR 106.7 + CR 205.4a, #11883): Star Compass surveys only *basic* lands
+/// its controller controls, so a nonbasic Boros Guildgate adds nothing. Red at
+/// base, where the clause offered all five colors.
+#[test]
+fn star_compass_offers_only_the_colors_of_basic_lands_its_controller_controls() {
+    let mut scenario = new_scenario();
+    let compass = scenario
+        .add_artifact_from_oracle(P0, "Star Compass", STAR_COMPASS)
+        .id();
+    scenario.add_basic_land(P0, ManaColor::Green);
+    add_gate(&mut scenario, P0, "Boros Guildgate", BOROS_GUILDGATE);
+    let runner = scenario.build();
+    assert_eq!(
+        read_activation(runner.state(), compass, 0),
+        Produced::Pool(vec![ManaType::Green])
+    );
+
+    let mut scenario = new_scenario();
+    let compass = scenario
+        .add_artifact_from_oracle(P0, "Star Compass", STAR_COMPASS)
+        .id();
+    let boros = add_gate(&mut scenario, P0, "Boros Guildgate", BOROS_GUILDGATE);
+    let runner = scenario.build();
+    assert_eq!(
+        read_activation(runner.state(), boros, 0),
+        Produced::Prompt(vec![ManaType::Red, ManaType::White]),
+        "reach-guard: the Boros Guildgate could produce {{R}} and {{W}}"
+    );
+    assert_eq!(
+        read_activation(runner.state(), compass, 0),
+        Produced::Pool(vec![])
+    );
+}
+
+/// A Gond Gate with a **tapped** Boros Guildgate and two one-pip creatures in
+/// P0's hand: Savannah Lions ({W}) and Fugitive Wizard ({U}).
+fn gond_gate_payment_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = new_scenario();
+    let gond = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    let boros = add_gate(&mut scenario, P0, "Boros Guildgate", BOROS_GUILDGATE);
+    let lions = scenario
+        .add_creature_to_hand_from_oracle(P0, "Savannah Lions", 2, 1, "")
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 0,
+        })
+        .id();
+    let wizard = scenario
+        .add_creature_to_hand_from_oracle(P0, "Fugitive Wizard", 1, 1, "")
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&boros).unwrap().tapped = true;
+    (runner, gond, lions, wizard)
+}
+
+/// V7 (CR 601.2g + CR 106.7, #11883; Plaza of Harmony ruling: a could-produce
+/// clause "doesn't check whether a Gate is untapped"): auto-payment and the
+/// legal-action offer read Gond Gate's color set. A tapped Boros Guildgate
+/// still lets Gond Gate pay {W}, and nothing lets it pay {U}. Red at base,
+/// where Gond Gate could pay any color.
+#[test]
+fn gond_gate_pays_only_the_colors_its_gates_could_produce() {
+    let (mut runner, gond, lions, wizard) = gond_gate_payment_board();
+    let casts = |runner: &GameRunner, spell: ObjectId| {
+        legal_actions(runner.state()).iter().any(|action| {
+            matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell)
+        })
+    };
+    assert!(
+        casts(&runner, lions),
+        "Savannah Lions is paid with Gond Gate's {{W}}"
+    );
+    assert!(!casts(&runner, wizard), "no Gate could produce {{U}}");
+
+    runner.cast(lions).resolve();
+    assert_eq!(runner.state().objects[&lions].zone, Zone::Battlefield);
+    assert!(
+        runner.state().objects[&gond].tapped,
+        "Gond Gate paid for Savannah Lions"
+    );
+
+    let (mut runner, _, _, wizard) = gond_gate_payment_board();
+    assert!(runner.cast(wizard).try_resolve().is_err());
+    assert_eq!(runner.state().objects[&wizard].zone, Zone::Hand);
+}
+
+/// V8: the engine-provided land pips for Gond Gate show its {C} ability and
+/// the colors its Gates could produce, never {U} or all five colors. Red at
+/// base, which showed `OneOfColors` of all five.
+#[test]
+fn gond_gate_land_pips_show_only_the_colors_its_gates_could_produce() {
+    let mut scenario = new_scenario();
+    let gond = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    let runner = scenario.build();
+    assert_eq!(
+        display_land_mana_pips(runner.state(), gond, P0),
+        vec![ManaPip::Colorless]
+    );
+
+    let mut scenario = new_scenario();
+    let gond = add_gate(&mut scenario, P0, "Gond Gate", GOND_GATE);
+    add_gate(&mut scenario, P0, "Boros Guildgate", BOROS_GUILDGATE);
+    let runner = scenario.build();
+    assert_eq!(
+        display_land_mana_pips(runner.state(), gond, P0),
+        vec![
+            ManaPip::Colorless,
+            ManaPip::OneOfColors(vec![ManaColor::White, ManaColor::Red]),
+        ]
     );
 }
