@@ -303,6 +303,8 @@ type GamePageMode =
   | "draft-match"
   | "spectate";
 
+const DRAFT_POD_PATH = "/draft-pod";
+
 export function GamePage() {
   const { t } = useTranslation(["game", "multiplayer"]);
   const navigate = useNavigate();
@@ -925,6 +927,7 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
+      onDraftRoomClosed={() => navigate(DRAFT_POD_PATH)}
       onResumeReset={handleResumeReset}
     >
       <GamePageContent
@@ -3361,7 +3364,7 @@ export function GameOverScreen({
     void useMultiplayerDraftStore
       .getState()
       .endCommanderSession()
-      .finally(() => navigate("/draft-pod"));
+      .finally(() => navigate(DRAFT_POD_PATH));
   };
 
   if (showingBoard) {

@@ -607,12 +607,12 @@ describe("guest recovery pointer publication", () => {
       duration === 30_000 ? deadline.signal : timeout(duration));
     try {
       const store = useMultiplayerDraftStore.getState;
-      const recovery = store().recoverDraftMatch("draft-match-missing", new AbortController().signal).catch(() => null);
+      const recovery = store().recoverDraftMatch("draft-match-missing", new AbortController().signal);
       await vi.waitFor(() => expect(harness.joinRoom).toHaveBeenCalled());
       await connFor("ABCDE").receiveRaw(rawMessage(reconnectAck()));
       await vi.waitFor(() => expect(store().phase).toBe("lobby"));
       deadline.abort();
-      expect(await recovery).toBeNull();
+      expect(await recovery).toEqual({ status: "unavailable" });
       expect(store().role).toBe("guest");
       expect(store().phase).toBe("lobby");
     } finally {
@@ -745,28 +745,28 @@ describe("guest recovery pointer publication", () => {
     const clock = vi.spyOn(AbortSignal, "timeout").mockImplementation((duration) =>
       duration === 30_000 ? deadline.signal : timeout(duration));
     const startup = deferred();
-    const start = useMultiplayerDraftStore.getState().startMatch;
-    const startMatch = vi.fn(async () => {
+    const start = useMultiplayerDraftStore.getState().startMatchAttempt;
+    const startMatchAttempt = vi.fn(async () => {
       await startup.promise;
-      return gameId;
+      return { status: "started", gameId } as const;
     });
-    useMultiplayerDraftStore.setState({ startMatch });
+    useMultiplayerDraftStore.setState({ startMatchAttempt });
     try {
       const recover = useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, route.signal);
       await vi.waitFor(() => expect(harness.joinRoom).toHaveBeenCalled());
       await connFor("ABCDE").receiveRaw(rawMessage(reconnectAck()));
       await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().phase).toBe("lobby"));
       useMultiplayerDraftStore.setState({ matchPairing: launch });
-      await vi.waitFor(() => expect(startMatch).toHaveBeenCalledExactlyOnceWith(route.signal));
+      await vi.waitFor(() => expect(startMatchAttempt).toHaveBeenCalledExactlyOnceWith(route.signal));
       deadline.abort();
       expect(useMultiplayerDraftStore.getState().role).toBe("guest");
       expect(route.signal.aborted).toBe(false);
       startup.resolve();
-      expect(await recover).toBe(gameId);
+      expect(await recover).toEqual({ status: "started", gameId });
     } finally {
       startup.resolve();
       clock.mockRestore();
-      useMultiplayerDraftStore.setState({ startMatch: start });
+      useMultiplayerDraftStore.setState({ startMatchAttempt: start });
     }
   });
 

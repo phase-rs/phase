@@ -4098,7 +4098,7 @@ describe("multiplayerDraftStore", () => {
         await saveDraftRoomHostStrict(secondHost, () => true, checkpoint);
         store.reset();
         await install(second);
-        expect(await recover()).toBe(secondHost.gameId);
+        expect(await recover()).toEqual({ status: "started", gameId: secondHost.gameId });
         expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
           gameId: secondHost.gameId, roomCode: second.matchRoomCode,
           prepareDraftHostDeck: expect.any(Function),

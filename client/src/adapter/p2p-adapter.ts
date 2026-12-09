@@ -1842,7 +1842,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private draftCloseHandoff: {
     guestTokens: ReadonlySet<string>;
     acceptUntil: number;
-    admissions: Map<PeerSession, ReturnType<typeof setTimeout>>;
+    admissions: Map<PeerSession, { timeout: ReturnType<typeof setTimeout>; holdsResponder: () => boolean }>;
     finished: Promise<void>;
     finish: () => void;
   } | null = null;
@@ -2997,7 +2997,8 @@ export class P2PHostAdapter implements EngineAdapter {
       return;
     }
     const handoff = this.draftCloseHandoff;
-    if (handoff && (firstFrame?.receivedAtMonotonic ?? performance.now()) >= handoff.acceptUntil) {
+    const isPastCutoff = (receivedAtMonotonic: number) => handoff && receivedAtMonotonic >= handoff.acceptUntil;
+    if (isPastCutoff(firstFrame?.receivedAtMonotonic ?? performance.now())) {
       conn.close();
       return;
     }
@@ -3006,7 +3007,17 @@ export class P2PHostAdapter implements EngineAdapter {
     // join or a reconnect. We attach a one-shot pre-handler to peek at the
     // first message before wrapping in a PeerSession with full handlers.
     let identified = false;
+    let pendingOnTimeFrames = 0;
+    let challengeAdmitted = false;
     const session = createPeerSession(conn, {
+      onFrameReceived: handoff ? (receivedAtMonotonic) => {
+        if (isPastCutoff(receivedAtMonotonic)) return;
+        pendingOnTimeFrames += 1;
+        return () => {
+          pendingOnTimeFrames -= 1;
+          this.maybeFinishDraftRoomCloseDelivery();
+        };
+      } : undefined,
       onStateAck: (msg) => {
         if (!identified) return false;
         this.handleGuestStateAck(session, msg);
@@ -3020,7 +3031,7 @@ export class P2PHostAdapter implements EngineAdapter {
       onTransportClosed: () => {
         this.closedPregameSessions.add(session);
         if (handoff) {
-          clearTimeout(handoff.admissions.get(session));
+          clearTimeout(handoff.admissions.get(session)?.timeout);
           handoff.admissions.delete(session);
           this.maybeFinishDraftRoomCloseDelivery();
         }
@@ -3055,15 +3066,20 @@ export class P2PHostAdapter implements EngineAdapter {
 
     const armAdmissionTimeout = () => {
       if (!handoff) return;
-      clearTimeout(handoff.admissions.get(session));
-      handoff.admissions.set(session, setTimeout(
-        () => session.close("Draft room admission timed out"), RECONNECT_DIAL_TIMEOUT_MS,
-      ));
+      clearTimeout(handoff.admissions.get(session)?.timeout);
+      handoff.admissions.set(session, {
+        timeout: setTimeout(() => session.close("Draft room admission timed out"), RECONNECT_DIAL_TIMEOUT_MS),
+        holdsResponder: () => challengeAdmitted || pendingOnTimeFrames > 0,
+      });
     };
     armAdmissionTimeout();
     let endpointProved = false;
-    const unsub = session.onMessage(async (msg) => {
+    const unsub = session.onMessage(async (msg, receivedAtMonotonic) => {
       if (identified) return;
+      if (!challengeAdmitted && isPastCutoff(receivedAtMonotonic)) {
+        conn.close();
+        return;
+      }
       if (msg.type === "draft_room_challenge" && this.draftRoom && !endpointProved) {
         if (typeof msg.challenge !== "string" || !/^[0-9a-f-]{36}$/.test(msg.challenge)) {
           session.close("Invalid draft host challenge");
@@ -3071,6 +3087,7 @@ export class P2PHostAdapter implements EngineAdapter {
         }
         // Give the admitted challenge its own proof window even if the room
         // stops accepting new connections during the exchange.
+        challengeAdmitted = true;
         armAdmissionTimeout();
         try {
           await this.pregameReady;
@@ -5120,6 +5137,10 @@ export class P2PHostAdapter implements EngineAdapter {
     return this.draftRoomUnavailable;
   }
 
+  isDraftRoomClosed(): boolean {
+    return this.draftCloseHandoff !== null;
+  }
+
   async waitForDraftRoomCloseDelivery(): Promise<void> {
     const handoff = this.draftCloseHandoff;
     if (!handoff) return;
@@ -5139,8 +5160,9 @@ export class P2PHostAdapter implements EngineAdapter {
 
   private maybeFinishDraftRoomCloseDelivery(): void {
     const handoff = this.draftCloseHandoff;
-    if (!handoff || handoff.admissions.size > 0) return;
-    if (performance.now() >= handoff.acceptUntil) handoff.finish();
+    if (!handoff || performance.now() < handoff.acceptUntil) return;
+    if ([...handoff.admissions.values()].some(({ holdsResponder }) => holdsResponder())) return;
+    handoff.finish();
   }
 
   /**

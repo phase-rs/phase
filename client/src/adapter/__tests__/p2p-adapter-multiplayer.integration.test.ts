@@ -3,6 +3,9 @@ import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { render, type RenderResult } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router";
 import init, * as engine from "@wasm/engine";
 import initDraft from "@wasm/draft";
 import { DraftAdapter, type DraftCardInstance, type DraftKind, type DraftPlayerView, type PairingView, type PoolInput } from "../draft-adapter";
@@ -20,7 +23,7 @@ import * as scryfall from "../../services/scryfall";
 import * as deckSubmission from "../../services/deckSubmission";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
+import { useMultiplayerDraftStore, type DraftMatchRecoveryOutcome } from "../../stores/multiplayerDraftStore";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { decodeWireMessage, WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
@@ -160,7 +163,7 @@ it.each([
     let resumeRead: (() => void) | undefined;
     let initializing: Promise<void> | undefined;
     let startingMatch: Promise<string | null> | undefined;
-    let recovery: Promise<string | null> | undefined;
+    let recovery: Promise<DraftMatchRecoveryOutcome> | undefined;
     let guest: P2PGuestAdapter | undefined;
     try {
       const failedCloseWrite = scenario === "credential arrives after the first close write fails";
@@ -358,7 +361,7 @@ it.each([
         await vi.waitFor(() => expect(pair.host.sent).toContainEqual(expect.objectContaining({
           type: "kick", roomClosed: true,
         })), { timeout: 8_000 });
-        expect(await recovery).toBeNull();
+        expect(await recovery).toEqual({ status: "unavailable" });
         await vi.waitFor(async () => {
           expect(await draftPersistence.loadDraftRoomLaunch(owner, gameId)).toBeNull();
           expect(await loadP2PSession(tokenKey)).toBeNull();
@@ -1424,7 +1427,7 @@ it.each([
     const store = useMultiplayerDraftStore.getState();
     const signal = new AbortController().signal;
     await draftPersistence.saveActiveDraftGuest({ ...ownerIdentity, capabilityId: crypto.randomUUID() });
-    expect(await store.recoverDraftMatch(gameId, signal)).toBeNull();
+    expect(await store.recoverDraftMatch(gameId, signal)).toEqual({ status: "unavailable" });
     expect(dial).not.toHaveBeenCalled();
     await draftPersistence.saveActiveDraftGuest(ownerIdentity);
     const loadLaunch = draftPersistence.loadDraftRoomLaunch;
@@ -1433,7 +1436,7 @@ it.each([
       store.reset();
       return launch;
     });
-    expect(await store.recoverDraftMatch(gameId, signal)).toBeNull();
+    expect(await store.recoverDraftMatch(gameId, signal)).toEqual({ status: "unavailable" });
     expect(staleRead).toHaveBeenCalledOnce();
     expect(dial).not.toHaveBeenCalled();
     let releaseTokenWrite!: () => void;
@@ -1453,10 +1456,10 @@ it.each([
     } finally {
       releaseTokenWrite();
     }
-    expect(await recovery).toBe(gameId);
+    expect(await recovery).toEqual({ status: "started", gameId });
     expect(dial).toHaveBeenCalledExactlyOnceWith(endpoint.roomId, expect.any(AbortSignal));
     expect(useMultiplayerDraftStore.getState().matchPairing?.localSeat).toBe(3);
-    expect(await store.recoverDraftMatch("draft-match-different", signal)).toBeNull();
+    expect(await store.recoverDraftMatch("draft-match-different", signal)).toEqual({ status: "unavailable" });
     expect(useMultiplayerDraftStore.getState().matchPairing?.matchId).toBe(guestLaunch.matchId);
     expect(dial).toHaveBeenCalledTimes(1);
     expect(await recoveredPair.host.getSentMessages()).toContainEqual(expect.objectContaining({
@@ -1477,7 +1480,7 @@ it.each([
     dial.mockResolvedValue({
       conn: tokenPair.guest, peer, closeConn: () => tokenPair.guest.close(), destroyPeer: () => {},
     });
-    expect(await store.recoverDraftMatch(gameId, signal)).toBe(gameId);
+    expect(await store.recoverDraftMatch(gameId, signal)).toEqual({ status: "started", gameId });
     const guest = useMultiplayerDraftStore.getState().matchAdapter as P2PGuestAdapter;
     expect(await tokenPair.host.getSentMessages()).toContainEqual(expect.objectContaining({
       type: "reconnect_ack", assignedPlayerId: 1,
@@ -1618,6 +1621,8 @@ it.each([
         expect(release).not.toHaveBeenCalled();
       }
       const returning = arrangeDial();
+      const late = timing === "proof across recovery expiry" ? connectPair(accept, hostPeerId, peer.id) : undefined;
+      if (late) expect(late.host.open).toBe(true);
       let resumeProof: (() => void) | undefined;
       const pausesProof = timing === "proof across old cutoff" || timing === "proof across recovery expiry";
       const createProof = draftProtocol.draftRoomHostProof;
@@ -1634,6 +1639,14 @@ it.each([
         }
         if (timing !== "prompt") expect(release).not.toHaveBeenCalled();
         if (timing === "proof across recovery expiry") {
+          if (!late) throw new Error("Expected an already-open challenger");
+          await late.host.simulateData({ type: "draft_room_challenge", challenge: crypto.randomUUID() });
+          expect(await late.host.getSentMessages()).not.toContainEqual(expect.objectContaining({
+            type: "draft_room_proof",
+          }));
+          expect(await late.host.getSentMessages()).not.toContainEqual(expect.objectContaining({ roomClosed: true }));
+          expect(late.host.open).toBe(false);
+          late.guest.close();
           const expired = connectPair(accept, hostPeerId, peer.id);
           expect(expired.host.open).toBe(false);
           expired.guest.close();
@@ -1645,7 +1658,7 @@ it.each([
       } finally {
         resumeProof?.();
       }
-      expect(await recovery).toBeNull();
+      expect(await recovery).toEqual({ status: "unavailable" });
       expect(await returning.host.getSentMessages()).toContainEqual(expect.objectContaining({
         type: "reconnect_rejected", roomClosed: true,
       }));
@@ -1676,7 +1689,7 @@ it.each([
   "disconnect controls", "setup retry", "failed close", "close takeover", "start takeover",
   "empty-row takeover", "start after empty read", "close after empty read", "start after lease",
   "terminal after lease", "close expires without reconnect", "close expires with stalled proof",
-  "close expires after wall-clock rollback",
+  "close expires after wall-clock rollback", "close expires with an idle live channel",
   "close responder disposed on leave", "close responder disposed on reset",
   "close responder disposed on pod route abort", "close responder disposed on cancelled pod replacement",
   "slow restore", "unverified reservation", "unverified token",
@@ -1718,8 +1731,11 @@ it.each([
   } satisfies Parameters<typeof store.hostDraft>[0];
   const takeoverAbort = new AbortController();
   let takeover: Promise<string | null> | undefined;
+  let recoveringClosed: Promise<DraftMatchRecoveryOutcome> | undefined;
+  let matchPage: RenderResult | undefined;
+  const observesRoute = scenario === "close after empty read";
   const expires = scenario === "close expires without reconnect" || scenario === "close expires with stalled proof"
-    || scenario === "close expires after wall-clock rollback";
+    || scenario === "close expires after wall-clock rollback" || scenario === "close expires with an idle live channel";
   const leavesDraft = scenario === "close responder disposed on leave";
   const resetsDraft = scenario === "close responder disposed on reset";
   const abortsPod = scenario === "close responder disposed on pod route abort";
@@ -1773,9 +1789,20 @@ it.each([
           vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
           vi.setSystemTime(predecessorStartedAt + P2P_SESSION_TTL_MS - 2 * connection.RECONNECT_DIAL_TIMEOUT_MS);
         }
-        takeover = closing
-          ? store.recoverDraftMatch(gameId, takeoverAbort.signal)
-          : store.startMatch(takeoverAbort.signal);
+        if (observesRoute) {
+          const { GamePage } = await import("../../pages/GamePage");
+          matchPage = render(createElement(MemoryRouter, { initialEntries: [`/game/${gameId}?mode=draft-match`] },
+            createElement(Routes, {},
+              createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
+              createElement(Route, { path: "/draft-pod", element: "Draft pod destination" }),
+              createElement(Route, { path: "/", element: "Home destination" }),
+            ),
+          ));
+        } else if (closing) {
+          recoveringClosed = store.recoverDraftMatch(gameId, takeoverAbort.signal);
+        } else {
+          takeover = store.startMatch(takeoverAbort.signal);
+        }
         await vi.waitFor(() => expect(openEndpoint).toHaveBeenCalledTimes(2));
         if (afterRead) await vi.waitFor(() => expect(observedRead).toHaveBeenCalledExactlyOnceWith(null));
         expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
@@ -1835,15 +1862,17 @@ it.each([
       if (!closed?.draftRoom) throw new Error("Expected the closed room's recovery deadline");
       releaseSuccessor?.();
       await vi.waitFor(() => expect(subscribeSuccessor).toHaveBeenCalledOnce());
-      const recovered = vi.fn();
-      void takeover?.then(recovered);
       // The route must get its result while the closed endpoint is still listening.
-      await vi.waitFor(() => expect(recovered).toHaveBeenCalledExactlyOnceWith(null));
+      if (matchPage) {
+        await vi.waitFor(() => expect(matchPage?.container).toHaveTextContent("Draft pod destination"));
+      } else {
+        await expect(recoveringClosed).resolves.toEqual({ status: "closed" });
+      }
       expect(destroySuccessor).not.toHaveBeenCalled();
       takeoverAbort.abort();
       expect(destroySuccessor).not.toHaveBeenCalled();
       expect(await store.startMatch()).toBeNull();
-      expect(await store.recoverDraftMatch(gameId, new AbortController().signal)).toBeNull();
+      expect(await store.recoverDraftMatch(gameId, new AbortController().signal)).toEqual({ status: "closed" });
       expect(connection.hostRoom).toHaveBeenCalledTimes(2); // pod and original match endpoint
       if (endsDraft) {
         if (leavesDraft) await store.leave();
@@ -1864,7 +1893,7 @@ it.each([
           const inspectGuest = vi.spyOn(draftPersistence, "inspectActiveDraftGuest")
             .mockReturnValueOnce({ type: "absent" });
           vi.spyOn(draftPersistence, "loadActiveDraftPod").mockReturnValueOnce(null);
-          expect(await store.recoverDraftMatch(gameId, new AbortController().signal)).toBeNull();
+          expect(await store.recoverDraftMatch(gameId, new AbortController().signal)).toEqual({ status: "unavailable" });
           expect(inspectGuest).toHaveBeenCalledOnce();
           expect(connection.hostRoom).toHaveBeenCalledTimes(2);
         }
@@ -1891,6 +1920,9 @@ it.each([
           vi.setSystemTime(Date.now() - 60_000);
         }
         await vi.advanceTimersByTimeAsync(untilDeadline - 1);
+        const idle = scenario === "close expires with an idle live channel"
+          ? connectPair(accept, hostPeerId, peer.id) : undefined;
+        if (idle) expect(idle.host.open).toBe(true);
         expect(destroySuccessor).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         if (stalled) {
@@ -1898,6 +1930,7 @@ it.each([
           await vi.advanceTimersByTimeAsync(proofWindow - proofMargin);
         }
         expect(destroySuccessor).toHaveBeenCalledOnce();
+        idle?.guest.close();
         expect(restore).not.toHaveBeenCalled();
         return;
       }
@@ -2192,7 +2225,9 @@ it.each([
       takeoverAbort.abort();
       releaseSuccessor?.();
       releasePredecessor?.();
+      matchPage?.unmount();
       await takeover;
+      await recoveringClosed;
       await predecessorWork?.catch(() => {});
       store.reset();
       if (terminalKey) await terminalPersistence.clearP2PTerminalResult(terminalKey);

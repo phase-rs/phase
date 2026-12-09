@@ -858,6 +858,7 @@ export interface GameProviderProps {
    *  cEDH table — lets callers show a typed modal rather than matching by
    *  string substring on the error message. */
   onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
+  onDraftRoomClosed?: () => void;
   /** Called when a saved game could not be resumed and a fresh game was started instead. */
   onResumeReset?: (reason: string) => void;
   children: ReactNode;
@@ -884,6 +885,7 @@ export function GameProvider({
   onReady,
   onCardDataMissing,
   onNoDeck,
+  onDraftRoomClosed,
   onResumeReset,
   children,
 }: GameProviderProps) {
@@ -900,6 +902,7 @@ export function GameProvider({
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
   const onNoDeckRef = useRef(onNoDeck);
+  const onDraftRoomClosedRef = useRef(onDraftRoomClosed);
   const onResumeResetRef = useRef(onResumeReset);
   // `t` is referenced inside the game-setup effect. Keep it in a ref (like the
   // callback props above) so the effect dep array stays free of it — a language
@@ -910,6 +913,7 @@ export function GameProvider({
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
   onNoDeckRef.current = onNoDeck;
+  onDraftRoomClosedRef.current = onDraftRoomClosed;
   onResumeResetRef.current = onResumeReset;
   tRef.current = t;
 
@@ -1061,7 +1065,8 @@ export function GameProvider({
       if (existing.gameId !== gameId || !existing.adapter || !existing.gameState) {
         void useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, signal).then((recovered) => {
           if (signal.aborted) return;
-          if (recovered === gameId) ready();
+          if (recovered.status === "started" && recovered.gameId === gameId) ready();
+          else if (recovered.status === "closed") onDraftRoomClosedRef.current?.();
           else onNoDeckRef.current?.();
         }).catch(() => {
           if (!signal.aborted) onNoDeckRef.current?.();

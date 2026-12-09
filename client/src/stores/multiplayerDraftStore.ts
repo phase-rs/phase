@@ -169,6 +169,11 @@ export const DRAFT_RECOVERY_SAVE_ERROR = "podError.recoverySave";
 
 export type GuestDraftResumeOutcome = "resumed" | "absent" | "invalid" | "failed" | "offline" | "superseded";
 
+export type DraftMatchRecoveryOutcome =
+  | { readonly status: "started"; readonly gameId: string }
+  | { readonly status: "closed" }
+  | { readonly status: "unavailable" };
+
 /** The pod store owns the capture; this store owns preflight and adapter life. */
 export interface HostedDraftRecoveryAttempt {
   config: DraftPodHostConfig;
@@ -557,8 +562,9 @@ interface MultiplayerDraftActions {
   /** Reset store to initial state (without network cleanup). */
   reset: () => void;
   /** Both: start the match for the current pairing. */
-  startMatch: (signal?: AbortSignal, recoveryOwner?: PersistedDraftGuestSession) => Promise<string | null>;
-  recoverDraftMatch: (gameId: string, signal: AbortSignal) => Promise<string | null>;
+  startMatch: (signal?: AbortSignal) => Promise<string | null>;
+  startMatchAttempt: (signal?: AbortSignal, recoveryOwner?: PersistedDraftGuestSession) => Promise<DraftMatchRecoveryOutcome>;
+  recoverDraftMatch: (gameId: string, signal: AbortSignal) => Promise<DraftMatchRecoveryOutcome>;
   /**
    * CR 903.13a: host the completed Commander pod's ONE shared N-seat game.
    *
@@ -4015,12 +4021,12 @@ export const useMultiplayerDraftStore = create<
   },
 
   recoverDraftMatch: async (gameId, signal) => {
-    if (!gameId.startsWith("draft-match-") || signal.aborted) return null;
-    if (draftCloseResponders.has(gameId)) return null;
+    if (!gameId.startsWith("draft-match-") || signal.aborted) return { status: "unavailable" };
+    if (draftCloseResponders.has(gameId)) return { status: "closed" };
     const attached = get().matchAdapter;
     if (attached) {
       const runtime = useGameStore.getState();
-      return runtime.gameId === gameId && runtime.adapter === attached && runtime.gameState ? gameId : null;
+      return runtime.gameId === gameId && runtime.adapter === attached && runtime.gameState ? { status: "started", gameId } : { status: "unavailable" };
     }
     let generation = lifecycleGeneration;
     let ownerGeneration = draftOwnerGeneration;
@@ -4034,27 +4040,27 @@ export const useMultiplayerDraftStore = create<
       const { matchPairing, seatIndex } = get();
       return matchPairing && seatIndex !== null && isDraftRoomLaunchForRoute(matchPairing, gameId, seatIndex);
     };
-    if (activeWorkspaceAdapter() && matchesRoute()) return get().startMatch(signal);
+    if (activeWorkspaceAdapter() && matchesRoute()) return get().startMatchAttempt(signal);
     const guest = inspectActiveDraftGuest();
     if (guest.type === "present") {
       const owner = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
-      if (!owner || !isCurrent()) return null;
+      if (!owner || !isCurrent()) return { status: "unavailable" };
       const retained = await loadDraftRoomLaunch(owner, gameId);
-      if (!isCurrent()) return null;
+      if (!isCurrent()) return { status: "unavailable" };
       if (retained?.type === "HumanGuest" && !installedDraftOwner) {
         set((state) => ({ ...matchStartState(state, retained), seatIndex: owner.seatIndex }));
-        return get().startMatch(signal, owner);
+        return get().startMatchAttempt(signal, owner);
       }
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
       const resumed = await get().resumeDraft({ signal: deadline, ownerSignal: signal });
-      if (resumed !== "resumed" || installedDraftOwner?.role !== "guest") return null;
+      if (resumed !== "resumed" || installedDraftOwner?.role !== "guest") return { status: "unavailable" };
       captureInstalledOwner();
       const current = inspectActiveDraftGuest();
       const standing = installedDraftOwner.standsOn;
       if (current.type !== "present" || !standing
         || current.meta.hostPeerId !== owner.hostPeerId
         || (owner.capabilityId !== undefined && current.meta.capabilityId !== owner.capabilityId)
-        || !sameActiveDraftGuestCapture(standing, current.capture)) return null;
+        || !sameActiveDraftGuestCapture(standing, current.capture)) return { status: "unavailable" };
       if (retained && !get().matchPairing) set((state) => matchStartState(state, retained));
       if (!matchesRoute()) {
         const reachedRoute = new Promise<void>((resolve) => {
@@ -4069,17 +4075,17 @@ export const useMultiplayerDraftStore = create<
         try {
           await settleOnAbort(reachedRoute, deadline);
         } catch (error) {
-          if (deadline.aborted) return null;
+          if (deadline.aborted) return { status: "unavailable" };
           throw error;
         }
       }
-      return isCurrent() && !deadline.aborted ? get().startMatch(signal) : null;
+      return isCurrent() && !deadline.aborted ? get().startMatchAttempt(signal) : { status: "unavailable" };
     }
     const meta = loadActiveDraftPod();
-    if (!meta || (meta.kind !== "Premier" && meta.kind !== "Sealed")) return null;
+    if (!meta || (meta.kind !== "Premier" && meta.kind !== "Sealed")) return { status: "unavailable" };
     const persisted = await loadDraftHostSession(meta.id);
     if (!isCurrent() || persisted.type !== "admitted" || !persisted.session.matchLaunches?.some(({ launch, seat }) =>
-      seat === 0 && isDraftRoomLaunchForRoute(launch, gameId, seat))) return null;
+      seat === 0 && isDraftRoomLaunchForRoute(launch, gameId, seat))) return { status: "unavailable" };
     const outcome = await get().resumeHostedDraft({
       isCurrent: () => isCurrent() && loadActiveDraftPod()?.id === meta.id,
       onCommitted: captureInstalledOwner,
@@ -4096,15 +4102,20 @@ export const useMultiplayerDraftStore = create<
         signal,
       },
     });
-    return outcome === "resumed" && isCurrent() && matchesRoute() ? get().startMatch(signal) : null;
+    return outcome === "resumed" && isCurrent() && matchesRoute() ? get().startMatchAttempt(signal) : { status: "unavailable" };
   },
 
-  startMatch: async (signal, recoveryOwner) => {
+  startMatch: async (signal) => {
+    const result = await get().startMatchAttempt(signal);
+    return result.status === "started" ? result.gameId : null;
+  },
+
+  startMatchAttempt: async (signal, recoveryOwner) => {
     const { matchPairing, matchAdapter } = get();
-    if (!matchPairing) return null;
+    if (!matchPairing) return { status: "unavailable" };
     const gameId = draftMatchGameId(matchPairing);
-    if (draftCloseResponders.has(gameId)) return null;
-    if (matchAdapter) return gameId;
+    if (draftCloseResponders.has(gameId)) return { status: "closed" };
+    if (matchAdapter) return { status: "started", gameId };
     // CR 100.2b + CR 702.139b: the match runs under the pod's own resolved
     // minimum deck size (a Cube may configure other than 40), which the
     // engine's "minimum deck size" companion condition reads.
@@ -4114,13 +4125,13 @@ export const useMultiplayerDraftStore = create<
         ?? get().view?.min_deck_size,
     );
     // A pod session already detached has no pod left to host or report this match.
-    if (!activeWorkspaceAdapter() && !recoveryOwner) return null;
+    if (!activeWorkspaceAdapter() && !recoveryOwner) return { status: "unavailable" };
     if (matchStartInFlight && sameMatchAttempt(matchStartInFlight.launch, matchPairing)
-      && !matchStartInFlight.abort.signal.aborted) return null;
+      && !matchStartInFlight.abort.signal.aborted) return { status: "unavailable" };
 
     const abort = new AbortController();
     const abortAttempt = () => abort.abort(signal?.reason);
-    if (signal?.aborted) return null;
+    if (signal?.aborted) return { status: "unavailable" };
     abandonMatchStart();
     signal?.addEventListener("abort", abortAttempt, { once: true });
     const handle: NonNullable<typeof matchStartInFlight> = { launch: matchPairing, abort };
@@ -4162,7 +4173,7 @@ export const useMultiplayerDraftStore = create<
           assertCurrent();
         }
       }
-      if (recoveryOwner && (!draftRoom || matchPairing.type !== "HumanGuest")) return null;
+      if (recoveryOwner && (!draftRoom || matchPairing.type !== "HumanGuest")) return { status: "unavailable" };
       // Presentation choices are local. The room roster supplies the accepted copies.
       const artSnapshot = captureSubmissionArtPreferences();
       const { presentation, localSleeve } = captureSeatSleeve();
@@ -4310,6 +4321,10 @@ export const useMultiplayerDraftStore = create<
         await matchAdapter.initialize();
         if (draftRoom && matchAdapter.isDraftRoomUnavailable()) {
           assertCurrent();
+          if (!matchAdapter.isDraftRoomClosed()) {
+            built.release();
+            return { status: "unavailable" };
+          }
           const release = built.release;
           draftCloseResponders.set(gameId, release);
           const finish = () => {
@@ -4318,7 +4333,7 @@ export const useMultiplayerDraftStore = create<
             release();
           };
           void matchAdapter.waitForDraftRoomCloseDelivery().then(finish, finish);
-          return null;
+          return { status: "closed" };
         }
         const resumed = draftRoom ? await matchAdapter.resumeRestoredGameState() : null;
         if (!resumed) await roomFull;
@@ -4452,7 +4467,7 @@ export const useMultiplayerDraftStore = create<
       controller = await installMatchRuntime(gameId, runtime.adapter, runtime.initResult, runtime.mode, abort.signal);
       assertCurrent();
       set({ matchAdapter: runtime.adapter, phase: "matchInProgress" });
-      return gameId;
+      return { status: "started", gameId };
     } catch (err) {
       unowned?.destroy();
       disposeCapturedMatchController(controller ?? null);
@@ -4460,10 +4475,10 @@ export const useMultiplayerDraftStore = create<
         clearInstalledGameRuntime(built.adapter);
         built.release();
       }
-      if (!isCurrent()) return null;
+      if (!isCurrent()) return { status: "unavailable" };
       console.error("[multiplayerDraftStore] startMatch failed:", err);
       set({ error: err instanceof Error ? err.message : String(err) });
-      return null;
+      return { status: "unavailable" };
     } finally {
       signal?.removeEventListener("abort", abortAttempt);
       if (built) abort.signal.removeEventListener("abort", built.release);
