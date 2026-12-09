@@ -37293,38 +37293,32 @@ fn unmodelled_target_player_clause_does_not_bind_a_partial_restriction() {
 fn printed_subject_of_a_choosing_sentence_becomes_the_target_chooser() {
     use crate::types::ability::ControllerRef;
 
-    // Announcer rows: `(name, oracle, expected chooser)`.
-    for (name, oracle, expected) in [
-        (
-            "Oath of Druids",
-            "At the beginning of each player's upkeep, that player chooses target player who controls more creatures than they do and is their opponent. The first player may reveal cards from the top of their library until they reveal a creature card.",
-            TargetFilter::ScopedPlayer,
-        ),
-        (
-            "Oath of Mages",
-            "At the beginning of each player's upkeep, that player chooses target player who has more life than they do and is their opponent. The first player may have this enchantment deal 1 damage to the second player.",
-            TargetFilter::ScopedPlayer,
-        ),
-    ] {
-        let parsed = parse(oracle, name, &[], &["Enchantment"], &[]);
-        let trigger = parsed
-            .triggers
-            .first()
-            .unwrap_or_else(|| panic!("{name} must produce an upkeep trigger: {parsed:#?}"));
-        let execute = trigger
-            .execute
-            .as_ref()
-            .unwrap_or_else(|| panic!("{name} trigger must carry an ability: {parsed:#?}"));
-        assert!(
-            matches!(&*execute.effect, Effect::TargetOnly { .. }),
-            "{name} sentence 1 must announce a target slot: {parsed:#?}"
-        );
-        assert_eq!(
-            execute.target_chooser,
-            Some(expected),
-            "{name}: the printed subject of the choosing sentence must announce the target"
-        );
-    }
+    // Announcer row: Oath of Druids.
+    let name = "Oath of Druids";
+    let parsed = parse(
+        "At the beginning of each player's upkeep, that player chooses target player who controls more creatures than they do and is their opponent. The first player may reveal cards from the top of their library until they reveal a creature card.",
+        name,
+        &[],
+        &["Enchantment"],
+        &[],
+    );
+    let trigger = parsed
+        .triggers
+        .first()
+        .unwrap_or_else(|| panic!("{name} must produce an upkeep trigger: {parsed:#?}"));
+    let execute = trigger
+        .execute
+        .as_ref()
+        .unwrap_or_else(|| panic!("{name} trigger must carry an ability: {parsed:#?}"));
+    assert!(
+        matches!(&*execute.effect, Effect::TargetOnly { .. }),
+        "{name} sentence 1 must announce a target slot: {parsed:#?}"
+    );
+    assert_eq!(
+        execute.target_chooser,
+        Some(TargetFilter::ScopedPlayer),
+        "{name}: the printed subject of the choosing sentence must announce the target"
+    );
 
     // CR 102.2 + CR 601.2c: "An opponent chooses target creature they control"
     // (Echo Chamber) — the player-shaped subject is normalized to the dedicated

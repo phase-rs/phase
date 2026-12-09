@@ -4591,12 +4591,13 @@ pub(super) fn try_parse_mass_exile_permanents_and_zones(
     // Every leg must be a plain `Typed` population. Any other shape — a
     // `StackSpell`/`TrackedSet` referent or an `And`/`Not`-wrapped exclusion —
     // has its own mass-exile path and must not be silently re-scoped here.
-    if !leg_filters
+    let typed_legs = leg_filters
         .iter()
-        .all(|leg| matches!(leg, TargetFilter::Typed(_)))
-    {
-        return None;
-    }
+        .map(|leg| match leg {
+            TargetFilter::Typed(typed) => Some(typed.clone()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
     // CR 112.1: a stack-object leg ("exile all creatures and all spells") is
     // dispatched by the stack-scoped mass-exile paths, never a zone union.
     if filter_targets_stack(&union) {
@@ -4621,41 +4622,10 @@ pub(super) fn try_parse_mass_exile_permanents_and_zones(
         // ones counted as battlefield, name at least two distinct zones. Legs that
         // all name the same zone ("artifact and enchantment cards from all
         // graveyards") are one population the generic single-origin path already
-        // reads; leave that parse untouched.
-        let mut zones = vec![];
-        for leg in &leg_zones {
-            for zone in if leg.is_empty() {
-                &[Zone::Battlefield][..]
-            } else {
-                leg.as_slice()
-            } {
-                if !zones.contains(zone) {
-                    zones.push(*zone);
-                }
-            }
-        }
-        if zones.len() < 2 {
-            return None;
-        }
-        // A bare leg beside a zoned one must name its battlefield, or
-        // `extract_zones()` would report only the written zones.
-        let filters = leg_filters
-            .iter()
-            .zip(&leg_zones)
-            .map(|(leg, zones)| {
-                if zones.is_empty() {
-                    super::add_filter_props(
-                        leg.clone(),
-                        &[FilterProp::InZone {
-                            zone: Zone::Battlefield,
-                        }],
-                    )
-                } else {
-                    leg.clone()
-                }
-            })
-            .collect();
-        TargetFilter::Or { filters }
+        // reads; leave that parse untouched. The shared helper also stamps each
+        // bare leg's battlefield, or `extract_zones()` would report only the
+        // written zones.
+        crate::parser::oracle_target::scope_cross_zone_legs(typed_legs)?
     };
     // The generic exile path refuses an operand whose "this way" anaphor or
     // anaphoric player's zone the filter dropped (Elder Brain: "exile all cards
@@ -6466,6 +6436,13 @@ pub(super) fn parse_choose_ast(
                     if filter.type_filters.is_empty()
                         && filter.controller.is_none()
                         && filter.properties.is_empty())
+                // CR 115.1 + CR 608.2c: a remainder that continues the target
+                // noun phrase is an unparsed part of the target; TargetOnly
+                // cannot carry it, so decline (honest Unimplemented) rather
+                // than narrow the target.
+                || (crate::parser::oracle_target::continues_target_noun_phrase(remainder)
+                    && !super::lower::is_assembly_target_set_constraint(remainder)
+                    && !is_fanout_bound_controller_anaphor(remainder))
             {
                 return None;
             }
@@ -13596,6 +13573,24 @@ fn parse_exile_count_prefix<'a>(text: &'a str, lower: &str) -> Option<(QuantityE
         let (input, _) = peek(tag("cards")).parse(input)?;
         Ok((input, quantity))
     })
+}
+
+// A per-player fanout ("for each opponent, choose … that opponent controls")
+// binds "that opponent" to each iterated opponent at resolution
+// (ability_utils::scope_unbound_filter_controller), so this remainder is
+// consumed there, not dropped.
+fn is_fanout_bound_controller_anaphor(remainder: &str) -> bool {
+    let lower = remainder.trim_start().to_lowercase();
+    let anaphor: OracleResult<'_, ControllerPhrase> = verify(
+        nom_target::parse_controller_phrase,
+        |phrase: &ControllerPhrase| {
+            phrase.subject == ControllerSubject::Anaphoric(PlayerAnaphor::ThatOpponent)
+                && phrase.form == ControllerForm::Singular
+                && phrase.tense == ControllerTense::Present
+        },
+    )
+    .parse(lower.as_str());
+    matches!(anaphor, Ok((rest, _)) if terminal_punctuation_only(rest))
 }
 
 pub(super) fn terminal_punctuation_only(input: &str) -> bool {
@@ -29351,6 +29346,220 @@ mod tests {
         }
     }
 
+    /// Every ability definition the parsed card produces, each chain walked
+    /// through its `sub_ability` links.
+    fn parsed_chain_nodes(
+        parsed: &crate::parser::oracle::ParsedAbilities,
+    ) -> Vec<&AbilityDefinition> {
+        parsed
+            .abilities
+            .iter()
+            .chain(
+                parsed
+                    .triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.execute.as_deref()),
+            )
+            .flat_map(|root| std::iter::successors(Some(root), |node| node.sub_ability.as_deref()))
+            .collect()
+    }
+
+    /// CR 115.1 + CR 608.2c: a choose-as-targeting clause whose `parse_target`
+    /// remainder continues the target noun phrase is declined by the TargetOnly
+    /// fallback, so the clause stays an honest `Unimplemented` instead of a
+    /// narrowed `TargetOnly`. One verbatim printed clause per recognizer arm
+    /// that a printed card still reaches: an "or" leg, "other than", "who",
+    /// "with", "controlled by", "for each", and a coordinated declared target.
+    /// The trailing-zone case is The War in Heaven's chapter III
+    /// (`war_in_heaven_chapter_three_fails_closed_on_its_trailing_zone`).
+    ///
+    /// Reach guards: Daretti's −6 reaches the same fallback with an empty
+    /// remainder and keeps its cross-zone `TargetOnly`; Desperate Gambit
+    /// reaches it with the new instruction "and flip a coin" and keeps
+    /// `TargetOnly`. Clockspinning's battlefield-or-exile pool is a regression
+    /// pin on the special-cased "permanent or suspended card" target.
+    #[test]
+    fn choose_target_only_fallback_declines_a_target_noun_phrase_continuation() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        for (name, text, types, clause) in [
+            (
+                "Jhoira's Timebug",
+                "{T}: Choose target permanent you control or suspended card you own. If that permanent or card has a time counter on it, you may remove a time counter from it or put another time counter on it.",
+                "Artifact",
+                "Choose target permanent you control or suspended card you own",
+            ),
+            (
+                "Surgical Extraction",
+                "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+                "Instant",
+                "Choose target card in a graveyard other than a basic land card",
+            ),
+            (
+                "Oath of Mages",
+                "At the beginning of each player's upkeep, that player chooses target player who has more life than they do and is their opponent. The first player may have this enchantment deal 1 damage to the second player.",
+                "Enchantment",
+                "choose target player who has more life than they do and is their opponent",
+            ),
+            (
+                "V.A.T.S.",
+                "Choose any number of target creatures with equal toughness. Destroy the chosen creatures.",
+                "Instant",
+                "Choose target creatures with equal toughness",
+            ),
+            (
+                "Trial of Agony",
+                "Choose two target creatures controlled by the same opponent. That player chooses one of those creatures. Trial of Agony deals 5 damage to that creature, and the other can't block this turn.",
+                "Sorcery",
+                "Choose two target creatures controlled by the same opponent",
+            ),
+            (
+                "Comet Storm",
+                "Choose any target, then choose another target for each time this spell was kicked. Comet Storm deals X damage to each of them.",
+                "Instant",
+                "choose another target for each time this spell was kicked",
+            ),
+            (
+                "Capricious Efreet",
+                "At the beginning of your upkeep, choose target nonland permanent you control and up to two target nonland permanents you don't control. Destroy one of them at random.",
+                "Creature",
+                "choose target nonland permanent you control and up to two target nonland permanents you don't control",
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, name, &[], &[types.to_string()], &[]);
+            assert!(
+                parsed_chain_nodes(&parsed)
+                    .iter()
+                    .any(|node| node.effect.unimplemented_description() == Some(clause)),
+                "{name}: the choose clause must stay Unimplemented: {parsed:#?}"
+            );
+        }
+
+        let daretti = parse_oracle_text(
+            "[+1]: Create a 1/1 colorless Construct artifact creature token with defender.\n[\u{2212}1]: You may sacrifice an artifact. If you do, destroy target artifact or creature.\n[\u{2212}6]: Choose target artifact card in a graveyard or artifact on the battlefield. Create three tokens that are copies of it.",
+            "Daretti, Ingenious Iconoclast",
+            &[],
+            &["Legendary".to_string(), "Planeswalker".to_string()],
+            &["Daretti".to_string()],
+        );
+        let ultimate = daretti
+            .abilities
+            .iter()
+            .find(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -6 })))
+            .expect("Daretti's -6 ability");
+        assert!(
+            matches!(
+                ultimate.effect.as_ref(),
+                Effect::TargetOnly {
+                    target: TargetFilter::Or { .. }
+                }
+            ),
+            "Daretti's -6 must keep its cross-zone TargetOnly: {ultimate:#?}"
+        );
+
+        let gambit = parse_oracle_text(
+            "Choose a source you control and flip a coin. If you win the flip, the next time that source would deal damage this turn, it deals double that damage instead. If you lose the flip, the next time it would deal damage this turn, prevent that damage.",
+            "Desperate Gambit",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            matches!(
+                gambit.abilities[0].effect.as_ref(),
+                Effect::TargetOnly { .. }
+            ),
+            "a new instruction after the target is not a noun-phrase continuation: {gambit:#?}"
+        );
+
+        let clockspinning = parse_oracle_text(
+            "Buyback {3} (You may pay an additional {3} as you cast this spell. If you do, put this card into your hand as it resolves.)\nChoose a counter on target permanent or suspended card. Remove that counter from that permanent or card or put another of those counters on it.",
+            "Clockspinning",
+            &["Buyback".to_string()],
+            &["Instant".to_string()],
+            &[],
+        );
+        let target = parsed_chain_nodes(&clockspinning)
+            .into_iter()
+            .find_map(|node| match node.effect.as_ref() {
+                Effect::TargetOnly { target } => Some(target.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("Clockspinning must keep its TargetOnly: {clockspinning:#?}")
+            });
+        let TargetFilter::Or { filters } = &target else {
+            panic!("Clockspinning must keep its battlefield-or-exile pool: {target:?}");
+        };
+        assert!(
+            filters
+                .iter()
+                .any(|leg| matches!(leg, TargetFilter::Typed(typed)
+                if typed.type_filters == vec![TypeFilter::Permanent]
+                    && typed.properties.contains(&FilterProp::InZone { zone: Zone::Battlefield }))),
+            "{target:?}"
+        );
+    }
+
+    /// CR 115.1: remainders another consumer reads stay `TargetOnly`. Run Away
+    /// Together's "controlled by different players" is the target-set
+    /// constraint clause assembly stores; The Doctor's Childhood Barn's "that
+    /// opponent controls" is bound per iterated opponent by the fanout at
+    /// resolution (its runtime pins are the `childhood_barn_*` integration
+    /// tests). Trial of Agony's "controlled by the same opponent" is the
+    /// near-miss sibling that is not exempt (see the test above).
+    #[test]
+    fn choose_target_only_fallback_keeps_remainders_consumed_elsewhere() {
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::SharedQualityRelation;
+        use crate::types::game_state_kinds::TargetSelectionConstraint;
+
+        let run_away = parse_oracle_text(
+            "Choose two target creatures controlled by different players. Return those creatures to their owners' hands.",
+            "Run Away Together",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        let head = &run_away.abilities[0];
+        assert!(
+            matches!(head.effect.as_ref(), Effect::TargetOnly { .. }),
+            "{head:#?}"
+        );
+        assert_eq!(
+            head.target_constraints,
+            vec![TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }]
+        );
+
+        let barn = parse_oracle_text(
+            "Creatures enter tapped.\nWhenever chaos ensues, for each opponent, choose up to one target nonland permanent that opponent controls. Untap those permanents. They phase out. They can't phase in for as long as The Doctor's Childhood Barn remains face up. When a player planeswalks, those permanents phase in.",
+            "The Doctor's Childhood Barn",
+            &[],
+            &["Plane".to_string()],
+            &["Gallifrey".to_string()],
+        );
+        let execute = barn
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .expect("the chaos trigger must carry an ability");
+        assert!(
+            matches!(execute.effect.as_ref(), Effect::TargetOnly { .. }),
+            "{execute:#?}"
+        );
+        assert!(
+            matches!(
+                &execute.repeat_for,
+                Some(QuantityExpr::Ref {
+                    qty: QuantityRef::PlayerCount { .. }
+                })
+            ),
+            "the choice repeats for each opponent: {execute:#?}"
+        );
+    }
+
     #[test]
     fn choose_target_only_fallback_does_not_add_warnings_to_unsupported_cards() {
         use crate::parser::oracle::parse_oracle_text;
@@ -29956,22 +30165,16 @@ mod tests {
 
     /// The exact Wyll's Reversal clause has an unsupported trailing target
     /// cardinality rider. It must not be claimed by the all-consuming stack
-    /// target arm; the positive `Some` guard proves the ordinary choose path
-    /// still reaches a real AST instead of failing before the boundary check.
+    /// target arm, and the TargetOnly fallback declines it because the rider
+    /// continues the target noun phrase; the positive guard proves the ordinary
+    /// choose path still reaches a real AST.
     #[test]
     fn choose_target_stack_grammar_respects_wyll_reversal_boundary() {
         let text = "Choose target spell or ability with one or more targets.";
         let lower = text.to_lowercase();
-        let result = parse_choose_ast(text, &lower, &mut ParseContext::default())
-            .expect("Wyll's Reversal target clause must reach a choose AST");
         assert!(
-            !matches!(
-                result,
-                ChooseImperativeAst::TargetOnly {
-                    target: TargetFilter::Or { .. }
-                }
-            ),
-            "the unsupported Wyll's Reversal rider must not be swallowed as a complete Or target"
+            parse_choose_ast(text, &lower, &mut ParseContext::default()).is_none(),
+            "the unsupported Wyll's Reversal rider must not be swallowed into a choose AST"
         );
 
         let ordinary = "Choose target creature.";

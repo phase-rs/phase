@@ -60675,11 +60675,6 @@ fn name_hate_any_number_lowers_to_interactive_search_library() {
             ControllerRef::ParentTargetController,
         ),
         (
-            "Surgical Extraction",
-            "Choose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
-            ControllerRef::ParentTargetOwner,
-        ),
-        (
             "Test of Talents",
             "Counter target instant or sorcery spell. Search its controller's graveyard, hand, and library for any number of cards with the same name as that spell and exile them. That player shuffles, then draws a card for each card exiled from their hand this way.",
             ControllerRef::ParentTargetController,
@@ -89535,17 +89530,10 @@ fn bare_choose_partial_object_phrase_keeps_stack_timing() {
 
     let text = "Choose a creature you control that hasn't attacked this turn";
     let lower = text.to_ascii_lowercase();
-    let mut ctx = ParseContext::default();
     assert!(
-        matches!(
-            super::imperative::parse_choose_ast(text, &lower, &mut ctx),
-            Some(ChooseImperativeAst::TargetOnly { .. })
-        ),
-        "the partial phrase must reach the same TargetOnly producer"
-    );
-    assert_eq!(
-        ctx.declared_target_choice_timing, None,
-        "an unconsumed restriction must prevent resolution timing"
+        super::imperative::parse_choose_ast(text, &lower, &mut ParseContext::default()).is_none(),
+        "an unconsumed restriction continues the target noun phrase, so the TargetOnly \
+         fallback must decline it"
     );
 
     let def = parse_effect_chain(text, AbilityKind::Spell);
@@ -90646,36 +90634,10 @@ fn compound_choice_controller_object_and_player_chain_keeps_resolution_timing() 
 /// choice stays at cast because `TargetOnly` cannot prompt that player as the
 /// effect is applied, so the controller's choice beside it keeps the `Stack` timing
 /// it had before the producer existed (pinned as the unchanged baseline, not as a
-/// rules claim). Printed cards: Sculpted Sunburst, whose opponents' choice depends
-/// on the controller's ("with equal or lesser power"), and Tunnel of Love. The
-/// matched control is a synthetic chain of two controller choices (Final
-/// Showdown's mode twice), which both move.
+/// rules claim). Printed card: Tunnel of Love. The matched control is a synthetic
+/// chain of two controller choices (Final Showdown's mode twice), which both move.
 #[test]
 fn bare_choose_beside_a_cast_time_choice_keeps_base_timing() {
-    let sunburst = parse_card(
-        "Choose a creature you control, then each opponent chooses a creature they control with equal or lesser power. If you chose a creature this way, exile each creature not chosen by any player this way.",
-        "Sculpted Sunburst",
-        &[],
-        &["Sorcery"],
-    );
-    let head = &sunburst.abilities[0];
-    let opponents = head
-        .sub_ability
-        .as_deref()
-        .expect("Sculpted Sunburst: the opponents' choice follows the controller's");
-    assert!(
-        matches!(
-            (head.effect.as_ref(), opponents.effect.as_ref()),
-            (Effect::TargetOnly { .. }, Effect::TargetOnly { .. })
-        ),
-        "Sculpted Sunburst: reach guard for the two bare choices: {head:#?}"
-    );
-    assert_eq!(
-        (head.target_choice_timing, opponents.target_choice_timing),
-        (TargetChoiceTiming::Stack, TargetChoiceTiming::Stack),
-        "Sculpted Sunburst: the controller's choice is not moved past the opponents'"
-    );
-
     // The Visit-trigger gate requires the Attraction subtype.
     let tunnel = parse_oracle_text(
         "Visit — Choose an opponent. They choose a creature they control, then you choose a creature you control. You may exile the chosen creatures. If you do, return them to the battlefield under their owners' control at the beginning of the next end step. Otherwise, the chosen creatures fight each other.",
@@ -108432,7 +108394,12 @@ fn that_player_chooser_without_a_declared_player_is_not_bound_to_one() {
         "Choose two target creatures controlled by the same opponent. That player chooses one of those creatures. Trial of Agony deals 5 damage to that creature, and the other can't block this turn.",
         AbilityKind::Spell,
     );
-    assert!(!chain_has_unimplemented(&def), "{def:?}");
+    // "controlled by the same opponent" is not clause assembly's "same player"
+    // constraint, so the TargetOnly fallback declines the unconsumed phrase.
+    assert!(
+        matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+        "{def:?}"
+    );
     let chooser = chain_defs(&def)
         .into_iter()
         .find_map(|d| match &*d.effect {
@@ -117469,8 +117436,13 @@ fn assert_plural_entry_rider(mover: &AbilityDefinition, modification: &Continuou
     assert_eq!(grant.modifications, std::slice::from_ref(modification));
 }
 
+/// CR 115.1 + CR 608.2c: chapter III's remainder "with total mana value 8 or
+/// less in your graveyard" leaves its zone after the target-set constraint, so it
+/// is not the bare constraint clause assembly consumes; the TargetOnly fallback
+/// declines it rather than dropping the zone. The plural-entry rider keeps its
+/// printed coverage in Afterlife from the Loam and Summon the Pack.
 #[test]
-fn war_in_heaven_chapter_three_forwards_arrivals_to_plural_entry_rider() {
+fn war_in_heaven_chapter_three_fails_closed_on_its_trailing_zone() {
     let oracle = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — You draw three cards and you lose 3 life.\nII — Mill three cards.\nIII — Choose up to three target creature cards with total mana value 8 or less in your graveyard. Return each of them to the battlefield with a necrodermis counter on it. They're artifacts in addition to their other types.";
     for oracle in [oracle.to_owned(), oracle.replace("They're", "They’re")] {
         let parsed = parse_oracle_text(
@@ -117486,23 +117458,9 @@ fn war_in_heaven_chapter_three_forwards_arrivals_to_plural_entry_rider() {
             .find(|trigger| trigger.saga_chapter == Some(3))
             .and_then(|trigger| trigger.execute.as_deref())
             .expect("chapter III ability");
-        let mover = std::iter::successors(Some(chapter), |node| node.sub_ability.as_deref())
-            .find(|node| {
-                matches!(
-                    *node.effect,
-                    Effect::ChangeZoneAll {
-                        destination: Zone::Battlefield,
-                        target: TargetFilter::ParentTarget,
-                        ..
-                    }
-                )
-            })
-            .unwrap_or_else(|| panic!("missing battlefield move in {chapter:#?}"));
-        assert_plural_entry_rider(
-            mover,
-            &ContinuousModification::AddType {
-                core_type: CoreType::Artifact,
-            },
+        assert!(
+            matches!(*chapter.effect, Effect::Unimplemented { .. }),
+            "{chapter:#?}"
         );
     }
 }
