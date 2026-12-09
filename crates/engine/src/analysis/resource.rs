@@ -5988,6 +5988,7 @@ fn floating_replacement_can_name_object(
         mode,
         valid_card,
         triggering_spell,
+        purpose: _,
         condition,
         damage_modification,
         damage_source_filter,

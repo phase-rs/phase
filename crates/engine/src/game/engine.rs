@@ -2850,6 +2850,7 @@ pub(crate) fn finalize_persisted_restore(
     // publishing it itself. Synchronize that wait before the one display
     // finalization below.
     finalize_rules_state(state);
+    casting::restore_casting_variant_choices(state)?;
     finalize_display_state(state);
     Ok(())
 }
