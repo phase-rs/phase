@@ -3583,7 +3583,8 @@ fn legacy_effect(x: &Effect) -> bool {
                     crate::types::ability::EachDamageRecipient::Shared(f) => {
                         legacy_target_filter(f)
                     }
-                    crate::types::ability::EachDamageRecipient::EachController => false,
+                    crate::types::ability::EachDamageRecipient::EachController
+                    | crate::types::ability::EachDamageRecipient::Itself => false,
                     crate::types::ability::EachDamageRecipient::OtherBatchSource {
                         source_filters,
                     } => source_filters.iter().any(|filter| legacy_target_filter(filter)),
@@ -5401,6 +5402,9 @@ fn rw_effect(
             p.merge(match recipient {
                 crate::types::ability::EachDamageRecipient::Shared(filter) => damage_writes(filter),
                 crate::types::ability::EachDamageRecipient::EachController => life_writes(),
+                // CR 120.3: each source is dealt its own damage — a damage write
+                // on the same source class the batch reads.
+                crate::types::ability::EachDamageRecipient::Itself => damage_writes(sources),
                 crate::types::ability::EachDamageRecipient::OtherBatchSource {
                     source_filters,
                 } => {

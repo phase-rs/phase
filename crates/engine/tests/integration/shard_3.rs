@@ -354,6 +354,7 @@ mod grimdancer_two_counter_entry_choice;
 mod grist_graveyard_copies;
 mod grist_zone_functioning;
 mod gross_life_lost_this_turn;
+mod group_self_damage_each_creature;
 mod grubs_command_tracked_set_filter;
 mod guard_ownership;
 mod guardian_project_same_name_intervening_if;
