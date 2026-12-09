@@ -13897,6 +13897,14 @@ pub struct PendingCast {
     /// pause until its mana is paid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_phyrexian_intent: Option<ActivationPhyrexianIntent>,
+    /// CR 406.3a + CR 702.168b + CR 733.1: Whether a `CastingVariant::FaceDown`
+    /// cast originated from an object that was already face down in its origin
+    /// zone (e.g., Gonti's face-down exile), so rolling back the cast restores
+    /// `face_down = true` instead of revealing it face up in exile. `Some(...)`
+    /// for every current-format face-down cast; `None` for non-face-down casts
+    /// and legacy saves predating this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_face_down_in_origin_zone: Option<bool>,
 }
 
 fn default_origin_zone() -> Zone {
@@ -15024,6 +15032,7 @@ impl PendingCast {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: None,
         }
     }
 
@@ -15713,6 +15722,56 @@ impl GameState {
                 player: departing_player,
             };
         }
+    }
+
+    /// CR 406.3a + CR 702.168b + CR 733.1: Legacy saves predating
+    /// `PendingCast::restore_face_down_in_origin_zone` omit whether an in-flight
+    /// `CastingVariant::FaceDown` cast originated face down or face up. For
+    /// `Zone::Exile`, both orientations are legal and rolling back without that
+    /// bit could reveal a face-down exiled card (e.g. Gonti) — refuse restore.
+    /// For every non-exile origin zone, cards are never face down in the origin
+    /// zone, so repair `None` to `Some(false)`.
+    pub(crate) fn restore_or_refuse_legacy_face_down_pending_casts(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        let check_or_repair = |pending: &mut PendingCast| -> Result<(), PersistedRestoreError> {
+            if pending.casting_variant == CastingVariant::FaceDown
+                && pending.restore_face_down_in_origin_zone.is_none()
+            {
+                if pending.origin_zone == Zone::Exile {
+                    return Err(PersistedRestoreError::LegacyPendingCastNotRestorable(
+                        format!(
+                            "legacy face-down pending cast {:?} from exile lacks origin orientation",
+                            pending.object_id
+                        ),
+                    ));
+                }
+                pending.restore_face_down_in_origin_zone = Some(false);
+            }
+            Ok(())
+        };
+
+        for owner in PendingCastOwner::ALL {
+            if let Some(pending) = self.pending_cast_at_mut(owner) {
+                check_or_repair(pending)?;
+            }
+        }
+        if let Some(pending) = self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|o| o.resume_after_ordering.as_deref_mut())
+            .and_then(WaitingFor::pending_cast_mut)
+        {
+            check_or_repair(pending)?;
+        }
+        if let Some(pending) = self
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|t| t.base_waiting_for.pending_cast_mut())
+        {
+            check_or_repair(pending)?;
+        }
+        Ok(())
     }
 }
 
@@ -25557,6 +25616,7 @@ impl PersistedGameState {
             return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
         }
         state.restore_discard_occurrence_owners()?;
+        state.restore_or_refuse_legacy_face_down_pending_casts()?;
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -25575,6 +25635,9 @@ impl PersistedGameState {
                 return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
             }
             checkpoint.state.restore_discard_occurrence_owners()?;
+            checkpoint
+                .state
+                .restore_or_refuse_legacy_face_down_pending_casts()?;
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -74154,6 +74217,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 alt_cost_grant_source: None,
                 activation_trigger_collection: None,
                 activation_phyrexian_intent: None,
+                restore_face_down_in_origin_zone: None,
             })
         }
 
@@ -74918,6 +74982,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: None,
         });
         let choose_x = WaitingFor::ChooseXValue {
             player: PlayerId(0),

@@ -194,9 +194,11 @@ pub fn derive_display_state(state: &mut GameState) {
     // runtime-granted at `printed_len + offset`; the same `usize` candidates.rs
     // emits as `ActivateAbility.ability_index`). The unconditional per-object
     // assign clears stale entries when a prohibiting source leaves the
-    // battlefield. Note: PhaseChanged is a dirty no-op (public_state.rs), which
-    // is acceptable because the parser emits only turn-axis `CantActivateDuring`
-    // conditions today.
+    // battlefield. `PhaseChanged`/`PhaseChangedFor` marks
+    // `battlefield_display_dirty` (and `mana_display_dirty`) in
+    // `public_state.rs` whenever a `CantActivateDuring` static is present
+    // (O(1) gate), so combat-scoped statics (`DuringCombat`) refresh across
+    // phase transitions without a layer dirty sweep.
     if dirty.all_objects_dirty || dirty.battlefield_display_dirty {
         let object_ids: Vec<ObjectId> = state.battlefield.iter().copied().collect();
         for obj_id in object_ids {

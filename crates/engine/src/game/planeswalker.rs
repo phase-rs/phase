@@ -187,6 +187,12 @@ fn can_activate_loyalty_ability_impl(
         return false;
     }
 
+    // CR 602.5 + CR 117.1b + CR 606.2: Honor time-scoped activation prohibitions
+    // on the untaxed loyalty fast path as well.
+    if super::casting::is_blocked_by_cant_activate_during(state, player, planeswalker_id, ability) {
+        return false;
+    }
+
     match restriction_gates {
         Some(gates) => super::restrictions::check_activation_restrictions_with_static_gates(
             state,

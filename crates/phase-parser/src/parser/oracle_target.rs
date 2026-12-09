@@ -8862,7 +8862,7 @@ fn phrase_denotes_battlefield_permanents(
 /// CR 205: exhaustive over every `TypeFilter` variant so a negated or disjunctive
 /// `Card` leg cannot slip past the CR 109.2a carve-out, and so a future variant
 /// forces a CR 109.2a decision rather than defaulting to "battlefield".
-fn type_filter_includes_card(filter: &TypeFilter) -> bool {
+pub(crate) fn type_filter_includes_card(filter: &TypeFilter) -> bool {
     match filter {
         TypeFilter::Card => true,
         TypeFilter::Non(inner) => type_filter_includes_card(inner),
