@@ -2010,6 +2010,10 @@ pub(crate) fn grant_search_found_permission_after_delivery(
         ability.set_trigger_source_recursive(super::triggers::trigger_source_context_for_latch(
             state, source,
         ));
+    } else {
+        // CR 400.7: the recorded source left; keep its identity so the
+        // grant isn't attributed to a new object reusing the id.
+        ability.set_departure_pin_recursive(grant.source.object_id, grant.source.incarnation);
     }
     // The canonical grant resolver is the single authority for stamping
     // source/controller/grantee provenance and permission replacement.
@@ -17445,6 +17449,7 @@ mod tests {
             [CastingPermission::PlayFromExile {
                 granted_to: PlayerId(0),
                 source_id: Some(source_id),
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 ..

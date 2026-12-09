@@ -178,9 +178,15 @@ pub fn resolve(
         }
     };
 
+    // CR 400.7: name the grant only after the exact source incarnation the
+    // ability is bound to; a new object reusing the id is a different source.
+    let bound_incarnation = ability
+        .source_incarnation
+        .or(ability.announced_source_incarnation);
     let granting_name = state
         .objects
         .get(&ability.source_id)
+        .filter(|source| bound_incarnation.is_none_or(|inc| source.incarnation == inc))
         .filter(|source| source.zone.is_public() && !source.face_down)
         .map(|source| source.name.clone());
     // CR 611.2b: set when a host-bound lifetime was attached below.
