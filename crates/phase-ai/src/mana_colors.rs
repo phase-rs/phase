@@ -8,7 +8,7 @@
 
 use engine::ai_support::CandidateAction;
 use engine::game::mana_payment::{land_subtype_to_mana_type, outer_cost_color_demand, ColorDemand};
-use engine::game::mana_sources::mana_color_to_type;
+use engine::game::mana_sources::{mana_color_to_type, mana_options_from_production};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CostCategory, Effect, ManaProduction,
 };
@@ -168,11 +168,8 @@ fn sibling_native_tap_pays_demand(
             source_id,
             ability_index,
             ..
-        } if *source_id == object_id => state
-            .objects
-            .get(source_id)
-            .and_then(|obj| obj.abilities.get(*ability_index))
-            .is_some_and(|ability| {
+        } if *source_id == object_id => state.objects.get(source_id).is_some_and(|obj| {
+            obj.abilities.get(*ability_index).is_some_and(|ability| {
                 let taps_self = ability
                     .cost
                     .as_ref()
@@ -180,12 +177,17 @@ fn sibling_native_tap_pays_demand(
                 if !taps_self {
                     return false;
                 }
-                let mut colors = Vec::new();
-                if let Effect::Mana { produced, .. } = &*ability.effect {
-                    collect_mana_production_colors(&mut colors, produced);
-                }
-                colors.iter().any(|&c| color_is_demanded(demand, c))
-            }),
+                // CR 106.1b + CR 106.7: read the live option set from the engine
+                // authority -- a state-dependent producer (Star Compass's
+                // "could produce", a chosen color) has no colors on the card.
+                let Effect::Mana { produced, .. } = &*ability.effect else {
+                    return false;
+                };
+                mana_options_from_production(state, obj.controller, object_id, produced)
+                    .into_iter()
+                    .any(|c| color_is_demanded(demand, c))
+            })
+        }),
         // CR 702.51a: Convoke (unlike Improvise/Waterbend) offers a colored
         // marker per color the creature has, alongside the Colorless one --
         // `mana_payment_actions` emits both for the same object. A colored

@@ -153,9 +153,9 @@ fn legacy_could_produce_tags_restore_as_any_produceable_by() {
         let clauses: Vec<&ManaProduction> = object
             .abilities
             .iter()
-            .filter_map(|ability| match &*ability.effect {
-                Effect::Mana { produced, .. } => Some(produced),
-                _ => None,
+            .map(|ability| match &*ability.effect {
+                Effect::Mana { produced, .. } => produced,
+                other => panic!("{}: unexpected non-mana ability {other:?}", object.name),
             })
             .collect();
         assert!(
