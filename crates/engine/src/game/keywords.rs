@@ -2082,6 +2082,18 @@ pub fn activate_ninjutsu(
                 .to_string(),
         );
     }
+    // CR 702.49a + CR 602.5: Ninjutsu (and every ninjutsu-family variant) is a
+    // non-mana activated ability; honor time-scoped `CantActivateDuring` statics.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state,
+        player,
+        ninjutsu_obj_id,
+    ) {
+        return Err(
+            "Activated abilities can't be activated at this time (CR 602.5 + CR 702.49a)"
+                .to_string(),
+        );
+    }
     // CR 903.8: Commander tax applies to casting, not to ninjutsu activation.
     let p = &state.players[player.0 as usize];
     if !p.hand.contains(&ninjutsu_obj_id) && !state.command_zone.contains(&ninjutsu_obj_id) {
@@ -2491,7 +2503,14 @@ pub(in crate::game) fn priority_ninjutsu_announcements(
     ninjutsu_family_activatable_sources(state, player)
         .into_iter()
         .filter_map(|(ninjutsu_object_id, _, variant, cost)| {
+            // CR 702.49a + CR 602.5: Omit announcements when a `CantActivateDuring`
+            // static blocks this non-mana activation so preflight agrees with `activate_ninjutsu`.
             (ninjutsu_timing_ok(&state.phase, &variant)
+                && !crate::game::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+                    state,
+                    player,
+                    ninjutsu_object_id,
+                )
                 && crate::game::casting::can_pay_ability_mana_cost_after_auto_tap(
                     state,
                     player,

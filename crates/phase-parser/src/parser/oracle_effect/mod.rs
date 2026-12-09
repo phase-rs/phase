@@ -85,7 +85,7 @@ use crate::parser::oracle_trigger::{split_spell_or_activation_disjunction, Subje
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
 use nom::character::complete::{
-    alpha1, anychar, multispace0, multispace1, one_of, satisfy, space0, space1,
+    alpha1, alphanumeric1, anychar, multispace0, multispace1, one_of, satisfy, space0, space1,
 };
 use nom::combinator::{
     all_consuming, eof, fail, map, map_opt, not, opt, peek, recognize, rest, success, value, verify,
@@ -126,7 +126,6 @@ use super::oracle_util::{
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
 use crate::types::ability::AttackRelationReading;
-use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_owns_resolution_zone_choice,
     effect_parent_ref_slot_count, effect_requires_parent_target_object,
@@ -158,6 +157,7 @@ use crate::types::ability::{
     UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry, ZoneChoiceCandidateSource,
     ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
+use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // Imported on its own line rather than folded into the block above: that block
 // is the busiest merge point in this file, and a one-name addition inside it
 // conflicts with every sibling branch that adds one too.
@@ -231,7 +231,23 @@ use crate::parser::oracle_ir::effect_chain::{
     TokenCreationResultGuard, UNPROVED_TOKEN_CREATION_RESULT,
 };
 use crate::types::ability::TargetChoiceTiming;
+
 use crate::types::mana::ManaExpiry;
+
+/// CR 101.1 + CR 101.4: Printed starting positions for sequential choices.
+fn parse_turn_order_anchor(input: &str) -> OracleResult<'_, TurnOrderAnchor> {
+    nom::sequence::preceded(
+        tag("starting with "),
+        alt((
+            value(ControllerRef::You.into(), tag("you")),
+            value(
+                TurnOrderAnchor::NEXT_OPPONENT,
+                tag("the next opponent in turn order"),
+            ),
+        )),
+    )
+    .parse(input)
+}
 
 /// CR 608.2c + CR 400.7: what, if anything, a delayed trigger's payload
 /// introduces — the referent a following continuation's anaphor can bind to.
@@ -8138,6 +8154,32 @@ fn try_parse_standing_top_library_permission(
     ))
 }
 
+/// CR 509.1b + CR 511.2: Read an opponent-scoped blocker cap for this combat.
+fn try_parse_opponent_blocker_cap(lower: &str) -> Option<ParsedEffectClause> {
+    let (_, (_, _, max, _, _, _, duration)) = all_consuming((
+        tag("each opponent "),
+        tag("can't block with more than "),
+        nom_primitives::parse_number,
+        tag(" creature"),
+        opt(tag("s")),
+        tag(" "),
+        verify(super::oracle_nom::duration::parse_duration, |duration| {
+            matches!(duration, Duration::UntilEndOfCombat)
+        }),
+    ))
+    .parse(lower)
+    .ok()?;
+    let clause = parsed_clause(Effect::AddRestriction {
+        restriction: GameRestriction::ProhibitActivity {
+            source: ObjectId(0),
+            affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
+            expiry: RestrictionExpiry::EndOfCombat,
+            activity: ProhibitedActivity::BlockWithMoreThan { max },
+        },
+    });
+    Some(with_clause_chain_duration(clause, duration))
+}
+
 /// CR 101.2: "Your opponents can't cast spells this turn" / "Players can't cast spells this turn."
 /// Handles blanket "can't cast spells" prohibitions from instant/sorcery effects (e.g., Silence).
 /// Must be called AFTER try_parse_cast_only_from_zones_restriction (which handles the more
@@ -12165,6 +12207,9 @@ fn parse_effect_clause_with_damage_context_inner(
         .trim_end_matches('.')
         .trim();
     let prohibition_probe_lower = prohibition_probe.to_lowercase();
+    if let Some(clause) = try_parse_opponent_blocker_cap(&prohibition_probe_lower) {
+        return attach_unless_slots(clause, unless_condition, unless_pay_deferred);
+    }
     if let Some(clause) = try_parse_that_player_cant_attack_prohibition(TextPair::new(
         prohibition_probe,
         &prohibition_probe_lower,
@@ -54587,7 +54632,7 @@ fn parse_effect_chain_ir_body(
     // into its own chunk when followed by a comma. Capture the override here
     // when that chunk is consumed standalone, so the next chunk (which holds
     // the actual `player_scope: All` payload) can stamp `starting_with`.
-    let mut pending_starting_with: Option<ControllerRef> = None;
+    let mut pending_starting_with = None;
     // CR 101.4 + CR 608.2c + CR 608.2f: "Repeat the following process for
     // each {opponent,player} [in turn order]." — forward-carry the
     // per-player iteration scope to the next clause. Sibling of
@@ -54913,31 +54958,21 @@ fn parse_effect_chain_ir_body(
             continue;
         }
 
-        // CR 101.4 + CR 800.4: "Starting with you," — turn-order override for
-        // `player_scope` iteration (Join Forces: "Starting with you, each
-        // player may pay any amount of mana"). `split_clause_sequence` may
-        // split at the comma so the phrase lives in its own chunk; capture
-        // it as `pending_starting_with` and apply on the NEXT non-empty
-        // chunk. When the comma stays attached, strip the prefix in-place.
-        // The lowering step stamps the captured override onto the produced
-        // `AbilityDefinition.starting_with` so the iteration site in
-        // `effects/mod.rs` reads it via
-        // `players::apnap_order_from(state, starting_with, controller)`.
+        // CR 101.1 + CR 101.4: the printed anchor overrides APNAP. The
+        // chunker may split the comma or leave the anchor attached to its body.
         let (normalized_text, starting_with) = {
             let temp_lower = normalized_text.to_lowercase();
-            if tag::<_, _, OracleError<'_>>("starting with you")
-                .parse(temp_lower.as_str())
-                .is_ok_and(|(rest, _)| rest.trim().is_empty())
+            if let Ok(anchor) = nom::combinator::all_consuming(parse_turn_order_anchor)
+                .parse(temp_lower.trim())
+                .map(|(_, anchor)| anchor)
             {
-                // Standalone "starting with you" chunk — stash the override
-                // for the next body chunk and skip this empty marker.
-                pending_starting_with = Some(ControllerRef::You);
+                pending_starting_with = Some(anchor);
                 continue;
             }
             match nom_on_lower(normalized_text, &temp_lower, |i| {
-                value((), tag("starting with you, ")).parse(i)
+                nom::sequence::terminated(parse_turn_order_anchor, tag(", ")).parse(i)
             }) {
-                Some(((), rest)) => (rest, Some(ControllerRef::You)),
+                Some((anchor, rest)) => (rest, Some(anchor)),
                 None => (normalized_text, pending_starting_with.take()),
             }
         };
@@ -54954,6 +54989,16 @@ fn parse_effect_chain_ir_body(
                 swallowed_chunk_indices.push(chunk_idx + 1);
                 continue;
             }
+        }
+
+        if starting_with == Some(TurnOrderAnchor::NEXT_OPPONENT) {
+            unimplemented_clause(
+                &mut builder,
+                per_opponent_choice::LOCAL_PAIR_GAP,
+                &chunk.text,
+                chunk.boundary_after,
+            );
+            continue;
         }
 
         // CR 614.1 + CR 614.12 + CR 303.4 + CR 613.1d + CR 613.1f + CR 113.10 +
@@ -63885,21 +63930,36 @@ fn parse_put_rest_destination(lower: &str) -> Option<Zone> {
 /// to the "the rest" tail (mirrors `parse_put_rest_destination`) so the primary
 /// clause's position never leaks in. This is a tail-scan pre-filter, not the
 /// classifier — the structural classification already happened in
-/// `try_parse_put_zone_change_parts`.
+/// `try_parse_put_zone_change_parts`. The classifier receives the tail after
+/// "the rest", so a position word inside the anaphor itself never matches.
 fn parse_put_rest_library_position(lower: &str) -> Option<LibraryPosition> {
-    let (after_rest, _) = take_until::<_, _, OracleError<'_>>("the rest")
-        .parse(lower)
-        .ok()?;
+    let (after_rest, _) = preceded(
+        take_until::<_, _, OracleError<'_>>("the rest"),
+        tag("the rest"),
+    )
+    .parse(lower)
+    .ok()?;
     rest_tail_library_position(after_rest)
 }
 
-/// CR 401.4: the library position ("on the bottom" / "on top [of …]") a
-/// "the rest …" tail names, shared by the standalone put-the-rest clause and the
-/// same-clause Dig remainder ("… and the rest on top of your library").
+/// CR 401.4: the library position ("on the bottom" / "on top [of …]" /
+/// "back") a "the rest …" tail names, shared by the standalone put-the-rest
+/// clause and the same-clause Dig remainder ("… and the rest on top of your
+/// library").
 pub(super) fn rest_tail_library_position(after_rest: &str) -> Option<LibraryPosition> {
     if scan_contains_phrase(after_rest, "on the bottom") {
         Some(LibraryPosition::Bottom)
     } else if scan_contains_phrase(after_rest, "on top") {
+        Some(LibraryPosition::Top)
+    } else if preceded(
+        multispace0::<_, OracleError<'_>>,
+        terminated(tag("back"), not(alphanumeric1)),
+    )
+    .parse(after_rest)
+    .is_ok()
+    {
+        // CR 608.2c: read with the rules of English, "put the rest back" names
+        // the position the looked-at cards came from — the top of that library.
         Some(LibraryPosition::Top)
     } else {
         None

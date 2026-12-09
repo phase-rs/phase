@@ -123,6 +123,82 @@ pub enum Chooser {
     OwningPlayer,
 }
 
+/// CR 101.1 + CR 101.4: A printed override of the default APNAP anchor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TurnOrderAnchor {
+    /// The historical controller reference keeps its serialized representation.
+    Player(ControllerRef),
+    Relative(RelativeTurnOrderAnchor),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RelativeTurnOrderAnchor {
+    /// CR 101.4 + CR 805.6: Start at the next opposing player or shared team
+    /// after the resolving controller, in the current turn direction.
+    NextOpponentAfterController,
+}
+
+impl From<ControllerRef> for TurnOrderAnchor {
+    fn from(player: ControllerRef) -> Self {
+        Self::Player(player)
+    }
+}
+
+impl TurnOrderAnchor {
+    pub const NEXT_OPPONENT: Self =
+        Self::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController);
+
+    pub fn player_reference(&self) -> Option<&ControllerRef> {
+        match self {
+            Self::Player(player) => Some(player),
+            Self::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController) => None,
+        }
+    }
+}
+
+/// CR 608.2d: Whether successive choices may name the same object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChoiceRepetition {
+    #[default]
+    Allowed,
+    Distinct,
+}
+
+/// CR 101.4: Population and repetition policy for a distributed choice.
+/// The scope-only representation preserves existing card definitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DistributedZoneChoice {
+    Scope(PerPlayerScope),
+    WithRepetition {
+        scope: PerPlayerScope,
+        repetition: ChoiceRepetition,
+    },
+}
+
+impl DistributedZoneChoice {
+    pub const fn new(scope: PerPlayerScope, repetition: ChoiceRepetition) -> Self {
+        match repetition {
+            ChoiceRepetition::Allowed => Self::Scope(scope),
+            ChoiceRepetition::Distinct => Self::WithRepetition { scope, repetition },
+        }
+    }
+
+    pub const fn scope(self) -> PerPlayerScope {
+        match self {
+            Self::Scope(scope) | Self::WithRepetition { scope, .. } => scope,
+        }
+    }
+
+    pub const fn repetition(self) -> ChoiceRepetition {
+        match self {
+            Self::Scope(_) => ChoiceRepetition::Allowed,
+            Self::WithRepetition { repetition, .. } => repetition,
+        }
+    }
+}
+
 /// Who makes a [`Effect::ChooseFromZone`] selection.
 ///
 /// This is deliberately local to zone choices: the reciprocal instruction
@@ -150,7 +226,7 @@ pub enum ZoneChoiceChooser {
     DeclaredPlayer { group: ChosenGroupId },
     /// CR 101.4: each instructed player makes a resolution-time choice.
     /// The zone owner independently specifies the pool they may choose from.
-    Each(PerPlayerScope),
+    Each(DistributedZoneChoice),
 }
 
 impl From<Chooser> for ZoneChoiceChooser {
@@ -5006,6 +5082,8 @@ pub enum ProhibitedActivity {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protected_scope: Option<RestrictionPlayerScope>,
     },
+    /// CR 509.1b: Limit how many distinct creatures an affected player can declare as blockers.
+    BlockWithMoreThan { max: u32 },
     /// CR 116.2a + CR 305.1 + CR 601.2a: Prohibit *playing* (casting a spell OR
     /// playing a land) cards located in `zone` for the affected players.
     ///
@@ -40087,13 +40165,10 @@ pub struct AbilityDefinition {
     /// When set, the effect iterates over matching players (each becomes the acting player).
     /// Produced by "each opponent discards", "each player draws", etc.
     pub player_scope: Option<PlayerFilter>,
-    /// CR 101.4 + CR 800.4: Override the default APNAP turn-order start for
-    /// `player_scope` iteration. `None` = use the active player (standard
-    /// APNAP order per CR 101.4). `Some(ControllerRef::You)` = start with the
-    /// ability's controller (Join Forces: "Starting with you, each player may
-    /// pay any amount of mana"). The iteration site in `effects/mod.rs` reads
-    /// this via `players::apnap_order_from(state, starting_with, controller)`.
-    pub starting_with: Option<ControllerRef>,
+    /// CR 101.1 + CR 101.4: A printed turn-order override for player-scope
+    /// effects and distributed zone choices. An absent anchor leaves the
+    /// default APNAP start at the active player.
+    pub starting_with: Option<TurnOrderAnchor>,
     /// CR 115.1 + CR 701.9b: Selection mode for this ability's target slot(s).
     /// `Chosen` (default) = the controller chooses each target per CR 115.1.
     /// `Random` = the game uniformly selects from each slot's legal-target set
@@ -40522,7 +40597,7 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     player_scope: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    starting_with: &'a Option<ControllerRef>,
+    starting_with: &'a Option<TurnOrderAnchor>,
     #[serde(skip_serializing_if = "TargetSelectionMode::is_chosen")]
     target_selection_mode: TargetSelectionMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40793,7 +40868,7 @@ struct AbilityDefinitionDe {
     #[serde(default)]
     player_scope: Option<PlayerFilter>,
     #[serde(default)]
-    starting_with: Option<ControllerRef>,
+    starting_with: Option<TurnOrderAnchor>,
     #[serde(default)]
     target_selection_mode: TargetSelectionMode,
     #[serde(default)]
@@ -41386,7 +41461,7 @@ impl AbilityDefinition {
     /// CR 101.4 + CR 800.4: Set the turn-order start for `player_scope`
     /// iteration. See `AbilityDefinition::starting_with` doc for details.
     pub fn starting_with(mut self, who: ControllerRef) -> Self {
-        self.starting_with = Some(who);
+        self.starting_with = Some(who.into());
         self
     }
 

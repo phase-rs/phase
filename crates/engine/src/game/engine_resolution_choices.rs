@@ -6854,6 +6854,13 @@ pub(super) fn handle_resolution_choice(
                 // conditionals on the kept card) bind to the kept selection.
                 // Hand/bottom/exile tails route via TrackedSetFiltered instead.
                 bind_dig_continuation_targets(&mut frame.pending.chain, &kept);
+                // CR 608.2c + CR 609.3: a reveal-only Dig choice that kept nothing
+                // leaves no kept card for a later "it"/"that card" to name; the
+                // missing-referent reason makes a dependent ParentTarget instruction
+                // infeasible instead of falling back to the event or source. Keeping a
+                // card clears an older reason.
+                frame.pending.chain.parent_target_missing_reason =
+                    kept.is_empty().then_some(ParentTargetMissingReason::Dig);
                 if let Some(snapshot) = effect_context_snapshot {
                     frame
                         .pending
@@ -13342,6 +13349,13 @@ pub(crate) fn run_batch_completion(
                             .collect()
                     };
                     bind_dig_continuation_targets(&mut frame.pending.chain, &continuation);
+                    // CR 608.2c + CR 609.3: a Dig choice that kept nothing leaves no
+                    // "exiled card"; the missing-referent reason makes the dependent
+                    // "you may cast/play it" infeasible (CR 608.2d) instead of falling
+                    // back to the event or source. Keeping a card clears an older reason.
+                    frame.pending.chain.parent_target_missing_reason = continuation
+                        .is_empty()
+                        .then_some(ParentTargetMissingReason::Dig);
                     frame.pending.chain.context.optional_effect_performed =
                         !continuation.is_empty();
                 }
@@ -18446,6 +18460,175 @@ mod tests {
             2,
             "a cause-unbound count reads every member of the merged set"
         );
+    }
+
+    /// CR 608.2c + CR 609.3: a Dig choice owns the missing-referent reason of
+    /// the continuation it parks. Keeping a card binds it and clears an older
+    /// reason (a stale `ExileTop` would make the "you may" infeasible); keeping
+    /// nothing records `Dig`, so the dependent "you may" is not offered. Both
+    /// Dig-choice sites are driven: a silent remainder (no kept destination,
+    /// `StayInLibrary`) binds synchronously in the handler, and a routed
+    /// remainder (no kept destination, or exile) binds in the batch completion.
+    #[test]
+    fn dig_choice_owns_the_parked_parent_target_missing_reason() {
+        use crate::types::ability::DigRestRemainder;
+
+        /// `(kept_destination, rest_destination, rest_remainder)`.
+        type Site = (Option<Zone>, Option<Zone>, DigRestRemainder);
+
+        /// With `independent_head`, the rider hangs under an always-feasible
+        /// optional head, so the reason the Dig stamps is read off the offer.
+        fn run(
+            (kept_destination, rest_destination, rest_remainder): Site,
+            keep_first: bool,
+            prior_reason: Option<ParentTargetMissingReason>,
+            independent_head: bool,
+        ) -> (GameState, ObjectId) {
+            let mut state = GameState::new_two_player(42);
+            let source = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Source".to_string(),
+                Zone::Battlefield,
+            );
+            let first = create_object(
+                &mut state,
+                CardId(2),
+                PlayerId(0),
+                "First".to_string(),
+                Zone::Library,
+            );
+            let second = create_object(
+                &mut state,
+                CardId(3),
+                PlayerId(0),
+                "Second".to_string(),
+                Zone::Library,
+            );
+            let mut rider = ResolvedAbility::new(
+                Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
+                    origin: None,
+                    destination: Zone::Hand,
+                    target: TargetFilter::ParentTarget,
+                    owner_library: false,
+                    enter_transformed: false,
+                    enters_under: None,
+                    enter_tapped: EtbTapState::Unspecified,
+                    enters_attacking: false,
+                    up_to: false,
+                    enter_with_counters: Vec::new(),
+                    conditional_enter_with_counters: Vec::new(),
+                    face_down_profile: None,
+                    enters_modified_if: None,
+                },
+                Vec::new(),
+                source,
+                PlayerId(0),
+            );
+            rider.optional = true;
+            let mut chain = if independent_head {
+                let mut head = ResolvedAbility::new(
+                    Effect::GainLife {
+                        amount: QuantityExpr::Fixed { value: 1 },
+                        player: TargetFilter::Controller,
+                    },
+                    Vec::new(),
+                    source,
+                    PlayerId(0),
+                )
+                .sub_ability(rider);
+                head.optional = true;
+                head
+            } else {
+                rider
+            };
+            chain.parent_target_missing_reason = prior_reason;
+            state.park_ability_continuation(PendingContinuation::new(Box::new(chain), &state));
+            let mut events = Vec::new();
+            handle_resolution_choice(
+                &mut state,
+                WaitingFor::DigChoice {
+                    player: PlayerId(0),
+                    library_owner: PlayerId(0),
+                    cards: vec![first, second],
+                    keep_count: 1,
+                    public_keep_count: Some(1),
+                    up_to: true,
+                    selectable_cards: vec![first, second],
+                    kept_destination,
+                    rest_destination,
+                    rest_remainder,
+                    rest_split_top_count: None,
+                    rest_order: DigRestOrder::Preserve,
+                    source_id: Some(source),
+                    enter_tapped: false,
+                    enters_attacking: false,
+                    enter_with_counters: vec![],
+                    second_keep: None,
+                    prior_kept: vec![],
+                },
+                GameAction::SelectCards {
+                    cards: if keep_first { vec![first] } else { Vec::new() },
+                },
+                &mut events,
+            )
+            .expect("the Dig choice resolves");
+            (state, first)
+        }
+
+        for site in [
+            // Routed remainder, no kept destination: batch-completion bind.
+            (None, Some(Zone::Library), DigRestRemainder::Route),
+            // Routed remainder, kept into exile: batch-completion bind.
+            (
+                Some(Zone::Exile),
+                Some(Zone::Library),
+                DigRestRemainder::Route,
+            ),
+            // Silent remainder, no kept destination: synchronous bind.
+            (None, None, DigRestRemainder::StayInLibrary),
+        ] {
+            // A kept card binds and clears the older `ExileTop` reason, so the
+            // "you may" on it is offered.
+            let (state, first) = run(site, true, Some(ParentTargetMissingReason::ExileTop), false);
+            assert!(
+                matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }),
+                "{site:?}: the kept card's \"you may\" is offered, got {:?}",
+                state.waiting_for
+            );
+            let frame = state
+                .active_optional_effect_frame()
+                .expect("the offered rider is parked as the optional-effect frame");
+            assert_eq!(frame.ability.parent_target_missing_reason, None);
+            assert_eq!(
+                frame.ability.targets,
+                vec![TargetRef::Object(first)],
+                "the offer is about the kept card"
+            );
+
+            // Keeping nothing records the Dig reason: no offer is made.
+            let (state, _) = run(site, false, None, false);
+            assert!(
+                matches!(state.waiting_for, WaitingFor::Priority { .. }),
+                "{site:?}: an empty keep leaves no card to offer, got {:?}",
+                state.waiting_for
+            );
+            assert!(state.active_optional_effect_frame().is_none());
+
+            // The reason itself, read off an always-feasible head's offer.
+            let (state, _) = run(site, false, None, true);
+            let frame = state
+                .active_optional_effect_frame()
+                .expect("the independent head is offered");
+            assert_eq!(
+                frame.ability.parent_target_missing_reason,
+                Some(ParentTargetMissingReason::Dig),
+                "{site:?}: an empty keep parks the Dig reason"
+            );
+        }
     }
 
     /// CR 608.2c + CR 614.1: a mass Dig's batch completion publishes the cards
