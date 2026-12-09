@@ -6823,10 +6823,11 @@ pub(super) fn handle_resolution_choice(
                 // conditionals on the kept card) bind to the kept selection.
                 // Hand/bottom/exile tails route via TrackedSetFiltered instead.
                 bind_dig_continuation_targets(&mut frame.pending.chain, &kept);
-                // CR 608.2c + CR 609.3: a Dig choice that kept nothing leaves no
-                // "exiled card"; the missing-referent reason makes the dependent
-                // "you may cast/play it" infeasible (CR 608.2d) instead of falling
-                // back to the event or source. Keeping a card clears an older reason.
+                // CR 608.2c + CR 609.3: a reveal-only Dig choice that kept nothing
+                // leaves no kept card for a later "it"/"that card" to name; the
+                // missing-referent reason makes a dependent ParentTarget instruction
+                // infeasible instead of falling back to the event or source. Keeping a
+                // card clears an older reason.
                 frame.pending.chain.parent_target_missing_reason =
                     kept.is_empty().then_some(ParentTargetMissingReason::Dig);
                 if let Some(snapshot) = effect_context_snapshot {

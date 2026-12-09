@@ -73460,6 +73460,21 @@ fn exile_from_among_gate_rejects_selections_that_are_not_a_free_pick() {
             )
         })
     }
+    // Reach guard: the gate runs only behind a `Dig` antecedent, so each
+    // negative first proves its look still lowers to a fully parsed `Dig`.
+    fn assert_parsed_dig(def: &AbilityDefinition, card: &str) {
+        assert!(
+            any_ability_node(def, &|node| matches!(&*node.effect, Effect::Dig { .. })),
+            "reach guard: {card}'s look lowers to a Dig, got {def:?}"
+        );
+        assert!(
+            !any_ability_node(def, &|node| matches!(
+                &*node.effect,
+                Effect::Unimplemented { .. }
+            )),
+            "reach guard: {card}'s body has no Unimplemented node, got {def:?}"
+        );
+    }
 
     let thoughtpicker = parse_oracle_text(
         "{1}, Sacrifice a creature: Look at the top two cards of target opponent's library, then exile one of them.",
@@ -73494,6 +73509,13 @@ fn exile_from_among_gate_rejects_selections_that_are_not_a_free_pick() {
         &["Creature".to_string()],
         &["Orc".to_string()],
     );
+    assert_parsed_dig(
+        librarian
+            .abilities
+            .first()
+            .expect("Orcish Librarian has an activated ability"),
+        "Orcish Librarian",
+    );
     assert!(
         !librarian.abilities.iter().any(has_fused_exile_dig),
         "Orcish Librarian's random exile is not a player pick, got {:?}",
@@ -73506,6 +73528,14 @@ fn exile_from_among_gate_rejects_selections_that_are_not_a_free_pick() {
         &[],
         &["Creature".to_string()],
         &["Rogue".to_string(), "Artificer".to_string()],
+    );
+    assert_parsed_dig(
+        toymaker
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("The Celestial Toymaker has an attack trigger"),
+        "The Celestial Toymaker",
     );
     assert!(
         !toymaker
