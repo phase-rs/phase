@@ -640,7 +640,7 @@ interface OwnerLifetime {
   /** The route abort binding, released when a closed match returns ownership to the pod. */
   route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
   /** A closed-match recovery awaiting pod entry, abandoned by navigation, or claimed by the pod. */
-  closedMatchHandoff?: "pending" | "abandoned" | "adopted";
+  closedMatchHandoff?: { gameId: string; status: "pending" | "abandoned" | "adopted" };
 }
 
 /** The tab's one installed draft owner. Each install is a new object, so identity says whether it is still installed. */
@@ -4031,7 +4031,13 @@ export const useMultiplayerDraftStore = create<
 
   recoverDraftMatch: async (gameId, signal) => {
     if (!gameId.startsWith("draft-match-") || signal.aborted) return { status: "unavailable" };
-    if (draftCloseResponders.has(gameId)) return { status: "closed" };
+    if (draftCloseResponders.has(gameId)) {
+      const handoff = installedDraftOwner?.lifetime.closedMatchHandoff;
+      if (handoff?.gameId === gameId && handoff.status === "abandoned") {
+        handoff.status = "pending";
+      }
+      return { status: "closed" };
+    }
     const attached = get().matchAdapter;
     if (attached) {
       const runtime = useGameStore.getState();
@@ -4058,7 +4064,7 @@ export const useMultiplayerDraftStore = create<
           // Keep the owner through the redirect, including lazy page loading.
           route.signal.removeEventListener("abort", route.listener);
           owner.lifetime.route = null;
-          owner.lifetime.closedMatchHandoff = "pending";
+          owner.lifetime.closedMatchHandoff = { gameId, status: "pending" };
         }
       }
       return result;
@@ -4815,22 +4821,22 @@ export const useMultiplayerDraftStore = create<
 export function adoptRecoveredDraftPod(generation: number): void {
   const owner = installedDraftOwner;
   if (owner?.lifetime.closedMatchHandoff && owner.lifetime.generation === generation) {
-    owner.lifetime.closedMatchHandoff = "adopted";
+    owner.lifetime.closedMatchHandoff.status = "adopted";
   }
 }
 
 /** Navigation left the pod destination before its page claimed the owner. */
 export function abandonRecoveredDraftPod(): void {
-  const owner = installedDraftOwner;
-  if (owner?.lifetime.closedMatchHandoff === "pending") {
-    owner.lifetime.closedMatchHandoff = "abandoned";
+  const handoff = installedDraftOwner?.lifetime.closedMatchHandoff;
+  if (handoff?.status === "pending") {
+    handoff.status = "abandoned";
     retireAbandonedDraftPod();
   }
 }
 
 function retireAbandonedDraftPod(): void {
   // Reset drains the responder map. Let each live responder finish first.
-  if (installedDraftOwner?.lifetime.closedMatchHandoff === "abandoned" && draftCloseResponders.size === 0) {
+  if (installedDraftOwner?.lifetime.closedMatchHandoff?.status === "abandoned" && draftCloseResponders.size === 0) {
     useMultiplayerDraftStore.getState().reset();
   }
 }
