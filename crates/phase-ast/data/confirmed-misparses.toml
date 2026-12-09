@@ -920,7 +920,6 @@ face = [
   { key = "harvester druid", class = "dropped_qualifier", clauses = ["{T}: Add one mana of any color that a land you control could produce."] },
   { key = "haunted angel", class = "missing_effect", clauses = ["and each other player creates a 3/3 black Angel creature token with flying."] },
   { key = "haunted plate mail", class = "missing_effect", clauses = ["{0}: Until end of turn, this permanent becomes a 4/4 Spirit artifact creature that's no longer an Equipment."] },
-  { key = "haunting echoes", class = "dropped_qualifier", clauses = ["Exile all cards from target player's graveyard other than basic land cards.", "For each card exiled this way, search that player's library for all cards with the same name as that card and exile them.", "Then that player shuffles."] },
   { key = "haunting wind", class = "trigger_wrong", clauses = ["Whenever an artifact becomes tapped or a player activates an artifact's ability without {T} in its activation cost, this enchantment deals 1 damage to that artifact's controller."] },
   { key = "head banger", class = "missing_effect", clauses = ["Whenever you crank this Contraption, target creature must be blocked this turn if able."] },
   { key = "head of the class", class = "condition_wrong", clauses = ["The first spell you cast during each of your turns that targets a creature costs {W}{B} less to cast.", "Repartee — Whenever you cast an instant or sorcery spell that targets a creature, this creature perpetually gets +1/+1."] },
