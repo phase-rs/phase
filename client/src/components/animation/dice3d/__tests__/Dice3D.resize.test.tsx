@@ -66,6 +66,13 @@ afterEach(() => {
 });
 
 describe("Dice3D resize", () => {
+  it("sizes the canvas once at mount, without a redundant resize", () => {
+    render(<Dice3D sides={20} result={7} size={132} />);
+
+    expect(harness.renderers).toHaveLength(1);
+    expect(harness.renderers[0].sizes).toEqual([[132, 132]]);
+  });
+
   it("resizes a landed die in place without restarting or replaying its throw", () => {
     const onSettle = vi.fn();
     const { rerender } = render(<Dice3D sides={20} result={7} size={132} onSettle={onSettle} />);

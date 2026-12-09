@@ -1497,6 +1497,9 @@ export async function dispatchInteraction(
       logEntries: result.log_entries ?? [],
       extraState: { restoredStackAutomation: null },
     });
+    // The same presentation as the action route's non-local commit: a reply
+    // that settles this submission reaches no remote-update listener.
+    if (committed) presentBatchOnce(result.events, result.events);
     return { status: committed ? "applied" : "stale" };
   } catch (err) {
     if (isEnginePanic(err)) {

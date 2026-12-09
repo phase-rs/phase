@@ -6,7 +6,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState } from "../../test/factories/gameStateFactory";
-import { abandonPendingDispatches, dispatchActionWithOutcome, isDispatchIdle } from "../dispatch";
+import { abandonPendingDispatches, dispatchActionWithOutcome, dispatchInteraction, isDispatchIdle } from "../dispatch";
 
 vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/gamePersistence")>(),
@@ -141,7 +141,20 @@ describe("an engine batch's rolls and scry show once for a game the engine does 
     expect(scry).toHaveBeenCalledExactlyOnceWith(SCRY);
   });
 
-  it("shows them once for the board's dispatch, which the store also delivers", async () => {
+  it("shows them for an interaction response, which commits through its own route", async () => {
+    const adapter = await remoteGameThatRolls();
+    const submitInteraction = vi.fn<NonNullable<typeof adapter.submitInteraction>>().mockResolvedValue({ events: [...ROLLS] });
+    adapter.submitInteraction = submitInteraction;
+    const { dice, scry } = watchPresentation();
+
+    await expect(dispatchInteraction({} as never, 0)).resolves.toEqual({ status: "applied" });
+
+    expect(submitInteraction).toHaveBeenCalledOnce();
+    expect(dice).toHaveBeenCalledExactlyOnceWith(DICE);
+    expect(scry).toHaveBeenCalledExactlyOnceWith(SCRY);
+  });
+
+  it("shows them for the board's dispatch", async () => {
     const adapter = await remoteGameThatRolls();
     const { dice, scry } = watchPresentation();
 

@@ -9,7 +9,7 @@
 // `result` face toward the camera (RESULT_FACING) so the number reads head-on.
 // `onSettle` fires exactly once when it comes to rest.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   AmbientLight,
   BoxGeometry,
@@ -355,7 +355,12 @@ export function Dice3D({
     };
   }, [sides, result, speedMultiplier, failFrame]);
 
-  useEffect(() => {
+  // Layout timing keeps the canvas from overflowing its newly smaller box for a
+  // frame; the mount's own size is already applied.
+  const paintedSizeRef = useRef(size);
+  useLayoutEffect(() => {
+    if (paintedSizeRef.current === size) return;
+    paintedSizeRef.current = size;
     resizeRef.current?.(size);
   }, [size]);
 
