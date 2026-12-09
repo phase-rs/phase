@@ -306,6 +306,8 @@
     "versus": "VS",
     "skip": "Tap to skip",
     "continue": "Tap to continue",
+    "skipClick": "Click to skip",
+    "continueClick": "Click to continue",
     "you": "You",
     "youWonRoll": "You won the roll",
     "playerWonRoll": "{{name}} won the roll",

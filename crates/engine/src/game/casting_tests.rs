@@ -35988,11 +35988,19 @@ fn cant_activate_during_bool_and_sources_drivers_agree() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
 
+    let activating_source_cid = CardId(state.next_object_id);
+    let activating_source = create_object(
+        &mut state,
+        activating_source_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     // (a) Affected opponent, not their turn: bool true ⟺ sources non-empty, and
     // the single carrier surfaces. active=P0, activator=P1.
     state.active_player = p0;
-    let bool_blocked = is_blocked_by_cant_activate_during(&state, p1, &ability);
-    let src_blocked = cant_activate_during_sources(&state, p1, &ability);
+    let bool_blocked = is_blocked_by_cant_activate_during(&state, p1, activating_source, &ability);
+    let src_blocked = cant_activate_during_sources(&state, p1, activating_source, &ability);
     assert!(bool_blocked);
     assert_eq!(bool_blocked, !src_blocked.is_empty());
     assert_eq!(src_blocked, vec![source]);
@@ -36000,15 +36008,16 @@ fn cant_activate_during_bool_and_sources_drivers_agree() {
     // (b) CR 102.1 timing gate exempts: affected player on their own turn.
     // active=P1, activator=P1 → bool false ⟺ sources empty.
     state.active_player = p1;
-    let bool_own_turn = is_blocked_by_cant_activate_during(&state, p1, &ability);
-    let src_own_turn = cant_activate_during_sources(&state, p1, &ability);
+    let bool_own_turn = is_blocked_by_cant_activate_during(&state, p1, activating_source, &ability);
+    let src_own_turn = cant_activate_during_sources(&state, p1, activating_source, &ability);
     assert!(!bool_own_turn);
     assert_eq!(bool_own_turn, !src_own_turn.is_empty());
 
     // (c) Scope gate exempts an unaffected player: the source controller (P0) is
     // not among "opponents". active=P1, activator=P0 → bool false ⟺ sources empty.
-    let bool_unaffected = is_blocked_by_cant_activate_during(&state, p0, &ability);
-    let src_unaffected = cant_activate_during_sources(&state, p0, &ability);
+    let bool_unaffected =
+        is_blocked_by_cant_activate_during(&state, p0, activating_source, &ability);
+    let src_unaffected = cant_activate_during_sources(&state, p0, activating_source, &ability);
     assert!(!bool_unaffected);
     assert_eq!(bool_unaffected, !src_unaffected.is_empty());
 }
@@ -47480,16 +47489,32 @@ fn cant_activate_during_city_of_solitude_per_affected_player_matrix() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
 
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     // (A) active=P0, activator=P0 → NOT blocked.
     state.active_player = p0;
-    assert!(!is_blocked_by_cant_activate_during(&state, p0, &ability));
+    assert!(!is_blocked_by_cant_activate_during(
+        &state, p0, src, &ability
+    ));
     // (B) active=P0, activator=P1 → blocked.
-    assert!(is_blocked_by_cant_activate_during(&state, p1, &ability));
+    assert!(is_blocked_by_cant_activate_during(
+        &state, p1, src, &ability
+    ));
     // (C) active=P1, activator=P0 → blocked.
     state.active_player = p1;
-    assert!(is_blocked_by_cant_activate_during(&state, p0, &ability));
+    assert!(is_blocked_by_cant_activate_during(
+        &state, p0, src, &ability
+    ));
     // (D) active=P1, activator=P1 → NOT blocked.
-    assert!(!is_blocked_by_cant_activate_during(&state, p1, &ability));
+    assert!(!is_blocked_by_cant_activate_during(
+        &state, p1, src, &ability
+    ));
 }
 
 /// CR 605.1a + City of Solitude 2009-10-01 ruling: City of Solitude emits
@@ -47507,6 +47532,14 @@ fn city_of_solitude_blocks_mana_abilities_per_2009_ruling() {
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
         ActivationExemption::None,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Forest".to_string(),
+        Zone::Battlefield,
+    );
     let mana_ability = make_tap_for_green_mana_ability();
     // Verify this IS classified as a mana ability (sanity).
     assert!(
@@ -47516,7 +47549,7 @@ fn city_of_solitude_blocks_mana_abilities_per_2009_ruling() {
     // On P0's turn, P1's mana ability is blocked because P0's turn ≠ P1's turn.
     state.active_player = p0;
     assert!(
-        is_blocked_by_cant_activate_during(&state, p1, &mana_ability),
+        is_blocked_by_cant_activate_during(&state, p1, src, &mana_ability),
         "City of Solitude must block P1's mana ability on P0's turn (exemption=None)"
     );
 }
@@ -47537,12 +47570,20 @@ fn cant_activate_during_with_mana_exemption_permits_mana_abilities() {
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
         ActivationExemption::ManaAbilities,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Mana Source".to_string(),
+        Zone::Battlefield,
+    );
     let mana_ability = make_tap_for_green_mana_ability();
     // On P0's turn, P1's mana ability must NOT be blocked because the exemption
     // permits mana abilities — even though the timing predicate is satisfied.
     state.active_player = p0;
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &mana_ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &mana_ability),
         "ManaAbilities exemption must permit P1's mana ability"
     );
     // Non-mana ability is still blocked.
@@ -47555,7 +47596,7 @@ fn cant_activate_during_with_mana_exemption_permits_mana_abilities() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
     assert!(
-        is_blocked_by_cant_activate_during(&state, p1, &non_mana_ability),
+        is_blocked_by_cant_activate_during(&state, p1, src, &non_mana_ability),
         "Non-mana ability still blocked under timing predicate"
     );
 }
@@ -47573,6 +47614,14 @@ fn fires_of_invention_does_not_block_ability_activations() {
         ProhibitionScope::Controller,
         CastingProhibitionCondition::NotDuringYourTurn,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     let ability = AbilityDefinition::new(
         crate::types::ability::AbilityKind::Activated,
         crate::types::ability::Effect::Draw {
@@ -47583,7 +47632,7 @@ fn fires_of_invention_does_not_block_ability_activations() {
     .cost(crate::types::ability::AbilityCost::Tap);
     // No `CantActivateDuring` on the battlefield, so the activate gate is a no-op.
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &ability),
         "Fires of Invention is CantCastDuring only; activations must be unaffected"
     );
 }
@@ -47603,6 +47652,14 @@ fn dosan_does_not_block_ability_activations_per_2004_ruling() {
         ProhibitionScope::AllPlayers,
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     let ability = AbilityDefinition::new(
         crate::types::ability::AbilityKind::Activated,
         crate::types::ability::Effect::Draw {
@@ -47614,7 +47671,7 @@ fn dosan_does_not_block_ability_activations_per_2004_ruling() {
     // Active player is P0; P1 tries to activate. Without a CantActivateDuring static,
     // the activation must NOT be blocked.
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &ability),
         "Dosan's cast-only prohibition must not affect activations (2004-12-01 ruling)"
     );
 }
@@ -53740,7 +53797,7 @@ fn plot_special_action_bypasses_activated_ability_prohibitions() {
         );
         let plot_def = state.objects[&plot_card].abilities[0].clone();
         assert!(
-            is_blocked_by_cant_activate_during(&state, PlayerId(0), &plot_def),
+            is_blocked_by_cant_activate_during(&state, PlayerId(0), plot_card, &plot_def),
             "A3 sanity: a CantActivateDuring static active on P0's own turn blocks plot \
                  absent the guard — proves the gate is live during plot's window"
         );

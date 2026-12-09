@@ -114,6 +114,7 @@ use crate::types::ability::{
     TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
     ZoneChoiceCandidateSource, ZoneRef,
 };
+use crate::types::ability::{RelativeTurnOrderAnchor, TurnOrderAnchor};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::zones::Zone;
 use std::collections::BTreeSet;
@@ -1961,7 +1962,10 @@ fn contains_legacy_event_ref(a: &ResolvedAbility) -> bool {
         || a.condition.as_ref().is_some_and(legacy_ability_condition)
         || a.duration.as_ref().is_some_and(legacy_duration)
         || a.player_scope.as_ref().is_some_and(legacy_player_filter)
-        || a.starting_with.as_ref().is_some_and(legacy_controller_ref)
+        || a.starting_with
+            .as_ref()
+            .and_then(TurnOrderAnchor::player_reference)
+            .is_some_and(legacy_controller_ref)
         || a.repeat_for.as_ref().is_some_and(legacy_quantity_expr)
         || a.multi_target.as_ref().is_some_and(legacy_multi_target)
         || a.target_constraints.iter().any(legacy_target_constraint)
@@ -1982,7 +1986,10 @@ fn legacy_definition(a: &AbilityDefinition) -> bool {
         || a.condition.as_ref().is_some_and(legacy_ability_condition)
         || a.duration.as_ref().is_some_and(legacy_duration)
         || a.player_scope.as_ref().is_some_and(legacy_player_filter)
-        || a.starting_with.as_ref().is_some_and(legacy_controller_ref)
+        || a.starting_with
+            .as_ref()
+            .and_then(TurnOrderAnchor::player_reference)
+            .is_some_and(legacy_controller_ref)
         || a.repeat_for.as_ref().is_some_and(legacy_quantity_expr)
         || a.multi_target.as_ref().is_some_and(legacy_multi_target)
         || a.target_constraints.iter().any(legacy_target_constraint)
@@ -4826,7 +4833,8 @@ fn walk_ability(
         reads_chosen_group: _,    // selected objects are already in `targets`
         linked_exile_role: _,     // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect accounts for publication
-        reads_return_result,      // instruction-local result is member-bound
+        instruction_card_type,
+        reads_return_result, // instruction-local result is member-bound
         source_id: _,
         cast_occurrence: _, // finalized-cast provenance, no read/write effect
         cycling_occurrence: _,
@@ -4906,7 +4914,7 @@ fn walk_ability(
         .map_or(pscope_in, player_span_of_filter);
     let (eff, own_scope) = rw_effect(effect, chain_root, pscope, chain_move_owner);
     acc.merge(eff);
-    if reads_return_result.is_some() {
+    if reads_return_result.is_some() || instruction_card_type.is_some() {
         acc.bind_per_member();
     }
     let child_root = own_scope.or(chain_root);
@@ -4935,8 +4943,8 @@ fn walk_ability(
     if let Some(ps) = player_scope {
         acc.merge(rw_player_filter(ps));
     }
-    if let Some(sw) = starting_with {
-        acc.merge(rw_controller_ref(sw));
+    if let Some(anchor) = starting_with {
+        acc.merge(rw_turn_order_anchor(anchor));
     }
     if let Some(rf) = repeat_for {
         acc.merge(rw_quantity_expr(rf));
@@ -5017,7 +5025,9 @@ fn walk_definition(
         reads_chosen_group: _,     // effect and target metadata are walked above
         linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect accounts for publication
-        reads_return_result,       // instruction-local result is member-bound
+        pawprint_row: _,           // coverage provenance
+        reads_instruction_card_type,
+        reads_return_result, // instruction-local result is member-bound
         activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
@@ -5066,7 +5076,7 @@ fn walk_definition(
         .map_or(pscope_in, player_span_of_filter);
     let (eff, own_scope) = rw_effect(effect, chain_root, pscope, chain_move_owner);
     acc.merge(eff);
-    if reads_return_result.is_some() {
+    if reads_return_result.is_some() || reads_instruction_card_type.is_some() {
         acc.bind_per_member();
     }
     let child_root = own_scope.or(chain_root);
@@ -5087,8 +5097,8 @@ fn walk_definition(
     if let Some(ps) = player_scope {
         acc.merge(rw_player_filter(ps));
     }
-    if let Some(sw) = starting_with {
-        acc.merge(rw_controller_ref(sw));
+    if let Some(anchor) = starting_with {
+        acc.merge(rw_turn_order_anchor(anchor));
     }
     if let Some(rf) = repeat_for {
         acc.merge(rw_quantity_expr(rf));
@@ -5141,6 +5151,7 @@ fn rw_modal_choice(m: &ModalChoice) -> RwProfile {
         constraints: _,
         mode_costs: _,
         mode_pawprints: _,
+        pawprint_block: _,
         entwine_cost: _,
         selection: _,
     } = m;
@@ -8514,6 +8525,16 @@ fn rw_token_attack_destination(x: &TokenAttackDestination) -> RwProfile {
     }
 }
 
+fn rw_turn_order_anchor(anchor: &TurnOrderAnchor) -> RwProfile {
+    match anchor {
+        TurnOrderAnchor::Player(player) => rw_controller_ref(player),
+        // CR 101.4: the relative anchor follows the current turn direction.
+        TurnOrderAnchor::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController) => {
+            reads_board_of(StateKind::TurnStructure)
+        }
+    }
+}
+
 fn rw_controller_ref(x: &ControllerRef) -> RwProfile {
     match x {
         // D5 carriers.
@@ -10484,7 +10505,7 @@ mod tests {
             ControllerRef::ParentTargetOwner,
         ] {
             let mut a = ra(gain_life(qfix(1)));
-            a.starting_with = Some(cr.clone());
+            a.starting_with = Some(cr.clone().into());
             assert!(legacy(&a), "starting_with {cr:?}");
         }
 

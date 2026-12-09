@@ -2038,18 +2038,6 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     // rules-facing priority checks continue to use the semantic priority seat.
     let mode_owner = crate::game::turn_control::authorized_submitter_for_player(state, player);
 
-    // Lazy, compute-once locals shared across rungs (§C):
-    //  - `cast_probe`: one `PriorityCastProbe` built when the first castability
-    //    rung is reached (rungs 7/8 are mutually exclusive on `on_own_turn` (CR 805.4),
-    //    so it is built at most once), reused so the auto-tap source cache and
-    //    layer flush are not rebuilt per candidate spell.
-    //  - `object_mana_actions`: one activatable mana-action sweep shared by the
-    //    G1 beneficial-tap hold (rung 5) and the rung-9 sac-for-mana check,
-    //    avoiding the PR #5229 double-evaluation.
-    let mut cast_probe: Option<crate::game::casting::PriorityCastProbe> = None;
-    let mut object_mana_actions: Option<Vec<GameAction>> = None;
-    let mut grouped_mana_priority: Option<bool> = None;
-
     // CR 117.1 + CR 117.3d: a live fence, a bounded request that is passing this
     // window, or a standing mode decides the window before the ordinary ladder.
     // `None` leaves it to the ladder below.
@@ -2116,6 +2104,61 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
             return true;
         }
     }
+
+    ordinary_pass_recommended(state, player, actions, on_own_turn)
+}
+
+/// Whether `owner`, holding priority over the current stack, has a response the
+/// ordinary Standard ladder would keep the window for (a castable spell, a
+/// meaningful activation, a held mana activation).
+///
+/// This is the question a reaction-aware Pass turn asks at an object on top of
+/// the stack. It is asked of a scratch clone with every shortcut and every
+/// priority-passing mode cleared (so it reads as Standard and cannot recurse
+/// into the reaction-aware decision), with the window parked at `owner` and
+/// the priority seat at its authorized submitter (CR 723.5), exactly as
+/// [`viewer_pass_recommendation`] parks another seat. It never reads
+/// `auto_pass_recommended`, which would reach this function again.
+pub(crate) fn priority_response_available(state: &GameState, owner: PlayerId) -> bool {
+    crate::game::perf_counters::record_pass_turn_response_probe();
+    let submitter = crate::game::turn_control::authorized_submitter_for_player(state, owner);
+    let mut scratch = state.clone();
+    crate::game::priority::clear_pass_automation_for_probe(&mut scratch);
+    if scratch.layers_dirty.is_dirty() {
+        layers::flush_layers(&mut scratch);
+    }
+    scratch.waiting_for = WaitingFor::Priority { player: owner };
+    scratch.priority_player = submitter;
+    let actions = flat_priority_actions(&scratch);
+    let on_own_turn = crate::game::restrictions::acts_on_active_turn(&scratch, owner);
+    !ordinary_pass_recommended(&scratch, owner, &actions, on_own_turn)
+}
+
+/// The ordinary ladder from the beneficial-tap hold (rung 5) to the final
+/// meaningful-action hold: what remains once a standing answer, a phase stop
+/// and the opt-in empty-window pass have not decided the window.
+///
+/// `state` has its layers flushed and `on_own_turn` is
+/// `acts_on_active_turn(state, player)` (CR 805.4). Split from
+/// [`auto_pass_recommended`] so the reaction probe for a turn-boundary request
+/// asks exactly this question of a scratch state.
+fn ordinary_pass_recommended(
+    state: &GameState,
+    player: PlayerId,
+    actions: &[GameAction],
+    on_own_turn: bool,
+) -> bool {
+    // Lazy, compute-once locals shared across rungs (§C):
+    //  - `cast_probe`: one `PriorityCastProbe` built when the first castability
+    //    rung is reached (rungs 7/8 are mutually exclusive on `on_own_turn` (CR 805.4),
+    //    so it is built at most once), reused so the auto-tap source cache and
+    //    layer flush are not rebuilt per candidate spell.
+    //  - `object_mana_actions`: one activatable mana-action sweep shared by the
+    //    G1 beneficial-tap hold (rung 5) and the rung-9 sac-for-mana check,
+    //    avoiding the PR #5229 double-evaluation.
+    let mut cast_probe: Option<crate::game::casting::PriorityCastProbe> = None;
+    let mut object_mana_actions: Option<Vec<GameAction>> = None;
+    let mut grouped_mana_priority: Option<bool> = None;
 
     // Rung 5 — G1 (CR 605.1b + CR 603.3): hold priority when tapping one of the
     // player's own currently-activatable mana sources would fire a *beneficial*
@@ -2256,10 +2299,24 @@ pub(crate) fn viewer_pass_recommendation(
     viewer: PlayerId,
     holder_actions: Option<&[GameAction]>,
 ) -> bool {
+    viewer_pass_recommendation_with_reason(state, viewer, holder_actions).0
+}
+
+/// [`viewer_pass_recommendation`] plus the stack object a reaction-aware Pass
+/// turn is held for (CR 117.3d): the first seat the viewer answers for whose
+/// armed request stopped because that seat can respond. The reason is read
+/// from the same evaluation as the recommendation, never from a second one,
+/// and a seat that cannot hold such a request is not evaluated again once the
+/// recommendation is already negative.
+pub(crate) fn viewer_pass_recommendation_with_reason(
+    state: &GameState,
+    viewer: PlayerId,
+    holder_actions: Option<&[GameAction]>,
+) -> (bool, Option<ObjectId>) {
     use crate::game::turn_control;
 
     let WaitingFor::Priority { player } = state.waiting_for else {
-        return false;
+        return (false, None);
     };
 
     // CR 805.5b: the representative's action list and recommendation do not
@@ -2270,26 +2327,41 @@ pub(crate) fn viewer_pass_recommendation(
         .iter()
         .filter(|binding| binding.authorized_actor == viewer);
     let Some(first) = owned.next() else {
-        return false;
+        return (false, None);
     };
-    std::iter::once(first).chain(owned).all(|binding| {
+    let mut recommended = true;
+    let mut response_to = None;
+    for binding in std::iter::once(first).chain(owned) {
         let owner = binding.semantic_owner;
-        if let Some(pass) = crate::game::engine::automatic_pass_authorization(state, owner) {
-            return pass;
+        // Once a seat has refused the pass, only a seat whose armed request is
+        // live (a record the reader honours) can still name a held response, so
+        // every other seat is skipped exactly as the base `all` short-circuit
+        // skipped it.
+        if !recommended && crate::game::priority::pass_turn_shortcut(state, owner).is_none() {
+            continue;
         }
-        if owner == player {
-            return match holder_actions {
+        let authorization = crate::game::engine::pass_authorization(state, owner);
+        let pass = if let Some(pass) = authorization.pass {
+            pass
+        } else if owner == player {
+            match holder_actions {
                 Some(actions) => auto_pass_recommended(state, actions),
                 None => auto_pass_recommended(state, &flat_priority_actions(state)),
-            };
+            }
+        } else {
+            // Both flat and grouped action queries need this seat's hand,
+            // permanents and costs, never the representative's private list.
+            let mut window = state.clone();
+            window.waiting_for = WaitingFor::Priority { player: owner };
+            window.priority_player = viewer;
+            auto_pass_recommended(&window, &flat_priority_actions(&window))
+        };
+        recommended &= pass;
+        if response_to.is_none() {
+            response_to = authorization.response_to;
         }
-        // Both flat and grouped action queries need this seat's hand,
-        // permanents and costs, never the representative's private list.
-        let mut window = state.clone();
-        window.waiting_for = WaitingFor::Priority { player: owner };
-        window.priority_player = viewer;
-        auto_pass_recommended(&window, &flat_priority_actions(&window))
-    })
+    }
+    (recommended, response_to)
 }
 
 /// CR 702.24a: whether the open unless-payment prompt continues a repeated

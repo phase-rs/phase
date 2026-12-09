@@ -694,7 +694,10 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       if (route !== "Declare") {
         const confirm = within(prompt).getByRole("button", { name: "Confirm Selection" });
         expect(confirm).toBeDisabled();
-        fireEvent.click(prompt.querySelectorAll<HTMLImageElement>(".modal-card-area img")[1].closest("button")!);
+        const pick = prompt.querySelectorAll<HTMLImageElement>(".modal-card-area img")[1].closest("button")!;
+        // Cards take input once the deal has landed.
+        await waitFor(() => expect(pick).toBeEnabled(), { timeout: 3000 });
+        fireEvent.click(pick);
         expect(confirm).toBeEnabled();
       }
       act(() => env.preferences.getState().setShowOwnerPrintings(false));

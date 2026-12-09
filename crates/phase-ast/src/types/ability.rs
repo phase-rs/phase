@@ -123,6 +123,82 @@ pub enum Chooser {
     OwningPlayer,
 }
 
+/// CR 101.1 + CR 101.4: A printed override of the default APNAP anchor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TurnOrderAnchor {
+    /// The historical controller reference keeps its serialized representation.
+    Player(ControllerRef),
+    Relative(RelativeTurnOrderAnchor),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RelativeTurnOrderAnchor {
+    /// CR 101.4 + CR 805.6: Start at the next opposing player or shared team
+    /// after the resolving controller, in the current turn direction.
+    NextOpponentAfterController,
+}
+
+impl From<ControllerRef> for TurnOrderAnchor {
+    fn from(player: ControllerRef) -> Self {
+        Self::Player(player)
+    }
+}
+
+impl TurnOrderAnchor {
+    pub const NEXT_OPPONENT: Self =
+        Self::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController);
+
+    pub fn player_reference(&self) -> Option<&ControllerRef> {
+        match self {
+            Self::Player(player) => Some(player),
+            Self::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController) => None,
+        }
+    }
+}
+
+/// CR 608.2d: Whether successive choices may name the same object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChoiceRepetition {
+    #[default]
+    Allowed,
+    Distinct,
+}
+
+/// CR 101.4: Population and repetition policy for a distributed choice.
+/// The scope-only representation preserves existing card definitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DistributedZoneChoice {
+    Scope(PerPlayerScope),
+    WithRepetition {
+        scope: PerPlayerScope,
+        repetition: ChoiceRepetition,
+    },
+}
+
+impl DistributedZoneChoice {
+    pub const fn new(scope: PerPlayerScope, repetition: ChoiceRepetition) -> Self {
+        match repetition {
+            ChoiceRepetition::Allowed => Self::Scope(scope),
+            ChoiceRepetition::Distinct => Self::WithRepetition { scope, repetition },
+        }
+    }
+
+    pub const fn scope(self) -> PerPlayerScope {
+        match self {
+            Self::Scope(scope) | Self::WithRepetition { scope, .. } => scope,
+        }
+    }
+
+    pub const fn repetition(self) -> ChoiceRepetition {
+        match self {
+            Self::Scope(_) => ChoiceRepetition::Allowed,
+            Self::WithRepetition { repetition, .. } => repetition,
+        }
+    }
+}
+
 /// Who makes a [`Effect::ChooseFromZone`] selection.
 ///
 /// This is deliberately local to zone choices: the reciprocal instruction
@@ -150,7 +226,7 @@ pub enum ZoneChoiceChooser {
     DeclaredPlayer { group: ChosenGroupId },
     /// CR 101.4: each instructed player makes a resolution-time choice.
     /// The zone owner independently specifies the pool they may choose from.
-    Each(PerPlayerScope),
+    Each(DistributedZoneChoice),
 }
 
 impl From<Chooser> for ZoneChoiceChooser {
@@ -5006,6 +5082,8 @@ pub enum ProhibitedActivity {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protected_scope: Option<RestrictionPlayerScope>,
     },
+    /// CR 509.1b: Limit how many distinct creatures an affected player can declare as blockers.
+    BlockWithMoreThan { max: u32 },
     /// CR 116.2a + CR 305.1 + CR 601.2a: Prohibit *playing* (casting a spell OR
     /// playing a land) cards located in `zone` for the affected players.
     ///
@@ -6597,6 +6675,22 @@ impl TurnGate {
     }
 }
 
+/// CR 603.7b: Boundary of a delayed trigger's stated next-turn duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NextTurnExpiryBoundary {
+    /// "Until your next turn" ends as that turn begins.
+    #[default]
+    Start,
+    /// "Until the end of your next turn" ends at cleanup (CR 514.2).
+    End,
+}
+
+impl NextTurnExpiryBoundary {
+    fn is_start(&self) -> bool {
+        *self == Self::Start
+    }
+}
+
 /// CR 603.7b: The stated duration of a multi-fire `WheneverEvent` delayed
 /// triggered ability. "A delayed triggered ability will trigger only once … unless
 /// it has a stated duration, such as 'this turn.'" This axis records that stated
@@ -6618,12 +6712,16 @@ pub enum WheneverEventExpiry {
     /// the Battlefield, Stensian Sanguinist). Cleanup also prunes it as a
     /// backstop (it is not `UntilControllersNextTurn`).
     EndOfCombat,
-    /// CR 603.7b: "until your next turn" — the trigger fires on intervening
-    /// (opponents') turns and ends at the START of the controller's next turn.
+    /// CR 603.7b + CR 603.7d: The trigger survives intervening turns and expires
+    /// at the specified boundary of the delayed trigger controller's next turn.
     /// `after` is the symbolic `AfterCreationTurn` at parse time, stamped to
     /// `After(creation_turn)` at delayed-trigger resolution (mirroring
     /// `AtNextPhaseForPlayer.gate`).
-    UntilControllersNextTurn { after: TurnGate },
+    UntilControllersNextTurn {
+        after: TurnGate,
+        #[serde(default, skip_serializing_if = "NextTurnExpiryBoundary::is_start")]
+        ends: NextTurnExpiryBoundary,
+    },
 }
 
 impl WheneverEventExpiry {
@@ -6760,9 +6858,8 @@ pub enum DelayedTriggerCondition {
         trigger: Box<TriggerDefinition>,
         /// CR 603.7b: the trigger's stated duration. `EndOfTurn` (default) is
         /// purged at the creating turn's cleanup; `UntilControllersNextTurn`
-        /// survives intervening turns and is purged at the controller's next turn
-        /// start (Kang Dynasty). Defaulted + skipped so existing card-data is
-        /// byte-identical.
+        /// survives intervening turns and expires at the specified boundary
+        /// of the controller's next turn.
         #[serde(default, skip_serializing_if = "WheneverEventExpiry::is_end_of_turn")]
         expiry: WheneverEventExpiry,
     },
@@ -39459,6 +39556,9 @@ pub struct ModalChoice {
     /// point budget (Σ of chosen `mode_pawprints` ≤ `max_choices`), NOT a mode count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mode_pawprints: Vec<u8>,
+    /// Physical source lines consumed by the pawprint modal parser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawprint_block: Option<Box<PawprintBlock>>,
     /// CR 702.42a: Entwine cost — when all modes are chosen, this additional cost is paid.
     #[serde(
         default,
@@ -39907,6 +40007,26 @@ pub enum LinkedExileRole {
     Reader { supplier: PrintedTriggerLocator },
 }
 
+/// Zero-based physical Oracle line of the header that owns a pawprint block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintBlockId(pub usize);
+
+/// Identity of one printed mode, scoped to its owning block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintRow {
+    pub block: PawprintBlockId,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintBlock {
+    pub id: PawprintBlockId,
+    pub rows: Vec<PawprintRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionCardTypeReader {}
+
 /// Parsed ability definition with typed effect. Zero remaining_params.
 ///
 /// `Serialize` is hand-written (see `impl Serialize for AbilityDefinition`) so
@@ -39919,6 +40039,10 @@ pub enum LinkedExileRole {
 /// field fails to compile at the Serialize destructure until it is mirrored (#506).**
 #[derive(Clone, PartialEq, Eq)]
 pub struct AbilityDefinition {
+    /// Physical row that produced this pawprint mode root.
+    pub pawprint_row: Option<Box<PawprintRow>>,
+    /// This instruction consumes the immediately preceding card-type choice.
+    pub reads_instruction_card_type: Option<InstructionCardTypeReader>,
     pub kind: AbilityKind,
     pub linked_exile_role: Option<LinkedExileRole>,
     pub effect: Box<Effect>,
@@ -40041,13 +40165,10 @@ pub struct AbilityDefinition {
     /// When set, the effect iterates over matching players (each becomes the acting player).
     /// Produced by "each opponent discards", "each player draws", etc.
     pub player_scope: Option<PlayerFilter>,
-    /// CR 101.4 + CR 800.4: Override the default APNAP turn-order start for
-    /// `player_scope` iteration. `None` = use the active player (standard
-    /// APNAP order per CR 101.4). `Some(ControllerRef::You)` = start with the
-    /// ability's controller (Join Forces: "Starting with you, each player may
-    /// pay any amount of mana"). The iteration site in `effects/mod.rs` reads
-    /// this via `players::apnap_order_from(state, starting_with, controller)`.
-    pub starting_with: Option<ControllerRef>,
+    /// CR 101.1 + CR 101.4: A printed turn-order override for player-scope
+    /// effects and distributed zone choices. An absent anchor leaves the
+    /// default APNAP start at the active player.
+    pub starting_with: Option<TurnOrderAnchor>,
     /// CR 115.1 + CR 701.9b: Selection mode for this ability's target slot(s).
     /// `Chosen` (default) = the controller chooses each target per CR 115.1.
     /// `Random` = the game uniformly selects from each slot's legal-target set
@@ -40400,6 +40521,10 @@ pub fn could_be_triggered_mana_ability_body(def: &AbilityDefinition) -> bool {
 /// `consumes_source` key. See #506.
 #[derive(Serialize)]
 struct AbilityDefinitionRepr<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pawprint_row: &'a Option<Box<PawprintRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads_instruction_card_type: &'a Option<InstructionCardTypeReader>,
     // NOTE: every field below carries the EXACT serde attributes of the
     // matching `AbilityDefinition` field. Fields with only `#[serde(default)]`
     // on the original (no `skip_serializing_if`) must NOT gain one here — that
@@ -40472,7 +40597,7 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     player_scope: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    starting_with: &'a Option<ControllerRef>,
+    starting_with: &'a Option<TurnOrderAnchor>,
     #[serde(skip_serializing_if = "TargetSelectionMode::is_chosen")]
     target_selection_mode: TargetSelectionMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40510,6 +40635,8 @@ impl Serialize for AbilityDefinition {
         // also added to `AbilityDefinitionRepr` below (#506).
         let AbilityDefinition {
             kind,
+            pawprint_row,
+            reads_instruction_card_type,
             linked_exile_role,
             effect,
             declares_chosen_group,
@@ -40566,6 +40693,8 @@ impl Serialize for AbilityDefinition {
         } = self;
         let repr = AbilityDefinitionRepr {
             kind,
+            pawprint_row,
+            reads_instruction_card_type,
             linked_exile_role,
             // `effect` is `&Box<Effect>` from the destructure; deref to `&Effect`.
             effect,
@@ -40654,6 +40783,10 @@ impl Serialize for AbilityDefinition {
 /// (no `deny_unknown_fields`).
 #[derive(Deserialize)]
 struct AbilityDefinitionDe {
+    #[serde(default)]
+    pawprint_row: Option<Box<PawprintRow>>,
+    #[serde(default)]
+    reads_instruction_card_type: Option<InstructionCardTypeReader>,
     kind: AbilityKind,
     #[serde(default)]
     linked_exile_role: Option<LinkedExileRole>,
@@ -40735,7 +40868,7 @@ struct AbilityDefinitionDe {
     #[serde(default)]
     player_scope: Option<PlayerFilter>,
     #[serde(default)]
-    starting_with: Option<ControllerRef>,
+    starting_with: Option<TurnOrderAnchor>,
     #[serde(default)]
     target_selection_mode: TargetSelectionMode,
     #[serde(default)]
@@ -40789,6 +40922,8 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
         }
         Ok(AbilityDefinition {
             kind: de.kind,
+            pawprint_row: de.pawprint_row,
+            reads_instruction_card_type: de.reads_instruction_card_type,
             linked_exile_role: de.linked_exile_role,
             effect: de.effect,
             declares_chosen_group: de.declares_chosen_group,
@@ -41230,6 +41365,8 @@ impl AbilityDefinition {
     pub fn new(kind: AbilityKind, effect: Effect) -> Self {
         Self {
             kind,
+            pawprint_row: None,
+            reads_instruction_card_type: None,
             linked_exile_role: None,
             effect: Box::new(effect),
             declares_chosen_group: None,
@@ -41324,7 +41461,7 @@ impl AbilityDefinition {
     /// CR 101.4 + CR 800.4: Set the turn-order start for `player_scope`
     /// iteration. See `AbilityDefinition::starting_with` doc for details.
     pub fn starting_with(mut self, who: ControllerRef) -> Self {
-        self.starting_with = Some(who);
+        self.starting_with = Some(who.into());
         self
     }
 
@@ -48611,6 +48748,30 @@ mod tests {
     use super::*;
     use crate::types::mana::ZoneSpendPolarity;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn whenever_event_next_turn_expiry_serde() {
+        for (json, ends) in [
+            (
+                serde_json::json!({"UntilControllersNextTurn": {"after": "AfterCreationTurn"}}),
+                NextTurnExpiryBoundary::Start,
+            ),
+            (
+                serde_json::json!({"UntilControllersNextTurn": {"after": "AfterCreationTurn", "ends": "End"}}),
+                NextTurnExpiryBoundary::End,
+            ),
+        ] {
+            let expiry: WheneverEventExpiry = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(
+                expiry,
+                WheneverEventExpiry::UntilControllersNextTurn {
+                    after: TurnGate::AfterCreationTurn,
+                    ends,
+                }
+            );
+            assert_eq!(serde_json::to_value(expiry).unwrap(), json);
+        }
+    }
 
     /// F1-T4: the exile-cost count wire contract — sentinels serialize as
     /// engine-interpreted tags, fixed counts stay numeric.

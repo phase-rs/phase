@@ -2284,6 +2284,10 @@ impl RevealedCardsByPlayer {
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 608.2c: The preceding card-type choice carried across an instruction's
+    /// branch prompt. Only marked branches read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_instruction_card_type: Option<InstructionCardTypeBinding>,
     /// CR 608.2c + CR 701.20b: each participant's top card at the reveal.
     /// An empty entry records a participant who revealed nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3195,7 +3199,7 @@ impl CopyCountStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParentTargetMissingReason {
     /// CR 609.3 + CR 608.2c (issue #1365): A `Dig` (or `RevealTop`) looked at an
-    /// empty library. Consulted by exact `ParentTarget` no-op guards: the
+    /// empty library, or its interactive choice kept no card. Consulted by exact `ParentTarget` no-op guards: the
     /// `PutAtLibraryPosition` Dig-tail seam (`put_on_top.rs`) avoids the generic
     /// self-fallback, and optional cast/play operations avoid offering a
     /// nonexistent card regardless of whether their driver is immediate or
@@ -3881,6 +3885,9 @@ pub struct AcceptedCounterPlacement {}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct ResolvedAbility {
+    /// CR 608.2d + CR 700.2d: Each instruction occurrence reads its own card-type answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_card_type: Option<InstructionCardTypeBinding>,
     pub effect: Effect,
     pub targets: Vec<TargetRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4208,14 +4215,11 @@ pub struct ResolvedAbility {
     /// When set, the effect iterates over matching players (each becomes the acting player).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player_scope: Option<PlayerFilter>,
-    /// CR 101.4 + CR 800.4: Override the default APNAP turn-order start for
-    /// `player_scope` iteration. Carried through from `AbilityDefinition` so
-    /// the iteration site in `effects/mod.rs` can call
-    /// `players::apnap_order_from(state, starting_with, controller)`.
-    /// `None` = use active player (standard APNAP). `Some(ControllerRef::You)`
-    /// = start with `controller` (Join Forces: "Starting with you, ...").
+    /// CR 101.1 + CR 101.4: Override the default APNAP start for player-scope
+    /// effects and distributed zone choices. The resolution frame carries the
+    /// parsed anchor through pauses. An absent anchor starts at the active player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub starting_with: Option<ControllerRef>,
+    pub starting_with: Option<TurnOrderAnchor>,
     /// CR 107.1b + CR 601.2f: The value of X chosen by the caster when this
     /// ability was cast/activated. `None` for abilities whose cost has no X.
     /// Read during resolution by `QuantityRef::Variable { name: "X" }`.
@@ -4509,6 +4513,7 @@ impl PartialEq for ResolvedAbility {
             reads_chosen_group: a_reads_chosen_group,
             linked_exile_role: a_linked_exile_role,
             declares_return_result: a_declares_return_result,
+            instruction_card_type: a_instruction_card_type,
             reads_return_result: a_reads_return_result,
             source_id: a_source_id,
             cast_occurrence: a_cast_occurrence,
@@ -4597,6 +4602,7 @@ impl PartialEq for ResolvedAbility {
             reads_chosen_group: b_reads_chosen_group,
             linked_exile_role: b_linked_exile_role,
             declares_return_result: b_declares_return_result,
+            instruction_card_type: b_instruction_card_type,
             reads_return_result: b_reads_return_result,
             source_id: b_source_id,
             cast_occurrence: b_cast_occurrence,
@@ -4684,6 +4690,7 @@ impl PartialEq for ResolvedAbility {
             && a_reads_chosen_group == b_reads_chosen_group
             && a_linked_exile_role == b_linked_exile_role
             && a_declares_return_result == b_declares_return_result
+            && a_instruction_card_type == b_instruction_card_type
             && a_reads_return_result == b_reads_return_result
             && a_source_id == b_source_id
             && a_cast_occurrence == b_cast_occurrence
@@ -5282,6 +5289,7 @@ impl ResolvedAbility {
             reads_chosen_group: None,
             linked_exile_role: None,
             declares_return_result: None,
+            instruction_card_type: None,
             reads_return_result: None,
             source_id,
             cast_occurrence: None,
@@ -9531,4 +9539,10 @@ mod chain_description_backfill_tests {
             Some("tap"),
         );
     }
+}
+
+/// The local answer slot of an instruction that reads a preceding named choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct InstructionCardTypeBinding {
+    pub answer: Option<CoreType>,
 }

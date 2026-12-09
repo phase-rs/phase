@@ -99,6 +99,7 @@ fn disguise_flip_fires_force_block_trigger() {
             card_id,
         })
         .expect("cast face down for {3}");
+    runner.advance_until_stack_empty();
     assert!(
         runner.state().objects[&ambusher].face_down,
         "reach-guard: must actually be face down on the battlefield"
@@ -198,6 +199,7 @@ fn turn_face_up_fires_exactly_one_force_block() {
             card_id,
         })
         .expect("cast face down");
+    runner.advance_until_stack_empty();
     runner
         .act(GameAction::TurnFaceUp {
             object_id: ambusher,
