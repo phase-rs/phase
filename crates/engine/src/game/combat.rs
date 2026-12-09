@@ -3953,6 +3953,7 @@ fn blocker_assignment_choices(
 
 /// CR 509.1b: Maximum number of distinct blockers this defender can declare
 /// under the player-scoped and combat-wide caps. Uncapped returns `usize::MAX`.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize {
     max_blockers_for_player(state, player)
         .map(|max| max as usize)
@@ -8422,6 +8423,7 @@ fn declared_blocker_count(state: &GameState) -> usize {
 }
 
 /// CR 509.1b + CR 611.2a: Use the tightest in-force cap affecting this defender.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 fn max_blockers_for_player(state: &GameState, player: PlayerId) -> Option<u32> {
     state
         .restrictions

@@ -7044,11 +7044,13 @@ fn record_taken_trigger_run(
         .map(|entry| entry.id)
         .filter(|id| !stack_before.contains(id))
         .collect();
-    state.taken_trigger_run = (created.len() + placed.len() > 2 * TAKEN_RUN_REAL_WINDOWS)
-        .then_some(TakenTriggerRun::Recorded {
-            created,
-            placed,
-            seats,
+    state.taken_trigger_run =
+        (created.len() + placed.len() > 2 * TAKEN_RUN_REAL_WINDOWS).then(|| {
+            Box::new(TakenTriggerRun::Recorded {
+                created,
+                placed,
+                seats,
+            })
         });
 }
 
@@ -7064,7 +7066,7 @@ fn check_taken_trigger_run(state: &mut GameState) {
             budget: u32,
         },
     }
-    let verdict = match &state.taken_trigger_run {
+    let verdict = match state.taken_trigger_run.as_deref() {
         None => return,
         // The install's window stays live until the session consumes an entry; at any later
         // window a session the bulk left short (a refusal, a Full Control seat) is torn down.
@@ -7161,7 +7163,7 @@ fn check_taken_trigger_run(state: &mut GameState) {
                     StackResolutionPolicy::Committed,
                     baseline,
                 );
-                state.taken_trigger_run = Some(TakenTriggerRun::Installed);
+                state.taken_trigger_run = Some(Box::new(TakenTriggerRun::Installed));
             }
         }
     }

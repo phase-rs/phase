@@ -46,7 +46,7 @@ use crate::types::ability::{
 };
 use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
-use crate::types::events::{GameEvent, PlayerActionKind, Targeter};
+use crate::types::events::{GameEvent, LifeProjection, PlayerActionKind, ReportedLife, Targeter};
 use crate::types::game_state::{
     AbilityActivationRecord, AbilityUsageKey, ActivationTargetFact, AssignedCombatDamage,
     AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, BattlefieldEntryRecord,
@@ -213,6 +213,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         "LifeTotalReading",
         PositionRead::Fieldwise,
         "skips its reading",
+    ),
+    (
+        "DamageResultSource",
+        PositionRead::Fieldwise,
+        "skips its source",
     ),
     ("ExileLink", PositionRead::Fieldwise, "skips supplier"),
     (
@@ -652,6 +657,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // CR 117.3d: reset by `priority::reset_priority` when the next cycle is reseeded.
         priority_passes: _,
         auto_pass,
+        pass_turn_shortcuts,
         phase_stops,
         priority_passing_modes,
         priority_passing_interrupted,
@@ -1040,7 +1046,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         tracked_object_sets, tracked_set_member_causes, tracked_set_member_origins,
         tracked_set_participants, commander_cast_count, commander_cast_owners,
         commander_declined_zone_return, objects_that_dealt_damage, steps_to_skip, auto_pass,
-        phase_stops, priority_passing_modes, priority_passing_interrupted, lands_tapped_for_mana, prepaid_mulligan_bottoms,
+        pass_turn_shortcuts, phase_stops, priority_passing_modes, priority_passing_interrupted, lands_tapped_for_mana, prepaid_mulligan_bottoms,
         triggers_fired_this_turn, trigger_fire_counts_this_turn,
         triggers_fired_this_turn_per_opponent, trigger_indicated_actions_this_turn,
         triggers_fired_this_game, triggered_abilities_added_mana_this_turn,
@@ -3781,6 +3787,7 @@ impl AdvanceOperands for ParkedOpponentMayPoll {
             decision_subject_id,
             source_id,
             description: _,
+            source_display_name: _,
         } = self;
         decision_subject_id.operands(f);
         source_id.operands(f);
@@ -4169,6 +4176,8 @@ impl AdvanceOperands for PendingForwardedZoneResult {
 impl AdvanceOperands for SpellContext {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            branch_instruction_card_type: _,
+            revealed_cards_by_player,
             resolving_controller: _,
             delayed_watch_incarnation,
             settled_damage_guards: _,
@@ -4245,6 +4254,12 @@ impl AdvanceOperands for SpellContext {
         triggering_spell.operands(f);
         linked_exile_reader.operands(f);
         pending_choice_member.operands(f);
+        for (_, card) in revealed_cards_by_player
+            .iter_mut()
+            .flat_map(|revealed| revealed.cards.iter_mut())
+        {
+            card.operands(f);
+        }
     }
 }
 
@@ -4351,6 +4366,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             mode_abilities: _,
             parent_target_missing_reason: _,
             control_change_instruction: _,
+            instruction_card_type: _,
         } = ability;
         targets.operands(f);
         for incarnation in [source_incarnation, announced_source_incarnation]
@@ -5314,6 +5330,7 @@ impl AdvanceOperands for WaitingFor {
                 decision_subject_id,
                 source_id,
                 description: _,
+                source_display_name: _,
                 may_trigger_key,
                 same_card_may_trigger_choice_available: _,
             } => {
@@ -5930,6 +5947,7 @@ impl AdvanceOperands for ManaAbilityResume {
                 decision_subject_id,
                 source_id,
                 description: _,
+                source_display_name: _,
                 may_trigger_key,
                 same_card_may_trigger_choice_available: _,
             } => {
@@ -6061,6 +6079,7 @@ impl AdvanceOperands for PendingCast {
             alt_cost_grant_source,
             activation_trigger_collection,
             activation_phyrexian_intent: _,
+            restore_face_down_in_origin_zone: _,
         } = self;
         if let Some(record) = activation_trigger_collection
             .as_deref_mut()
@@ -6482,14 +6501,21 @@ impl AdvanceOperands for GameEvent {
                 player_id,
                 amount,
                 new_total,
+                damage_source,
             } => {
                 reading(f, ReadingSubject::Reports, ReadingRef::I32(amount));
-                if let Some(total) = &mut new_total.0 {
+                if let Some(ReportedLife { total, projection }) = &mut new_total.0 {
                     f(Operand::Reading(
                         ReadingSubject::Balance(Balance::Life(*player_id), None),
                         ReadingRef::I32(total),
                     ));
+                    // The projection is the total's against the starting total its bar records,
+                    // so a moved total moves it.
+                    if let Some(bar) = projection.and_then(|projection| projection.bar) {
+                        *projection = LifeProjection::of(*total, bar.starting);
+                    }
                 }
+                damage_source.0.operands(f);
             }
             Self::ManaAdded {
                 player_id: _,
@@ -15787,12 +15813,12 @@ mod tests {
         assert_eq!(reported(&a, &b), ["lands_tapped_for_mana"]);
     }
 
-    /// A pin `ResolvedAbility`'s `PartialEq` skips, and a total `LifeTotalReading`'s skips, are
-    /// each reported.
+    /// A pin `ResolvedAbility`'s `PartialEq` skips, a total `LifeTotalReading`'s skips, and a hit's
+    /// source `DamageResultSource`'s skips, are each reported.
     #[test]
     fn a_difference_a_partial_eq_skips_is_reported() {
         use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
-        use crate::types::events::{GameEvent, LifeTotalReading};
+        use crate::types::events::{DamageResultSource, GameEvent, LifeTotalReading, ReportedLife};
         use crate::types::game_state::{StackEntry, StackEntryKind};
         use crate::types::identifiers::ObjectIncarnationRef;
         let (base, bear) = board();
@@ -15818,7 +15844,11 @@ mod tests {
             vec![GameEvent::LifeChanged {
                 player_id: PlayerId(1),
                 amount: -1,
-                new_total: LifeTotalReading(Some(total)),
+                new_total: LifeTotalReading(Some(ReportedLife {
+                    total,
+                    projection: None,
+                })),
+                damage_source: Default::default(),
             }]
         };
         let mut a = base.clone();
@@ -15854,6 +15884,21 @@ mod tests {
             a.stack_trigger_event_batches
         );
         assert_eq!(reported(&a, &reread), ["stack_trigger_event_batches"]);
+
+        let mut hit = a.clone();
+        let Some(GameEvent::LifeChanged { damage_source, .. }) = hit
+            .stack_trigger_event_batches
+            .get_mut(&ObjectId(901))
+            .and_then(|events| events.first_mut())
+        else {
+            unreachable!()
+        };
+        *damage_source = DamageResultSource(Some(bear));
+        assert_eq!(
+            hit.stack_trigger_event_batches,
+            a.stack_trigger_event_batches
+        );
+        assert_eq!(reported(&a, &hit), ["stack_trigger_event_batches"]);
     }
 
     /// Every `impl <trait_name>` in `file`, nested modules included.
@@ -17029,7 +17074,7 @@ pub(crate) mod position_eq_tests {
                 ..
             } = event
             {
-                *total += 1;
+                total.total += 1;
             }
         }
         refused_under_the_scope(&context, &reread);

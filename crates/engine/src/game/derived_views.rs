@@ -7508,11 +7508,11 @@ mod tests {
         use crate::types::game_state::TakenTriggerRun;
 
         let mut state = GameState::new_two_player(42);
-        state.taken_trigger_run = Some(TakenTriggerRun::Recorded {
+        state.taken_trigger_run = Some(Box::new(TakenTriggerRun::Recorded {
             created: vec![DelayedTriggerInstanceId(41)],
             placed: vec![ObjectId(77)],
             seats: [PlayerId(0), PlayerId(1)].into_iter().collect(),
-        });
+        }));
 
         let trusted = serde_json::to_value(&state).expect("trusted state serializes");
         assert!(

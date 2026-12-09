@@ -1218,9 +1218,11 @@ impl DamageResultSource {
     }
 }
 
+/// Under `RenderingStrict` it compares the source its `Debug` renders.
 impl PartialEq for DamageResultSource {
-    fn eq(&self, _other: &Self) -> bool {
-        true
+    fn eq(&self, other: &Self) -> bool {
+        let DamageResultSource(source) = self;
+        !crate::types::mana::rendering_strict() || source == &other.0
     }
 }
 

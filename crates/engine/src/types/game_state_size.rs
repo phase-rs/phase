@@ -266,6 +266,11 @@
 //! `active_departure_combat` (88 B inline, filled only while one member of a
 //! simultaneous departure is delivered) brings it back under the ceiling.
 //!
+//! With the loop-shortcut fields merged with `main` at `7b2458c484` (16,848 B
+//! there), x86_64 Linux measured 16,896 B with a const `size_of` probe, at the
+//! ceiling. Boxing `taken_trigger_run` (72 B inline, set only by an accepted
+//! shortcut take and cleared at a later priority window) brings it to 16,832 B.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

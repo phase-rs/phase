@@ -4504,12 +4504,10 @@ mod recorded_niv_table {
     }
 
     /// CR 117.3d + CR 732.2c: P2's interruption latch after a take of three is the one the same
-    /// three repetitions leave in live play. Each repetition ends with Curiosity's trigger
-    /// ("Whenever enchanted creature deals damage to an opponent, you may draw a card.") put on
-    /// the stack by the Firemind's ping, after every seat's last pass, so P2 in `AutoPass` is
-    /// latched at the re-offer and after the take, whether its mode was set before the drive or at
-    /// the re-offer. At the first offer every seat has passed on the Firemind's ping (CR 117.4), so
-    /// P2 is latched neither there nor after the take. Two pings at P1 a repetition (CR 120.3a).
+    /// three repetitions leave in live play. Curiosity's trigger ("Whenever enchanted creature
+    /// deals damage to an opponent, you may draw a card.") is an opponent's stack object, which
+    /// stops no seat in `AutoPass`, so P2 is latched in no leg, whether its mode was set before
+    /// the drive or at the re-offer. Two pings at P1 a repetition (CR 120.3a).
     #[test]
     fn a_take_leaves_each_auto_pass_seat_latched_as_live_play_does() {
         use engine::types::game_state::PriorityPassingMode;
@@ -4545,15 +4543,15 @@ mod recorded_niv_table {
                 true,
                 true,
                 false,
-                (latched(&[P2]), [20, 26, 25, 25]),
-                (latched(&[P2]), [20, 20, 25, 25]),
+                (latched(&[]), [20, 26, 25, 25]),
+                (latched(&[]), [20, 20, 25, 25]),
             ),
             (
                 false,
                 true,
                 true,
                 (latched(&[]), [20, 26, 25, 25]),
-                (latched(&[P2]), [20, 20, 25, 25]),
+                (latched(&[]), [20, 20, 25, 25]),
             ),
             (
                 true,

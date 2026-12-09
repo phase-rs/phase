@@ -2444,7 +2444,7 @@ fn a_takes_run_of_delayed_sacrifices_passes_its_middle_in_one_boundary() {
         Some(pre_take)
     );
     let Some(engine::types::game_state::TakenTriggerRun::Recorded { placed, .. }) =
-        &bulk.state.taken_trigger_run
+        bulk.state.taken_trigger_run.as_deref()
     else {
         panic!(
             "the take recorded its run: {:?}",
@@ -2713,7 +2713,7 @@ fn an_entry_ordered_inside_a_takes_run_keeps_every_window() {
         "reach: the pre-take entry resolves 31st"
     );
     let Some(engine::types::game_state::TakenTriggerRun::Recorded { placed, .. }) =
-        &board.state.taken_trigger_run
+        board.state.taken_trigger_run.as_deref()
     else {
         panic!("the take recorded its run");
     };

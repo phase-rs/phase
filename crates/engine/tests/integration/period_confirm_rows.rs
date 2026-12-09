@@ -12325,7 +12325,7 @@ fn reported_life_totals(slice: &engine::analysis::repetition_delta::RepetitionSl
                 StackEntryKind::TriggeredAbility {
                     trigger_event: Some(GameEvent::LifeChanged { new_total, .. }),
                     ..
-                } => new_total.0,
+                } => new_total.total(),
                 _ => None,
             },
             _ => None,

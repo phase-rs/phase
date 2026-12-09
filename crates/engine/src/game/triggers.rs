@@ -16150,7 +16150,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
         Some(crate::types::game_state::TakenTriggerRun::Recorded {
             created, placed, ..
         }),
-    ) = (firing, state.taken_trigger_run.as_mut())
+    ) = (firing, state.taken_trigger_run.as_deref_mut())
     {
         if let Some(at) = created
             .iter()

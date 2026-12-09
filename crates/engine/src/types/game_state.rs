@@ -16159,9 +16159,8 @@ impl GameState {
         };
 
         for owner in PendingCastOwner::ALL {
-            if let Some(pending) = self.pending_cast_at_mut(owner) {
-                check_or_repair(pending)?;
-            }
+            self.edit_pending_cast_at(owner, check_or_repair)
+                .transpose()?;
         }
         if let Some(pending) = self
             .pending_trigger_order
@@ -34213,7 +34212,7 @@ declare_game_state! {
     /// Private record of an accepted take's run; it names delayed-trigger
     /// instances, so neither viewer projection carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub taken_trigger_run: Option<TakenTriggerRun>,
+    pub taken_trigger_run: Option<Box<TakenTriggerRun>>,
     /// Trusted interaction capability scope. Viewer-filtered copies always
     /// redact this field; only the engine uses it to mint opaque decision IDs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84316,6 +84315,7 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
             player_id: PlayerId(1),
             amount,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         }
     }
 
@@ -84633,7 +84633,7 @@ pub(crate) mod pass_turn_recurrence_loop_tests {
             let state = runner.state_mut();
             state.active_player = P1;
             state.priority_player = P1;
-            state.waiting_for = WaitingFor::Priority { player: P1 };
+            state.set_waiting_for(WaitingFor::Priority { player: P1 });
             state.priority_passes.clear();
             state.priority_pass_count = 0;
         }

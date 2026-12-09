@@ -606,7 +606,7 @@ pub(super) fn answer_replacement_choice(
         super::triggers::finish_accepted_triggered_mana_action(state, events, event_start)?
     {
         let wait = *wait;
-        state.waiting_for = wait.clone();
+        state.set_waiting_for(wait.clone());
         return Ok(wait);
     }
     Ok(produced)

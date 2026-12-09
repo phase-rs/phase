@@ -110,6 +110,7 @@ fn a_pending_trigger_under_a_matching_witness_runs_the_settle() {
             player_id: P0,
             amount: 1,
             new_total: LifeTotalReading::default(),
+            damage_source: Default::default(),
         }],
     );
     assert_eq!(runner.state().deferred_triggers.len(), 1);
