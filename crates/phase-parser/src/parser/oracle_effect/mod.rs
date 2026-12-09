@@ -85,7 +85,7 @@ use crate::parser::oracle_trigger::{split_spell_or_activation_disjunction, Subje
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
 use nom::character::complete::{
-    alpha1, anychar, multispace0, multispace1, one_of, satisfy, space0, space1,
+    alpha1, alphanumeric1, anychar, multispace0, multispace1, one_of, satisfy, space0, space1,
 };
 use nom::combinator::{
     all_consuming, eof, fail, map, map_opt, not, opt, peek, recognize, rest, success, value, verify,
@@ -63914,21 +63914,36 @@ fn parse_put_rest_destination(lower: &str) -> Option<Zone> {
 /// to the "the rest" tail (mirrors `parse_put_rest_destination`) so the primary
 /// clause's position never leaks in. This is a tail-scan pre-filter, not the
 /// classifier — the structural classification already happened in
-/// `try_parse_put_zone_change_parts`.
+/// `try_parse_put_zone_change_parts`. The classifier receives the tail after
+/// "the rest", so a position word inside the anaphor itself never matches.
 fn parse_put_rest_library_position(lower: &str) -> Option<LibraryPosition> {
-    let (after_rest, _) = take_until::<_, _, OracleError<'_>>("the rest")
-        .parse(lower)
-        .ok()?;
+    let (after_rest, _) = preceded(
+        take_until::<_, _, OracleError<'_>>("the rest"),
+        tag("the rest"),
+    )
+    .parse(lower)
+    .ok()?;
     rest_tail_library_position(after_rest)
 }
 
-/// CR 401.4: the library position ("on the bottom" / "on top [of …]") a
-/// "the rest …" tail names, shared by the standalone put-the-rest clause and the
-/// same-clause Dig remainder ("… and the rest on top of your library").
+/// CR 401.4: the library position ("on the bottom" / "on top [of …]" /
+/// "back") a "the rest …" tail names, shared by the standalone put-the-rest
+/// clause and the same-clause Dig remainder ("… and the rest on top of your
+/// library").
 pub(super) fn rest_tail_library_position(after_rest: &str) -> Option<LibraryPosition> {
     if scan_contains_phrase(after_rest, "on the bottom") {
         Some(LibraryPosition::Bottom)
     } else if scan_contains_phrase(after_rest, "on top") {
+        Some(LibraryPosition::Top)
+    } else if preceded(
+        multispace0::<_, OracleError<'_>>,
+        terminated(tag("back"), not(alphanumeric1)),
+    )
+    .parse(after_rest)
+    .is_ok()
+    {
+        // CR 608.2c: read with the rules of English, "put the rest back" names
+        // the position the looked-at cards came from — the top of that library.
         Some(LibraryPosition::Top)
     } else {
         None

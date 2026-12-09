@@ -1,11 +1,11 @@
 use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{is_not, tag, tag_no_case, take_till, take_until};
-use nom::character::complete::{multispace0, multispace1, one_of};
+use nom::character::complete::{anychar, multispace0, multispace1, one_of};
 use nom::combinator::{
     all_consuming, eof, map, map_opt, not, opt, peek, recognize, rest, value, verify,
 };
-use nom::multi::separated_list1;
+use nom::multi::{many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
@@ -6620,6 +6620,7 @@ pub(super) fn apply_clause_continuation(
             reorder_all,
             rest_order,
             complement_of_put,
+            rest_library_position,
         } => {
             // CR 608.2c + CR 701.20b (Portent of Calamity): After a per-category
             // exile from among revealed cards, "put the rest into <zone>" moves
@@ -6732,6 +6733,19 @@ pub(super) fn apply_clause_continuation(
                         },
                     ));
                     return;
+                }
+                // CR 401.4 + CR 701.20e: "put the rest on top" is the degenerate
+                // all-top split (Diabolic Vision), set before the patch so its
+                // validation sees it.
+                if !reorder_all && rest_library_position.as_deref() == Some(&LibraryPosition::Top) {
+                    if let Effect::Dig {
+                        count,
+                        rest_split_top_count,
+                        ..
+                    } = &mut *defs[bound_index].effect
+                    {
+                        *rest_split_top_count = Some(count.clone());
+                    }
                 }
                 patch_rest_destination_recursively(
                     &mut defs[bound_index],
@@ -7087,6 +7101,7 @@ pub(super) fn apply_clause_continuation(
             let mut unsupported_split = false;
             let mut unsupported_double_keep = false;
             if let Effect::Dig {
+                player: dig_player,
                 count: dig_count,
                 keep_count,
                 keep_count_expr,
@@ -7238,6 +7253,7 @@ pub(super) fn apply_clause_continuation(
                     (*keep_count, *up_to, *destination)
                 };
                 unsupported_split = unsupported_rest_split(
+                    dig_player,
                     rest_split_top_count.is_some(),
                     *rest_order,
                     eff_keep,
@@ -7578,6 +7594,7 @@ pub(super) fn apply_clause_continuation(
             };
             let mut unsupported_split = false;
             if let Effect::Dig {
+                player,
                 keep_count,
                 up_to,
                 destination,
@@ -7603,6 +7620,7 @@ pub(super) fn apply_clause_continuation(
                 // positions and ignores a split an earlier clause installed
                 // (see `unsupported_rest_split`).
                 unsupported_split = unsupported_rest_split(
+                    player,
                     rest_split_top_count.is_some(),
                     *rest_order,
                     *keep_count,
@@ -8457,7 +8475,14 @@ pub(super) fn is_mass_put_all(
 ///   own arrangement (`split_rest_pile_or_park`). CR 401.4 gives the owner that
 ///   arrangement, but the card's "in a random order" overrides it (CR 101.1),
 ///   so no arrangement may be offered.
+/// - A remainder in a library the controller may not own:
+///   `split_rest_pile_or_park` hands its CR 401.4 arrangement to that
+///   library's owner, but a card's "in any order" is an instruction its
+///   controller follows (CR 608.2c; Sealed Fate ruling: "The controller of
+///   this spell decides the order of the cards on the library."), so no
+///   arrangement may be offered to the owner.
 pub(super) fn unsupported_rest_split(
+    library: &TargetFilter,
     has_split: bool,
     order: DigRestOrder,
     keep_count: Option<u32>,
@@ -8465,7 +8490,8 @@ pub(super) fn unsupported_rest_split(
     kept_destination: Option<Zone>,
 ) -> bool {
     has_split
-        && (order == DigRestOrder::Random
+        && (*library != TargetFilter::Controller
+            || order == DigRestOrder::Random
             || kept_destination == Some(Zone::Library)
             || is_mass_put_all(keep_count, up_to, kept_destination))
 }
@@ -8589,6 +8615,7 @@ fn patch_rest_destination_recursively(
     let mut unsupported_split = false;
     match &mut *def.effect {
         Effect::Dig {
+            player,
             keep_count,
             up_to,
             destination: kept_destination,
@@ -8614,6 +8641,7 @@ fn patch_rest_destination_recursively(
             // cannot honor; validate the effective remainder (see
             // `unsupported_rest_split`).
             unsupported_split = unsupported_rest_split(
+                player,
                 rest_split_top_count.is_some(),
                 *dig_rest_order,
                 *keep_count,
@@ -9134,17 +9162,29 @@ pub(super) fn parse_dig_from_among(
         // (a public action) vs "put"/"return" (a private look) so the patch arm can
         // promote the Dig to `reveal: true` even when the kept card routes to a
         // fixed destination (Fertile Thicket).
-        let (after_put, reveal_verb) = alt((
-            value(true, tag::<_, _, OracleError<'_>>("you may reveal ")),
-            value(false, tag("you may put ")),
-            value(false, tag("you may return ")),
-            value(false, tag("put ")),
-            value(false, tag("puts ")),
-            value(true, tag("reveal ")),
-            value(false, tag("return ")),
+        let (after_put, (reveal_verb, exile_verb)) = alt((
+            value(
+                (true, false),
+                tag::<_, _, OracleError<'_>>("you may reveal "),
+            ),
+            value((false, false), tag("you may put ")),
+            value((false, false), tag("you may return ")),
+            value((false, true), tag("you may exile ")),
+            value((false, false), tag("put ")),
+            value((false, false), tag("puts ")),
+            value((true, false), tag("reveal ")),
+            value((false, false), tag("return ")),
+            value((false, true), tag("exile ")),
         ))
         .parse(before_from)
-        .unwrap_or((before_from, false));
+        .unwrap_or((before_from, (false, false)));
+        // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
+        // selection; the kept cards go to exile.
+        let destination = if exile_verb {
+            Some(Zone::Exile)
+        } else {
+            destination
+        };
 
         // CR 701.20e: Mass quantifier ("put all/each <filter> from among them onto
         // the battlefield ...") moves the entire matching set → `PutCount::All`.
@@ -9255,16 +9295,25 @@ pub(super) fn parse_dig_from_among(
     .parse(lower)
     {
         let before_of = before_of.trim();
-        if let Ok((after_put, prefix_optional)) = alt((
-            value(true, tag::<_, _, OracleError<'_>>("you may put ")),
-            value(false, tag("put ")),
-            value(true, tag("you may reveal ")),
-            value(false, tag("reveal ")),
-            value(true, tag("you may return ")),
-            value(false, tag("return ")),
+        if let Ok((after_put, (prefix_optional, exile_verb))) = alt((
+            value((true, false), tag::<_, _, OracleError<'_>>("you may put ")),
+            value((false, false), tag("put ")),
+            value((true, false), tag("you may reveal ")),
+            value((false, false), tag("reveal ")),
+            value((true, false), tag("you may return ")),
+            value((false, false), tag("return ")),
+            value((true, true), tag("you may exile ")),
+            value((false, true), tag("exile ")),
         ))
         .parse(before_of)
         {
+            // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
+            // selection; the kept cards go to exile.
+            let destination = if exile_verb {
+                Some(Zone::Exile)
+            } else {
+                destination
+            };
             let quantity = if let Ok((_rest, _)) = alt((
                 tag::<_, _, OracleError<'_>>("any number of "),
                 tag("any number"),
@@ -9363,6 +9412,36 @@ fn parse_milled_this_way_destination(lower: &str) -> Option<(Option<Zone>, bool,
     .parse(lower)
     .ok()?;
     parse_dig_destination_tail(tail)
+}
+
+/// The "from among" anaphor that closes an exile-from-among keep clause.
+fn parse_from_among_anaphor(input: &str) -> OracleResult<'_, &str> {
+    alt((
+        tag(" from among them"),
+        tag(" from among those cards"),
+        tag(" of those cards"),
+        tag(" of them"),
+    ))
+    .parse(input)
+}
+
+/// CR 701.20e + CR 701.13a + CR 608.2c: "[then] [you may] exile <count>
+/// [<filter>] (from among them / from among those cards / of those cards / of
+/// them) [and [put] the rest/the other …]" after a look is the Dig's own kept
+/// selection, not a mass exile of the looked-at pile. All-consuming: any tail
+/// after the anaphor that is not a remainder clause ("face down", "at random",
+/// "in a face-down pile", "until …") names a different selection and rejects
+/// the fusion.
+pub(super) fn parse_exile_from_among_keep_clause(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = opt(tag("then ")).parse(input)?;
+    let (input, _) = opt(tag("you may ")).parse(input)?;
+    let (input, _) = tag("exile ").parse(input)?;
+    let (input, _) = many_till(anychar, peek(parse_from_among_anaphor)).parse(input)?;
+    let (input, _) = parse_from_among_anaphor(input)?;
+    let (input, _) = opt(preceded(tag(" "), (parse_rest_anaphor, rest))).parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    let (input, _) = eof(input)?;
+    Ok((input, ()))
 }
 
 fn parse_dig_from_among_source(input: &str) -> OracleResult<'_, &str> {
@@ -9741,8 +9820,23 @@ pub(super) fn parse_its_face_down_profile(lower: &str) -> Option<FaceDownProfile
     }
 }
 
-/// Extract rest_destination from "put N of them into your hand and the rest/the other on the bottom/graveyard".
-/// Returns None if neither "and the rest" nor "and the other" anaphor is present.
+/// CR 608.2c: the remainder anaphor of a same-clause keep ("… and [put] the
+/// rest/the other …"); shared by the exile-from-among gate and the rest lowering
+/// so the gate admits only what the lowering consumes.
+fn parse_rest_anaphor(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("and "),
+            opt(tag("put ")),
+            alt((tag("the rest"), tag("the other"))),
+        ),
+    )
+    .parse(input)
+}
+
+/// Extract rest_destination from "put N of them into your hand and [put] the rest/the other on the bottom/graveyard".
+/// Returns None if neither "and [put] the rest" nor "and [put] the other" anaphor is present.
 ///
 /// CR 401.1 + CR 401.4: "the rest" / "the other" both refer to the un-chosen
 /// remainder of the looked-at pile. The grammatical difference is purely a
@@ -9754,9 +9848,8 @@ pub(super) fn parse_its_face_down_profile(lower: &str) -> Option<FaceDownProfile
 fn parse_of_them_rest_destination(
     lower: &str,
 ) -> Option<(Zone, DigRestOrder, Option<Box<LibraryPosition>>)> {
-    let (_, (_, after_rest)) = nom_primitives::split_once_on(lower, " and the rest")
-        .or_else(|_| nom_primitives::split_once_on(lower, " and the other"))
-        .ok()?;
+    let (_, (), after_rest) =
+        nom_primitives::scan_at_word_boundaries_with_offset(lower, parse_rest_anaphor)?;
     let destination = if contains_possessive(after_rest, "into", "graveyard") {
         Zone::Graveyard
     } else if contains_possessive(after_rest, "into", "hand") {
@@ -9893,6 +9986,14 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         // shuffling it for its "If you do" rider is an intervening instruction;
         // a later continuation may still refer to an earlier Dig.
         Effect::ExileFaceDownPile { .. } => true,
+        // CR 608.2c + CR 702.170c: a casting permission granted to the kept card
+        // ("If you do, it becomes plotted.") acts only on the card the Dig selected;
+        // it neither selects nor re-binds the looked-at pile, so a later "put the
+        // rest …" still patches the Dig (Make Your Own Luck).
+        Effect::GrantCastingPermission {
+            target: TargetFilter::ParentTarget,
+            ..
+        } => true,
         // CR 406.3: turning the exiled card face up is its own resolving effect,
         // not a Dig-lookback-transparent clause.
         Effect::TurnFaceUp { .. } => false,
@@ -10818,6 +10919,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: true,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         Effect::SearchLibrary {
@@ -10853,6 +10955,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         // CR 406.3 + CR 701.20e: "[then] exile it/them [face down]" after a
@@ -10909,7 +11012,16 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order: remainder.rest_order,
                 complement_of_put: Some(remainder.excluded),
+                rest_library_position: None,
             })
+        }
+        // CR 608.2c + CR 701.20e: "[then] [you may] exile <count> [<filter>] from
+        // among them [and the rest …]" after a look is that look's own kept
+        // selection (the face-down form above keeps precedence). Fuse it into the
+        // Dig's keep so the picked card is the only one exiled and the following
+        // "the exiled card" anaphor binds to it.
+        Effect::Dig { .. } if parse_exile_from_among_keep_clause(lower.trim()).is_ok() => {
+            parse_dig_from_among(&lower, text, ctx)
         }
         // "put the rest on the bottom" / "put them back" after Dig — sets
         // rest_destination on the preceding Dig effect. "put those cards" is
@@ -10958,6 +11070,10 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order,
                 complement_of_put: None,
+                rest_library_position: (destination == Zone::Library)
+                    .then(|| super::parse_put_rest_library_position(&lower))
+                    .flatten()
+                    .map(Box::new),
             })
         }
         // CR 608.2c + CR 701.20b (Portent of Calamity / Sanar class): "Put the
@@ -10986,6 +11102,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         // CR 701.20a + CR 608.2c: A reveal-until rest-pile clause may be
@@ -11000,6 +11117,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         // CR 202.3 + CR 608.2c: "If its mana value is <comparator> <dynamic
@@ -11177,6 +11295,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         // "create a ... token and suspect it" → chain suspect on last created token
@@ -15536,6 +15655,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::PlayerChoice,
                 complement_of_put: None,
+                rest_library_position: Some(Box::new(LibraryPosition::Bottom)),
             })
         );
     }
@@ -15555,6 +15675,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: Some(Box::new(LibraryPosition::Bottom)),
             })
         );
     }
@@ -15574,6 +15695,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         );
     }
@@ -15593,6 +15715,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Random,
                 complement_of_put: None,
+                rest_library_position: Some(Box::new(LibraryPosition::Bottom)),
             })
         );
     }
@@ -15612,6 +15735,7 @@ mod tests {
                 reorder_all: true,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         );
     }
@@ -15631,6 +15755,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         );
     }
@@ -15789,6 +15914,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: Some(Zone::Battlefield),
+                rest_library_position: None,
             })
         );
 
@@ -15819,6 +15945,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Random,
                 complement_of_put: Some(Zone::Battlefield),
+                rest_library_position: None,
             })
         );
 
