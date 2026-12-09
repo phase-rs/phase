@@ -6282,9 +6282,9 @@ fn shortcut_consumption_bound(
         return ConsumptionDerivation::NoMeasurement;
     };
     // The DEPARTURE question, so the entries are read at `ChargeBound::Attributable`:
-    // `departure_verdict` matches a real departure against them, and the ceiling charges a seat for
-    // aims this declaration does not make, naming a departure its own choices never cause. An
-    // absent attributable cascade names nobody, which that verdict reads fail-closed.
+    // `seats_departure_verdict` matches a real departure against them, and the ceiling charges a
+    // seat for aims this declaration does not make, naming a departure its own choices never
+    // cause. An absent attributable cascade names nobody, which that verdict reads fail-closed.
     let entries = per_cycle
         .elimination_cascade(
             state,
@@ -6752,31 +6752,8 @@ pub(crate) enum DepartureVerdict {
 ///   conforming cycle may concentrate the period's whole charge onto a named seat and cross it
 ///   EARLIER than the entry that named it, with the set still matching.
 ///
-/// Read off the two boards rather than off the cycle's events, so a departure with no
-/// `PlayerEliminated` emitted is still seen.
-fn departure_verdict(
-    entries: &[crate::analysis::resource::PredictedDeparture],
-    before: &GameState,
-    after: &GameState,
-    repetition: u32,
-) -> DepartureVerdict {
-    let departed: BTreeSet<PlayerId> = before
-        .players
-        .iter()
-        .filter(|p| !p.is_eliminated)
-        .map(|p| p.id)
-        .filter(|seat| !crate::game::players::is_alive(after, *seat))
-        .collect();
-    seats_departure_verdict(
-        entries,
-        |seat| crate::game::players::is_alive(before, seat),
-        &departed,
-        repetition,
-    )
-}
-
-/// [`departure_verdict`] for the seats `departed` in repetition `repetition`, with `alive_before`
-/// answering which seats were in the game when it began.
+/// `departed` is the seats that left in repetition `repetition`, and `alive_before` answers which
+/// seats were in the game when it began.
 fn seats_departure_verdict(
     entries: &[crate::analysis::resource::PredictedDeparture],
     alive_before: impl Fn(PlayerId) -> bool,
@@ -6816,7 +6793,8 @@ pub(crate) enum RepetitionVerdict {
 }
 
 /// CR 732.2a + CR 104.2a + CR 800.4a: the single verdict on one repetition a take made, from how
-/// its cycle ended and, when the take carries a prediction, `departure_verdict`'s answer for it.
+/// its cycle ended and, when the take carries a prediction, `seats_departure_verdict`'s answer for
+/// it.
 pub(crate) fn repetition_verdict(
     cycle: &CycleEnd,
     departure: Option<DepartureVerdict>,
@@ -6833,6 +6811,56 @@ pub(crate) fn repetition_verdict(
         }
         _ => RepetitionVerdict::Stopped,
     }
+}
+
+/// CR 732.2a + CR 800.4a + CR 104.2a: where a take of `performed`, begun after repetition `start`
+/// with the seats `alive`, stops: `None` when it commits every repetition performed, a predicted
+/// departure's last included; else the first repetition it does not commit; `Err` names the player
+/// whose life change the repetition could not represent.
+fn take_stop(
+    performed: &super::period_batch::Performance,
+    start: u32,
+    predicted: Option<&[crate::analysis::resource::PredictedDeparture]>,
+    mut alive: BTreeSet<PlayerId>,
+) -> Result<Option<u32>, PlayerId> {
+    // CR 704.3 + CR 800.4a: each departure read against the prediction, in repetition order.
+    let mut verdicts = Vec::new();
+    if let Some(entries) = predicted {
+        for departure in &performed.departures {
+            let verdict = seats_departure_verdict(
+                entries,
+                |seat| alive.contains(&seat),
+                &departure.seats,
+                departure.repetition,
+            );
+            alive.retain(|seat| !departure.seats.contains(seat));
+            verdicts.push((departure.repetition, verdict));
+        }
+    }
+    if let Some((repetition, _)) = verdicts
+        .iter()
+        .find(|(_, verdict)| *verdict == DepartureVerdict::Unpredicted)
+    {
+        return Ok(Some(*repetition));
+    }
+    if let CycleEnd::Refused(OfferRefusal::LifeChangeUnrepresentable { player }) = performed.last {
+        return Err(player);
+    }
+    let last = start + performed.repetitions + u32::from(!performed.last.performed());
+    let departure = predicted.map(|_| {
+        verdicts
+            .iter()
+            .find(|(repetition, _)| *repetition == last)
+            .map_or(DepartureVerdict::NoDeparture, |(_, verdict)| *verdict)
+    });
+    // CR 800.4a: the controller's departure ends its cycle's frame whether or not the game ends,
+    // so a predicted departure commits the cycle it cut short; without a prediction nothing names
+    // it.
+    Ok(match repetition_verdict(&performed.last, departure) {
+        RepetitionVerdict::Continue => None,
+        RepetitionVerdict::Ended if predicted.is_some() => None,
+        RepetitionVerdict::Ended | RepetitionVerdict::Stopped => Some(last),
+    })
 }
 
 /// PR-7 Phase 4b: CR 732.2a finite materialization of a confirmed `Fixed(N)` loop
@@ -6869,12 +6897,23 @@ fn materialize_fixed_shortcut(
     );
     let instances_before: BTreeSet<_> = delayed_trigger_instances(state).collect();
     let stack_before: BTreeSet<_> = state.stack.iter().map(|entry| entry.id).collect();
+    let shortened_run = proposal.shortened_by.and_then(|seat| {
+        proposal
+            .period
+            .receipts
+            .shorten_run(state.state_revision, seat)
+    });
     let delivered = proposal.period.standing.answer_live(
         state,
         &proposal.period,
         proposal.proposer,
         proposal.template.as_ref(),
         |state| {
+            if let Some(delivered) = shortened_run.and_then(|run| {
+                adopt_shorten_run(state, run, proposal.proposer, n, &mut result.events)
+            }) {
+                return Ok(delivered);
+            }
             drive_persistent_axis_collapse(
                 state,
                 &proposal.period,
@@ -8034,7 +8073,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     let committed_events = events.len();
     let journal_start = snapshot.resolved_rules_journal.entries().len();
     reseed_take(state, controller);
-    let mut alive = super::period_confirm::seats(state);
+    let alive = super::period_confirm::seats(state);
     let run = super::period_confirm::TakeRun::of(state, period, controller);
     let repetition = super::period_confirm::Repetition::of_period(
         period,
@@ -8049,53 +8088,14 @@ pub(crate) fn drive_persistent_axis_collapse(
         super::period_batch::Until::Count(n),
         Some(&mut *events),
     );
-    // CR 704.3 + CR 800.4a: each departure read against the prediction, in repetition order.
-    let mut verdicts = Vec::new();
-    if let Some(entries) = predicted {
-        for departure in &performed.departures {
-            let verdict = seats_departure_verdict(
-                entries,
-                |seat| alive.contains(&seat),
-                &departure.seats,
-                departure.repetition,
-            );
-            alive.retain(|seat| !departure.seats.contains(seat));
-            verdicts.push((departure.repetition, verdict));
-        }
-    }
-    let unpredicted = verdicts
-        .iter()
-        .find(|(_, verdict)| *verdict == DepartureVerdict::Unpredicted)
-        .map(|(repetition, _)| *repetition);
     let refused = |state: &mut GameState, events: &mut Vec<GameEvent>, player| {
         *state = snapshot.clone();
         events.truncate(committed_events);
         Err(EngineError::LifeChangeUnrepresentable { player })
     };
-    let stopped_at = match unpredicted {
-        Some(repetition) => Some(repetition),
-        None => {
-            if let CycleEnd::Refused(OfferRefusal::LifeChangeUnrepresentable { player }) =
-                performed.last
-            {
-                return refused(state, events, player);
-            }
-            let last = performed.repetitions + u32::from(!performed.last.performed());
-            let departure = predicted.map(|_| {
-                verdicts
-                    .iter()
-                    .find(|(repetition, _)| *repetition == last)
-                    .map_or(DepartureVerdict::NoDeparture, |(_, verdict)| *verdict)
-            });
-            // CR 800.4a: the controller's departure ends its cycle's frame whether or not the game
-            // ends, so a predicted departure commits the cycle it cut short; without a prediction
-            // nothing names it.
-            match repetition_verdict(&performed.last, departure) {
-                RepetitionVerdict::Continue => None,
-                RepetitionVerdict::Ended if predicted.is_some() => None,
-                RepetitionVerdict::Ended | RepetitionVerdict::Stopped => Some(last),
-            }
-        }
+    let stopped_at = match take_stop(&performed, 0, predicted, alive) {
+        Ok(stopped_at) => stopped_at,
+        Err(player) => return refused(state, events, player),
     };
     let delivered = match stopped_at {
         None => performed.repetitions,
@@ -8126,9 +8126,58 @@ pub(crate) fn drive_persistent_axis_collapse(
                 - u32::from(redriven.last.performed() && redriven.last != CycleEnd::CameRound)
         }
     };
-    // CR 732.1b + CR 732.2c: the take's action-scoped entries are retired once its repetitions
-    // are done; a turn boundary resets the journal.
-    state.retire_repetition_journal(if state.turn_number == snapshot.turn_number {
+    close_take(
+        state,
+        journal_start,
+        snapshot.turn_number,
+        delivered,
+        #[cfg(feature = "test-support")]
+        take_cost,
+    );
+    // `_guard` drops HERE — before the caller hands back priority — so that beat is offer-eligible.
+    Ok(delivered)
+}
+
+/// CR 732.2c: takes `n` repetitions as `run`'s frontier, when the run's one performance from its
+/// start reached `n` from the frame this take would perform from, so the take's events are that
+/// performance's record.
+fn adopt_shorten_run(
+    state: &mut GameState,
+    run: &super::period_confirm::ShortenRun,
+    controller: PlayerId,
+    n: u32,
+    events: &mut Vec<GameEvent>,
+) -> Option<u32> {
+    let mut take_start = state.clone();
+    reseed_take(&mut take_start, controller);
+    let (frontier, record) = run.take_to(n, &take_start)?;
+    #[cfg(feature = "test-support")]
+    let take_cost = crate::game::perf_counters::ActiveTake::begin(n);
+    let journal_start = state.resolved_rules_journal.entries().len();
+    let turn = state.turn_number;
+    *state = frontier.clone();
+    events.extend_from_slice(record);
+    close_take(
+        state,
+        journal_start,
+        turn,
+        n,
+        #[cfg(feature = "test-support")]
+        take_cost,
+    );
+    Some(n)
+}
+
+/// CR 732.1b + CR 732.2c: a take that delivered `delivered` repetitions retires its action-scoped
+/// journal entries from `journal_start`; a turn boundary since `turn` resets the journal.
+fn close_take(
+    state: &mut GameState,
+    journal_start: usize,
+    turn: u32,
+    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))] delivered: u32,
+    #[cfg(feature = "test-support")] take_cost: crate::game::perf_counters::ActiveTake,
+) {
+    state.retire_repetition_journal(if state.turn_number == turn {
         journal_start
     } else {
         0
@@ -8138,8 +8187,6 @@ pub(crate) fn drive_persistent_axis_collapse(
         take_cost.finish(delivered);
         append_take_end_digest(state, delivered);
     }
-    // `_guard` drops HERE — before the caller hands back priority — so that beat is offer-eligible.
-    Ok(delivered)
 }
 
 /// The accept beat handed priority to the living seat; a take re-seeds a Priority window for the
@@ -8982,17 +9029,34 @@ fn shorten_run_to(
     run
 }
 
-/// CR 732.2b + CR 732.2c: extends `run` until it decides `place`. Each repetition is performed
-/// as the take to that place performs it (`drive_persistent_axis_collapse`), so the state it reaches is the
-/// state that take reaches: a place is refused only when the take there arms CR 732.2c's latch
-/// for `run.seat` and they have no meaningful priority action; a place no take reaches is admitted.
+/// CR 117.1: whether `seat` holds nothing to act with: no object outside a library is theirs or
+/// under their control, and they have no companion.
+fn holds_nothing(state: &GameState, seat: PlayerId) -> bool {
+    state.objects.values().all(|object| {
+        object.zone == Zone::Library || (object.owner != seat && object.controller != seat)
+    }) && state
+        .players
+        .iter()
+        .find(|player| player.id == seat)
+        .is_some_and(|player| player.companion.is_none())
+}
+
+/// CR 732.2b + CR 732.2c: extends `run` until it decides `place`. Each place is decided on the
+/// frame the take to it reaches, which the one performance of the take produces, the place probe
+/// running under `ConfirmedTakeGuard` as the take's own repetitions do: a place is refused only
+/// when the take there arms CR 732.2c's latch for `run.seat` and they have no meaningful priority
+/// action; a place no take reaches is admitted. While `run.seat` holds nothing at every place
+/// decided, each refused, the performance counts the rest of a certified segment, each place of it
+/// refused.
 fn extend_shorten_run(
     run: &mut super::period_confirm::ShortenRun,
     state: &GameState,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
     place: u32,
 ) {
-    use super::period_confirm::{RunFrontier, RunNext};
+    use super::period_batch::{Reached, Reads, Schedule, Until};
+    use super::period_confirm::{Resume, RunFrontier, RunNext, Stretch};
+    use std::sync::Arc;
     if run.refused_at(place).is_some() {
         return;
     }
@@ -9015,68 +9079,141 @@ fn extend_shorten_run(
         let (probe, actions) = crate::ai_support::shortcut_probe(&at, seat);
         !crate::ai_support::has_meaningful_priority_action(probe.state(), &actions)
     };
-    let (mut work, related) = match std::mem::replace(&mut run.next, RunNext::Stopped) {
-        RunNext::Stopped => return,
-        RunNext::Start => {
+    // (the frame, its place and order memory, whether the place lies inside a stretch, and the
+    // frame of a performance from the run's start)
+    let (mut work, from, related, inner, run_start) = match run.resume(place) {
+        Resume::Stopped => return,
+        Resume::Start => {
             let mut work = state.clone();
             proposal.period.standing.answer_frame(&mut work);
             work.precast_shortcut_runtime.must_diverge = None;
             reseed_take(&mut work, controller);
-            run.refused.push(refused_here(&work, 0));
-            (work, Vec::new())
+            run.refused.insert(0, refused_here(&work, 0));
+            let run_start = work.clone();
+            (work, 0, Vec::new(), false, Some(run_start))
         }
-        RunNext::From(frontier) => {
-            let frontier = std::sync::Arc::unwrap_or_clone(frontier);
-            (frontier.state, frontier.related)
-        }
+        Resume::Frontier(frontier) => (
+            frontier.state.clone(),
+            frontier.place,
+            frontier.related.clone(),
+            false,
+            None,
+        ),
+        Resume::Stretch(stretch) => (
+            stretch.start.state.clone(),
+            stretch.start.place,
+            stretch.start.related.clone(),
+            true,
+            None,
+        ),
     };
     let derivation = shortcut_consumption_bound(state, proposal, place);
     let predicted = derivation.predicted();
     let take =
         super::period_confirm::TakeRun::resumed(state, &proposal.period, controller, related);
-    let declared = proposal.template.as_ref();
-    // `run.next` reads `Stopped` until the loop leaves a frontier, so every early return stops
-    // the run; `run.refused` counts places reached.
-    while let Some(i) = u32::try_from(run.refused.len() - 1)
-        .ok()
-        .filter(|&reached| reached < place)
-    {
-        reseed_take(&mut work, controller);
-        let before = predicted.map(|_| work.clone());
-        let ended = {
-            let _take = super::engine_casting::ConfirmedTakeGuard::enter();
-            super::period_confirm::perform_cycle(
-                &mut work,
-                &proposal.period,
-                &take,
-                declared.map(|template| (template, i)),
-                &mut Vec::new(),
-            )
-        };
-        if matches!(
-            ended,
-            CycleEnd::Refused(OfferRefusal::LifeChangeUnrepresentable { .. })
-        ) {
-            return;
-        }
-        let departure = before
-            .as_ref()
-            .zip(predicted)
-            .map(|(before, entries)| departure_verdict(entries, before, &work, i + 1));
-        match repetition_verdict(&ended, departure) {
-            RepetitionVerdict::Continue => run.refused.push(refused_here(&work, i + 1)),
-            // CR 800.4a + CR 104.2a: a predicted departure is the take's last repetition.
-            RepetitionVerdict::Ended if predicted.is_some() => {
-                run.refused.push(refused_here(&work, i + 1));
-                return;
+    let repetition = super::period_confirm::Repetition::of_period(
+        &proposal.period,
+        &take,
+        proposal.template.as_ref(),
+        super::period_confirm::Frame::Live,
+    );
+    let alive = super::period_confirm::seats(&work);
+    let mut record = run_start.as_ref().map(|_| Vec::new());
+    let mut verdicts = std::collections::BTreeMap::new();
+    let mut stretches = Vec::new();
+    let mut counted = None;
+    let mut nothing = run.refused.values().all(|refused| *refused) && holds_nothing(&work, seat);
+    let performed = {
+        let mut observe = |reached: Reached<'_>| {
+            let (at, frame) = match reached {
+                Reached::Performed { place, state } => (place, state),
+                Reached::Applied {
+                    from,
+                    start,
+                    orders,
+                    to,
+                    state,
+                } => {
+                    // CR 603.3b: only a performed repetition grows the order memory, so the
+                    // stretch's start holds its first `orders` entries.
+                    stretches.push(Stretch {
+                        to,
+                        start: Arc::new(RunFrontier {
+                            state: *start,
+                            related: take.related_prefix(orders),
+                            place: from,
+                            take: None,
+                        }),
+                    });
+                    (to, state)
+                }
+                Reached::Counted { from, to } => {
+                    counted = Some((from, to));
+                    return Reads::Frames;
+                }
+            };
+            let refused = refused_here(frame, at);
+            verdicts.insert(at, refused);
+            nothing = nothing && refused && holds_nothing(frame, seat);
+            if nothing {
+                Reads::Count
+            } else {
+                Reads::Frames
             }
-            RepetitionVerdict::Ended | RepetitionVerdict::Stopped => return,
+        };
+        let _take = super::engine_casting::ConfirmedTakeGuard::enter();
+        super::period_batch::perform_observed(
+            &mut work,
+            &repetition,
+            from,
+            Until::Count(place.saturating_sub(from)),
+            record.as_mut(),
+            if inner {
+                Schedule::EveryRepetition
+            } else {
+                Schedule::Measured
+            },
+            Some(&mut observe),
+        )
+    };
+    let reached = from + performed.repetitions;
+    // CR 732.2a + CR 800.4a: no place at or past the first repetition the take does not commit is
+    // reached; a repetition whose life change is unrepresentable is that repetition.
+    let stop = take_stop(&performed, from, predicted, alive).unwrap_or_else(|_| Some(reached + 1));
+    if let Some((from, to)) = counted {
+        verdicts.extend((from + 1..=to).map(|at| (at, true)));
+    }
+    run.refused.extend(verdicts);
+    if !inner {
+        run.stretches.extend(stretches);
+    }
+    if let Some(stop) = stop {
+        run.keep_below(stop);
+    }
+    let came_round = stop.is_none() && reached == place && performed.last == CycleEnd::CameRound;
+    let frontier = |place, adoptable| {
+        Arc::new(RunFrontier {
+            state: work,
+            related: take.into_related(),
+            place,
+            take: adoptable,
+        })
+    };
+    match (inner, came_round) {
+        (false, true) => {
+            let at = counted.map_or(place, |(from, _)| from);
+            let adoptable = run_start
+                .zip(record)
+                .filter(|_| counted.is_none() && performed.departures.is_empty());
+            run.next = RunNext::From(frontier(at, adoptable));
+        }
+        (false, false) => run.next = RunNext::Stopped,
+        (true, true) => run.split_stretch(frontier(place, None)),
+        // A place no take reaches is admitted.
+        (true, false) => {
+            run.refused.entry(place).or_insert(false);
         }
     }
-    run.next = RunNext::From(std::sync::Arc::new(RunFrontier {
-        state: work,
-        related: take.into_related(),
-    }));
 }
 
 /// CR 732.2b/c: the step one opponent's answer takes when committed: refused when it shortens at

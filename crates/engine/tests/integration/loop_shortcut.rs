@@ -1153,6 +1153,21 @@ fn setup_3p_optional_cascade(mode: LoopDetectionMode) -> (GameRunner, ObjectId) 
     (runner, wine)
 }
 
+/// [`priest_drain_scenario`] at `lives`, P1 holding Lightning Bolt off a Mountain so the loop is
+/// optional, and `prepare` applied before the build. Returns the runner and Blessed Wine.
+fn optional_drain(
+    lives: &[i32],
+    prepare: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId) {
+    let (mut scenario, wine, _priest) = priest_drain_scenario(lives);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    scenario.add_bolt_to_hand(P1);
+    prepare(&mut scenario);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    (runner, wine)
+}
+
 /// Worldgorger Dragon in P0's graveyard and Animate Dead in P0's hand with {B}{B} floating, at
 /// `seats` players. Animate Dead on the Dragon starts a loop of mandatory triggers: the Dragon
 /// exiles Animate Dead, Animate Dead's leaving sacrifices the Dragon, and the Dragon's leaving
@@ -10598,6 +10613,25 @@ pub(crate) fn take_with_edited_departures(
     at_offer: &GameState,
     edit: fn(&mut Vec<serde_json::Value>),
 ) -> (Vec<(u32, Vec<PlayerId>)>, GameState) {
+    let (recorded, mut state) = window_with_edited_departures(at_offer, edit);
+    while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+        apply(
+            &mut state,
+            player,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+        )
+        .expect("accept");
+    }
+    (recorded, state)
+}
+
+/// [`take_with_edited_departures`]'s response window, before any responder answers.
+fn window_with_edited_departures(
+    at_offer: &GameState,
+    edit: fn(&mut Vec<serde_json::Value>),
+) -> (Vec<(u32, Vec<PlayerId>)>, GameState) {
     fn walk(
         value: &mut serde_json::Value,
         edit: fn(&mut Vec<serde_json::Value>),
@@ -10656,16 +10690,6 @@ pub(crate) fn take_with_edited_departures(
         !recorded.is_empty(),
         "reach-guard: the record the take reads predicts departures"
     );
-    while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
-        apply(
-            &mut state,
-            player,
-            GameAction::RespondToShortcut {
-                response: ShortcutResponse::Accept,
-            },
-        )
-        .expect("accept");
-    }
     (recorded, state)
 }
 
@@ -10898,10 +10922,13 @@ fn assert_last_take_applied(label: &str) {
     );
 }
 
-/// CR 732.1b: runs `take` on a copy of `board` normally and on another inside
-/// `PerformEveryRepetition`; the two boards agree under `repetition_state_diff`, their outputs
-/// agree, and each take delivers the same repetitions either way. Returns the normal board, its
-/// output and its take records.
+/// CR 732.1b + CR 732.2b: runs `take` on a copy of `board` normally and on another inside
+/// `PerformEveryRepetition`; their outputs agree, each take delivers the same repetitions either
+/// way, and what a seat observes agrees: its reply, the next prompt and the position. The prompt is
+/// compared by `WaitingFor`'s ordinary equality, which skips every strict-only field in it, the
+/// answer receipts among them, which record how a performance was scheduled; that is sound because
+/// every caller's `take` ends at a window or at the take's `Priority` or `GameOver`. Returns the
+/// normal board, its output and its take records.
 pub(crate) fn taken_both_ways<T: std::fmt::Debug>(
     board: &GameState,
     take: impl Fn(&mut GameState) -> T,
@@ -10915,12 +10942,19 @@ pub(crate) fn taken_both_ways<T: std::fmt::Debug>(
         };
         (state, out, take_cost_records().split_off(from))
     };
-    let (batched, out, records) = run(false);
-    let (performed, performed_out, performed_records) = run(true);
+    let (mut batched, out, records) = run(false);
+    let (mut performed, performed_out, performed_records) = run(true);
+    assert_eq!(batched.waiting_for, performed.waiting_for);
+    let prompt = std::mem::replace(
+        &mut batched.waiting_for,
+        WaitingFor::GameOver { winner: None },
+    );
+    performed.waiting_for = WaitingFor::GameOver { winner: None };
     assert_eq!(
         engine::analysis::repetition_delta::repetition_state_diff(&batched, &performed),
         vec![]
     );
+    batched.waiting_for = prompt;
     assert_eq!(format!("{out:?}"), format!("{performed_out:?}"));
     let delivered = |records: &[TakeCostRecord]| {
         records
@@ -14381,6 +14415,24 @@ fn refused_shortens_between_preferences_perform_once() {
     assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
 }
 
+/// CR 117.1 + CR 732.2b: P2's Shorten at 7 on a bound drain window where P2 holds nothing, whose
+/// probe entries are those of places 0 to 2, the run's measured repetitions, the rest counted;
+/// performing every repetition on a copy probes all eight places 0 to 7.
+fn bare_p2_refused_at_7(
+    state: &mut GameState,
+) -> Result<(), engine::types::interaction::InteractionReasonCode> {
+    let mut every = state.clone();
+    let (performed, entries) = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        with_entries(|| submit_shorten(&mut every, 7))
+    };
+    assert_eq!(entries, 49);
+    let (refused, entries) = with_entries(|| submit_shorten(state, 7));
+    assert_eq!(entries, 14);
+    assert_eq!(refused, performed);
+    refused
+}
+
 /// CR 117.3d + CR 732.1 + CR 800.4a: a standing session is no game choice of the period, so the
 /// take withholds it and leaves the passes the game's own lifecycle gives: P1 leaves the game in
 /// the take, so it holds no session after it, as without the session. No game reaches a live
@@ -14401,8 +14453,8 @@ fn the_take_restores_no_pass_it_withheld() {
         }
         bind(&mut state);
         assert_eq!(
-            with_entries(|| submit_shorten(&mut state, 7)),
-            (Err(InteractionReasonCode::ReducerRejected), 49),
+            bare_p2_refused_at_7(&mut state),
+            Err(InteractionReasonCode::ReducerRejected),
             "session={session}"
         );
         assert_eq!(state.auto_pass.contains_key(&P1), session);
@@ -14521,11 +14573,7 @@ fn a_refused_shorten_survives_a_tell() {
         let mut state = answered_to_p2(runner, wine).state().clone();
         assert_eq!(un_card_reach(&state), at_window, "{leg}");
         bind(&mut state);
-        assert_eq!(
-            with_entries(|| submit_shorten(&mut state, 7)),
-            (refused, 49),
-            "{leg}"
-        );
+        assert_eq!(bare_p2_refused_at_7(&mut state), refused, "{leg}");
         accepted_in_window(
             &mut state,
             P2,
@@ -14561,100 +14609,275 @@ fn a_refused_shorten_submitted_again_performs_nothing() {
 
 /// CR 732.2b + CR 732.2c: at P2's life 5 holding Gut Shot, the take refuses place 3 and admits
 /// place 4. The window performs the proposal once: a refused place submitted again costs nothing,
-/// and the refusal at 3 then the admitted 4 together cost what answering 4 directly costs, one
-/// run to decide it and one take to take it.
+/// and one take takes the admitted 4, performing it, as P2 leaves the game in its fourth
+/// repetition. Performing every repetition, the refusal at 3 then the admitted 4 together cost
+/// what answering 4 directly costs, one run to decide it and one take to take it.
 #[test]
 fn an_admitted_shorten_takes_its_place_once() {
+    use engine::game::period_batch::PerformEveryRepetition;
     use engine::types::interaction::InteractionReasonCode;
     let db = crate::support::shared_card_db().expect("the committed card fixture loads");
-    let (mut scenario, wine, _priest) = priest_drain_scenario(&[20, 20, 5]);
-    scenario.add_basic_land(P1, ManaColor::Red);
-    scenario.add_bolt_to_hand(P1);
-    scenario.add_real_card(P2, "Gut Shot", Zone::Hand, db);
-    let mut runner = scenario.build();
-    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let (runner, wine) = optional_drain(&[20, 20, 5], |scenario| {
+        scenario.add_real_card(P2, "Gut Shot", Zone::Hand, db);
+    });
     let window = answered_to_p2(runner, wine).state().clone();
 
-    let mut direct = window.clone();
-    let before = take_cost_snapshot();
-    let (applied, direct_cost) = with_entries(|| apply(&mut direct, P2, shorten_at(4)));
-    applied.expect("place 4 is admitted");
-    assert!(direct_cost > 0);
-    assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 1);
+    for every in [true, false] {
+        let _every = every.then(PerformEveryRepetition::enter);
+        let mut direct = window.clone();
+        let before = take_cost_snapshot();
+        let (applied, direct_cost) = with_entries(|| apply(&mut direct, P2, shorten_at(4)));
+        applied.expect("place 4 is admitted");
+        assert!(direct_cost > 0, "every={every}");
+        assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 1);
 
-    let mut state = window;
-    bind(&mut state);
-    let (refused, refused_cost) = with_entries(|| submit_shorten(&mut state, 3));
-    assert_eq!(refused, Err(InteractionReasonCode::ReducerRejected));
-    assert!(refused_cost > 0, "reach: the refusal performs the run");
-    let (refused, cost) = with_entries(|| submit_shorten(&mut state, 3));
-    assert_eq!(refused, Err(InteractionReasonCode::ReducerRejected));
-    assert_eq!(cost, 0);
-    let before = take_cost_snapshot();
-    let (admitted, cost) = with_entries(|| submit_shorten(&mut state, 4));
+        let mut state = window.clone();
+        bind(&mut state);
+        let (refused, refused_cost) = with_entries(|| submit_shorten(&mut state, 3));
+        assert_eq!(refused, Err(InteractionReasonCode::ReducerRejected));
+        assert!(refused_cost > 0, "reach: the refusal performs the run");
+        let (refused, cost) = with_entries(|| submit_shorten(&mut state, 3));
+        assert_eq!(refused, Err(InteractionReasonCode::ReducerRejected));
+        assert_eq!(cost, 0);
+        let before = take_cost_snapshot();
+        let from = take_cost_records().len();
+        let (admitted, cost) = with_entries(|| submit_shorten(&mut state, 4));
+        assert_eq!(admitted, Ok(()));
+        assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 1);
+        let [take] = &take_cost_records()[from..] else {
+            panic!("one take for the admitted place")
+        };
+        assert_eq!(
+            (take.count, take.cycles.len() + take.applied as usize),
+            (4, 4),
+            "every={every}: {take:?}"
+        );
+        if every {
+            assert_eq!(refused_cost + cost, direct_cost);
+        }
+    }
+    let (_, admitted, _) = taken_both_ways(&window, |state| {
+        bind(state);
+        assert!(submit_shorten(state, 3).is_err());
+        submit_shorten(state, 4)
+    });
     assert_eq!(admitted, Ok(()));
-    assert_eq!(refused_cost + cost, direct_cost);
-    assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 1);
 }
 
 /// CR 732.2b + CR 732.2c: a take to a place is the first repetitions of the take to any later
-/// place, so every Shorten P2 names in one window reads one performance. Distinct refused places
-/// cost together what the furthest costs alone, one place probe per place reached; a place the run
-/// passed is decided before it is named; a place behind it and each retry cost nothing; and P2's
-/// Accept still takes the shortcut.
+/// place, so every Shorten P2 names in one window reads one performance. P2 holds only a Forest,
+/// whose mana ability is no meaningful priority action, so every place is refused. Performing
+/// every repetition, distinct refused places cost together what the furthest costs alone, one
+/// place probe per place reached, and a place the run passed is decided before it is named.
+/// Normally the run to 7 from 2 measures 3 and 4, applies 5 and 6 and performs 7, so place 5 is
+/// decided only when named, by the one repetition after the stretch's start. A decided place and
+/// each retry cost nothing, and P2's Accept still takes the shortcut. On the Gut Shot window, place
+/// 5 inside the stretch the Shorten at 10 applied is performed from that stretch's start and
+/// admitted, as P2 can still pay Gut Shot's 2 life there.
 #[test]
 fn distinct_refused_shortens_share_one_performance() {
+    use engine::game::perf_counters::period_batch_counters;
+    use engine::game::period_batch::PerformEveryRepetition;
     let refused_shorten = |state: &mut GameState, place: u32| {
         let builds = engine::game::perf_counters::snapshot().priority_cast_probe_builds;
+        let counters = period_batch_counters();
         let (refused, entries) = with_entries(|| apply(state, P2, shorten_at(place)));
         assert!(
             names_no_different_choice(&refused),
             "place {place}: {refused:?}"
         );
         let builds = engine::game::perf_counters::snapshot().priority_cast_probe_builds - builds;
-        (entries, builds)
+        (
+            entries,
+            builds,
+            period_batch_counters().since(counters).performed,
+        )
     };
-    let window = cascade_at_p2_window().state().clone();
+    let measured = |state: &GameState, place: u32| {
+        let WaitingFor::RespondToShortcut { proposal, .. } = &state.waiting_for else {
+            panic!("P2 keeps the window: {:?}", state.waiting_for);
+        };
+        shorten_refusal(state, proposal, P2, place, ShortcutEvidence::Measured)
+    };
+    let accept_ends_the_game = |state: &mut GameState| {
+        apply(
+            state,
+            P2,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+        )
+        .expect("P2 accepts");
+        assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    };
+    let (runner, wine) = optional_drain(&[20, 20, 20], |scenario| {
+        scenario.add_basic_land(P2, ManaColor::Green);
+    });
+    let window = answered_to_p2(runner, wine).state().clone();
     let furthest = 7;
-    let (alone_entries, alone_builds) = refused_shorten(&mut window.clone(), furthest);
-    assert_eq!(alone_builds, 8, "one probe per place 0..=7");
+    let no_choice = Some(ShortenRefusal::NoDifferentChoice);
+
+    {
+        let _every = PerformEveryRepetition::enter();
+        let (alone_entries, alone_builds, _) = refused_shorten(&mut window.clone(), furthest);
+        assert_eq!(alone_builds, 8, "one probe per place 0..=7");
+        let mut state = window.clone();
+        let before = take_cost_snapshot();
+        let mut costs: Vec<(u64, u64, u64)> = [2, furthest]
+            .into_iter()
+            .map(|place| refused_shorten(&mut state, place))
+            .collect();
+        assert_eq!(
+            measured(&state, 4),
+            no_choice,
+            "the run passed place 4 on the way to 7"
+        );
+        costs.extend(
+            [4, 4, furthest]
+                .into_iter()
+                .map(|place| refused_shorten(&mut state, place)),
+        );
+        let entries: Vec<u64> = costs.iter().map(|cost| cost.0).collect();
+        let builds: Vec<u64> = costs.iter().map(|cost| cost.1).collect();
+        assert!(entries[0] > 0, "reach: the first refusal performs the run");
+        assert_eq!(entries[0] + entries[1], alone_entries);
+        assert_eq!(entries[2..], [0, 0, 0]);
+        assert_eq!(builds[0] + builds[1], alone_builds);
+        assert_eq!(builds[2..], [0, 0, 0]);
+        assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 0);
+        accept_ends_the_game(&mut state);
+    }
 
     let mut state = window;
     let before = take_cost_snapshot();
-    let mut costs: Vec<(u64, u64)> = [2, furthest]
-        .into_iter()
-        .map(|place| refused_shorten(&mut state, place))
-        .collect();
-    let WaitingFor::RespondToShortcut { proposal, .. } = state.waiting_for.clone() else {
-        panic!("P2 keeps the window: {:?}", state.waiting_for);
-    };
+    let first = refused_shorten(&mut state, 2);
+    assert!(first.0 > 0, "reach: the first refusal performs the run");
+    refused_shorten(&mut state, furthest);
+    assert_eq!(measured(&state, 5), None);
+    assert_eq!(measured(&state, 6), no_choice);
+    let (_, _, performed) = refused_shorten(&mut state, 5);
     assert_eq!(
-        shorten_refusal(&state, &proposal, P2, 4, ShortcutEvidence::Measured),
-        Some(ShortenRefusal::NoDifferentChoice),
-        "the run passed place 4 on the way to 7"
+        performed, 1,
+        "place 5 is performed from the stretch's start at 4"
     );
-    costs.extend(
-        [4, 4, furthest]
-            .into_iter()
-            .map(|place| refused_shorten(&mut state, place)),
-    );
-    let (entries, builds): (Vec<u64>, Vec<u64>) = costs.into_iter().unzip();
-    assert!(entries[0] > 0, "reach: the first refusal performs the run");
-    assert_eq!(entries[0] + entries[1], alone_entries);
-    assert_eq!(entries[2..], [0, 0, 0]);
-    assert_eq!(builds[0] + builds[1], alone_builds);
-    assert_eq!(builds[2..], [0, 0, 0]);
+    assert_eq!(measured(&state, 5), no_choice);
+    for place in [5, 2, furthest] {
+        assert_eq!(
+            refused_shorten(&mut state, place),
+            (0, 0, 0),
+            "place {place}"
+        );
+    }
     assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 0);
+    accept_ends_the_game(&mut state);
 
-    apply(
-        &mut state,
-        P2,
-        GameAction::RespondToShortcut {
-            response: ShortcutResponse::Accept,
-        },
-    )
-    .expect("P2 accepts");
-    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    let db = crate::support::shared_card_db().expect("the committed card fixture loads");
+    let (runner, wine) = optional_drain(&[20, 20, 12], |scenario| {
+        scenario.add_real_card(P2, "Gut Shot", Zone::Hand, db);
+    });
+    let window = answered_to_p2(runner, wine).state().clone();
+    assert_eq!(
+        window.players[2].life, 11,
+        "reach: the drain ran once to the window"
+    );
+    for every in [false, true] {
+        let _every = every.then(PerformEveryRepetition::enter);
+        let mut state = window.clone();
+        let counters = period_batch_counters();
+        let refused = apply(&mut state, P2, shorten_at(10));
+        assert!(
+            names_no_different_choice(&refused),
+            "every={every}: {refused:?}"
+        );
+        let ran = period_batch_counters().since(counters);
+        let WaitingFor::RespondToShortcut { proposal, .. } = &state.waiting_for else {
+            panic!("P2 keeps the window: {:?}", state.waiting_for);
+        };
+        let counters = period_batch_counters();
+        assert_eq!(
+            shorten_refusal(&state, proposal, P2, 5, ShortcutEvidence::Performed),
+            None,
+            "every={every}"
+        );
+        let inner = period_batch_counters().since(counters);
+        if !every {
+            assert_eq!((ran.performed, ran.applied), (3, 7));
+            assert_eq!(
+                inner.performed, 3,
+                "place 5 is performed from the stretch's start at 2"
+            );
+        }
+    }
+}
+
+/// CR 117.1 + CR 732.2b + CR 800.4a: on the drain at lives 20, 20 and 5, P2 holds nothing and
+/// loses in repetition 4, the departure the offer records. At place 3 P2 is in the game with no
+/// different choice, so its Shorten there is refused; at place 8 P2 has left, so the take latches
+/// no priority for it and the place is admitted, and the take is performed, as the run's
+/// performance saw P2 leave. Both ways: `taken_both_ways` repeats each leg inside
+/// `PerformEveryRepetition`.
+#[test]
+fn a_bare_responder_gone_by_the_place_is_admitted() {
+    let (runner, wine) = optional_drain(&[20, 20, 5], |_| {});
+    let window = answered_to_p2(runner, wine).state().clone();
+    let (_, refused, _) =
+        taken_both_ways(&window, |state| apply(state, P2, shorten_at(3)).map(drop));
+    assert!(names_no_different_choice(&refused), "{refused:?}");
+    let (taken, admitted, records) =
+        taken_both_ways(&window, |state| apply(state, P2, shorten_at(8)).map(drop));
+    admitted.expect("place 8 is admitted");
+    assert_eq!(eliminated_seats(&taken), vec![P2]);
+    let [take] = &records[..] else {
+        panic!("one take: {records:?}")
+    };
+    assert_eq!((take.count, take.delivered), (8, 8));
+    assert!(!take.cycles.is_empty(), "the take performs: {take:?}");
+    let (_, admitted, _) = taken_both_ways(&window, |state| {
+        assert!(names_no_different_choice(&apply(state, P2, shorten_at(3))));
+        apply(state, P2, shorten_at(8)).map(drop)
+    });
+    admitted.expect("place 8 is admitted after place 3 is refused");
+}
+
+/// CR 117.1 + CR 732.2b + CR 800.4a: on the drain at lives 20, 5 and 20, P1 loses in repetition 4.
+/// With the offer's record moved one repetition early, that departure is one the record does not
+/// name, so the take stops before it and never reaches place 8: P2's Shorten there is admitted, and
+/// P1 is still in the game after it. On the record as offered P1 leaves at 4 as named, and P2, in
+/// the game and holding nothing, has no different choice at 8. Both ways: `taken_both_ways`
+/// repeats each leg inside `PerformEveryRepetition`.
+#[test]
+fn a_bare_responder_past_an_unnamed_departure_is_admitted() {
+    let (mut runner, wine) = optional_drain(&[20, 5, 20], |_| {});
+    let _ = runner.cast(wine).resolve();
+    let (_events, wf) = drive_collect(&mut runner, 500);
+    assert!(
+        matches!(wf, WaitingFor::LoopShortcut { .. }),
+        "reach: the offer fires, got {wf:?}"
+    );
+    let unedited: fn(&mut Vec<serde_json::Value>) = |_| {};
+    for (edit, admitted) in [
+        (shift_departures_one_early as fn(&mut _), true),
+        (unedited, false),
+    ] {
+        let (_, mut window) = window_with_edited_departures(runner.state(), edit);
+        apply(
+            &mut window,
+            P1,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+        )
+        .expect("P1 accepts");
+        assert!(p2_answers(&window));
+        let (taken, answered, _) =
+            taken_both_ways(&window, |state| apply(state, P2, shorten_at(8)).map(drop));
+        if admitted {
+            answered.expect("a place the take never reaches is admitted");
+            assert_eq!(eliminated_seats(&taken), Vec::<PlayerId>::new());
+        } else {
+            assert!(names_no_different_choice(&answered), "{answered:?}");
+        }
+    }
 }
 
 /// CR 732.2a: the drain offer carries no performance to measure a declaration against, so neither

@@ -553,8 +553,46 @@ pub(crate) fn with_tally<R>(read: impl FnOnce(&mut (Settles, OccurrenceTally)) -
     TALLY.with(|tally| tally.borrow_mut().as_mut().map(read))
 }
 
+/// A frame a performance materialized, or a rest it counted without materializing, numbered by
+/// absolute repetition.
+pub(crate) enum Reached<'s> {
+    /// The frame after performed repetition `place`.
+    Performed { place: u32, state: &'s GameState },
+    /// A stretch applied in closed form: `start`, the frame after repetition `from` with `orders`
+    /// trigger orders applied, and `state`, the frame after repetition `to`.
+    Applied {
+        from: u32,
+        start: Box<GameState>,
+        orders: usize,
+        to: u32,
+        state: &'s GameState,
+    },
+    /// Repetitions `from + 1..=to`, counted without performing them.
+    Counted { from: u32, to: u32 },
+}
+
+/// What a performance's consumer reads from the rest of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reads {
+    /// Every frame it materializes.
+    Frames,
+    /// CR 732.1b: only how far the rest reaches.
+    Count,
+}
+
+/// CR 732.1b: whether a performance may determine repetitions without performing them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Schedule {
+    /// Each segment is measured, and a certified one applied in closed form.
+    Measured,
+    /// Every repetition is performed.
+    EveryRepetition,
+}
+
+pub(crate) type Observer<'p> = &'p mut (dyn FnMut(Reached<'_>) -> Reads + 'p);
+
 /// A performance in progress: its count, its last repetition, the charges of its last two
-/// performed repetitions, and the record it writes.
+/// performed repetitions, the record it writes, and its consumer with what it last read.
 struct Performing<'p, 'a> {
     repetition: &'p Repetition<'a>,
     count: Count,
@@ -562,6 +600,8 @@ struct Performing<'p, 'a> {
     last_events: Vec<GameEvent>,
     charges: [i64; 2],
     record: Option<&'p mut Vec<GameEvent>>,
+    observe: Option<Observer<'p>>,
+    reads: Reads,
 }
 
 impl Performing<'_, '_> {
@@ -605,7 +645,14 @@ impl Performing<'_, '_> {
             _ => 0,
         };
         self.charges = [self.charges[1], charge];
-        self.count.note(before, state, &self.last, charge)
+        let more = self.count.note(before, state, &self.last, charge);
+        if let (Some(observe), true) = (self.observe.as_deref_mut(), self.last.performed()) {
+            self.reads = observe(Reached::Performed {
+                place: index + 1,
+                state,
+            });
+        }
+        more
     }
 
     /// CR 401.2: the measured segment's charge rate, from its last two performed repetitions.
@@ -625,8 +672,20 @@ impl Performing<'_, '_> {
         more
     }
 
-    fn applied(&mut self, k: u32) {
+    /// Counts `k` repetitions applied from `start`, the frame before them, which `orders` trigger
+    /// orders had reached, to `state`.
+    fn applied(&mut self, k: u32, start: Option<GameState>, orders: usize, state: &GameState) {
+        let from = self.count.repetitions;
         self.count.repetitions += k;
+        if let (Some(observe), Some(start)) = (self.observe.as_deref_mut(), start) {
+            self.reads = observe(Reached::Applied {
+                from,
+                start: Box::new(start),
+                orders,
+                to: from + k,
+                state,
+            });
+        }
         if let Some(charge) = self.count.charge.as_mut() {
             charge.apply(k);
         }
@@ -679,6 +738,29 @@ pub(crate) fn perform(
     until: Until,
     record: Option<&mut Vec<GameEvent>>,
 ) -> Performance {
+    perform_observed(
+        state,
+        repetition,
+        start,
+        until,
+        record,
+        Schedule::Measured,
+        None,
+    )
+}
+
+/// CR 732.1b: [`perform`] on `schedule`, showing `observe` every frame the performance
+/// materializes and no other; while `observe` reads only the count, a certified rest is counted as
+/// a holder-view performance's is.
+pub(crate) fn perform_observed<'p>(
+    state: &mut GameState,
+    repetition: &'p Repetition<'_>,
+    start: u32,
+    until: Until,
+    record: Option<&'p mut Vec<GameEvent>>,
+    schedule: Schedule,
+    observe: Option<Observer<'p>>,
+) -> Performance {
     // CR 732.2a: a target pin is the only declared choice that reads the repetition index.
     let boundaries = match repetition.declared {
         Some(template)
@@ -719,11 +801,13 @@ pub(crate) fn perform(
         last_events: Vec::new(),
         charges: [0, 0],
         record,
+        observe,
+        reads: Reads::Frames,
     };
     // CR 500.7 + CR 500.8: a period that crosses into a later combat or turn is performed.
-    let mut batching = match repetition.reach() {
-        PeriodReach::InStep => true,
-        PeriodReach::Combat | PeriodReach::ExtraTurn => false,
+    let mut batching = match (repetition.reach(), schedule) {
+        (PeriodReach::InStep, Schedule::Measured) => true,
+        (PeriodReach::Combat | PeriodReach::ExtraTurn, _) | (_, Schedule::EveryRepetition) => false,
     };
     // CR 732.2a: the random loop's measured repetitions, grouped by their draws, across segments.
     let mut groups = Groups::default();
@@ -848,14 +932,22 @@ pub(crate) fn perform(
         });
         // CR 732.1b: a holder-view performance reads only its count and its ending, so the
         // repetitions left, when no crossing, departure or boundary lies in them and they fit the
-        // budget, are counted without performing them.
-        if repetition.frame == Frame::HolderView {
+        // budget, are counted without performing them; so are they for a consumer reading only
+        // the count.
+        if repetition.frame == Frame::HolderView || run.reads == Reads::Count {
             let rest = left(&run.count);
             if to_boundary >= rest
                 && rest <= repetition_budget(state, first, growth, delta.object_law())
                 && first_breakpoint(&delta, state, rest).is_none()
             {
+                let from = run.count.repetitions;
                 run.count.repetitions += rest;
+                if let Some(observe) = run.observe.as_deref_mut() {
+                    observe(Reached::Counted {
+                        from,
+                        to: from + rest,
+                    });
+                }
                 break;
             }
         }
@@ -866,6 +958,8 @@ pub(crate) fn perform(
             .min(run.count.charge.map_or(MAX_SHORTCUT_CYCLES, |charge| {
                 charged_horizon(state, &charge, first, growth)
             }));
+        let start = run.observe.is_some().then(|| state.clone());
+        let orders = repetition.orders_applied();
         let (k, tallies) = match apply_to_breakpoint(&delta, state, horizon) {
             Batched::Applied(k) => (k, delta.leaf() == GrowthLeaf::SelfMultiplying),
             // CR 732.2a: a member that cannot be re-based for any reason but its key or a
@@ -880,7 +974,7 @@ pub(crate) fn perform(
             }
         };
         if k >= 1 {
-            run.applied(k);
+            run.applied(k, start, orders, state);
         }
         // An occurrence the delta has no template for is measured where it lies.
         if opens_window(&delta, state) {

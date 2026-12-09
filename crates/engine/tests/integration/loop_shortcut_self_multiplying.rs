@@ -1109,6 +1109,105 @@ fn a_take_of_twelve_meets_its_budget_at_two_and_four_seats() {
     }
 }
 
+/// Board G offered at two seats with `prepare` applied at the offer, P0's offered 12 declared,
+/// and P1's Shorten at 11 timed: its result, seconds and the performances' counts over it.
+fn shortened_to_eleven(
+    prepare: fn(&mut GameState),
+) -> (
+    GameState,
+    Result<(), engine::game::engine::EngineError>,
+    f64,
+    engine::game::perf_counters::PeriodBatchCounters,
+) {
+    let mut board = board(1, 6, &[], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    assert_eq!(named(board.state(), SCUTE), 2);
+    assert_eq!(
+        offered_count(board.state()),
+        Some(IterationCount::Fixed(12))
+    );
+    let mut state = board.state().clone();
+    prepare(&mut state);
+    let declare = GameAction::DeclareShortcut {
+        count: IterationCount::Fixed(12),
+        template: None,
+    };
+    apply(&mut state, P0, declare).expect("P0 declares the offered 12");
+    reset_take_cost();
+    let counters = period_batch_counters();
+    let started = std::time::Instant::now();
+    let shorten = GameAction::RespondToShortcut {
+        response: ShortcutResponse::Shorten { at_iteration: 11 },
+    };
+    let answered = apply(&mut state, P1, shorten).map(drop);
+    let secs = started.elapsed().as_secs_f64();
+    (
+        state,
+        answered,
+        secs,
+        period_batch_counters().since(counters),
+    )
+}
+
+/// CR 732.2b + CR 732.2c: in `server-release`, P1 holding Relic of Progenitus ("{T}: Target player
+/// exiles a card from their graveyard.") shortens board G's declared 12 to 11. The performance that
+/// decides place 11 measures repetitions 1 and 2, applies 3 to 10 and performs 11, and the take is
+/// that performance: 2·2¹¹ = 4096 Scutes, P1 holding priority on an empty stack, within 26 s
+/// of the Shorten. Regenerate with `cargo test --profile server-release -p phase-engine --features
+/// test-support --test integration -- --ignored --exact
+/// loop_shortcut_self_multiplying::a_shorten_of_board_g_at_eleven_in_release_budget --nocapture`.
+#[test]
+#[ignore = "a server-release measurement; see the doc comment"]
+fn a_shorten_of_board_g_at_eleven_in_release_budget() {
+    let (state, answered, secs, counters) =
+        shortened_to_eleven(crate::loop_shortcut::arm_responders);
+    println!("shorten_at_11_secs={secs:.3}");
+    answered.expect("Relic's ability is a different choice at place 11");
+    assert_eq!((counters.performed, counters.applied), (3, 8));
+    let [record]: [TakeCostRecord; 1] = take_cost_records()
+        .try_into()
+        .unwrap_or_else(|records: Vec<_>| panic!("{} take records", records.len()));
+    assert_eq!(
+        (record.count, record.delivered, record.applied),
+        (11, 11, 0)
+    );
+    assert!(record.cycles.is_empty(), "{record:?}");
+    assert_eq!(named(&state, SCUTE), 4096);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+    assert!(state.stack.is_empty());
+    assert!(secs <= 26.0, "the Shorten at 11 took {secs:.3} s");
+}
+
+/// CR 117.1 + CR 732.2b: in `server-release`, P1 holds nothing at board G's offer, so its Shorten
+/// at 11 names no different choice; the performance measures repetitions 1 and 2 and counts the
+/// rest, within 1 s of the Shorten, and the board keeps its 2 Scutes. Performing every
+/// repetition decides the same. Regenerate with `cargo test --profile server-release -p
+/// phase-engine --features test-support --test integration -- --ignored --exact
+/// loop_shortcut_self_multiplying::an_unarmed_shorten_of_board_g_is_refused_in_release_budget
+/// --nocapture`.
+#[test]
+#[ignore = "a server-release measurement; see the doc comment"]
+fn an_unarmed_shorten_of_board_g_is_refused_in_release_budget() {
+    let (state, answered, secs, counters) = shortened_to_eleven(|_| {});
+    println!("unarmed_shorten_at_11_secs={secs:.3}");
+    assert!(
+        crate::loop_shortcut::names_no_different_choice(&answered),
+        "{answered:?}"
+    );
+    assert_eq!((counters.performed, counters.applied), (2, 0));
+    assert_eq!(named(&state, SCUTE), 2);
+    assert!(secs <= 1.0, "the refused Shorten at 11 took {secs:.3} s");
+    let (_, answered, _, counters) = {
+        let _every = PerformEveryRepetition::enter();
+        shortened_to_eleven(|_| {})
+    };
+    assert!(
+        crate::loop_shortcut::names_no_different_choice(&answered),
+        "{answered:?}"
+    );
+    assert_eq!((counters.performed, counters.applied), (11, 0));
+}
+
 /// A1-DS + A2-DS + K3: Doubling Season makes each Scute trigger create two copies (CR 614.1a), so
 /// three Scutes at the offer are 729 after a take of five. The first measured repetition's run of
 /// 3 makes 6 copies on both legs; the last's run of 3·3⁴ = 243 makes 486 performed, 4 tallied.

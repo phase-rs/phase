@@ -421,14 +421,40 @@ pub(crate) struct AnswerReceipts {
 }
 
 /// CR 732.2b + CR 732.2c: a take to place `p` is the first `p` repetitions of a longer take, so one
-/// performance, extended only as far as the furthest place asked, decides every place `seat` names.
+/// performance, extended only as far as the furthest place asked, decides every place `seat` names
+/// whose frame it materialized; a place inside a stretch it applied in closed form is decided from
+/// that stretch's start. It retains one state per frontier and per stretch, and only the one
+/// frontier that can be taken also holds the frame its performance began on and its record.
 #[derive(Debug, Clone)]
 pub(crate) struct ShortenRun {
     pub(crate) seat: PlayerId,
-    /// Per place reached, in order from place 0: true when the take there left `seat` no game
-    /// choice other than passing.
-    pub(crate) refused: Vec<bool>,
+    /// Per place decided: true when the take there left `seat` no game choice other than passing.
+    pub(crate) refused: std::collections::BTreeMap<u32, bool>,
+    /// The applied stretches whose inner places are not all decided.
+    pub(crate) stretches: Vec<Stretch>,
     pub(crate) next: RunNext,
+}
+
+/// A stretch a [`ShortenRun`] applied in closed form, from `start.place` to `to`.
+#[derive(Debug, Clone)]
+pub(crate) struct Stretch {
+    pub(crate) to: u32,
+    pub(crate) start: std::sync::Arc<RunFrontier>,
+}
+
+impl Stretch {
+    fn holds(&self, place: u32) -> bool {
+        self.start.place < place && place < self.to
+    }
+}
+
+/// Where an ask of a [`ShortenRun`] resumes.
+pub(crate) enum Resume<'r> {
+    Start,
+    Frontier(&'r RunFrontier),
+    /// A place inside this stretch is performed from its start.
+    Stretch(&'r Stretch),
+    Stopped,
 }
 
 /// Where a [`ShortenRun`] goes on from.
@@ -446,6 +472,11 @@ pub(crate) enum RunNext {
 pub(crate) struct RunFrontier {
     pub(crate) state: GameState,
     pub(crate) related: Vec<Vec<OrderKey>>,
+    /// The place `state` is the frame after.
+    pub(crate) place: u32,
+    /// CR 732.2c: the frame the run's one performance from its start began on, and that
+    /// performance's record, when it came round at `place` with no seat leaving.
+    pub(crate) take: Option<(GameState, Vec<GameEvent>)>,
 }
 
 /// A frontier is a whole game state; printing it would bury every state that holds one.
@@ -459,18 +490,68 @@ impl ShortenRun {
     pub(crate) fn new(seat: PlayerId) -> Self {
         Self {
             seat,
-            refused: Vec::new(),
+            refused: std::collections::BTreeMap::new(),
+            stretches: Vec::new(),
             next: RunNext::Start,
         }
     }
 
-    /// The verdict at `place`, once the run has decided it; a place past a stopped run is
-    /// never reached, so it is admitted.
+    /// The verdict at `place`, once the run has decided it; a place past a stopped run and
+    /// outside every stretch is never reached, so it is admitted.
     pub(crate) fn refused_at(&self, place: u32) -> Option<bool> {
-        let index = usize::try_from(place).ok();
-        index
-            .and_then(|index| self.refused.get(index).copied())
-            .or_else(|| matches!(self.next, RunNext::Stopped).then_some(false))
+        if let Some(refused) = self.refused.get(&place) {
+            return Some(*refused);
+        }
+        if self.stretches.iter().any(|stretch| stretch.holds(place)) {
+            return None;
+        }
+        matches!(self.next, RunNext::Stopped).then_some(false)
+    }
+
+    /// Where an ask at `place` resumes: the stretch holding it, else the run's frontier.
+    pub(crate) fn resume(&self, place: u32) -> Resume<'_> {
+        if let Some(stretch) = self.stretches.iter().find(|stretch| stretch.holds(place)) {
+            return Resume::Stretch(stretch);
+        }
+        match &self.next {
+            RunNext::Start => Resume::Start,
+            RunNext::From(frontier) => Resume::Frontier(frontier),
+            RunNext::Stopped => Resume::Stopped,
+        }
+    }
+
+    /// The stretch holding `start.place` resumes from `start` instead, or is gone when no place
+    /// is left inside it.
+    pub(crate) fn split_stretch(&mut self, start: std::sync::Arc<RunFrontier>) {
+        let place = start.place;
+        if let Some(index) = self.stretches.iter().position(|s| s.holds(place)) {
+            if place + 1 == self.stretches[index].to {
+                self.stretches.remove(index);
+            } else {
+                self.stretches[index].start = start;
+            }
+        }
+    }
+
+    /// Drops every verdict and stretch at or past `stop`, the first repetition no take commits.
+    pub(crate) fn keep_below(&mut self, stop: u32) {
+        self.refused.split_off(&stop);
+        self.stretches.retain(|stretch| stretch.to < stop);
+    }
+
+    /// CR 732.2c: the frame and record a take of `n` from `take_start` reaches, when the run's
+    /// frontier is its one performance from its start, at `n`, begun on a frame equal to it.
+    pub(crate) fn take_to(
+        &self,
+        n: u32,
+        take_start: &GameState,
+    ) -> Option<(&GameState, &[GameEvent])> {
+        let RunNext::From(frontier) = &self.next else {
+            return None;
+        };
+        let (start, record) = frontier.take.as_ref().filter(|_| frontier.place == n)?;
+        crate::analysis::repetition_delta::repetition_states_equal(start, take_start)
+            .then_some((&frontier.state, record.as_slice()))
     }
 }
 
@@ -5451,6 +5532,12 @@ impl TakeRun {
     pub(crate) fn into_related(self) -> Vec<Vec<OrderKey>> {
         self.0.related.into_inner()
     }
+
+    /// CR 603.3b: the first `len` orders the run applied, its order memory where it had applied
+    /// that many.
+    pub(crate) fn related_prefix(&self, len: usize) -> Vec<Vec<OrderKey>> {
+        self.0.related.borrow().iter().take(len).cloned().collect()
+    }
 }
 
 /// CR 732.2a: performs `declared` (the recorded answers when `None`) forward from `start`, a frame
@@ -7762,5 +7849,145 @@ mod tests {
         assert_eq!(three.stack.len(), 1, "reach: Dispatch waits on the stack");
         assert!(crate::analysis::resource::functioning_comparators(&three).is_empty());
         assert!(crossing_explains(&[two], &[three]));
+    }
+
+    fn frontier_at(place: u32) -> std::sync::Arc<RunFrontier> {
+        std::sync::Arc::new(RunFrontier {
+            state: GameState::new_two_player(7),
+            related: Vec::new(),
+            place,
+            take: None,
+        })
+    }
+
+    /// The run of `seat` P1 with `verdicts` decided, the stretches `(from, to)` and `next`.
+    fn run_with(verdicts: &[(u32, bool)], stretches: &[(u32, u32)], next: RunNext) -> ShortenRun {
+        ShortenRun {
+            seat: PlayerId(1),
+            refused: verdicts.iter().copied().collect(),
+            stretches: stretches
+                .iter()
+                .map(|&(from, to)| Stretch {
+                    to,
+                    start: frontier_at(from),
+                })
+                .collect(),
+            next,
+        }
+    }
+
+    /// CR 732.2b + CR 732.2c: a place inside an applied stretch below a stopped run is reached by
+    /// the take, so it is decided from the stretch's start, not admitted; a place past the stop is
+    /// never reached, so it is admitted.
+    #[test]
+    fn a_shorten_run_reads_its_stretches_before_its_stop() {
+        let verdicts = [(0, true), (1, true), (2, true), (6, true)];
+        let stopped = run_with(&verdicts, &[(2, 6)], RunNext::Stopped);
+        assert_eq!(stopped.refused_at(4), None);
+        assert!(matches!(stopped.resume(4), Resume::Stretch(stretch) if stretch.start.place == 2));
+        assert_eq!(stopped.refused_at(7), Some(false));
+        assert_eq!(stopped.refused_at(6), Some(true));
+        let live = run_with(&verdicts, &[(2, 6)], RunNext::From(frontier_at(6)));
+        assert_eq!(live.refused_at(9), None);
+        assert!(matches!(live.resume(9), Resume::Frontier(frontier) if frontier.place == 6));
+    }
+
+    /// CR 732.2c: no verdict or stretch at or past the first repetition a take does not commit is
+    /// kept.
+    #[test]
+    fn a_shorten_run_keeps_nothing_past_its_reach() {
+        let verdicts: Vec<(u32, bool)> = (0..=9).map(|place| (place, true)).collect();
+        let mut run = run_with(&verdicts, &[(2, 6), (6, 9)], RunNext::Stopped);
+        run.keep_below(8);
+        assert_eq!(
+            run.refused.keys().copied().collect::<Vec<_>>(),
+            (0..=7).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            run.stretches
+                .iter()
+                .map(|stretch| (stretch.start.place, stretch.to))
+                .collect::<Vec<_>>(),
+            [(2, 6)]
+        );
+    }
+
+    /// CR 603.3b: only a performed repetition grows the run's order memory, so a stretch begun
+    /// where one order was applied resumes with that order alone.
+    #[test]
+    fn a_stretch_keeps_the_order_memory_of_its_start() {
+        use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
+        let state = GameState::new_two_player(7);
+        let key = |id: u64| -> OrderKey {
+            let ability = ResolvedAbility::new(
+                Effect::GainLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player: TargetFilter::Controller,
+                },
+                vec![],
+                ObjectId(id),
+                PlayerId(0),
+            );
+            ((ObjectId(id), Box::new(ability)), 0)
+        };
+        let orders = vec![vec![key(1)], vec![key(2)], vec![key(3)]];
+        let run = TakeRun(FrameEnd::of(&state, PlayerId(0), PeriodReach::InStep));
+        *run.0.related.borrow_mut() = orders.clone();
+        assert_eq!(run.related_prefix(1), orders[..1].to_vec());
+        assert_eq!(run.related_prefix(3), orders);
+    }
+
+    /// CR 732.2c: a run's frontier is a take only from the frame its one performance began on,
+    /// compared as positions are: the order of P1's hand is theirs to arrange (CR 402.3), and a
+    /// tapped permanent leaves the object count as it was.
+    #[test]
+    fn a_run_is_taken_only_from_its_own_start_frame() {
+        use crate::game::scenario::GameScenario;
+        use crate::types::mana::ManaColor;
+        let mut scenario = GameScenario::new();
+        let forest = scenario.add_basic_land(PlayerId(0), ManaColor::Green);
+        scenario.add_land_to_hand(PlayerId(1), "Forest");
+        scenario.add_land_to_hand(PlayerId(1), "Mountain");
+        let start = scenario.build().state().clone();
+        let mut reordered = start.clone();
+        let hand = &mut reordered.players[1].hand;
+        assert_eq!(hand.len(), 2, "reach: P1 holds two cards to reorder");
+        hand.swap(0, 1);
+        let mut tapped = start.clone();
+        let land = tapped.objects.get_mut(&forest).expect("the Forest");
+        land.tapped = !land.tapped;
+        assert_eq!(
+            tapped, start,
+            "reach: `PartialEq` alone does not see the tap"
+        );
+
+        let mut end = start.clone();
+        end.turn_number += 1;
+        let record = vec![GameEvent::ShortcutRepetition {
+            controller: PlayerId(0),
+            repetition: 1,
+        }];
+        let adoptable = |take: Option<(GameState, Vec<GameEvent>)>| {
+            run_with(
+                &[],
+                &[],
+                RunNext::From(std::sync::Arc::new(RunFrontier {
+                    state: end.clone(),
+                    related: Vec::new(),
+                    place: 11,
+                    take,
+                })),
+            )
+        };
+        let run = adoptable(Some((start.clone(), record.clone())));
+        let (state, events) = run
+            .take_to(11, &start)
+            .expect("the run's own frame is taken");
+        assert_eq!(state.turn_number, end.turn_number);
+        assert_eq!(events, record.as_slice());
+        assert!(run.take_to(11, &reordered).is_none());
+        assert!(run.take_to(11, &tapped).is_none());
+        assert!(run.take_to(10, &start).is_none());
+        assert!(adoptable(None).take_to(11, &start).is_none());
     }
 }
