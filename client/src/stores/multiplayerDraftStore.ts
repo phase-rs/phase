@@ -735,6 +735,13 @@ let commanderLaunchInFlight: { adapter: P2PHostAdapter | null; abort: AbortContr
 let commanderJoinInFlight: { abort: AbortController } | null = null;
 /** The `startMatch` bring-up in flight; claimed before its first await so `abandonMatchStart` can abort it. */
 let matchStartInFlight: { launch: DraftMatchLaunch; abort: AbortController; terminate?: () => Promise<void> } | null = null;
+// Closed endpoints belong to the draft lifecycle after the route's start attempt returns.
+const draftCloseResponders = new Map<string, () => void>();
+
+function disposeDraftCloseResponders(): void {
+  for (const dispose of draftCloseResponders.values()) dispose();
+  draftCloseResponders.clear();
+}
 
 function sameMatchAttempt(first: DraftMatchLaunch, second: DraftMatchLaunch): boolean {
   return draftMatchGameId(first) === draftMatchGameId(second);
@@ -962,6 +969,7 @@ function cloneWorkspace(state: DraftWorkspaceState): DraftWorkspaceState {
 
 function beginDraftLifecycle(): number {
   lifecycleGeneration += 1;
+  disposeDraftCloseResponders();
   workspaceRevision = 0;
   exclusivePickToken = null;
   restoredWorkspace = null;
@@ -1399,8 +1407,9 @@ async function performSharedStackDecision(
  * `disposeDetachedOwner`. It writes no state.
  */
 function detachInstalledDraftOwner(): InstalledDraftOwner | null {
-  // The pod session ends here, so its in-flight bring-ups end with it.
+  // The pod session ends here, along with its in-flight bring-ups and closed endpoints.
   abandonMatchStart();
+  disposeDraftCloseResponders();
   void abandonCommanderBringUp();
   const detached = installedDraftOwner;
   installedDraftOwner = null;
@@ -4007,6 +4016,7 @@ export const useMultiplayerDraftStore = create<
 
   recoverDraftMatch: async (gameId, signal) => {
     if (!gameId.startsWith("draft-match-") || signal.aborted) return null;
+    if (draftCloseResponders.has(gameId)) return null;
     const attached = get().matchAdapter;
     if (attached) {
       const runtime = useGameStore.getState();
@@ -4093,6 +4103,7 @@ export const useMultiplayerDraftStore = create<
     const { matchPairing, matchAdapter } = get();
     if (!matchPairing) return null;
     const gameId = draftMatchGameId(matchPairing);
+    if (draftCloseResponders.has(gameId)) return null;
     if (matchAdapter) return gameId;
     // CR 100.2b + CR 702.139b: the match runs under the pod's own resolved
     // minimum deck size (a Cube may configure other than 40), which the
@@ -4298,8 +4309,15 @@ export const useMultiplayerDraftStore = create<
 
         await matchAdapter.initialize();
         if (draftRoom && matchAdapter.isDraftRoomUnavailable()) {
-          await matchAdapter.waitForDraftRoomCloseDelivery();
-          built.release();
+          assertCurrent();
+          const release = built.release;
+          draftCloseResponders.set(gameId, release);
+          const finish = () => {
+            if (draftCloseResponders.get(gameId) !== release) return;
+            draftCloseResponders.delete(gameId);
+            release();
+          };
+          void matchAdapter.waitForDraftRoomCloseDelivery().then(finish, finish);
           return null;
         }
         const resumed = draftRoom ? await matchAdapter.resumeRestoredGameState() : null;

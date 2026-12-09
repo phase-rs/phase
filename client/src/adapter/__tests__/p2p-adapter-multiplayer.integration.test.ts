@@ -1677,6 +1677,8 @@ it.each([
   "empty-row takeover", "start after empty read", "close after empty read", "start after lease",
   "terminal after lease", "close expires without reconnect", "close expires with stalled proof",
   "close expires after wall-clock rollback",
+  "close responder disposed on leave", "close responder disposed on reset",
+  "close responder disposed on pod route abort", "close responder disposed on cancelled pod replacement",
   "slow restore", "unverified reservation", "unverified token",
 ] as const)(
   "handles reserved room %s", async (scenario) => {
@@ -1709,11 +1711,21 @@ it.each([
   host.onEvent(events);
   let guest: P2PGuestAdapter | undefined;
   const store = useMultiplayerDraftStore.getState();
+  const podAbort = new AbortController();
+  const podConfig = {
+    poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
+    tournamentFormat: "Swiss", podPolicy: "Competitive",
+  } satisfies Parameters<typeof store.hostDraft>[0];
   const takeoverAbort = new AbortController();
   let takeover: Promise<string | null> | undefined;
   const expires = scenario === "close expires without reconnect" || scenario === "close expires with stalled proof"
     || scenario === "close expires after wall-clock rollback";
-  const closing = scenario === "close after empty read" || expires;
+  const leavesDraft = scenario === "close responder disposed on leave";
+  const resetsDraft = scenario === "close responder disposed on reset";
+  const abortsPod = scenario === "close responder disposed on pod route abort";
+  const cancelsReplacement = scenario === "close responder disposed on cancelled pod replacement";
+  const endsDraft = leavesDraft || resetsDraft || abortsPod || cancelsReplacement;
+  const closing = scenario === "close after empty read" || expires || endsDraft;
   const afterRead = scenario === "start after empty read" || closing;
   const afterLease = scenario === "start after lease" || scenario === "terminal after lease";
   const storeTakeover = scenario === "empty-row takeover" || afterRead || afterLease;
@@ -1723,6 +1735,7 @@ it.each([
   let terminalKey: string | undefined;
   const subscribeSuccessor = vi.fn((handler: typeof accept) => { accept = handler; return () => {}; });
   const destroySuccessor = vi.fn(() => {});
+  const destroyPod = vi.fn(() => {});
   try {
     if (storeTakeover) {
       const endpoint = {
@@ -1733,11 +1746,10 @@ it.each([
       };
       const openEndpoint = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
         ...endpoint, peer, peerId: peer.id, roomCode: "ABCDE", onGuestConnected: () => () => {},
+        destroy: destroyPod,
       });
-      expect(await store.hostDraft({
-        poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
-        tournamentFormat: "Swiss", podPolicy: "Competitive",
-      })).toEqual({ status: "opened" });
+      if (closing) openEndpoint.mockRejectedValue(new Error("Unexpected additional host endpoint"));
+      expect(await store.hostDraft({ ...podConfig, signal: podAbort.signal })).toEqual({ status: "opened" });
       useMultiplayerDraftStore.setState({ matchPairing: hostLaunch, seatIndex: hostLaunch.localSeat });
       const handoff = new Promise<void>((resolve) => { releaseSuccessor = resolve; });
       const observedRead = vi.fn();
@@ -1761,7 +1773,9 @@ it.each([
           vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
           vi.setSystemTime(predecessorStartedAt + P2P_SESSION_TTL_MS - 2 * connection.RECONNECT_DIAL_TIMEOUT_MS);
         }
-        takeover = store.startMatch(takeoverAbort.signal);
+        takeover = closing
+          ? store.recoverDraftMatch(gameId, takeoverAbort.signal)
+          : store.startMatch(takeoverAbort.signal);
         await vi.waitFor(() => expect(openEndpoint).toHaveBeenCalledTimes(2));
         if (afterRead) await vi.waitFor(() => expect(observedRead).toHaveBeenCalledExactlyOnceWith(null));
         expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
@@ -1821,6 +1835,43 @@ it.each([
       if (!closed?.draftRoom) throw new Error("Expected the closed room's recovery deadline");
       releaseSuccessor?.();
       await vi.waitFor(() => expect(subscribeSuccessor).toHaveBeenCalledOnce());
+      const recovered = vi.fn();
+      void takeover?.then(recovered);
+      // The route must get its result while the closed endpoint is still listening.
+      await vi.waitFor(() => expect(recovered).toHaveBeenCalledExactlyOnceWith(null));
+      expect(destroySuccessor).not.toHaveBeenCalled();
+      takeoverAbort.abort();
+      expect(destroySuccessor).not.toHaveBeenCalled();
+      expect(await store.startMatch()).toBeNull();
+      expect(await store.recoverDraftMatch(gameId, new AbortController().signal)).toBeNull();
+      expect(connection.hostRoom).toHaveBeenCalledTimes(2); // pod and original match endpoint
+      if (endsDraft) {
+        if (leavesDraft) await store.leave();
+        if (resetsDraft) store.reset();
+        if (abortsPod) podAbort.abort();
+        if (cancelsReplacement) {
+          const replacementAbort = new AbortController();
+          const replacement = store.hostDraft({ ...podConfig, signal: replacementAbort.signal });
+          // hostDraft has retired the current owner and is awaiting its teardown.
+          replacementAbort.abort();
+          expect(await replacement).toEqual({ status: "superseded" });
+        }
+        if (abortsPod || cancelsReplacement) {
+          await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
+        }
+        expect(destroySuccessor).toHaveBeenCalledOnce();
+        if (abortsPod || cancelsReplacement) {
+          const inspectGuest = vi.spyOn(draftPersistence, "inspectActiveDraftGuest")
+            .mockReturnValueOnce({ type: "absent" });
+          vi.spyOn(draftPersistence, "loadActiveDraftPod").mockReturnValueOnce(null);
+          expect(await store.recoverDraftMatch(gameId, new AbortController().signal)).toBeNull();
+          expect(inspectGuest).toHaveBeenCalledOnce();
+          expect(connection.hostRoom).toHaveBeenCalledTimes(2);
+        }
+        await vi.advanceTimersByTimeAsync(closed.draftRoom.recoverUntil - Date.now() + 1);
+        expect(destroySuccessor).toHaveBeenCalledOnce();
+        return;
+      }
       if (expires) {
         const stalled = scenario === "close expires with stalled proof";
         const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
@@ -1847,7 +1898,6 @@ it.each([
           await vi.advanceTimersByTimeAsync(proofWindow - proofMargin);
         }
         expect(destroySuccessor).toHaveBeenCalledOnce();
-        await expect(takeover).resolves.toBeNull();
         expect(restore).not.toHaveBeenCalled();
         return;
       }
@@ -1877,7 +1927,6 @@ it.each([
       }));
       returning.host.close();
       await vi.advanceTimersByTimeAsync(closed.draftRoom.recoverUntil - Date.now() + 1);
-      await expect(takeover).resolves.toBeNull();
       expect(destroySuccessor).toHaveBeenCalledOnce();
       expect(restore).not.toHaveBeenCalled();
       expect(useMultiplayerDraftStore.getState().error).toBeNull();
