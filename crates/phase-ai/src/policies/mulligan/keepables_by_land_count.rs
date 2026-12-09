@@ -183,6 +183,7 @@ impl MulliganPolicy for KeepablesByLandCount {
                 nonland_cards()
                     .filter(|obj| {
                         has_castable_face(
+                            state,
                             obj,
                             land_count as u32,
                             SpellFaceRole::ManaSource,
@@ -241,6 +242,7 @@ impl MulliganPolicy for KeepablesByLandCount {
             .filter_map(|oid| state.objects.get(oid))
             .filter(|obj| {
                 has_castable_face(
+                    state,
                     obj,
                     land_count as u32 + 1,
                     SpellFaceRole::AnySpell,
@@ -269,7 +271,7 @@ impl MulliganPolicy for KeepablesByLandCount {
             let cheap = |role| {
                 nonland_cards()
                     .filter(|obj| {
-                        has_castable_face(obj, CHEAP_PLAY_MAX_MANA_VALUE, role, &land_mana)
+                        has_castable_face(state, obj, CHEAP_PLAY_MAX_MANA_VALUE, role, &land_mana)
                     })
                     .count()
             };
@@ -306,7 +308,7 @@ fn spell_colors_available(
     has_two_or_more_color_source: bool,
 ) -> bool {
     let ManaCost::Cost { shards, .. } = cost else {
-        return true; // NoCost or SelfManaCost — always castable
+        return true; // SelfManaCost; NoCost is rejected before this is reached
     };
 
     for shard in shards {
@@ -400,19 +402,29 @@ fn land_produced_color_types(obj: &engine::game::game_object::GameObject) -> Vec
 /// face) with mana value at most `max_mana_value` whose colors the hand's land
 /// sources can produce.
 fn has_castable_face(
+    state: &GameState,
     obj: &GameObject,
     max_mana_value: u32,
     role: SpellFaceRole,
     land_mana: &LandMana,
 ) -> bool {
-    spell_face_is_castable(
-        &obj.card_types.core_types,
-        &obj.abilities,
-        &obj.mana_cost,
-        max_mana_value,
-        role,
-        land_mana,
-    ) || modal_back_face(obj).is_some_and(|face| {
+    // CR 202.1b + CR 118.6: a card with no mana cost cannot be cast for it.
+    // CR 702.62a: a suspend card is still played from hand by paying its suspend
+    // cost (Ancestral Vision), so that cost stands in for it.
+    let front_cost = match &obj.mana_cost {
+        ManaCost::NoCost => engine::game::keywords::effective_suspend_cost(state, obj.id),
+        cost => Some(cost.clone()),
+    };
+    front_cost.is_some_and(|cost| {
+        spell_face_is_castable(
+            &obj.card_types.core_types,
+            &obj.abilities,
+            &cost,
+            max_mana_value,
+            role,
+            land_mana,
+        )
+    }) || modal_back_face(obj).is_some_and(|face| {
         spell_face_is_castable(
             &face.card_types.core_types,
             &face.abilities,
@@ -432,8 +444,8 @@ fn spell_face_is_castable(
     role: SpellFaceRole,
     land_mana: &LandMana,
 ) -> bool {
-    // CR 202.1b + CR 118.6: a card with no mana cost has an unpayable cost and
-    // cannot be cast for it (Living End, Ancestral Vision), so it is not a play.
+    // CR 202.1b + CR 118.6: a face with no mana cost has an unpayable cost and
+    // cannot be cast for it.
     if core_types.contains(&CoreType::Land)
         || matches!(mana_cost, ManaCost::NoCost)
         || mana_cost.mana_value() > max_mana_value
@@ -964,8 +976,8 @@ mod tests {
         )
     }
 
-    /// Sol Ring: "{T}: Add {C}{C}."
-    fn sol_ring_ability() -> AbilityDefinition {
+    /// Sol Ring and Mana Crypt: "{T}: Add {C}{C}."
+    fn add_two_colorless_ability() -> AbilityDefinition {
         mana_ability(
             ManaProduction::Colorless {
                 count: QuantityExpr::Fixed { value: 2 },
@@ -1092,7 +1104,7 @@ mod tests {
             "hand_lenient_reject"
         );
         let rock = state.players[0].hand[1];
-        give_ability(&mut state, rock, sol_ring_ability());
+        give_ability(&mut state, rock, add_two_colorless_ability());
         assert_eq!(
             reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
             "hand_lenient_after_mulligans"
@@ -1106,7 +1118,15 @@ mod tests {
         // front is not a cheap play.
         let mut cards = vec![
             land("Mountain", "Mountain"),
-            spell_cheap("Spikefield Hazard", ManaCostShard::Red),
+            HandCard {
+                name: "Spikefield Hazard".to_string(),
+                core_types: vec![CoreType::Instant],
+                subtypes: Vec::new(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 0,
+                },
+            },
         ];
         for i in 0..5 {
             cards.push(spell_costing(
@@ -1137,7 +1157,15 @@ mod tests {
             land("Mountain 1", "Mountain"),
             land("Mountain 2", "Mountain"),
         ];
-        cards.push(spell_costing("Toralf, God of Fury", ManaCostShard::Red, 3));
+        cards.push(HandCard {
+            name: "Toralf, God of Fury".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["God".to_string()],
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 2,
+            },
+        });
         for i in 0..4 {
             cards.push(spell_costing(
                 &format!("Three Drop {i}"),
@@ -1222,25 +1250,57 @@ mod tests {
             reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
             "hand_lenient_reject"
         );
-        // Reach guard: the same artifact with Sol Ring's renewable ability lifts it.
-        give_ability(&mut state, petal, sol_ring_ability());
+        // Reach guard: Mana Crypt, a renewable {0} rock, in the same slot lifts it.
+        let mut one_land = vec![land("Forest", "Forest"), artifact("Mana Crypt", 0)];
+        for i in 0..5 {
+            one_land.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Green,
+                2,
+            ));
+        }
+        let mut state = setup_game(one_land);
+        let crypt = state.players[0].hand[1];
+        give_ability(&mut state, crypt, add_two_colorless_ability());
         assert_eq!(
             reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
             "hand_lenient_after_mulligans"
         );
     }
 
-    #[test]
-    fn a_card_without_a_mana_cost_is_not_a_cheap_play() {
-        // Living End has no mana cost (suspend only), so its mana value of zero
-        // does not make it a turn-one play.
-        let mut cards = vec![land("Swamp 1", "Swamp"), land("Swamp 2", "Swamp")];
-        cards.push(HandCard {
-            name: "Living End".to_string(),
-            core_types: vec![CoreType::Sorcery],
+    /// A hand card with no mana cost whose only way to be played is its printed
+    /// Suspend `count`—`cost` (CR 702.62a).
+    fn suspend_card(
+        state: &mut GameState,
+        name: &str,
+        core_type: CoreType,
+        count: u32,
+        cost: ManaCost,
+    ) -> ObjectId {
+        use engine::types::keywords::Keyword;
+        let object_id = create_object(
+            state,
+            CardId(2000),
+            PlayerId(0),
+            name.to_string(),
+            Zone::Hand,
+        );
+        let object = state.objects.get_mut(&object_id).expect("just created");
+        object.card_types = CardType {
+            supertypes: Vec::new(),
+            core_types: vec![core_type],
             subtypes: Vec::new(),
-            mana_cost: ManaCost::NoCost,
-        });
+        };
+        object.mana_cost = ManaCost::NoCost;
+        let suspend = Keyword::Suspend { count, cost };
+        object.keywords.push(suspend.clone());
+        object.base_keywords.push(suspend);
+        object_id
+    }
+
+    /// Swamp, Swamp, and four {2}{B} three-drops (six cards).
+    fn two_swamps_and_three_drops() -> GameState {
+        let mut cards = vec![land("Swamp 1", "Swamp"), land("Swamp 2", "Swamp")];
         for i in 0..4 {
             cards.push(spell_costing(
                 &format!("Three Drop {i}"),
@@ -1248,10 +1308,57 @@ mod tests {
                 2,
             ));
         }
-        let state = setup_game(cards);
+        setup_game(cards)
+    }
+
+    #[test]
+    fn a_card_without_a_mana_cost_counts_only_through_its_suspend_cost() {
+        // Living End: no mana cost, "Suspend 3—{2}{B}{B}". Its mana value of zero
+        // does not make it a cheap play; its four-mana suspend cost is not cheap.
+        let mut state = two_swamps_and_three_drops();
+        suspend_card(
+            &mut state,
+            "Living End",
+            CoreType::Sorcery,
+            3,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 2,
+            },
+        );
         assert_eq!(
             reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
             "hand_two_lands_no_cheap_plays"
+        );
+
+        // Ancestral Vision: no mana cost, "Suspend 4—{U}". Suspending it on turn
+        // one is the cheap play.
+        let mut cards = vec![land("Island 1", "Island"), land("Island 2", "Island")];
+        for i in 0..4 {
+            cards.push(HandCard {
+                name: format!("Vendilion Clique {i}"),
+                core_types: vec![CoreType::Creature],
+                subtypes: Vec::new(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                    generic: 1,
+                },
+            });
+        }
+        let mut state = setup_game(cards);
+        suspend_card(
+            &mut state,
+            "Ancestral Vision",
+            CoreType::Sorcery,
+            4,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 0,
+            },
+        );
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_has_land_range"
         );
     }
 }
