@@ -15975,9 +15975,9 @@ fn beside_b11_scute_and_chatterfang_alarm_two_forests() {
 }
 
 /// CR 603.3d + CR 732.2a: Earthbender Ascension ("When you do, if it has four or more quest
-/// counters on it, put a +1/+1 counter on target creature you control.") targets each time a
-/// Scute Swarm copy lands; the record never made that choice, so the offer publishes it as a point
-/// the take answers.
+/// counters on it, put a +1/+1 counter on target creature you control.") targets on each Dryad
+/// Arbor copy's landfall once it has four quest counters; the record never made that choice, so the
+/// offer publishes it as a point the take answers.
 fn earthbender_row(untapper: Untapper, forests: usize, scutes: usize) {
     let (points, runner) = kiki_counted_offer(
         KikiBoard::new(untapper, forests, true, &["Earthbender Ascension"]),
@@ -16088,7 +16088,7 @@ fn a_parallel_lives_rosie_cotton_period_spends_each_recorded_target_at_its_own_t
 }
 
 /// CR 603.3d + CR 732.2a: beside Rosie Cotton, whose targets the record answered, Earthbender
-/// Ascension's landfall target is the only choice the record never made, so it alone is published
+/// Ascension's landfall target is the only choice the record never made, so it alone is selected
 /// and answered while Rosie's counters keep their recorded split.
 #[test]
 fn a_rosie_cotton_and_earthbender_ascension_period_selects_only_the_unrecorded_trigger() {
