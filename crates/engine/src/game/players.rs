@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::game::game_object::{ExileSupplier, ObjectIdentityBindingExt};
-use crate::types::ability::{AggregateFunction, ControllerRef, PlayerRelation, SeatDirection};
+use crate::types::ability::{
+    AggregateFunction, ControllerRef, PlayerRelation, RelativeTurnOrderAnchor, SeatDirection,
+    TurnOrderAnchor,
+};
 use crate::types::events::{GameEvent, LifeProjection, PlayerActionKind, ReportedLife};
 use crate::types::game_state::GameState;
 use crate::types::game_state::StackEntry;
@@ -160,17 +163,26 @@ pub fn next_player_in_turn_order(state: &GameState, current: PlayerId) -> Player
 /// choose, so the next player in turn order after them elects instead
 /// (CR 800.4h). "Another player" is any player other than the one who left —
 /// every player still in the game, in APNAP order, the elector included
-/// (CR 102.1). The second sentence of CR 800.4g does not apply to either
-/// caller: the original choice was the one the object's instructions give its
-/// controller (CR 608.2c + CR 608.2d), made by whoever controlled it when the
-/// choice was to be made — not by an opponent of the controller. A later change
-/// of control (a thief leaving, CR 800.4a) makes another player the object's
-/// controller; it does not turn that controller's own choice into an opponent's
-/// choice, and the new controller is the player its instructions now name
-/// (CR 608.2c).
+/// (CR 102.1). When the original choice was to be made by an opponent of the
+/// object's controller, the second sentence of CR 800.4g applies: the elector
+/// must choose another opponent of that controller if possible
+/// ([`SubstituteChooserPreference::PreserveOpponentRelation`]). It does not
+/// apply to a choice the object's instructions give its controller
+/// (CR 608.2c + CR 608.2d): a later change of control (a thief leaving,
+/// CR 800.4a) makes another player the object's controller without turning
+/// that controller's own choice into an opponent's choice, and the new
+/// controller is the player its instructions now name
+/// ([`SubstituteChooserPreference::Unrestricted`]).
 pub(crate) struct SubstituteChooserElection {
     pub elector: PlayerId,
     pub candidates: Vec<PlayerId>,
+}
+
+/// CR 800.4g: whether a substitute for a departed chooser must, if possible,
+/// be another opponent of the object's controller.
+pub(crate) enum SubstituteChooserPreference {
+    Unrestricted,
+    PreserveOpponentRelation { original: PlayerId },
 }
 
 /// The election of a substitute chooser for a choice that `object` — the
@@ -180,16 +192,40 @@ pub(crate) fn substitute_chooser_election(
     state: &GameState,
     object: &StackEntry,
 ) -> SubstituteChooserElection {
+    substitute_chooser_election_with_preference(
+        state,
+        object,
+        SubstituteChooserPreference::Unrestricted,
+    )
+}
+
+/// CR 800.4g: an opponent's choice goes to another opponent of the object’s
+/// controller if possible. CR 800.4h determines who elects when needed.
+pub(crate) fn substitute_chooser_election_with_preference(
+    state: &GameState,
+    object: &StackEntry,
+    preference: SubstituteChooserPreference,
+) -> SubstituteChooserElection {
     let controller = super::stack::resolving_object_controller(state, object);
     let elector = if is_alive(state, controller) {
         controller
     } else {
         next_player_in_turn_order(state, controller)
     };
-    let candidates = apnap_order(state)
+    let mut candidates: Vec<_> = apnap_order(state)
         .into_iter()
         .filter(|&player| is_alive(state, player))
         .collect();
+    if matches!(
+        preference,
+        SubstituteChooserPreference::PreserveOpponentRelation { original }
+            if is_opponent(state, controller, original)
+    ) && candidates
+        .iter()
+        .any(|&player| is_opponent(state, controller, player))
+    {
+        candidates.retain(|&player| is_opponent(state, controller, player));
+    }
     SubstituteChooserElection {
         elector,
         candidates,
@@ -366,22 +402,57 @@ pub fn apnap_order(state: &GameState) -> Vec<PlayerId> {
 /// filtered out regardless of branch.
 pub fn apnap_order_from(
     state: &GameState,
-    starting_with: Option<ControllerRef>,
+    starting_with: Option<TurnOrderAnchor>,
     controller: PlayerId,
 ) -> Vec<PlayerId> {
-    let anchor = explicit_apnap_anchor(starting_with, controller).unwrap_or(state.active_player);
+    let anchor = explicit_apnap_anchor(state, starting_with, controller)
+        .map(ResolvedTurnOrderAnchor::start_seat)
+        .unwrap_or(state.active_player);
     super::topology::apnap_order_from(state, anchor)
 }
 
+/// Where a "starting with" walk begins, and whether that seat chooses first.
+#[derive(Clone, Copy)]
+pub(crate) enum ResolvedTurnOrderAnchor {
+    /// CR 101.1: the named player personally makes the first choice.
+    Personal(PlayerId),
+    /// CR 805.6: the walk starts at this seat's side, and a shared-turn team
+    /// orders its own members' choices.
+    Side(PlayerId),
+}
+
+impl ResolvedTurnOrderAnchor {
+    pub(crate) fn start_seat(self) -> PlayerId {
+        match self {
+            Self::Personal(seat) | Self::Side(seat) => seat,
+        }
+    }
+}
+
 pub(crate) fn explicit_apnap_anchor(
-    starting_with: Option<ControllerRef>,
+    state: &GameState,
+    starting_with: Option<TurnOrderAnchor>,
     controller: PlayerId,
-) -> Option<PlayerId> {
+) -> Option<ResolvedTurnOrderAnchor> {
     // CR 101.4 + CR 800.4: Resolve the start anchor. Each `ControllerRef`
     // variant is listed explicitly so introducing a new variant produces a
     // compile error here rather than a silent fall-back to APNAP.
-    match starting_with {
-        Some(ControllerRef::You) => Some(controller),
+    let reference = match starting_with {
+        Some(TurnOrderAnchor::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController)) => {
+            return super::topology::apnap_order_from(state, controller)
+                .into_iter()
+                .find(|&seat| is_opponent(state, controller, seat))
+                .map(|seat| {
+                    ResolvedTurnOrderAnchor::Side(super::topology::normalize_shared_turn_recipient(
+                        state, seat,
+                    ))
+                });
+        }
+        Some(TurnOrderAnchor::Player(reference)) => reference,
+        None => return None,
+    };
+    match reference {
+        ControllerRef::You => Some(ResolvedTurnOrderAnchor::Personal(controller)),
         // CR 101.4 + CR 109.4: a resolution-time snapshot names the anchor
         // outright, so it anchors AT that id. Folding it into the default arm
         // below would silently order from the active player whenever the
@@ -389,10 +460,8 @@ pub(crate) fn explicit_apnap_anchor(
         // exists to represent. Unlike its dynamic siblings there is nothing to
         // resolve and no context to be missing, so there is no reason to fail
         // closed here.
-        Some(ControllerRef::SpecificPlayer { id }) => Some(id),
-        None
-        | Some(
-            ControllerRef::Opponent
+        ControllerRef::SpecificPlayer { id } => Some(ResolvedTurnOrderAnchor::Personal(id)),
+        ControllerRef::Opponent
             | ControllerRef::ScopedPlayer
             | ControllerRef::TargetPlayer
             | ControllerRef::TargetOpponent
@@ -407,8 +476,7 @@ pub(crate) fn explicit_apnap_anchor(
             // CR 303.4b: Enchanted-player scope is not enumerable. Fail closed.
             | ControllerRef::EnchantedPlayer
             // CR 102.1: the active player is exactly this default anchor.
-            | ControllerRef::ActivePlayer,
-        ) => None,
+            | ControllerRef::ActivePlayer => None,
     }
 }
 
@@ -1068,7 +1136,7 @@ mod tests {
 
         let anchored = apnap_order_from(
             &state,
-            Some(ControllerRef::SpecificPlayer { id: PlayerId(2) }),
+            Some(ControllerRef::SpecificPlayer { id: PlayerId(2) }.into()),
             PlayerId(0),
         );
         assert_eq!(
@@ -1535,7 +1603,7 @@ mod tests {
         // so the controller is prompted first regardless of whose turn it is.
         let mut state = make_state(4, FormatConfig::commander());
         state.active_player = PlayerId(2);
-        let order = apnap_order_from(&state, Some(ControllerRef::You), PlayerId(0));
+        let order = apnap_order_from(&state, Some(ControllerRef::You.into()), PlayerId(0));
         assert_eq!(
             order,
             vec![PlayerId(0), PlayerId(1), PlayerId(2), PlayerId(3)],
@@ -1547,7 +1615,7 @@ mod tests {
         // 3-player game, AP=P2, controller=P0 → P0 first, then P1, then P2.
         let mut state = make_state(3, FormatConfig::commander());
         state.active_player = PlayerId(2);
-        let order = apnap_order_from(&state, Some(ControllerRef::You), PlayerId(0));
+        let order = apnap_order_from(&state, Some(ControllerRef::You.into()), PlayerId(0));
         assert_eq!(order, vec![PlayerId(0), PlayerId(1), PlayerId(2)]);
     }
 
@@ -1558,7 +1626,7 @@ mod tests {
         let mut state = make_state(4, FormatConfig::commander());
         state.active_player = PlayerId(3);
         eliminate(&mut state, PlayerId(1));
-        let order = apnap_order_from(&state, Some(ControllerRef::You), PlayerId(0));
+        let order = apnap_order_from(&state, Some(ControllerRef::You.into()), PlayerId(0));
         assert_eq!(order, vec![PlayerId(0), PlayerId(2), PlayerId(3)]);
     }
 
@@ -1568,7 +1636,7 @@ mod tests {
         // not currently produced as turn-order overrides — fall back to APNAP.
         let mut state = make_state(3, FormatConfig::free_for_all());
         state.active_player = PlayerId(1);
-        let order = apnap_order_from(&state, Some(ControllerRef::Opponent), PlayerId(0));
+        let order = apnap_order_from(&state, Some(ControllerRef::Opponent.into()), PlayerId(0));
         assert_eq!(order, vec![PlayerId(1), PlayerId(2), PlayerId(0)]);
     }
 

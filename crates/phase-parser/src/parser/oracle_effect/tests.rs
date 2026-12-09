@@ -70267,7 +70267,7 @@ fn parse_minds_aglow_emits_player_scope_all_and_variable_x() {
         def.effect
     );
     assert_eq!(def.player_scope, Some(PlayerFilter::All));
-    assert_eq!(def.starting_with, Some(ControllerRef::You));
+    assert_eq!(def.starting_with, Some(ControllerRef::You.into()));
     assert!(
         !def.optional,
         "join-forces PayCost must not be optional at ability level"
@@ -70413,7 +70413,7 @@ fn parse_alliance_of_arms_emits_token_per_player() {
         def.effect
     );
     assert_eq!(def.player_scope, Some(PlayerFilter::All));
-    assert_eq!(def.starting_with, Some(ControllerRef::You));
+    assert_eq!(def.starting_with, Some(ControllerRef::You.into()));
 
     // CR 107.3i: the Token sub_ability's `count` must collapse to
     // `Variable("X")` so the upstream PayCost loop's accumulated total
@@ -70465,7 +70465,7 @@ fn parse_mana_charged_dragon_pump_body_is_not_player_scoped() {
         }
     ));
     assert_eq!(def.player_scope, Some(PlayerFilter::All));
-    assert_eq!(def.starting_with, Some(ControllerRef::You));
+    assert_eq!(def.starting_with, Some(ControllerRef::You.into()));
 
     // Inner Pump must NOT carry player_scope — the dragon is a single
     // source, not a per-player iteration. CR 113.10 + CR 608.2c.
@@ -70499,7 +70499,7 @@ fn parse_shared_trauma_emits_mill_per_player() {
         }
     ));
     assert_eq!(def.player_scope, Some(PlayerFilter::All));
-    assert_eq!(def.starting_with, Some(ControllerRef::You));
+    assert_eq!(def.starting_with, Some(ControllerRef::You.into()));
     assert!(
         !def.optional,
         "join-forces PayCost must not be optional at ability level"

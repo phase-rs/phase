@@ -3601,7 +3601,7 @@ mod tests {
             controller,
         );
         pay.player_scope = Some(PlayerFilter::All);
-        pay.starting_with = Some(ControllerRef::You);
+        pay.starting_with = Some(ControllerRef::You.into());
         // The sub_ability inherits player_scope: All from the parser; mirror
         // that so each iteration's draw is scoped per-player.
         let mut draw = draw;
