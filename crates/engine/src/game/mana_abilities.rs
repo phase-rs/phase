@@ -7465,7 +7465,7 @@ mod tests {
             event,
             GameEvent::AbilityActivated { source_id, .. } if *source_id == chimes
         )));
-        // CR 605.3a: the mana ability never used the stack; only the spell
+        // CR 605.3b: the mana ability never used the stack; only the spell
         // being paid for sits there provisionally (CR 601.2a).
         assert!(runner
             .state()
