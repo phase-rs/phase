@@ -72998,41 +72998,6 @@ fn ability_tree_has_rewritten_dig_filter(ability: &AbilityDefinition) -> bool {
             .any(ability_tree_has_rewritten_dig_filter)
 }
 
-fn ability_tree_has_rewritten_change_zone_tracked_filter(ability: &AbilityDefinition) -> bool {
-    if let Effect::ChangeZone { target, .. } = ability.effect.as_ref() {
-        if matches!(target, TargetFilter::TrackedSetFiltered { .. })
-            && find_filter_prop(target, &|prop| {
-                matches!(
-                    prop,
-                    FilterProp::Cmc { value, .. }
-                        if !value.contains_x()
-                            && !matches!(
-                                value,
-                                QuantityExpr::Ref {
-                                    qty: QuantityRef::Variable { .. }
-                                }
-                            )
-                )
-            })
-            .is_some()
-        {
-            return true;
-        }
-    }
-    ability
-        .sub_ability
-        .as_deref()
-        .is_some_and(ability_tree_has_rewritten_change_zone_tracked_filter)
-        || ability
-            .else_ability
-            .as_deref()
-            .is_some_and(ability_tree_has_rewritten_change_zone_tracked_filter)
-        || ability
-            .mode_abilities
-            .iter()
-            .any(ability_tree_has_rewritten_change_zone_tracked_filter)
-}
-
 #[test]
 fn where_x_rewrites_ptcomparison_destroy_target_go_shintai_hidden_cruelty() {
     let ability = parse_effect_chain(
@@ -73122,26 +73087,6 @@ fn where_x_rewrites_dig_filter_hatchery_spider() {
     );
 }
 
-#[test]
-fn where_x_rewrites_tracked_set_filtered_change_zone_keldon_flamesage() {
-    let parsed = parse_oracle_text(
-        "Enlist\nWhenever this creature attacks, look at the top X cards of your library, where X is this creature's power. You may exile an instant or sorcery card with mana value X or less from among them. Put the rest on the bottom of your library in a random order. You may cast the exiled card without paying its mana cost.",
-        "Keldon Flamesage",
-        &["Enlist".to_string()],
-        &["Creature".to_string()],
-        &["Human".to_string(), "Shaman".to_string()],
-    );
-    assert!(
-        parsed
-            .triggers
-            .iter()
-            .filter_map(|trigger| trigger.execute.as_deref())
-            .any(ability_tree_has_rewritten_change_zone_tracked_filter),
-        "expected Keldon Flamesage tracked-set ChangeZone filter to bind where-X, got {:?}",
-        parsed.triggers
-    );
-}
-
 /// Find the `TargetFilter` of the first `Effect::CastFromZone` reachable from
 /// `ability` via `sub_ability`/`else_ability`/`mode_abilities`.
 fn find_cast_from_zone_target(ability: &AbilityDefinition) -> Option<&TargetFilter> {
@@ -73166,42 +73111,512 @@ fn find_cast_from_zone_target(ability: &AbilityDefinition) -> Option<&TargetFilt
         })
 }
 
-/// CR 406.6 + CR 607.2a anti-regression guard (issue #4792 Blocker 1): a
-/// singular "the exiled card" anaphor must keep binding to the SAME-CHAIN
-/// `TrackedSet{0}` sentinel — not durable `ExiledBySource` — when an earlier
-/// clause in the SAME resolution chain already produced the exile. Keldon
-/// Flamesage's "look at the top X ... exile ... You may cast the exiled
-/// card" is entirely one chain (one triggered ability, one resolution), so
-/// `chain_prior_publishers` must gate `resolve_singular_exiled_card_target`
-/// back to its pre-existing `TrackedSet{0}` binding.
-#[test]
-fn keldon_flamesage_cast_target_stays_tracked_set_after_exiled_by_source_fix() {
-    let parsed = parse_oracle_text(
-        "Enlist\nWhenever this creature attacks, look at the top X cards of your library, where X is this creature's power. You may exile an instant or sorcery card with mana value X or less from among them. Put the rest on the bottom of your library in a random order. You may cast the exiled card without paying its mana cost.",
+const KELDON_FLAMESAGE: &str = "Enlist\nWhenever this creature attacks, look at the top X cards of your library, where X is this creature's power. You may exile an instant or sorcery card with mana value X or less from among them. Put the rest on the bottom of your library in a random order. You may cast the exiled card without paying its mana cost.";
+
+fn parse_keldon_flamesage() -> ParsedAbilities {
+    parse_oracle_text(
+        KELDON_FLAMESAGE,
         "Keldon Flamesage",
         &["Enlist".to_string()],
         &["Creature".to_string()],
         &["Human".to_string(), "Shaman".to_string()],
+    )
+}
+
+/// CR 202.3 + CR 107.3i: Keldon Flamesage's "mana value X or less" binds the
+/// where-X power on the fused look `Dig`'s kept-card filter (the exile from
+/// among them is the Dig's own selection).
+#[test]
+fn where_x_rewrites_dig_filter_keldon_flamesage() {
+    let parsed = parse_keldon_flamesage();
+    let execute = parsed
+        .triggers
+        .iter()
+        .find_map(|trigger| trigger.execute.as_deref())
+        .expect("Keldon Flamesage has an attack trigger");
+    let Effect::Dig {
+        destination,
+        filter,
+        ..
+    } = &*execute.effect
+    else {
+        panic!("expected the fused Dig head, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        *destination,
+        Some(Zone::Exile),
+        "reach guard: fused exile keep"
     );
-    let target = parsed
+    assert!(
+        find_filter_prop(filter, &|prop| matches!(
+            prop,
+            FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Source,
+                        ..
+                    }
+                },
+            }
+        ))
+        .is_some(),
+        "expected the Dig filter to bind mana value X or less to the source's power, got {filter:?}"
+    );
+}
+
+/// CR 608.2c: "the exiled card" names the card the look `Dig` kept ("exile …
+/// from among them"), so the cast reads the Dig's kept selection through
+/// `ParentTarget` directly under the fused Dig — not the chain tracked set the
+/// pre-fusion mass exile published.
+#[test]
+fn keldon_flamesage_cast_target_is_the_fused_dig_kept_card() {
+    let parsed = parse_keldon_flamesage();
+    let execute = parsed
+        .triggers
+        .iter()
+        .find_map(|trigger| trigger.execute.as_deref())
+        .expect("Keldon Flamesage has an attack trigger");
+    assert!(
+        matches!(
+            &*execute.effect,
+            Effect::Dig {
+                destination: Some(Zone::Exile),
+                ..
+            }
+        ),
+        "reach guard: the fused Dig head, got {:?}",
+        execute.effect
+    );
+    let cast = execute
+        .sub_ability
+        .as_deref()
+        .expect("the cast follows the fused Dig");
+    assert!(
+        matches!(
+            &*cast.effect,
+            Effect::CastFromZone {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "expected CastFromZone{{ParentTarget}} under the fused Dig, got {:?}",
+        cast.effect
+    );
+    assert!(cast.optional, "\"you may cast\" stays optional");
+}
+
+/// CR 701.20e + CR 701.13a + CR 608.2c (issue #11858): The Key to the Vault's
+/// "You may exile a nonland card from among them" is the look's own kept
+/// selection. The following "Put the rest on the bottom … in a random order"
+/// routes the remainder, and "the exiled card" is the kept card.
+#[test]
+fn key_to_the_vault_exile_from_among_fuses_into_the_look_dig() {
+    let parsed = parse_oracle_text(
+        "Whenever equipped creature deals combat damage to a player, look at that many cards from the top of your library. You may exile a nonland card from among them. Put the rest on the bottom of your library in a random order. You may cast the exiled card without paying its mana cost.\nEquip {2}{U}",
+        "The Key to the Vault",
+        &["Equip".to_string()],
+        &["Artifact".to_string()],
+        &["Equipment".to_string()],
+    );
+    let execute = parsed
+        .triggers
+        .iter()
+        .find_map(|trigger| trigger.execute.as_deref())
+        .expect("The Key to the Vault has a combat-damage trigger");
+    let Effect::Dig {
+        destination,
+        keep_count,
+        up_to,
+        filter,
+        rest_destination,
+        rest_order,
+        rest_split_top_count,
+        ..
+    } = &*execute.effect
+    else {
+        panic!("expected the fused Dig head, got {:?}", execute.effect);
+    };
+    assert_eq!(*destination, Some(Zone::Exile));
+    assert_eq!(*keep_count, Some(1));
+    assert!(*up_to, "\"you may exile\" admits keeping nothing");
+    assert!(
+        matches!(
+            filter,
+            TargetFilter::Typed(typed)
+                if typed.type_filters
+                    == vec![TypeFilter::Card, TypeFilter::Non(Box::new(TypeFilter::Land))]
+        ),
+        "the pick is restricted to a nonland card, got {filter:?}"
+    );
+    assert_eq!(*rest_destination, Some(Zone::Library));
+    assert_eq!(*rest_order, DigRestOrder::Random);
+    assert_eq!(*rest_split_top_count, None, "the rest go to the bottom");
+    let effects = collect_chain_effects(execute);
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [
+                Effect::Dig { .. },
+                Effect::CastFromZone {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ]
+        ),
+        "no sibling exile or placement may remain after the fusion, got {effects:?}"
+    );
+}
+
+/// CR 608.2c (F1): a same-clause "and put the rest on the bottom … in a random
+/// order" after the exile-from-among keep routes the remainder on the fused
+/// Dig (Duelist's Flame's granted trigger).
+#[test]
+fn duelists_flame_same_clause_rest_routes_on_the_fused_dig() {
+    let parsed = parse_oracle_text(
+        "Until end of turn, target blocked creature you control gets +X/+0 and gains trample and \"Whenever this creature deals combat damage to a player, look at that many cards from the top of your library. Exile up to one nonland card from among them and put the rest on the bottom of your library in a random order. You may cast the exiled card without paying its mana cost.\"",
+        "Duelist's Flame",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = &*parsed.abilities[0].effect
+    else {
+        panic!(
+            "expected the granting GenericEffect, got {:?}",
+            parsed.abilities[0].effect
+        );
+    };
+    let execute = static_abilities
+        .iter()
+        .flat_map(|static_def| static_def.modifications.iter())
+        .find_map(|modification| match modification {
+            ContinuousModification::GrantTrigger { trigger } => trigger.execute.as_deref(),
+            _ => None,
+        })
+        .expect("Duelist's Flame grants a combat-damage trigger");
+    let effects = collect_chain_effects(execute);
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [
+                Effect::Dig {
+                    destination: Some(Zone::Exile),
+                    keep_count: Some(1),
+                    up_to: true,
+                    rest_destination: Some(Zone::Library),
+                    rest_order: DigRestOrder::Random,
+                    ..
+                },
+                Effect::CastFromZone {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ]
+        ),
+        "expected the fused Dig with a random-bottom rest, then the cast, got {effects:?}"
+    );
+}
+
+/// CR 401.4 + CR 608.2c (F3): a remainder split of a library the controller
+/// may not own fails closed: `split_rest_pile_or_park` would hand the
+/// arrangement to that library's owner, but a card's "in any order" is its
+/// controller's instruction (Sealed Fate ruling: "The controller of this spell
+/// decides the order of the cards on the library."). The paired positive is
+/// Ancestral Knowledge, whose all-top split reads its controller's own library.
+#[test]
+fn rest_split_in_a_library_the_controller_may_not_own_fails_closed() {
+    fn is_split_receipt(node: &AbilityDefinition) -> bool {
+        matches!(
+            &*node.effect,
+            Effect::Unimplemented { name, .. } if name == "dig_rest_split_unsupported_shape"
+        )
+    }
+
+    // Positive: the split path is reached for a self library.
+    let ancestral = parse_oracle_text(
+        "Cumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nWhen this enchantment enters, look at the top ten cards of your library, then exile any number of them and put the rest back on top of your library in any order.\nWhen this enchantment leaves the battlefield, shuffle your library.",
+        "Ancestral Knowledge",
+        &["Cumulative upkeep".to_string()],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let ancestral_dig = ancestral
         .triggers
         .iter()
         .filter_map(|trigger| trigger.execute.as_deref())
-        .find_map(find_cast_from_zone_target);
-    // CR 608.2c + CR 607.2a: still the same-chain sentinel (id 0), never durable
-    // `ExiledBySource` — but narrowed to the members the same-chain exile
-    // stamped `Exiled`.
+        .find(|execute| matches!(&*execute.effect, Effect::Dig { .. }))
+        .expect("Ancestral Knowledge's ETB looks at its library");
     assert!(
         matches!(
-            target,
-            Some(TargetFilter::TrackedSetFiltered {
-                id,
-                caused_by: Some(ThisWayCause::Exiled),
+            &*ancestral_dig.effect,
+            Effect::Dig {
+                player: TargetFilter::Controller,
+                destination: Some(Zone::Exile),
+                rest_split_top_count: Some(QuantityExpr::Fixed { value: 10 }),
                 ..
-            }) if id.0 == 0
+            }
         ),
-        "Keldon Flamesage's same-chain exile must keep the CastFromZone anaphor on the \
-         chain-local tracked-set sentinel (exiled members), got {target:?}"
+        "expected the self-library all-top split, got {:?}",
+        ancestral_dig.effect
+    );
+
+    for (text, name, keywords, types) in [
+        (
+            "Whenever an opponent shuffles their library, you may look at the top two cards of that library. You may exile one of those cards. Then put the rest on top of that library in any order.",
+            "Psychic Surgery",
+            &[][..],
+            "Enchantment",
+        ),
+        (
+            "Look at the top X cards of target opponent's library. Exile one of those cards and put the rest back on top of that player's library in any order.",
+            "Sealed Fate",
+            &[][..],
+            "Sorcery",
+        ),
+        (
+            "Look at the top three cards of target player's library. Exile any number of those cards, then put the rest back in any order.\nTransmute {1}{B}{B} ({1}{B}{B}, Discard this card: Search your library for a card with the same mana value as this card, reveal it, put it into your hand, then shuffle. Transmute only as a sorcery.)",
+            "Dimir Machinations",
+            &["Transmute".to_string()][..],
+            "Sorcery",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, keywords, &[types.to_string()], &[]);
+        let bodies: Vec<&AbilityDefinition> = parsed
+            .abilities
+            .iter()
+            .chain(
+                parsed
+                    .triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.execute.as_deref()),
+            )
+            .collect();
+        assert!(
+            bodies
+                .iter()
+                .any(|body| any_ability_node(body, &is_split_receipt)),
+            "{name}: expected the dig_rest_split_unsupported_shape receipt, got {bodies:?}"
+        );
+        assert!(
+            !bodies.iter().any(|body| any_ability_node(body, &|node| matches!(
+                &*node.effect,
+                Effect::Dig { .. }
+            ))),
+            "{name}: the receipt replaces the look Dig, got {bodies:?}"
+        );
+    }
+}
+
+/// CR 701.20e + CR 608.2c: Dubious Challenge's fused Dig leaves the cards it
+/// does not exile in the library (ruling: "The cards that you look at but
+/// don't exile never leave your library.").
+#[test]
+fn dubious_challenge_fused_dig_leaves_the_unexiled_cards_in_the_library() {
+    let parsed = parse_oracle_text(
+        "Look at the top ten cards of your library, exile up to two creature cards from among them, then shuffle. Target opponent may choose one of the exiled cards and put it onto the battlefield under their control. Put the rest onto the battlefield under your control.",
+        "Dubious Challenge",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let head = parsed
+        .abilities
+        .first()
+        .expect("Dubious Challenge has a spell body");
+    assert!(
+        matches!(
+            &*head.effect,
+            Effect::Dig {
+                destination: Some(Zone::Exile),
+                keep_count: Some(2),
+                up_to: true,
+                rest_remainder: DigRestRemainder::StayInLibrary,
+                ..
+            }
+        ),
+        "expected the fused up-to-two exile keep with a silent remainder, got {:?}",
+        head.effect
+    );
+}
+
+/// CR 608.2c: the exile-from-among gate is all-consuming, so a selection that
+/// is not the player's free pick from the looked-at cards is never fused:
+/// Orcish Librarian exiles four "at random", and The Celestial Toymaker exiles
+/// "in a face-down pile". The paired positive is Thoughtpicker Witch, whose
+/// "exile one of them" is fused (mandatory, the other stays in place).
+#[test]
+fn exile_from_among_gate_rejects_selections_that_are_not_a_free_pick() {
+    fn has_fused_exile_dig(def: &AbilityDefinition) -> bool {
+        any_ability_node(def, &|node| {
+            matches!(
+                &*node.effect,
+                Effect::Dig {
+                    destination: Some(Zone::Exile),
+                    ..
+                }
+            )
+        })
+    }
+    // Reach guard: the gate runs only behind a `Dig` antecedent, so each
+    // negative first proves its look still lowers to a fully parsed `Dig`.
+    fn assert_parsed_dig(def: &AbilityDefinition, card: &str) {
+        assert!(
+            any_ability_node(def, &|node| matches!(&*node.effect, Effect::Dig { .. })),
+            "reach guard: {card}'s look lowers to a Dig, got {def:?}"
+        );
+        assert!(
+            !any_ability_node(def, &|node| matches!(
+                &*node.effect,
+                Effect::Unimplemented { .. }
+            )),
+            "reach guard: {card}'s body has no Unimplemented node, got {def:?}"
+        );
+    }
+
+    let thoughtpicker = parse_oracle_text(
+        "{1}, Sacrifice a creature: Look at the top two cards of target opponent's library, then exile one of them.",
+        "Thoughtpicker Witch",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let activated = thoughtpicker
+        .abilities
+        .first()
+        .expect("Thoughtpicker Witch has an activated ability");
+    assert!(
+        matches!(
+            &*activated.effect,
+            Effect::Dig {
+                destination: Some(Zone::Exile),
+                keep_count: Some(1),
+                up_to: false,
+                rest_remainder: DigRestRemainder::StayInLibrary,
+                ..
+            }
+        ),
+        "positive: Thoughtpicker's exile one of them is the Dig's keep, got {:?}",
+        activated.effect
+    );
+
+    let librarian = parse_oracle_text(
+        "{R}, {T}: Look at the top eight cards of your library. Exile four of them at random, then put the rest on top of your library in any order.",
+        "Orcish Librarian",
+        &[],
+        &["Creature".to_string()],
+        &["Orc".to_string()],
+    );
+    assert_parsed_dig(
+        librarian
+            .abilities
+            .first()
+            .expect("Orcish Librarian has an activated ability"),
+        "Orcish Librarian",
+    );
+    assert!(
+        !librarian.abilities.iter().any(has_fused_exile_dig),
+        "Orcish Librarian's random exile is not a player pick, got {:?}",
+        librarian.abilities
+    );
+
+    let toymaker = parse_oracle_text(
+        "Whenever The Celestial Toymaker attacks, look at the top three cards of your library. Exile any number of them in a face-down pile and the rest in a face-up pile. Defending player chooses one of those piles. Put that pile into your hand.\nAt the beginning of each end step, each opponent loses 2 life for each spell or ability that caused one or more players to guess or to group cards or permanents into a pile this turn.",
+        "The Celestial Toymaker",
+        &[],
+        &["Creature".to_string()],
+        &["Rogue".to_string(), "Artificer".to_string()],
+    );
+    assert_parsed_dig(
+        toymaker
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("The Celestial Toymaker has an attack trigger"),
+        "The Celestial Toymaker",
+    );
+    assert!(
+        !toymaker
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .any(has_fused_exile_dig),
+        "The Celestial Toymaker's pile split is not fused, got {:?}",
+        toymaker.triggers
+    );
+}
+
+/// CR 406.3 + CR 701.20e: the face-down exile class keeps its own lowering
+/// (the Dig keep plus the chained conceal); the exile-from-among gate does not
+/// take it over.
+#[test]
+fn face_down_exile_from_among_keeps_its_conceal_lowering() {
+    let black_cat = parse_oracle_text(
+        "When Black Cat enters, look at the top nine cards of target opponent's library, exile two of them face down, then put the rest on the bottom of their library in a random order. You may play the exiled cards for as long as they remain exiled. Mana of any type can be spent to cast spells this way.",
+        "Black Cat, Cunning Thief",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Rogue".to_string(), "Villain".to_string()],
+    );
+    let discover = parse_oracle_text(
+        "Look at the top five cards of your library. Exile one of them face down and put the rest on the bottom of your library in a random order. You may cast the exiled card without paying its mana cost if it's an instant spell with mana value 2 or less. If you don't, put that card into your hand.",
+        "Discover the Impossible",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let heads = [
+        (
+            "Black Cat",
+            black_cat
+                .triggers
+                .iter()
+                .find_map(|trigger| trigger.execute.as_deref()),
+        ),
+        ("Discover the Impossible", discover.abilities.first()),
+    ];
+    for (name, head) in heads {
+        let head = head.unwrap_or_else(|| panic!("{name} has a body"));
+        assert!(
+            matches!(
+                &*head.effect,
+                Effect::Dig {
+                    destination: Some(Zone::Exile),
+                    ..
+                }
+            ),
+            "{name}: expected the face-down Dig keep, got {:?}",
+            head.effect
+        );
+        let conceal = head
+            .sub_ability
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: the conceal follows the Dig"));
+        assert!(
+            matches!(&*conceal.effect, Effect::HideawayConceal { .. }),
+            "{name}: expected the face-down conceal, got {:?}",
+            conceal.effect
+        );
+    }
+}
+
+/// CR 401.4 + CR 608.2c (F2): the standalone "put the rest …" library position
+/// is classified on the text after "the rest"; "back" names the top.
+#[test]
+fn put_rest_library_position_reads_the_tail_after_the_rest() {
+    assert_eq!(
+        parse_put_rest_library_position("then put the rest back in any order"),
+        Some(LibraryPosition::Top)
+    );
+    assert_eq!(
+        parse_put_rest_library_position("put the rest on the bottom of your library"),
+        Some(LibraryPosition::Bottom)
+    );
+    assert_eq!(
+        parse_put_rest_library_position("put them back in any order"),
+        None
     );
 }
 
@@ -83211,9 +83626,12 @@ fn chunk_level_you_may_have_keeps_the_may_with_the_controller() {
             .find_map(|t| t.execute.as_deref())
             .expect("Psychic Surgery has a shuffles trigger");
         assert!(node.optional, "reach-guard: the clause carries a may");
+        // CR 401.4 + CR 608.2c: the trigger body was reached and lowered; its
+        // rest split in the opponent's library fails closed (see
+        // `unsupported_rest_split`).
         assert!(
-            matches!(&*node.effect, Effect::Dig { player, .. } if *player == TargetFilter::ParentTargetOwner),
-            "reach-guard: expected Dig{{player: ParentTargetOwner}}, got {:?}",
+            matches!(&*node.effect, Effect::Unimplemented { name, .. } if name == "dig_rest_split_unsupported_shape"),
+            "reach-guard: expected the dig_rest_split_unsupported_shape receipt, got {:?}",
             node.effect
         );
         assert_eq!(
