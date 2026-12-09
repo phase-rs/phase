@@ -8,9 +8,9 @@
 //! `card_floor::MulliganCardFloor`, the single process-level authority, whose
 //! `ForceKeep` outranks every verdict below.
 //!
-//! CR 103.5: under the London mulligan every redraw is a full seven-card hand
-//! (the bottoming comes after the keep), so the land floor below applies to the
-//! drawn hand at every mulligan depth. A one-land seven stays one land after
+//! CR 103.5: every mulligan draws a full starting-size hand before any cards go
+//! on the bottom, so the land floor below applies to the drawn hand at every
+//! mulligan depth. A one-land seven stays one land after
 //! bottoming and leaves the AI stuck on lands for the whole game.
 //!
 //! Outcomes are translated into structured `MulliganScore` verdicts:
@@ -96,7 +96,9 @@ struct LandMana {
 enum SpellFaceRole {
     /// Any spell face.
     AnySpell,
-    /// A nonland permanent with a renewable mana ability (dork or rock).
+    /// A nonland permanent with a renewable mana ability (dork or rock). A
+    /// one-shot source (Lotus Petal) is not a standing source and cannot stand in
+    /// for a land.
     ManaSource,
 }
 
@@ -104,7 +106,12 @@ impl SpellFaceRole {
     fn admits(self, core_types: &[CoreType], abilities: &[AbilityDefinition]) -> bool {
         match self {
             SpellFaceRole::AnySpell => true,
-            SpellFaceRole::ManaSource => is_mana_dork_parts(core_types, abilities),
+            SpellFaceRole::ManaSource => {
+                is_mana_dork_parts(core_types, abilities)
+                    && abilities
+                        .iter()
+                        .any(engine::game::mana_abilities::is_renewable_mana_ability)
+            }
         }
     }
 }
@@ -425,7 +432,10 @@ fn spell_face_is_castable(
     role: SpellFaceRole,
     land_mana: &LandMana,
 ) -> bool {
+    // CR 202.1b + CR 118.6: a card with no mana cost has an unpayable cost and
+    // cannot be cast for it (Living End, Ancestral Vision), so it is not a play.
     if core_types.contains(&CoreType::Land)
+        || matches!(mana_cost, ManaCost::NoCost)
         || mana_cost.mana_value() > max_mana_value
         || !role.admits(core_types, abilities)
     {
@@ -922,31 +932,86 @@ mod tests {
         assert_eq!(reason_kind(&score), "hand_has_land_range");
     }
 
-    /// Canonical tap-for-mana ability (mana dork / mana rock shape).
-    fn tap_for_mana_ability() -> AbilityDefinition {
-        use engine::types::ability::{
-            AbilityCost, AbilityKind, Effect, ManaContribution, ManaProduction,
-        };
+    use engine::types::ability::{
+        AbilityCost, AbilityKind, Effect, ManaContribution, ManaProduction, QuantityExpr,
+        SacrificeCost, TargetFilter,
+    };
+    use engine::types::mana::ManaColor;
+
+    fn mana_ability(produced: ManaProduction, cost: AbilityCost) -> AbilityDefinition {
         let mut ability = AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Mana {
-                produced: ManaProduction::Fixed {
-                    colors: Vec::new(),
-                    contribution: ManaContribution::Base,
-                },
+                produced,
                 restrictions: Vec::new(),
                 grants: Vec::new(),
                 expiry: None,
                 target: None,
             },
         );
-        ability.cost = Some(AbilityCost::Tap);
+        ability.cost = Some(cost);
         ability
     }
 
-    fn give_mana_ability(state: &mut GameState, object_id: ObjectId) {
+    /// Llanowar Elves: "{T}: Add {G}."
+    fn llanowar_elves_ability() -> AbilityDefinition {
+        mana_ability(
+            ManaProduction::Fixed {
+                colors: vec![ManaColor::Green],
+                contribution: ManaContribution::Base,
+            },
+            AbilityCost::Tap,
+        )
+    }
+
+    /// Sol Ring: "{T}: Add {C}{C}."
+    fn sol_ring_ability() -> AbilityDefinition {
+        mana_ability(
+            ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { value: 2 },
+            },
+            AbilityCost::Tap,
+        )
+    }
+
+    /// Lotus Petal: "{T}, Sacrifice this artifact: Add one mana of any color."
+    fn lotus_petal_ability() -> AbilityDefinition {
+        mana_ability(
+            ManaProduction::AnyOneColor {
+                count: QuantityExpr::Fixed { value: 1 },
+                color_options: vec![
+                    ManaColor::White,
+                    ManaColor::Blue,
+                    ManaColor::Black,
+                    ManaColor::Red,
+                    ManaColor::Green,
+                ],
+                contribution: ManaContribution::Base,
+            },
+            AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+                ],
+            },
+        )
+    }
+
+    fn give_ability(state: &mut GameState, object_id: ObjectId, ability: AbilityDefinition) {
         let object = state.objects.get_mut(&object_id).expect("hand card");
-        std::sync::Arc::make_mut(&mut object.abilities).push(tap_for_mana_ability());
+        std::sync::Arc::make_mut(&mut object.abilities).push(ability);
+    }
+
+    fn artifact(name: &str, generic: u32) -> HandCard {
+        HandCard {
+            name: name.to_string(),
+            core_types: vec![CoreType::Artifact],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: Vec::new(),
+                generic,
+            },
+        }
     }
 
     fn on_mulligan_step(state: &mut GameState, free_first_mulligan: bool) {
@@ -957,10 +1022,10 @@ mod tests {
         };
     }
 
-    /// Forest, Forest, a {G} mana dork, and four green four-drops.
+    /// Forest, Forest, Llanowar Elves, and four green four-drops.
     fn two_forests_and_a_dork() -> GameState {
         let mut cards = vec![land("Forest 1", "Forest"), land("Forest 2", "Forest")];
-        cards.push(spell_cheap("Mana Dork", ManaCostShard::Green));
+        cards.push(spell_cheap("Llanowar Elves", ManaCostShard::Green));
         for i in 0..4 {
             cards.push(spell_costing(
                 &format!("Four Drop {i}"),
@@ -970,7 +1035,7 @@ mod tests {
         }
         let mut state = setup_game(cards);
         let dork = state.players[0].hand[2];
-        give_mana_ability(&mut state, dork);
+        give_ability(&mut state, dork, llanowar_elves_ability());
         state
     }
 
@@ -1009,17 +1074,9 @@ mod tests {
 
     #[test]
     fn lenient_branch_counts_a_castable_mana_rock_toward_the_land_floor() {
-        // One Mountain plus a one-mana colorless rock: two mana sources.
+        // One Mountain plus Sol Ring: two mana sources.
         let mut cards = vec![land("Mountain", "Mountain")];
-        cards.push(HandCard {
-            name: "Mana Rock".to_string(),
-            core_types: vec![CoreType::Artifact],
-            subtypes: Vec::new(),
-            mana_cost: ManaCost::Cost {
-                shards: Vec::new(),
-                generic: 1,
-            },
-        });
+        cards.push(artifact("Sol Ring", 1));
         for i in 0..5 {
             cards.push(spell_costing(
                 &format!("Three Drop {i}"),
@@ -1035,7 +1092,7 @@ mod tests {
             "hand_lenient_reject"
         );
         let rock = state.players[0].hand[1];
-        give_mana_ability(&mut state, rock);
+        give_ability(&mut state, rock, sol_ring_ability());
         assert_eq!(
             reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
             "hand_lenient_after_mulligans"
@@ -1044,11 +1101,12 @@ mod tests {
 
     #[test]
     fn a_land_source_mdfc_is_not_also_the_cheap_play() {
-        // Mountain + a spell-front / land-back MDFC: two land sources only if
-        // the MDFC is played as a land, so its {R} front is not a cheap play.
+        // Mountain + Spikefield Hazard // Spikefield Cave ({R} instant / land):
+        // two land sources only if the MDFC is played as a land, so its {R}
+        // front is not a cheap play.
         let mut cards = vec![
             land("Mountain", "Mountain"),
-            spell_cheap("Modal Bolt", ManaCostShard::Red),
+            spell_cheap("Spikefield Hazard", ManaCostShard::Red),
         ];
         for i in 0..5 {
             cards.push(spell_costing(
@@ -1072,13 +1130,14 @@ mod tests {
 
     #[test]
     fn an_mdfc_back_face_can_be_the_cheap_play() {
-        // Two Mountains, an MDFC whose front costs four and whose back face costs
-        // two, and three-drops: on the draw the back face is the one cheap play.
+        // Two Mountains, Toralf, God of Fury ({2}{R}{R}) // Toralf's Hammer
+        // ({1}{R} artifact), and three-drops: on the draw the back face is the
+        // one cheap play.
         let mut cards = vec![
             land("Mountain 1", "Mountain"),
             land("Mountain 2", "Mountain"),
         ];
-        cards.push(spell_costing("Modal God", ManaCostShard::Red, 3));
+        cards.push(spell_costing("Toralf, God of Fury", ManaCostShard::Red, 3));
         for i in 0..4 {
             cards.push(spell_costing(
                 &format!("Three Drop {i}"),
@@ -1124,6 +1183,75 @@ mod tests {
         assert_eq!(
             reason_kind(&evaluate(&state, TurnOrder::OnPlay, 1)),
             "hand_has_land_range"
+        );
+    }
+
+    #[test]
+    fn a_one_shot_mana_source_does_not_stand_in_for_a_land() {
+        // Lotus Petal is spent when used, so it is no third source and does not
+        // lift a one-lander over the floor.
+        let mut two_lands = vec![land("Forest 1", "Forest"), land("Forest 2", "Forest")];
+        two_lands.push(artifact("Lotus Petal", 0));
+        for i in 0..4 {
+            two_lands.push(spell_costing(
+                &format!("Four Drop {i}"),
+                ManaCostShard::Green,
+                3,
+            ));
+        }
+        let mut state = setup_game(two_lands);
+        let petal = state.players[0].hand[2];
+        give_ability(&mut state, petal, lotus_petal_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 0)),
+            "hand_two_lands_no_cheap_plays"
+        );
+
+        let mut one_land = vec![land("Forest", "Forest"), artifact("Lotus Petal", 0)];
+        for i in 0..5 {
+            one_land.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Green,
+                2,
+            ));
+        }
+        let mut state = setup_game(one_land);
+        let petal = state.players[0].hand[1];
+        give_ability(&mut state, petal, lotus_petal_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
+            "hand_lenient_reject"
+        );
+        // Reach guard: the same artifact with Sol Ring's renewable ability lifts it.
+        give_ability(&mut state, petal, sol_ring_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
+            "hand_lenient_after_mulligans"
+        );
+    }
+
+    #[test]
+    fn a_card_without_a_mana_cost_is_not_a_cheap_play() {
+        // Living End has no mana cost (suspend only), so its mana value of zero
+        // does not make it a turn-one play.
+        let mut cards = vec![land("Swamp 1", "Swamp"), land("Swamp 2", "Swamp")];
+        cards.push(HandCard {
+            name: "Living End".to_string(),
+            core_types: vec![CoreType::Sorcery],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::NoCost,
+        });
+        for i in 0..4 {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Black,
+                2,
+            ));
+        }
+        let state = setup_game(cards);
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_two_lands_no_cheap_plays"
         );
     }
 }

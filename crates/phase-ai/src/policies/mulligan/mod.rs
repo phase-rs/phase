@@ -209,8 +209,9 @@ fn is_normal_opening_hand_action(action: &GameAction, hand: &[ObjectId]) -> bool
 }
 
 /// Whether the player under consideration is on the play or on the draw this
-/// game. Derived from `GameState::current_starting_player` at call time —
-/// `OnPlay` when the mulliganing player started the game, otherwise `OnDraw`.
+/// game. Derived by [`turn_order_for`]: `OnPlay` only for the starting side
+/// where CR 103.8a/b skips its first draw; every seat in other multiplayer
+/// games is `OnDraw` (CR 103.8c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnOrder {
     OnPlay,
