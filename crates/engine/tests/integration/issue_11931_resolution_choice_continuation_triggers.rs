@@ -611,7 +611,13 @@ fn victimize_devour_answer_collects_entry_counter_observer_once() {
         .expect("reach: Spike Feeder's two +1/+1 counters are put during the Devour answer");
     assert!(feeder_entered < feeder_counters);
 
-    settle(&mut runner, ascendancy);
+    let (_, ascendancy_triggers) = settle(&mut runner, ascendancy);
+    // CR 603.2c: two counter events (Elder's three, Feeder's two), so two
+    // Simic Ascendancy triggers wait on the stack together, not one worth five.
+    assert_eq!(
+        ascendancy_triggers, 2,
+        "one Simic Ascendancy trigger per counter event"
+    );
     let state = runner.state();
     assert_settled(state);
     assert_eq!(state.objects[&bears_a].zone, Zone::Graveyard);
@@ -629,7 +635,7 @@ fn victimize_devour_answer_collects_entry_counter_observer_once() {
             &CounterType::Generic("growth".to_string())
         ),
         5,
-        "CR 603.2c: one Simic Ascendancy trigger per counter event (3 + 2)"
+        "the two triggers add 3 + 2 growth counters"
     );
 }
 
