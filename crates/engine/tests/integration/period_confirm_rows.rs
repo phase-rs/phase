@@ -17620,3 +17620,228 @@ fn a_standing_passing_mode_keeps_the_take_batched_and_survives_it() {
         );
     }
 }
+
+/// Geist of Saint Traft, Mirror-Style Master and Tilonalli's Summoner, printed, from MTGJSON.
+fn tokens_made_attacking_cards() -> &'static CardDatabase {
+    static DB: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tokens_made_attacking_atomic.json");
+        CardDatabase::from_mtgjson(&path).expect("parse the printed token makers")
+    })
+}
+
+/// [`charger_board_on`] with each of `companions` on P0's battlefield, able to attack; the
+/// Charger and the companions.
+fn charger_beside(
+    seats: u8,
+    companions: &[&str],
+    mode: LoopDetectionMode,
+) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("card db");
+    let atomic = tokens_made_attacking_cards();
+    let (mut runner, charger) = charger_board_on(seats, 7, true, &[], LoopDetectionMode::Off, db);
+    let state = runner.state_mut();
+    let before = state.turn_number.saturating_sub(1);
+    let ids = companions
+        .iter()
+        .map(|name| {
+            let source = if atomic.get_face_by_name(name).is_some() {
+                atomic
+            } else {
+                db
+            };
+            let id = place(state, P0, name, source);
+            let object = state.objects.get_mut(&id).expect("companion");
+            object.entered_battlefield_turn = Some(before);
+            object.summoning_sick = false;
+            id
+        })
+        .collect();
+    state.loop_detection = mode;
+    (runner, charger, ids)
+}
+
+/// The Charger drive with `companions` attacking P1 beside it, a token entering attacking sent at
+/// `entry`, and each optional effect of a source in `declined` declined.
+fn charger_beside_action(
+    state: &GameState,
+    charger: ObjectId,
+    companions: &[ObjectId],
+    entry: PlayerId,
+    declined: &[ObjectId],
+) -> GameAction {
+    match &state.waiting_for {
+        WaitingFor::DeclareAttackers { player, .. } if *player == P0 => {
+            GameAction::DeclareAttackers {
+                attacks: std::iter::once(charger)
+                    .chain(companions.iter().copied())
+                    .map(|id| (id, AttackTarget::Player(P1)))
+                    .collect(),
+                bands: vec![],
+            }
+        }
+        WaitingFor::EntryAttackTargetChoice { .. } => GameAction::ChooseEntryAttackTarget {
+            target: AttackTarget::Player(entry),
+        },
+        WaitingFor::OptionalEffectChoice { source_id, .. } => GameAction::DecideOptionalEffect {
+            accept: !declined.contains(source_id),
+        },
+        _ => charger_action(state, charger, true),
+    }
+}
+
+/// [`charger_beside`] on two seats played by hand, each combat a period ending at the Charger's
+/// trigger, with the optional effects of the companions named in `declines` declined.
+fn charger_beside_hand(
+    companions: &'static [&'static str],
+    declines: &'static [&'static str],
+) -> impl Fn(LoopDetectionMode) -> HandBoard {
+    move |mode| {
+        let (runner, charger, ids) = charger_beside(2, companions, mode);
+        let declined: Vec<ObjectId> = companions
+            .iter()
+            .zip(&ids)
+            .filter(|(name, _)| declines.contains(name))
+            .map(|(_, id)| *id)
+            .collect();
+        HandBoard {
+            runner,
+            step: Box::new(move |runner| {
+                let action = charger_beside_action(runner.state(), charger, &ids, P1, &declined);
+                runner.act(action).map(drop)
+            }),
+            window: charger_trigger_top,
+            periods: Box::new(combats_begun),
+        }
+    }
+}
+
+/// The Charger's trigger-top frames of combats 2, 3 and 4 on [`charger_beside`], each token
+/// entering attacking in combat `n` sent at `entry(n)`.
+fn charger_beside_frames(
+    seats: u8,
+    companions: &[&str],
+    entry: fn(u32) -> PlayerId,
+) -> Vec<GameState> {
+    let (mut runner, charger, ids) = charger_beside(seats, companions, LoopDetectionMode::Off);
+    let mut frames = Vec::new();
+    for _ in 0..4000 {
+        let state = runner.state();
+        if charger_trigger_top(state) && combats_begun(state) == frames.len() as u32 + 2 {
+            frames.push(state.clone());
+            if frames.len() == 3 {
+                return frames;
+            }
+        }
+        let action = charger_beside_action(state, charger, &ids, entry(combats_begun(state)), &[]);
+        act(&mut runner, action);
+    }
+    panic!("the Charger drive did not reach combat 4's trigger");
+}
+
+fn frames_certify(frames: &[GameState]) -> bool {
+    certify_object_growth_frames_for_tests([&frames[0], &frames[1], &frames[2]], &[], P0)
+        .certifies()
+}
+
+/// CR 732.2a + CR 111.7: Geist of Saint Traft ("Whenever Geist of Saint Traft attacks, create a
+/// 4/4 white Angel creature token with flying that's tapped and attacking. Exile that token at
+/// end of combat."), Kari Zev, Skyship Raider ("Whenever Kari Zev attacks, create Ragavan, a
+/// legendary 2/1 red Monkey creature token. Ragavan enters tapped and attacking. Exile that token
+/// at end of combat.") and Mirror-Style Master ("…create a tapped and attacking token that's a
+/// copy of that creature. Exile those tokens at end of combat.") beside the Umbra-wearing Charger
+/// are offered while P1 survives a repetition, at the count the hand game makes.
+#[test]
+fn a_charger_period_beside_a_token_made_attacking_each_combat_is_offered_at_its_hand_count() {
+    let cases: [(&str, &'static [&'static str], u32); 4] = [
+        ("geist", &["Geist of Saint Traft"], 15),
+        ("kari zev", &["Kari Zev, Skyship Raider"], 19),
+        (
+            "geist and kari zev",
+            &["Geist of Saint Traft", "Kari Zev, Skyship Raider"],
+            12,
+        ),
+        ("mirror-style master", &["Mirror-Style Master"], 13),
+    ];
+    for (case, companions, count) in cases {
+        assert_counted_offer(
+            case,
+            &charger_beside_hand(companions, &[]),
+            (count, count),
+            HandStop::GameEnds,
+        );
+    }
+}
+
+/// CR 732.2a + CR 603.7c: Tilonalli's Summoner ("Whenever this creature attacks, you may pay
+/// {X}{R}. If you do, create X 1/1 red Elemental creature tokens that are tapped and attacking.
+/// At the beginning of the next end step, exile those tokens unless you have the city's
+/// blessing.") with its payment declined makes nothing, and the Charger period beside it is
+/// offered at the count the hand game makes.
+#[test]
+fn a_charger_period_beside_a_declined_tracked_set_delayed_trigger_is_offered_at_its_hand_count() {
+    assert_counted_offer(
+        "tilonalli's summoner declined",
+        &charger_beside_hand(&["Tilonalli's Summoner"], &["Tilonalli's Summoner"]),
+        (24, 24),
+        HandStop::GameEnds,
+    );
+}
+
+/// CR 508.4: Kari Zev's Ragavan ("Ragavan enters tapped and attacking.") sent at P1 each combat
+/// is the token it replaces; sent at P2 in combat 4, it is not.
+#[test]
+fn a_token_made_attacking_a_different_defender_is_not_the_one_it_replaces() {
+    let kari = &["Kari Zev, Skyship Raider"];
+    assert!(frames_certify(&charger_beside_frames(3, kari, |_| P1)));
+    let moved = charger_beside_frames(3, kari, |combat| if combat >= 4 { PlayerId(2) } else { P1 });
+    assert!(!frames_certify(&moved));
+}
+
+/// CR 702.116a: Dalek Squadron's myriad ("…you may create a token copy that's tapped and
+/// attacking that player… Exile the tokens at end of combat.") tokens, made again each combat,
+/// are compared as the ones they replace.
+#[test]
+fn myriad_tokens_made_each_combat_are_compared_as_the_ones_they_replace() {
+    let frames = charger_beside_frames(3, &["Dalek Squadron"], |_| PlayerId(2));
+    assert!(frames_certify(&frames));
+}
+
+/// CR 608.2c: Mirror-Style Master's "Exile those tokens at end of combat." names a tracked set
+/// made each combat, compared as the set it replaces; a set holding another member, a rider
+/// naming another set, and a rider that is not one-shot are not.
+#[test]
+fn a_tracked_set_of_tokens_made_each_combat_is_compared_as_the_set_it_replaces() {
+    let frames = charger_beside_frames(2, &["Mirror-Style Master"], |_| P1);
+    assert!(frames_certify(&frames));
+    let last = &frames[2];
+    let charger = last
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| last.objects[id].name == "Hellkite Charger" && !last.objects[id].is_token)
+        .expect("Hellkite Charger");
+
+    let mut wider = frames.clone();
+    for (_, members) in wider[2].tracked_object_sets.iter_mut() {
+        members.push(charger);
+    }
+    assert!(!frames_certify(&wider));
+
+    let mut stale = frames.clone();
+    for trigger in stale[2].delayed_triggers.iter_mut() {
+        if let Effect::ChangeZoneAll { target, .. } = &mut trigger.ability.effect {
+            *target = engine::types::ability::TargetFilter::TrackedSet {
+                id: engine::types::identifiers::TrackedSetId(1),
+            };
+        }
+    }
+    assert!(!frames_certify(&stale));
+
+    let mut lasting = frames.clone();
+    for trigger in lasting[2].delayed_triggers.iter_mut() {
+        trigger.one_shot = false;
+    }
+    assert!(!frames_certify(&lasting));
+}

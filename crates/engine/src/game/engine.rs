@@ -7434,10 +7434,10 @@ pub(crate) fn certify_object_growth_frames(
     let (first_remade, second_remade) = (remade_tokens(s_n, s_n1), remade_tokens(s_n1, s_n2));
     if !first_remade.is_empty() || !second_remade.is_empty() {
         let without = |prior: &GameState, current: &GameState, remade: &[(ObjectId, ObjectId)]| {
-            let (spent, made): (Vec<ObjectId>, Vec<ObjectId>) = remade.iter().copied().unzip();
+            let spent: Vec<ObjectId> = remade.iter().map(|&(spent, _)| spent).collect();
             (
                 crate::analysis::resource::frame_without(prior, &spent),
-                crate::analysis::resource::frame_without(current, &made),
+                frame_naming_made_as_spent(prior, current, remade),
             )
         };
         let first = without(&cs_n, &cs_n1, &first_remade);
@@ -7601,6 +7601,65 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
         }
     }
     pairs
+}
+
+/// CR 111.7 + CR 732.2a: `current` without each made token of `remade`, each record naming it
+/// naming its spent twin instead, and each tracked set the period published for made tokens
+/// keyed as the set `prior` published for their twins.
+fn frame_naming_made_as_spent(
+    prior: &GameState,
+    current: &GameState,
+    remade: &[(ObjectId, ObjectId)],
+) -> GameState {
+    fn rekey<K: std::hash::Hash + Eq + Clone, V: Clone>(
+        map: &mut im::HashMap<K, V>,
+        from: K,
+        to: K,
+    ) {
+        if let Some(value) = map.remove(&from) {
+            map.insert(to, value);
+        }
+    }
+    let (spent, made): (Vec<ObjectId>, Vec<ObjectId>) = remade.iter().copied().unzip();
+    let mut frame = crate::analysis::resource::frame_without(current, &made);
+    for &(spent, made) in remade {
+        if let Some(combat) = frame.combat.as_mut() {
+            combat.rename_object_for_loop(made, spent);
+        }
+        frame.for_each_loop_ability_carrier_mut(&mut |_, ability| {
+            ability.rename_target_object_for_loop(made, spent)
+        });
+        for (_, members) in frame.tracked_object_sets.iter_mut() {
+            members
+                .iter_mut()
+                .filter(|member| **member == made)
+                .for_each(|member| *member = spent);
+        }
+    }
+    // CR 608.2c: each set `prior` holds and `current` no longer does is paired at most once.
+    let mut unclaimed: Vec<_> = prior
+        .tracked_object_sets
+        .iter()
+        .filter(|(set, _)| !frame.tracked_object_sets.contains_key(set))
+        .collect();
+    let mut rekeys = Vec::new();
+    for (set, members) in frame.tracked_object_sets.iter() {
+        let published = set.0 >= prior.next_tracked_set_id;
+        if published && members.iter().any(|member| spent.contains(member)) {
+            if let Some(at) = unclaimed.iter().position(|(_, held)| *held == members) {
+                rekeys.push((*set, *unclaimed.remove(at).0));
+            }
+        }
+    }
+    for (from, to) in rekeys {
+        rekey(&mut frame.tracked_object_sets, from, to);
+        rekey(&mut frame.tracked_set_member_causes, from, to);
+        rekey(&mut frame.tracked_set_member_origins, from, to);
+        frame.for_each_loop_ability_carrier_mut(&mut |_, ability| {
+            ability.rename_tracked_set_for_loop(from, to)
+        });
+    }
+    frame
 }
 
 /// CR 111.3 / CR 707.2: the content classes of the reproduced fodder, each with the per-cycle count
@@ -31527,6 +31586,181 @@ mod minted_battlefield_set_tests {
         let mut moved = remade.clone();
         put(&mut moved, spent.0, "Treasure", Zone::Graveyard);
         assert_eq!(minted_battlefield_ids(&before, &moved), vec![twin]);
+    }
+
+    /// CR 111.7 + CR 608.2c: the made token's combat records, the rider's targets and pins, and
+    /// the set published for it are named as the spent twin's; `other` and its set are not.
+    #[test]
+    fn a_made_token_and_its_set_are_named_as_their_spent_twins() {
+        use super::frame_naming_made_as_spent;
+        use crate::game::combat::{
+            AttackTarget, AttackedPermanentKinds, AttackerInfo, BlockHistoryPair, CombatState,
+            RemovedAttackerDefender,
+        };
+        use crate::types::ability::{
+            DelayedTriggerCondition, Effect, LibraryInstructionActor, ResolvedAbility,
+            TargetFilter, TargetRef,
+        };
+        use crate::types::game_state::DelayedTrigger;
+        use crate::types::identifiers::{ObjectIncarnationRef, TrackedSetId};
+        use crate::types::phase::Phase;
+        use std::collections::HashSet;
+
+        let pin = |object_id| ObjectIncarnationRef {
+            object_id,
+            incarnation: 1,
+        };
+        let combat_naming = |id: ObjectId, other: ObjectId| CombatState {
+            attackers: vec![
+                AttackerInfo {
+                    object_id: id,
+                    defending_player: PlayerId(1),
+                    attack_target: AttackTarget::Battle(id),
+                    blocked: false,
+                    band_id: None,
+                },
+                AttackerInfo {
+                    object_id: other,
+                    defending_player: PlayerId(1),
+                    attack_target: AttackTarget::Player(PlayerId(1)),
+                    blocked: false,
+                    band_id: None,
+                },
+            ],
+            attacked_permanents: [(id, pin(id))].into(),
+            attacked_permanent_kinds: [(id, AttackedPermanentKinds::Battle)].into(),
+            blocker_assignments: [(id, vec![id])].into(),
+            blocker_to_attacker: [(id, vec![id])].into(),
+            creature_attacked_defenders_this_combat: [(id, HashSet::from([PlayerId(1)]))].into(),
+            attacking_incarnations_this_combat: [pin(id)].into(),
+            creature_blocked_attackers_this_combat: [BlockHistoryPair {
+                blocker: pin(id),
+                attacker: pin(id),
+            }]
+            .into(),
+            removed_attackers_this_combat: [id].into(),
+            removed_attacker_defenders: vec![RemovedAttackerDefender {
+                attacker: pin(id),
+                defending_player: PlayerId(1),
+            }],
+            first_strike_participants: Some([id].into()),
+            ..CombatState::default()
+        };
+        let rider_naming = |id: ObjectId, other: ObjectId, set: u64| {
+            let exile = || Effect::ChangeZoneAll {
+                actor: LibraryInstructionActor::Controller,
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Exile,
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(set),
+                },
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                library_position: None,
+                library_shuffle: Default::default(),
+                random_order: false,
+                host_restriction: None,
+            };
+            let naming = |effect| {
+                let mut ability = ResolvedAbility::new(
+                    effect,
+                    vec![TargetRef::Object(id), TargetRef::Object(other)],
+                    other,
+                    PlayerId(0),
+                );
+                ability.target_incarnations = vec![pin(id), pin(other)];
+                ability.target_pins = vec![Some(pin(id)), Some(pin(other))];
+                ability
+            };
+            let mut ability = naming(exile());
+            ability.sub_ability = Some(Box::new(naming(exile())));
+            vec![DelayedTrigger::new(
+                DelayedTriggerCondition::AtNextPhase {
+                    phase: Phase::EndCombat,
+                },
+                Box::new(ability),
+                PlayerId(0),
+                other,
+                true,
+            )]
+        };
+
+        let mut prior = GameState::new_two_player(7);
+        let other = put(&mut prior, 1, "Engine", Zone::Battlefield);
+        let spent = put(&mut prior, 2, "Angel", Zone::Battlefield);
+        let mut current = prior.clone();
+        current.objects.remove(&spent);
+        current.battlefield.retain(|id| *id != spent);
+        let made = put(&mut current, 3, "Angel", Zone::Battlefield);
+
+        prior.combat = Some(combat_naming(spent, other));
+        prior.delayed_triggers = rider_naming(spent, other, 2);
+        prior.tracked_object_sets = [
+            (TrackedSetId(1), vec![other]),
+            (TrackedSetId(2), vec![spent]),
+        ]
+        .into_iter()
+        .collect();
+        prior.tracked_set_member_causes = [(TrackedSetId(2), im::HashMap::new())]
+            .into_iter()
+            .collect();
+        prior.tracked_set_member_origins = [(TrackedSetId(2), im::HashMap::new())]
+            .into_iter()
+            .collect();
+        prior.next_tracked_set_id = 3;
+        current.combat = Some(combat_naming(made, other));
+        current.delayed_triggers = rider_naming(made, other, 3);
+        current.tracked_object_sets = [
+            (TrackedSetId(3), vec![made]),
+            (TrackedSetId(4), vec![other]),
+        ]
+        .into_iter()
+        .collect();
+        current.tracked_set_member_causes = [(TrackedSetId(3), im::HashMap::new())]
+            .into_iter()
+            .collect();
+        current.tracked_set_member_origins = [(TrackedSetId(3), im::HashMap::new())]
+            .into_iter()
+            .collect();
+        current.next_tracked_set_id = 5;
+
+        // Set 4 matches the vanished set 1 but holds no spent id, so it keeps its key.
+        let sets: im::HashMap<TrackedSetId, Vec<ObjectId>> = [
+            (TrackedSetId(2), vec![spent]),
+            (TrackedSetId(4), vec![other]),
+        ]
+        .into_iter()
+        .collect();
+        assert_ne!(current.combat, prior.combat);
+        assert_ne!(current.delayed_triggers, prior.delayed_triggers);
+        assert_ne!(current.tracked_object_sets, sets);
+        assert_ne!(
+            current.tracked_set_member_causes,
+            prior.tracked_set_member_causes
+        );
+        assert_ne!(
+            current.tracked_set_member_origins,
+            prior.tracked_set_member_origins
+        );
+
+        let frame = frame_naming_made_as_spent(&prior, &current, &[(spent, made)]);
+        assert_eq!(frame.combat, Some(combat_naming(spent, other)));
+        assert_eq!(frame.delayed_triggers, prior.delayed_triggers);
+        assert_eq!(frame.tracked_object_sets, sets);
+        assert_eq!(
+            frame.tracked_set_member_causes,
+            prior.tracked_set_member_causes
+        );
+        assert_eq!(
+            frame.tracked_set_member_origins,
+            prior.tracked_set_member_origins
+        );
+        assert_eq!(frame.next_tracked_set_id, 5);
+        assert!(!frame.objects.contains_key(&made) && !frame.battlefield.contains(&made));
     }
 
     /// **`derived_fodder_classes` reports `k` over the MINTED members only.**
