@@ -5,6 +5,7 @@ import { BrowserRouter, Routes, Route, Outlet, useSearchParams } from "react-rou
 import { AppShell } from "./components/chrome/AppShell";
 import { AppToast } from "./components/chrome/AppToast";
 import { NativeEngineProgressOverlay } from "./components/chrome/NativeEngineProgressOverlay";
+import { DraftPodHandoffRoute } from "./components/DraftPodHandoffRoute";
 import { RouteTelemetry } from "./components/chrome/RouteTelemetry";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HostControlTile } from "./components/chrome/HostControlTile";
@@ -130,6 +131,7 @@ function AppContent() {
   return (
     <div className="min-h-screen bg-gray-950 text-white">
       <RouteTelemetry />
+      <DraftPodHandoffRoute />
       {showSplash && (
         <SplashScreen progress={progress} onComplete={handleSplashComplete} label={loadLabel} />
       )}

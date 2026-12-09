@@ -124,6 +124,7 @@ import {
   type ActiveNativeDraftPointer,
   type NativeDraftCapabilityHold,
   type PersistedDraftGuestSession,
+  type RecoverableDraftRoomLaunch,
   type NativeDraftRepublication,
 } from "../services/draftPersistence";
 import { getEffectiveOffline } from "./connectivityStore";
@@ -563,7 +564,11 @@ interface MultiplayerDraftActions {
   reset: () => void;
   /** Both: start the match for the current pairing. */
   startMatch: (signal?: AbortSignal) => Promise<string | null>;
-  startMatchAttempt: (signal?: AbortSignal, recoveryOwner?: PersistedDraftGuestSession) => Promise<DraftMatchRecoveryOutcome>;
+  startMatchAttempt: (
+    signal?: AbortSignal,
+    recoveryOwner?: PersistedDraftGuestSession,
+    retainedLaunch?: RecoverableDraftRoomLaunch,
+  ) => Promise<DraftMatchRecoveryOutcome>;
   recoverDraftMatch: (gameId: string, signal: AbortSignal) => Promise<DraftMatchRecoveryOutcome>;
   /**
    * CR 903.13a: host the completed Commander pod's ONE shared N-seat game.
@@ -640,7 +645,7 @@ interface OwnerLifetime {
   /** The route abort binding, released when a closed match returns ownership to the pod. */
   route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
   /** A closed-match recovery waiting for pod entry, or already held by the pod. */
-  closedMatchHandoff?: { gameId: string } | "adopted";
+  closedMatchHandoff?: "pending" | "adopted";
 }
 
 /** The tab's one installed draft owner. Each install is a new object, so identity says whether it is still installed. */
@@ -4045,18 +4050,18 @@ export const useMultiplayerDraftStore = create<
       const { matchPairing, seatIndex } = get();
       return matchPairing && seatIndex !== null && isDraftRoomLaunchForRoute(matchPairing, gameId, seatIndex);
     };
-    const recoverInstalledMatch = async (): Promise<DraftMatchRecoveryOutcome> => {
+    const recoverInstalledMatch = async (retainedLaunch?: RecoverableDraftRoomLaunch): Promise<DraftMatchRecoveryOutcome> => {
       const owner = installedDraftOwner;
-      const result = await get().startMatchAttempt(signal);
-      if (result.status === "closed" && draftCloseResponders.has(gameId)
-        && isCurrent() && owner && installedDraftOwner === owner) {
+      const result = retainedLaunch
+        ? await get().startMatchAttempt(signal, undefined, retainedLaunch)
+        : await get().startMatchAttempt(signal);
+      if (result.status === "closed" && isCurrent() && owner && installedDraftOwner === owner) {
         const { route } = owner.lifetime;
         if (route?.signal === signal) {
-          // Keep the owner through the redirect. The responder's completion
-          // bounds the handoff until the pod's entry claims the session.
+          // Keep the owner through the redirect, including lazy page loading.
           route.signal.removeEventListener("abort", route.listener);
           owner.lifetime.route = null;
-          owner.lifetime.closedMatchHandoff = { gameId };
+          owner.lifetime.closedMatchHandoff = "pending";
         }
       }
       return result;
@@ -4082,7 +4087,13 @@ export const useMultiplayerDraftStore = create<
         || current.meta.hostPeerId !== owner.hostPeerId
         || (owner.capabilityId !== undefined && current.meta.capabilityId !== owner.capabilityId)
         || !sameActiveDraftGuestCapture(standing, current.capture)) return { status: "unavailable" };
-      if (retained && !get().matchPairing) set((state) => matchStartState(state, retained));
+      const { matchPairing, seatIndex } = get();
+      if (!deadline.aborted && retained && !matchPairing && seatIndex !== null
+        && isDraftRoomLaunchForRoute(retained, gameId, seatIndex)) {
+        // The retained launch can open the room endpoint. The reconnect view
+        // stays authoritative for the pod unless a playable match starts.
+        return recoverInstalledMatch(retained);
+      }
       if (!matchesRoute()) {
         const reachedRoute = new Promise<void>((resolve) => {
           const unsubscribe = useMultiplayerDraftStore.subscribe(() => {
@@ -4131,8 +4142,9 @@ export const useMultiplayerDraftStore = create<
     return result.status === "started" ? result.gameId : null;
   },
 
-  startMatchAttempt: async (signal, recoveryOwner) => {
-    const { matchPairing, matchAdapter } = get();
+  startMatchAttempt: async (signal, recoveryOwner, retainedLaunch) => {
+    const { matchPairing: currentPairing, matchAdapter } = get();
+    const matchPairing = retainedLaunch ?? currentPairing;
     if (!matchPairing) return { status: "unavailable" };
     const gameId = draftMatchGameId(matchPairing);
     if (draftCloseResponders.has(gameId)) return { status: "closed" };
@@ -4352,10 +4364,6 @@ export const useMultiplayerDraftStore = create<
             if (draftCloseResponders.get(gameId) !== release) return;
             draftCloseResponders.delete(gameId);
             release();
-            const handoff = owner?.lifetime.closedMatchHandoff;
-            if (owner && installedDraftOwner === owner && typeof handoff === "object" && handoff.gameId === gameId) {
-              get().reset();
-            }
           };
           void matchAdapter.waitForDraftRoomCloseDelivery().then(finish, finish);
           return { status: "closed" };
@@ -4491,7 +4499,12 @@ export const useMultiplayerDraftStore = create<
       assertCurrent();
       controller = await installMatchRuntime(gameId, runtime.adapter, runtime.initResult, runtime.mode, abort.signal);
       assertCurrent();
-      set({ matchAdapter: runtime.adapter, phase: "matchInProgress" });
+      set((state) => ({
+        ...(retainedLaunch && !state.matchPairing
+          ? matchStartState(state, retainedLaunch)
+          : { phase: "matchInProgress" }),
+        matchAdapter: runtime.adapter,
+      }));
       return { status: "started", gameId };
     } catch (err) {
       unowned?.destroy();
@@ -4809,8 +4822,15 @@ export const useMultiplayerDraftStore = create<
 /** The pod page has committed a display of this draft lifecycle. */
 export function adoptRecoveredDraftPod(generation: number): void {
   const owner = installedDraftOwner;
-  if (owner?.lifetime.closedMatchHandoff && owner.lifetime.generation === generation) {
+  if (owner?.lifetime.closedMatchHandoff === "pending" && owner.lifetime.generation === generation) {
     owner.lifetime.closedMatchHandoff = "adopted";
+  }
+}
+
+/** Navigation left the pod destination before its page claimed the owner. */
+export function abandonRecoveredDraftPod(): void {
+  if (installedDraftOwner?.lifetime.closedMatchHandoff === "pending") {
+    useMultiplayerDraftStore.getState().reset();
   }
 }
 

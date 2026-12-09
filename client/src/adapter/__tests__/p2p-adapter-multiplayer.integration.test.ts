@@ -3,9 +3,10 @@ import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { createElement } from "react";
+import { createElement, lazy, Suspense } from "react";
 import { act, render, type RenderResult } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { DraftPodHandoffRoute } from "../../components/DraftPodHandoffRoute";
 import init, * as engine from "@wasm/engine";
 import initDraft from "@wasm/draft";
 import { DraftAdapter, type DraftCardInstance, type DraftKind, type DraftPlayerView, type PairingView, type PoolInput } from "../draft-adapter";
@@ -1695,7 +1696,8 @@ it.each([
   "keeps the next match after host pod entry", "keeps the next match after native pod entry",
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
   "expires after an on-time proof when pod entry shows the host left",
-  "keeps the completed pod displayed after responder expiry",
+  "shows completed standings from the reconnect ACK and answers the opponent",
+  "keeps the recovered pod while its lazy route loads past responder expiry",
 ] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
     vi.stubGlobal("Worker", class {
@@ -1737,13 +1739,15 @@ it.each([
     const proofMargin = proofWindow / 3;
     const hostLeftBeforeEntry = scenario === "expires after an on-time proof when pod entry shows the host left";
     const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
-    const completesBeforeEntry = scenario === "keeps the completed pod displayed after responder expiry";
+    const completesBeforeEntry = scenario === "shows completed standings from the reconnect ACK and answers the opponent";
+    const delayedEntry = scenario === "keeps the recovered pod while its lazy route loads past responder expiry";
     const offlineEntry = scenario === "keeps the next match after offline guest pod entry";
     const explicitEntry = offlineEntry || scenario === "keeps the next match after guest pod entry" ? "guest"
       : scenario === "keeps the next match after host pod entry" ? "host"
       : scenario === "keeps the next match after native pod entry" ? "native"
       : null;
-    const skipsPodPage = explicitEntry !== null || completesBeforeEntry || scenario === "expires without a pod visit" || holdsProof;
+    const abandonsLazyEntry = scenario === "expires without a pod visit";
+    const skipsPodPage = explicitEntry !== null || holdsProof;
     const { browserOnline } = useConnectivityStore.getState();
     try {
       await host.initialize();
@@ -1800,20 +1804,31 @@ it.each([
         await pendingRead;
         return row;
       });
-      const [{ GamePage }, { DraftPodPage }] = await Promise.all([
-        import("../../pages/GamePage"), import("../../pages/DraftPodPage"),
-      ]);
+      const { GamePage } = await import("../../pages/GamePage");
+      const loadPodPage = () => import("../../pages/DraftPodPage");
+      const eagerPodPage = delayedEntry || abandonsLazyEntry ? null : (await loadPodPage()).DraftPodPage;
+      let loadDestination!: () => void;
+      const destinationReady = new Promise<void>((resolve) => { loadDestination = resolve; });
+      const loadLazyPodPage = vi.fn(async () => {
+        await destinationReady;
+        return { default: (await loadPodPage()).DraftPodPage };
+      });
+      const DraftPodPage = eagerPodPage ?? lazy(loadLazyPodPage);
       vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       vi.setSystemTime(recoverUntil - 2 * proofWindow);
       page = render(createElement(MemoryRouter, { initialEntries: [`/game/${gameId}?mode=draft-match`] },
-        createElement(Routes, {},
-          createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
-          createElement(Route, {
-            path: "/draft-pod",
-            element: createElement("div", { "data-testid": "pod-route" },
-              skipsPodPage ? null : createElement(DraftPodPage)),
-          }),
-          createElement(Route, { path: "/", element: "Home destination" }),
+        createElement(DraftPodHandoffRoute),
+        createElement(Link, { to: "/" }, "Go home"),
+        createElement(Suspense, { fallback: "Loading destination" },
+          createElement(Routes, {},
+            createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
+            createElement(Route, {
+              path: "/draft-pod",
+              element: createElement("div", { "data-testid": "pod-route" },
+                skipsPodPage ? null : createElement(DraftPodPage)),
+            }),
+            createElement(Route, { path: "/", element: "Home destination" }),
+          ),
         ),
       ));
       const reconnect = await vi.waitFor(async () => {
@@ -1825,7 +1840,8 @@ it.each([
       expect(reconnect).toMatchObject({ type: "draft_reconnect", draftToken: matchHost.draftToken });
       await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
         type: "draft_reconnect_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
-        seatIndex: matchHost.seatIndex, draftCode: matchHost.draftCode, view: matchHostView, workspaceState: null,
+        seatIndex: matchHost.seatIndex, draftCode: matchHost.draftCode,
+        view: completesBeforeEntry ? { ...matchHostView, status: "Complete" } : matchHostView, workspaceState: null,
       }));
       await vi.waitFor(() => expect(readClosure).toHaveBeenCalledExactlyOnceWith(gameId));
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", seatIndex: 2 });
@@ -1841,28 +1857,34 @@ it.each([
         return;
       }
 
+      if (!completesBeforeEntry) {
+        // Replay the active launch after recovery has begun, as on a live reconnect.
+        await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+          type: "draft_match_start", launch: hostLaunch,
+        }));
+      }
       unblockRead?.();
-      await vi.waitFor(() => expect(page?.getByTestId("pod-route")).toBeInTheDocument());
+      if (delayedEntry || abandonsLazyEntry) {
+        await vi.waitFor(() => expect(loadLazyPodPage).toHaveBeenCalledOnce());
+        expect(page.queryByTestId("pod-route")).not.toBeInTheDocument();
+      } else {
+        await vi.waitFor(() => expect(page?.getByTestId("pod-route")).toBeInTheDocument());
+      }
       expect(subscribeMatch).toHaveBeenCalledOnce();
       if (completesBeforeEntry) {
-        page.unmount();
-        await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
-          type: "draft_state_update", view: { ...matchHostView, status: "Complete" },
-        }));
-        await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
-          role: "guest", seatIndex: 2, phase: "complete",
-        }));
-        page = render(createElement(MemoryRouter, { initialEntries: ["/draft-pod"] },
-          createElement(Routes, {},
-            createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
-          ),
-        ));
         expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
+        expect(page.queryByRole("button", { name: "Start Match" })).not.toBeInTheDocument();
+      }
+      if (delayedEntry) {
         await act(async () => { await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1); });
         expect(destroyMatch).toHaveBeenCalledOnce();
-        expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
+        await act(async () => { loadDestination(); await loadPodPage(); });
+        await vi.waitFor(() => expect(page?.getByText("You are hosting")).toBeInTheDocument());
         expect(destroyPod).not.toHaveBeenCalled();
-        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", seatIndex: 2, phase: "complete" });
+        expect(dial).toHaveBeenCalledOnce();
+        await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
+        expect(page.getByText("Home destination")).toBeInTheDocument();
+        expect(destroyPod).not.toHaveBeenCalled();
         return;
       }
       if (explicitEntry) {
@@ -1920,7 +1942,7 @@ it.each([
         await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
         return;
       }
-      if (skipsPodPage) {
+      if (skipsPodPage || abandonsLazyEntry) {
         if (hostLeftBeforeEntry) {
           page.unmount();
           await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
@@ -1930,8 +1952,11 @@ it.each([
             role: "guest", seatIndex: 2, phase: "hostLeft",
           }));
           page = render(createElement(MemoryRouter, { initialEntries: ["/draft-pod"] },
+            createElement(DraftPodHandoffRoute),
+            createElement(Link, { to: "/" }, "Go home"),
             createElement(Routes, {},
               createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
+              createElement(Route, { path: "/", element: "Home destination" }),
             ),
           ));
           expect(page.getByText("Host left the draft")).toBeInTheDocument();
@@ -1957,6 +1982,10 @@ it.each([
         }
         pending?.guest.close();
         expect(destroyMatch).toHaveBeenCalledOnce();
+        // A missing or terminal destination leaves the owner pending until navigation.
+        expect(destroyPod).not.toHaveBeenCalled();
+        await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
+        expect(page.getByText("Home destination")).toBeInTheDocument();
         await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
         expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, matchAdapter: null });
         return;
@@ -1995,8 +2024,9 @@ it.each([
       expect(destroyPod).not.toHaveBeenCalled();
       expect(openMatch).toHaveBeenCalledOnce();
       expect(dial).toHaveBeenCalledTimes(2);
-      expect(page.getByText("You are hosting")).toBeInTheDocument();
+      if (!completesBeforeEntry) expect(page.getByText("You are hosting")).toBeInTheDocument();
       await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1);
+      if (completesBeforeEntry) expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
       expect(destroyMatch).toHaveBeenCalledOnce();
       expect(destroyPod).not.toHaveBeenCalled();
     } finally {
