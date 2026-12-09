@@ -14,6 +14,7 @@ import ts from "typescript";
 import type { CardPrinting, CompanionInfo, GameObject, GameState } from "../../../adapter/types.ts";
 import type * as Platform from "../../../services/platform.ts";
 import type { PrintingEntry } from "../../../services/scryfall.ts";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 import type { ResolutionKey, ResolutionResponse, ResolvedAsset } from "../../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, installedRevision, packId } from "../../../services/visualPacks/types.ts";
 import { encodeCandidateKey } from "../../../services/visualPacks/candidateKeys.ts";
@@ -164,8 +165,8 @@ async function setup({ holdCatalog = false, dfc = false, homonyms = false } = {}
     catalog[ORACLE] = [printing(OWNER_A, "own", "1"), printing(VIEWER, "pin", "3")];
     catalog[OTHER_ORACLE] = [printing(OWNER_B, "own", "2")];
   }
-  let admit!: (response: Response) => void;
-  const gate = new Promise<Response>((resolve) => { admit = resolve; });
+  let admit!: () => void;
+  const gate = new Promise<void>((resolve) => { admit = resolve; });
   const installed = new Map<string, ResolvedAsset[]>();
   const backend = {
     resolve: vi.fn(async (keys: ResolutionKey[]): Promise<ResolutionResponse> => ({
@@ -180,7 +181,11 @@ async function setup({ holdCatalog = false, dfc = false, homonyms = false } = {}
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost/");
     if (url.pathname === "/scryfall-data.json") return json(main);
-    if (url.pathname === "/scryfall-printings.json") return holdCatalog ? gate : json(catalog);
+    const printings = printingsFixtureResponse(catalog, url.href);
+    if (printings) {
+      if (holdCatalog) await gate;
+      return printings;
+    }
     throw new Error(`Unexpected fixture request ${String(input)}`);
   }));
   const preferences = (await import("../../../stores/preferencesStore.ts")).usePreferencesStore;
@@ -214,7 +219,7 @@ async function setup({ holdCatalog = false, dfc = false, homonyms = false } = {}
       legalActions: [], legalActionsByObject: {}, spellCosts: {}, viewerInteraction: null });
     return state;
   }
-  activeFixture = { preferences, store, ui, animation, seed, admit: () => admit(json(catalog)), reset() {
+  activeFixture = { preferences, store, ui, animation, seed, admit: () => admit(), reset() {
     store.setState(store.getInitialState());
     ui.setState(ui.getInitialState());
     preferences.setState(preferences.getInitialState());
@@ -689,7 +694,10 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       if (route !== "Declare") {
         const confirm = within(prompt).getByRole("button", { name: "Confirm Selection" });
         expect(confirm).toBeDisabled();
-        fireEvent.click(prompt.querySelectorAll<HTMLImageElement>(".modal-card-area img")[1].closest("button")!);
+        const pick = prompt.querySelectorAll<HTMLImageElement>(".modal-card-area img")[1].closest("button")!;
+        // Cards take input once the deal has landed.
+        await waitFor(() => expect(pick).toBeEnabled(), { timeout: 3000 });
+        fireEvent.click(pick);
         expect(confirm).toBeEnabled();
       }
       act(() => env.preferences.getState().setShowOwnerPrintings(false));

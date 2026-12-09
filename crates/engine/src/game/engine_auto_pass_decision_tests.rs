@@ -99,6 +99,7 @@ fn apply_reconciles_eliminated_two_player_game_to_game_over() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -140,7 +141,10 @@ fn set_auto_pass_carries_requested_boundary_via_dispatch() {
             &mut state,
             PlayerId(0),
             GameAction::SetAutoPass {
-                mode: AutoPassRequest::UntilTurnBoundary { until },
+                mode: AutoPassRequest::UntilTurnBoundary {
+                    until,
+                    first_pass: Default::default(),
+                },
             },
         )
         .unwrap();
@@ -175,6 +179,7 @@ fn declare_attackers_accepts_turn_boundary_auto_pass_but_rejects_stack_empty() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -237,6 +242,7 @@ fn declare_blockers_accepts_turn_boundary_auto_pass_but_rejects_stack_empty() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -293,6 +299,7 @@ fn turn_boundary_auto_pass_submits_a_legal_empty_attacker_declaration() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -330,6 +337,7 @@ fn turn_boundary_auto_pass_does_not_bypass_must_attack() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -413,7 +421,10 @@ fn turn_boundary_auto_pass_retains_optional_blocker_declaration_for_both_boundar
             &mut state,
             PlayerId(0),
             GameAction::SetAutoPass {
-                mode: AutoPassRequest::UntilTurnBoundary { until },
+                mode: AutoPassRequest::UntilTurnBoundary {
+                    until,
+                    first_pass: Default::default(),
+                },
             },
         )
         .expect("turn-boundary auto-pass is a valid standing preference");
@@ -537,6 +548,7 @@ fn turn_boundary_auto_pass_does_not_bypass_must_block() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -1742,6 +1754,7 @@ fn nonrepresentative_set_auto_pass_survives_later_session_teardown() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::MyNextTurnStart,
+                first_pass: Default::default(),
             },
         },
     )
@@ -1788,6 +1801,7 @@ fn nonrepresentative_cancel_does_not_resurrect_at_session_teardown() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::MyNextTurnStart,
+                first_pass: Default::default(),
             },
         },
     )
@@ -1853,6 +1867,7 @@ fn nonrepresentative_deliberate_action_does_not_resurrect_at_session_teardown() 
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::MyNextTurnStart,
+                first_pass: Default::default(),
             },
         },
     )
@@ -5193,6 +5208,7 @@ fn a_phase_stop_ends_an_auto_pass_seats_pass_turn_request_before_attacks() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -5352,6 +5368,7 @@ fn arming_a_bounded_request_on_a_full_control_team_passes_nothing_at_ingress() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -7885,10 +7902,636 @@ fn an_interrupted_auto_pass_owner_publishes_no_run_pause() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Reaction-aware Pass turn: explicit intent and its record
+// ---------------------------------------------------------------------------
+
+fn unless_response(until: TurnBoundary) -> AutoPassRequest {
+    AutoPassRequest::UntilTurnBoundary {
+        until,
+        first_pass: crate::types::game_state::FirstPass::UnlessResponse,
+    }
+}
+
+fn pass_turn_state(modes: &[(u8, PriorityPassingMode)]) -> GameState {
+    let mut state = priority_state();
+    for (seat, mode) in modes {
+        state.priority_passing_modes.insert(PlayerId(*seat), *mode);
+    }
+    state
+}
+
+fn set_pass_turn(state: &mut GameState, seat: u8, request: AutoPassRequest) {
+    apply(
+        state,
+        PlayerId(seat),
+        GameAction::SetAutoPass { mode: request },
+    )
+    .expect("a turn-boundary request is a valid standing preference");
+}
+
+/// The explicit `UnlessResponse` intent is not gated by the standing priority
+/// mode: Standard, Fewer stops, and a standing Auto-pass all keep the record.
+/// Full Control is precedence, not an admission gate: its first drive keeps the
+/// window and finishes/scrubs the request in the same boundary.
+#[test]
+fn an_explicit_pass_turn_request_is_not_gated_by_the_standing_mode() {
+    for mode in [
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::AutoPass,
+    ] {
+        let mut state = pass_turn_state(&[(0, mode)]);
+        set_pass_turn(
+            &mut state,
+            0,
+            unless_response(TurnBoundary::EndOfCurrentTurn),
+        );
+
+        let record = state
+            .pass_turn_shortcuts
+            .get(&PlayerId(0))
+            .unwrap_or_else(|| panic!("{mode:?} must keep the explicit request armed"));
+        assert_eq!(record.installer, PlayerId(0));
+        assert_eq!(record.consumed_step, None);
+        assert_eq!(state.auto_pass.get(&PlayerId(0)), Some(&record.mode));
+        assert!(
+            priority::pass_turn_shortcut(&state, PlayerId(0)).is_some(),
+            "{mode:?}: the lookups do not re-gate on the standing mode"
+        );
+    }
+
+    // Full Control keeps the window and the drive retires the request.
+    let mut full_control = pass_turn_state(&[(0, PriorityPassingMode::FullControl)]);
+    set_pass_turn(
+        &mut full_control,
+        0,
+        unless_response(TurnBoundary::EndOfCurrentTurn),
+    );
+    assert!(
+        priority::holds_full_control(&full_control, PlayerId(0)),
+        "reach guard: Full Control"
+    );
+    assert_eq!(
+        full_control.waiting_for,
+        WaitingFor::Priority {
+            player: PlayerId(0)
+        },
+        "the install did not pass the window"
+    );
+    assert!(
+        full_control.auto_pass.is_empty() && full_control.pass_turn_shortcuts.is_empty(),
+        "the drive finished and scrubbed the request"
+    );
+}
+
+/// A plain request writes no record, and so does an `UnlessResponse` request
+/// that is not bound to the end of the current turn.
+#[test]
+fn pass_turn_record_needs_an_explicit_end_of_current_turn_request() {
+    let mut plain = priority_state();
+    set_pass_turn(
+        &mut plain,
+        0,
+        AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
+        },
+    );
+    assert!(plain.pass_turn_shortcuts.is_empty());
+    assert!(
+        plain.auto_pass.contains_key(&PlayerId(0)),
+        "reach guard: the plain request itself was stored"
+    );
+
+    let mut next_turn = priority_state();
+    set_pass_turn(
+        &mut next_turn,
+        0,
+        unless_response(TurnBoundary::MyNextTurnStart),
+    );
+    assert!(next_turn.pass_turn_shortcuts.is_empty());
+    assert!(
+        next_turn.auto_pass.contains_key(&PlayerId(0)),
+        "reach guard: the next-turn request itself was stored"
+    );
+}
+
+/// A later install replaces the record: a plain request removes it.
+#[test]
+fn pass_turn_record_is_replaced_by_a_later_install() {
+    let mut state = pass_turn_state(&[(0, PriorityPassingMode::SkipLowUseWindows)]);
+    set_pass_turn(
+        &mut state,
+        0,
+        unless_response(TurnBoundary::EndOfCurrentTurn),
+    );
+    assert!(state.pass_turn_shortcuts.contains_key(&PlayerId(0)));
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(0),
+    };
+    state.priority_player = PlayerId(0);
+    set_pass_turn(
+        &mut state,
+        0,
+        AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
+        },
+    );
+    assert!(state.pass_turn_shortcuts.is_empty());
+}
+
+/// A probe never replays a live shortcut, so it carries no record either.
+#[test]
+fn pass_turn_record_is_cleared_for_probes() {
+    let mut state = pass_turn_state(&[(0, PriorityPassingMode::SkipLowUseWindows)]);
+    set_pass_turn(
+        &mut state,
+        0,
+        unless_response(TurnBoundary::EndOfCurrentTurn),
+    );
+    assert!(state.pass_turn_shortcuts.contains_key(&PlayerId(0)));
+    priority::clear_pass_automation_for_probe(&mut state);
+    assert!(state.pass_turn_shortcuts.is_empty());
+}
+
+/// CR 805.5a + CR 805.5b: each seat's record governs that seat only. Another
+/// seat's explicit request neither creates nor reads as this seat's.
+#[test]
+fn pass_turn_records_are_read_per_seat() {
+    let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+    store_direct_auto_pass_request(
+        &mut state,
+        PlayerId(0),
+        unless_response(TurnBoundary::EndOfCurrentTurn),
+    );
+    assert!(priority::pass_turn_shortcut(&state, PlayerId(0)).is_some());
+    assert!(priority::pass_turn_shortcut(&state, PlayerId(1)).is_none());
+    assert!(priority::pass_turn_shortcut(&state, PlayerId(2)).is_none());
+
+    // A shared team turn keeps one record per semantic seat.
+    let mut team = two_headed_giant_priority_state();
+    for seat in [PlayerId(0), PlayerId(1)] {
+        store_direct_auto_pass_request(
+            &mut team,
+            seat,
+            unless_response(TurnBoundary::EndOfCurrentTurn),
+        );
+    }
+    assert!(priority::pass_turn_shortcut(&team, PlayerId(0)).is_some());
+    assert!(priority::pass_turn_shortcut(&team, PlayerId(1)).is_some());
+}
+
+/// CR 723.5: while another player controls a seat, the controller installs and
+/// owns the request. The record exists and names the controller as installer
+/// in both preference orders: neither the controller's nor the owner's standing
+/// mode changes the explicit request's authority.
+#[test]
+fn pass_turn_record_is_attributed_to_the_controller_in_every_mode() {
+    for (controller_mode, owner_mode) in [
+        (
+            PriorityPassingMode::SkipLowUseWindows,
+            PriorityPassingMode::Standard,
+        ),
+        (
+            PriorityPassingMode::Standard,
+            PriorityPassingMode::SkipLowUseWindows,
+        ),
+    ] {
+        let mut state = priority_state();
+        state.active_player = PlayerId(1);
+        state.turn_decision_controller = Some(PlayerId(0));
+        state.priority_player = PlayerId(0);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        assert_eq!(
+            crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(1)),
+            PlayerId(0),
+            "reach guard: P0 answers for P1"
+        );
+        state
+            .priority_passing_modes
+            .insert(PlayerId(0), controller_mode);
+        state.priority_passing_modes.insert(PlayerId(1), owner_mode);
+
+        store_direct_auto_pass_request(
+            &mut state,
+            PlayerId(1),
+            unless_response(TurnBoundary::EndOfCurrentTurn),
+        );
+        let record = state
+            .pass_turn_shortcuts
+            .get(&PlayerId(1))
+            .unwrap_or_else(|| {
+                panic!("controller {controller_mode:?}, owner {owner_mode:?}: armed")
+            });
+        assert_eq!(record.installer, PlayerId(0));
+        assert_eq!(state.auto_pass.get(&PlayerId(1)), Some(&record.mode));
+        assert!(
+            !state.pass_turn_shortcuts.contains_key(&PlayerId(0)),
+            "the controller's own seat is not written"
+        );
+    }
+}
+
+/// An old save has no `pass_turn_shortcuts` key and loads with none; an empty
+/// map is not written.
+#[test]
+fn pass_turn_shortcuts_default_to_absent_in_saves() {
+    let state = priority_state();
+    let json = serde_json::to_value(&state).expect("serializes");
+    assert!(json.get("pass_turn_shortcuts").is_none());
+    let loaded: GameState = serde_json::from_value(json).expect("an old save loads");
+    assert!(loaded.pass_turn_shortcuts.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Reaction-aware Pass turn: delegation (CR 723.5) and shared teams (CR 805.5)
+// ---------------------------------------------------------------------------
+
+/// State where P0 controls P1's turn (P1 active), with both seats on "Fewer
+/// stops" and P0's armed request installed for the controlled seat.
+fn delegated_pass_turn_state() -> GameState {
+    let mut state = priority_state();
+    state.active_player = PlayerId(1);
+    state.turn_decision_controller = Some(PlayerId(0));
+    state.priority_player = PlayerId(0);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(1),
+    };
+    for seat in [PlayerId(0), PlayerId(1)] {
+        state
+            .priority_passing_modes
+            .insert(seat, PriorityPassingMode::SkipLowUseWindows);
+    }
+    assert_eq!(
+        crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(1)),
+        PlayerId(0),
+        "reach guard: P0 answers for P1"
+    );
+    store_direct_auto_pass_request(
+        &mut state,
+        PlayerId(1),
+        unless_response(TurnBoundary::EndOfCurrentTurn),
+    );
+    let record = state
+        .pass_turn_shortcuts
+        .get(&PlayerId(1))
+        .expect("reach guard: the controller's armed request left a record");
+    assert_eq!(record.installer, PlayerId(0));
+    state
+}
+
+/// CR 723.5: while the controller still answers for the seat, the reaction-aware
+/// request it installed runs; once the seat is answered by someone else (control
+/// ended mid-turn, for example because the controller left), the inherited
+/// reaction-aware request ends instead of running as the new submitter's own.
+/// (A plain request carries no record and is not covered: see the known-gap
+/// test in `pass_turn_teams.rs`.)
+#[test]
+fn pass_turn_reaction_aware_request_of_a_departed_controller_is_not_inherited() {
+    let mut state = delegated_pass_turn_state();
+    assert!(
+        is_pass(&auto_pass_decision_detail(&state, PlayerId(1)).0),
+        "while P0 still controls P1 the request runs"
+    );
+
+    state.turn_decision_controller = None;
+    assert_eq!(
+        crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(1)),
+        PlayerId(1),
+        "reach guard: control ended"
+    );
+    assert!(
+        priority::pass_turn_shortcut(&state, PlayerId(1)).is_some(),
+        "reach guard: P1 is on Fewer stops and the record still names the live request"
+    );
+    assert!(
+        is_finish(&auto_pass_decision_detail(&state, PlayerId(1)).0),
+        "the new submitter does not inherit the departed controller's request"
+    );
+}
+
+/// CR 723.5: the controller's cancel withdraws the request it installed for the
+/// controlled seat; the controlled seat's own cancel leaves it.
+#[test]
+fn pass_turn_cancel_follows_the_installer() {
+    let mut state = delegated_pass_turn_state();
+    apply(&mut state, PlayerId(1), GameAction::CancelAutoPass).expect("cancel is always legal");
+    assert!(
+        state.auto_pass.contains_key(&PlayerId(1))
+            && state.pass_turn_shortcuts.contains_key(&PlayerId(1)),
+        "the controlled seat's own cancel leaves the controller's request"
+    );
+
+    apply(&mut state, PlayerId(0), GameAction::CancelAutoPass).expect("cancel is always legal");
+    assert!(state.auto_pass.is_empty());
+    assert!(state.pass_turn_shortcuts.is_empty());
+}
+
+/// CR 805.5a + CR 805.5b: on a shared team turn each member answers from its
+/// own record; the standing mode only decides precedence. A teammate's object
+/// on top is probed like any other undecided top: the member holding a castable
+/// Lightning Bolt keeps the window, the same member with nothing castable
+/// passes, and each member's explicit request arms only its own record.
+#[test]
+fn pass_turn_shared_team_probes_a_teammates_object_per_member() {
+    use crate::game::scenario::{GameScenario, P1};
+    use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+    const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+    let build = |bolt_in_hand: bool| {
+        let mut scenario = GameScenario::new_with_format(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P1, ManaColor::Red);
+        if bolt_in_hand {
+            scenario
+                .add_spell_to_hand_from_oracle(P1, "Lightning Bolt", true, LIGHTNING_BOLT)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 0,
+                });
+        }
+        let mut state = scenario.build().state().clone();
+        // P1 is on "Fewer stops"; its teammate P0 stands on Standard. Below,
+        // each member still arms its own explicit reaction-aware request, so
+        // P0 holds a record of its own whatever its standing mode.
+        state
+            .priority_passing_modes
+            .insert(P1, PriorityPassingMode::SkipLowUseWindows);
+        // The top of the stack is the teammate's object.
+        state.stack.push_back(stack_entry(PlayerId(0)));
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_player = P1;
+        store_direct_auto_pass_request(
+            &mut state,
+            P1,
+            unless_response(TurnBoundary::EndOfCurrentTurn),
+        );
+        store_direct_auto_pass_request(
+            &mut state,
+            PlayerId(0),
+            unless_response(TurnBoundary::EndOfCurrentTurn),
+        );
+        state
+    };
+
+    let with_bolt = build(true);
+    assert!(
+        with_bolt.pass_turn_shortcuts.contains_key(&P1)
+            && with_bolt.pass_turn_shortcuts.contains_key(&PlayerId(0)),
+        "reach guard: each member's explicit request armed its own record"
+    );
+    assert!(
+        !crate::game::topology::is_opponent(&with_bolt, P1, PlayerId(0)),
+        "reach guard: the top is a teammate's object"
+    );
+    let (decision, response_to) = auto_pass_decision_detail(&with_bolt, P1);
+    assert!(
+        is_break(&decision) && response_to == Some(ObjectId(0)),
+        "a castable Lightning Bolt keeps the window even over a teammate's object"
+    );
+
+    let without = build(false);
+    assert!(without.pass_turn_shortcuts.contains_key(&P1));
+    let (decision, response_to) = auto_pass_decision_detail(&without, P1);
+    assert!(
+        is_pass(&decision) && response_to.is_none(),
+        "nothing castable: the window is passed"
+    );
+}
+
+/// CR 732.2a + CR 732.2b: two turn-boundary requests are not a mutual yield to
+/// a recurring trigger. P0 returns Worldgorger Dragon with Animate Dead and runs
+/// a turn-boundary request; P1 ("Fewer stops", nothing to respond with) runs an
+/// armed one. The runner decides to pass P0's opposing trigger for P1, and the
+/// batch then ends at that trigger (the loop break) instead of both seats
+/// passing the recurring trigger for each other until the loop detector draws.
+#[test]
+fn pass_turn_two_requests_are_not_a_mutual_yield_in_a_worldgorger_loop() {
+    use crate::database::card_db::CardDatabase;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::mana::{ManaType, ManaUnit};
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, &db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, &db);
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P1, PriorityPassingMode::SkipLowUseWindows);
+
+    drop(runner.cast(animate).target_object(dragon).commit());
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes Animate Dead");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "reach guard: P1 holds the window over Animate Dead, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1 arms; with nothing to respond with the install passes the window, so
+    // Animate Dead resolves and P0's reanimation puts its own object on the stack.
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SetAutoPass {
+            mode: unless_response(TurnBoundary::EndOfCurrentTurn),
+        },
+    )
+    .expect("P1 installs the armed request");
+    assert!(
+        runner.state().pass_turn_shortcuts.contains_key(&P1),
+        "reach guard: P1's request is armed"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach guard: P0 holds the window over its own object, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P0 runs its own turn-boundary request.
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
+            },
+        },
+    )
+    .expect("P0 installs its request");
+
+    // The batch ended at P0's recurring trigger for P1's window.
+    let mut state = runner.state().clone();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1),
+        "P1 holds the window at the trigger, got {:?}",
+        state.waiting_for
+    );
+    let top = state.stack.back().expect("a trigger is on the stack");
+    assert!(
+        matches!(&top.kind, StackEntryKind::TriggeredAbility { .. }) && top.controller == P0,
+        "reach guard: the top is P0's triggered ability"
+    );
+    assert!(
+        end_of_turn_active(&state, P0) && !state.is_priority_yielded(P1, top),
+        "reach guard: P0 runs a turn-boundary request and P1 has not yielded to the trigger"
+    );
+    // Reach guard: the decision for P1 is to pass this trigger, so the runner
+    // selects a drive for P1; only the loop break keeps it from running.
+    assert!(
+        matches!(
+            select_auto_pass_drive(&mut state, P1),
+            AutoPassDrive::Drive {
+                seat: PlayerId(1),
+                limit: None
+            }
+        ),
+        "select_auto_pass_drive returned Drive for the unyielded opposing trigger"
+    );
+    assert!(
+        runner.state().auto_pass.contains_key(&P0) && runner.state().auto_pass.contains_key(&P1)
+    );
+    // The handed-back window is not recommended for an automatic pass, which a
+    // client would submit and so advance the loop with no decision from P1.
+    let actions = crate::ai_support::legal_actions(&state);
+    assert!(
+        !crate::ai_support::auto_pass_recommended_for_viewer(&state, P1, &actions),
+        "the window the loop break hands back takes P1's own decision"
+    );
+    // Reach guard: without the armed request the ordinary ladder would
+    // recommend the pass here, so the refusal comes from the break.
+    let mut base = state.clone();
+    base.priority_passing_modes.remove(&P1);
+    base.pass_turn_shortcuts.clear();
+    assert!(crate::ai_support::auto_pass_recommended_for_viewer(
+        &base, P1, &actions
+    ));
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
+        "the loop did not run to a draw"
+    );
+}
+
+/// The same Worldgorger loop with the trigger's controller on the `AutoPass`
+/// mode and no request of its own: the opposing seat's own automation is its
+/// AutoPass mode, read per seat, and the batch still ends at the trigger.
+#[test]
+fn pass_turn_auto_pass_opposing_seat_is_not_a_mutual_yield_in_a_worldgorger_loop() {
+    use crate::database::card_db::CardDatabase;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::mana::{ManaType, ManaUnit};
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, &db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, &db);
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P0, PriorityPassingMode::AutoPass);
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P1, PriorityPassingMode::SkipLowUseWindows);
+
+    drop(runner.cast(animate).target_object(dragon).commit());
+    // P0's AutoPass mode passes its own window; P1 then holds Animate Dead.
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0) {
+        apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes Animate Dead");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "reach guard: P1 holds the window over Animate Dead, got {:?}",
+        runner.state().waiting_for
+    );
+
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SetAutoPass {
+            mode: unless_response(TurnBoundary::EndOfCurrentTurn),
+        },
+    )
+    .expect("P1 installs the armed request");
+
+    let mut state = runner.state().clone();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1),
+        "P1 holds the window at the trigger, got {:?}",
+        state.waiting_for
+    );
+    let top = state.stack.back().expect("a trigger is on the stack");
+    assert!(
+        matches!(&top.kind, StackEntryKind::TriggeredAbility { .. }) && top.controller == P0,
+        "reach guard: the top is P0's triggered ability"
+    );
+    assert!(
+        priority::holds_auto_pass(&state, P0) && !end_of_turn_active(&state, P0),
+        "reach guard: P0's automation is its AutoPass mode only"
+    );
+    assert!(
+        matches!(
+            select_auto_pass_drive(&mut state, P1),
+            AutoPassDrive::Drive {
+                seat: PlayerId(1),
+                limit: None
+            }
+        ),
+        "select_auto_pass_drive returned Drive for the unyielded opposing trigger"
+    );
+    // The handed-back window is not recommended for an automatic pass, which a
+    // client would submit and so advance the loop with no decision from P1.
+    let actions = crate::ai_support::legal_actions(&state);
+    assert!(
+        !crate::ai_support::auto_pass_recommended_for_viewer(&state, P1, &actions),
+        "the window the loop break hands back takes P1's own decision"
+    );
+    // Reach guard: without the armed request the ordinary ladder would
+    // recommend the pass here, so the refusal comes from the break.
+    let mut base = state.clone();
+    base.priority_passing_modes.remove(&P1);
+    base.pass_turn_shortcuts.clear();
+    assert!(crate::ai_support::auto_pass_recommended_for_viewer(
+        &base, P1, &actions
+    ));
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
+        "the loop did not run to a draw"
+    );
+}
+
 fn arm_end_of_turn() -> GameAction {
     GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
         },
     }
 }
@@ -7972,4 +8615,623 @@ fn a_teammate_who_already_passed_is_not_refused_pass_turn() {
         assert!(state.auto_pass.contains_key(&active));
         assert_eq!(state.waiting_for, holder, "arming passes nothing");
     }
+}
+
+/// A record that has passed one opposing trigger, for the resets below.
+fn state_with_a_passed_trigger(state: &mut GameState) {
+    store_direct_auto_pass_request(
+        state,
+        PlayerId(0),
+        unless_response(TurnBoundary::EndOfCurrentTurn),
+    );
+    state
+        .pass_turn_shortcuts
+        .get_mut(&PlayerId(0))
+        .expect("reach guard: the armed request left a record")
+        .passed_triggers
+        .push(crate::types::game_state::PassedTrigger {
+            controller: PlayerId(1),
+            source_name: "Soul Warden".to_string(),
+            description: None,
+            later_from: 1,
+            rounds: 1,
+            loop_eligible_entries: None,
+        });
+}
+
+fn passed_triggers(state: &GameState) -> usize {
+    state.pass_turn_shortcuts[&PlayerId(0)]
+        .passed_triggers
+        .len()
+}
+
+/// A new step starts the engine's view of a chain afresh.
+#[test]
+fn pass_turn_a_new_step_forgets_the_passed_triggers() {
+    let mut state = pass_turn_state(&[(0, PriorityPassingMode::SkipLowUseWindows)]);
+    state_with_a_passed_trigger(&mut state);
+    assert_eq!(passed_triggers(&state), 1, "reach guard");
+
+    crate::game::turns::record_step_begin(&mut state, Phase::BeginCombat);
+
+    assert_eq!(passed_triggers(&state), 0);
+}
+
+/// So does a land another player chooses to play.
+#[test]
+fn pass_turn_a_land_play_forgets_the_passed_triggers() {
+    use crate::database::card_db::CardDatabase;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let plains = scenario.add_real_card(P1, "Plains", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    state
+        .priority_passing_modes
+        .insert(P0, PriorityPassingMode::SkipLowUseWindows);
+    state_with_a_passed_trigger(state);
+    let card_id = state.objects[&plains].card_id;
+
+    apply(
+        state,
+        P1,
+        GameAction::PlayLand {
+            object_id: plains,
+            card_id,
+        },
+    )
+    .expect("P1 plays a land");
+
+    assert_eq!(passed_triggers(state), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Reaction-aware Pass turn: precedence over the standing Auto-pass mode
+// ---------------------------------------------------------------------------
+
+/// Soul Warden's Oracle text, the trigger both the record and the stack entry
+/// describe.
+const RECURRING_TRIGGER_TEXT: &str = "Whenever another creature enters, you gain 1 life.";
+
+/// A printed Soul Warden on the battlefield and its gain-life trigger on the
+/// stack as entry `entry_id`. These are isolated decision inputs for the
+/// precedence checks below, not a trigger-placement test: the recurrence
+/// integrations in `pass_turn_reaction_gate` cover the Warden's delivery.
+fn push_opposing_recurring_trigger(
+    state: &mut GameState,
+    controller: PlayerId,
+    entry_id: u64,
+) -> ObjectId {
+    use crate::database::card_db::CardDatabase;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let face = db
+        .get_face_by_name("Soul Warden")
+        .expect("Soul Warden is in the integration fixture");
+    // A real source object, so response probing sees a settled board rather
+    // than a dangling stack entry.
+    let card_id = CardId(state.next_object_id);
+    let source_id = create_object(
+        state,
+        card_id,
+        controller,
+        face.name.clone(),
+        Zone::Battlefield,
+    );
+    let source = state.objects.get_mut(&source_id).unwrap();
+    crate::game::printed_cards::apply_card_face_to_object(source, face);
+    source.summoning_sick = false;
+    let ability = crate::game::ability_utils::build_resolved_from_def_with_targets(
+        face.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Soul Warden's trigger has a body"),
+        source_id,
+        controller,
+        Vec::new(),
+    );
+    state.stack.push_back(StackEntry {
+        id: ObjectId(entry_id),
+        source_id,
+        controller,
+        kind: StackEntryKind::TriggeredAbility {
+            source_id,
+            ability: Box::new(ability),
+            condition: None,
+            trigger_event: None,
+            description: Some(RECURRING_TRIGGER_TEXT.to_string()),
+            source_name: face.name.clone(),
+            subject_match_count: None,
+            damage_total: None,
+            die_result: None,
+            provenance: None,
+        },
+    });
+    ObjectId(entry_id)
+}
+
+fn arm_spent_recurring_record(
+    state: &mut GameState,
+    seat: PlayerId,
+    trigger_controller: PlayerId,
+    source_name: &str,
+    rounds: u8,
+) {
+    store_direct_auto_pass_request(state, seat, unless_response(TurnBoundary::EndOfCurrentTurn));
+    state
+        .pass_turn_shortcuts
+        .get_mut(&seat)
+        .expect("the armed request left a record")
+        .passed_triggers
+        .push(crate::types::game_state::PassedTrigger {
+            controller: trigger_controller,
+            source_name: source_name.to_string(),
+            description: Some(RECURRING_TRIGGER_TEXT.to_string()),
+            later_from: 1,
+            rounds,
+            loop_eligible_entries: None,
+        });
+}
+
+/// CR 117.3d: a standing `AutoPass` preference is a full pass. It overrides the
+/// armed request's response holds AND the recurring-trigger hand-back, so a
+/// spent record cannot stop the runner or turn the published authorization
+/// back into a hold. The same record on Standard still hands the trigger back.
+#[test]
+fn standing_auto_pass_overrides_a_spent_recurring_hand_back() {
+    for mode in [PriorityPassingMode::Standard, PriorityPassingMode::AutoPass] {
+        let mut state = priority_state();
+        state.priority_passing_modes.insert(PlayerId(0), mode);
+        arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(1), "Soul Warden", 4);
+        let entry = push_opposing_recurring_trigger(&mut state, PlayerId(1), 10_000);
+
+        assert!(
+            is_pass(&auto_pass_decision_detail(&state, PlayerId(0)).0),
+            "{mode:?}: reach guard, the window itself is passed"
+        );
+        match mode {
+            PriorityPassingMode::Standard => {
+                assert!(
+                    pass_turn_hands_back(&state, PlayerId(0)),
+                    "a spent record still hands a recurring trigger back"
+                );
+                assert_eq!(
+                    automatic_pass_authorization(&state, PlayerId(0)),
+                    Some(false)
+                );
+                assert_eq!(
+                    pass_authorization(&state, PlayerId(0)).response_to,
+                    Some(entry),
+                    "the published hold names the handed-back trigger"
+                );
+            }
+            PriorityPassingMode::AutoPass => {
+                assert!(
+                    !pass_turn_hands_back(&state, PlayerId(0)),
+                    "standing Auto-pass overrides recurrence at the shared authority"
+                );
+                assert_eq!(
+                    automatic_pass_authorization(&state, PlayerId(0)),
+                    Some(true)
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// CR 117.1: Full Control keeps the window even though the explicit request
+/// wrote a reaction-aware record. The record is kept (not downgraded) until the
+/// next applicable drive finishes and scrubs it.
+#[test]
+fn full_control_keeps_the_window_with_an_armed_record() {
+    let mut state = priority_state();
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::FullControl);
+    arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(1), "Soul Warden", 4);
+    push_opposing_recurring_trigger(&mut state, PlayerId(1), 10_000);
+
+    assert!(
+        !is_pass(&auto_pass_decision_detail(&state, PlayerId(0)).0),
+        "Full Control does not pass the window"
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(0)),
+        Some(false)
+    );
+    assert!(
+        state.pass_turn_shortcuts.contains_key(&PlayerId(0)),
+        "the record is kept for a later preference, not downgraded"
+    );
+}
+
+/// CR 805.5b + CR 117.3d: the shared-team candidate scan asks the same
+/// recurrence authority. A member on standing Auto-pass with a spent record is
+/// driven over the recurring opposing trigger itself; the same record on
+/// Standard, beside a standing Auto-pass teammate, is handed the trigger back
+/// and the scan drives that teammate instead.
+#[test]
+fn shared_team_scan_lets_standing_auto_pass_override_a_spent_recurrence() {
+    for (holder_mode, driven) in [
+        (PriorityPassingMode::AutoPass, PlayerId(0)),
+        (PriorityPassingMode::Standard, PlayerId(1)),
+    ] {
+        let mut state = two_headed_giant_priority_state();
+        state
+            .priority_passing_modes
+            .insert(PlayerId(0), holder_mode);
+        state
+            .priority_passing_modes
+            .insert(PlayerId(1), PriorityPassingMode::AutoPass);
+        arm_spent_recurring_record(&mut state, PlayerId(0), PlayerId(2), "Soul Warden", 4);
+        push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000);
+
+        assert!(
+            is_pass(&priority_auto_pass_decision(&state, PlayerId(0))),
+            "{holder_mode:?}: reach guard, the holder's own decision passes"
+        );
+        assert_eq!(
+            pass_turn_hands_back(&state, PlayerId(0)),
+            holder_mode == PriorityPassingMode::Standard,
+            "{holder_mode:?}: only a non-Auto-pass seat is handed the trigger back"
+        );
+        assert!(
+            matches!(
+                select_auto_pass_drive(&mut state, PlayerId(0)),
+                AutoPassDrive::Drive { seat, limit: None } if seat == driven
+            ),
+            "{holder_mode:?}: the scan drives {driven:?}"
+        );
+    }
+}
+
+/// CR 723.5 + CR 117.3d: for a controlled seat the recurrence authority reads
+/// the controller's standing mode, never the owner's. The controller's Auto-pass
+/// overrides the spent hand-back; the owner's Auto-pass under a Standard
+/// controller does not.
+#[test]
+fn spent_recurrence_follows_the_controllers_standing_mode() {
+    for (controller_mode, owner_mode, hands_back) in [
+        (
+            PriorityPassingMode::AutoPass,
+            PriorityPassingMode::Standard,
+            false,
+        ),
+        (
+            PriorityPassingMode::Standard,
+            PriorityPassingMode::AutoPass,
+            true,
+        ),
+    ] {
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+        state.turn_number = 1;
+        state.phase = Phase::PreCombatMain;
+        state.active_player = PlayerId(1);
+        state.turn_decision_controller = Some(PlayerId(0));
+        state.priority_player = PlayerId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        assert_eq!(
+            crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(1)),
+            PlayerId(0),
+            "reach guard: P0 answers for P1"
+        );
+        state
+            .priority_passing_modes
+            .insert(PlayerId(0), controller_mode);
+        state.priority_passing_modes.insert(PlayerId(1), owner_mode);
+        arm_spent_recurring_record(&mut state, PlayerId(1), PlayerId(2), "Soul Warden", 4);
+        push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000);
+        assert!(
+            priority::pass_turn_shortcut(&state, PlayerId(1)).is_some(),
+            "reach guard: the controlled seat's record is live"
+        );
+
+        assert_eq!(
+            pass_turn_hands_back(&state, PlayerId(1)),
+            hands_back,
+            "controller {controller_mode:?}, owner {owner_mode:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bound Pass turn: engine-authored submission round trips
+// ---------------------------------------------------------------------------
+
+const PASS_TURN_TEST_SESSION: &str = "pass-turn-binding-test";
+
+fn bind_pass_turn_test_authority(state: &mut GameState) {
+    crate::game::interaction::bind_interaction_authority(
+        state,
+        crate::types::interaction::InteractionSessionId(PASS_TURN_TEST_SESSION.to_string()),
+    )
+    .expect("a fresh session binds the live slots");
+}
+
+fn pass_turn_submission(
+    state: &GameState,
+    viewer: PlayerId,
+) -> crate::types::interaction::InteractionSubmission {
+    crate::game::derived_views::derive_views(state, Some(viewer))
+        .pass_turn_submission
+        .expect("the prompt admits the install for this viewer")
+}
+
+fn slot_for_owner(state: &GameState, owner: PlayerId) -> crate::types::interaction::InteractionId {
+    state
+        .active_interaction_slots
+        .iter()
+        .find(|slot| PlayerId(slot.semantic_owner) == owner)
+        .expect("the semantic owner has a bound slot")
+        .interaction_id
+        .clone()
+}
+
+/// Priority: the published capability is unbound without an interaction
+/// authority; once bound it submits its own slot and materializes the exact
+/// `SetAutoPass` request, leaving the installer's record behind.
+#[test]
+fn bound_pass_turn_submission_roundtrips_at_priority() {
+    let mut state = priority_state();
+    assert!(
+        crate::game::derived_views::derive_views(&state, Some(PlayerId(0)))
+            .pass_turn_submission
+            .is_none(),
+        "no capability is published without a bound interaction authority"
+    );
+    bind_pass_turn_test_authority(&mut state);
+
+    let submission = pass_turn_submission(&state, PlayerId(0));
+    assert_eq!(
+        submission.interaction_id,
+        slot_for_owner(&state, PlayerId(0))
+    );
+    let applied = crate::game::interaction::submit_interaction_with_rejection(
+        &mut state,
+        PlayerId(0),
+        submission,
+    )
+    .expect("the captured capability admits once");
+
+    assert_eq!(applied.action, pass_turn_action());
+    assert_eq!(
+        state.auto_pass.get(&PlayerId(0)),
+        Some(&AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        })
+    );
+    let record = state
+        .pass_turn_shortcuts
+        .get(&PlayerId(0))
+        .expect("the explicit request left its record");
+    assert_eq!(record.installer, PlayerId(0));
+}
+
+/// F3: a queued preference write cannot downgrade a captured press. The
+/// preference action preserves the interaction (it is not a new decision), and
+/// the captured choice materializes the authoritative `UnlessResponse` request
+/// whatever mode now stands. Standard having reached engine state changes
+/// nothing about the press's meaning.
+#[test]
+fn a_preference_write_cannot_downgrade_a_captured_pass_turn_submission() {
+    let mut state = priority_state();
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::SkipLowUseWindows);
+    bind_pass_turn_test_authority(&mut state);
+    let submission = pass_turn_submission(&state, PlayerId(0));
+    let captured_slot = submission.interaction_id.clone();
+
+    apply(
+        &mut state,
+        PlayerId(0),
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::Standard,
+        },
+    )
+    .expect("the preference synchronization is accepted");
+    assert_eq!(
+        state.priority_passing_mode(PlayerId(0)),
+        PriorityPassingMode::Standard,
+        "reach guard: Standard reached engine state before admission"
+    );
+    assert_eq!(
+        submission.interaction_id,
+        slot_for_owner(&state, PlayerId(0)),
+        "a preference write preserves the captured interaction"
+    );
+    assert_eq!(
+        captured_slot,
+        slot_for_owner(&state, PlayerId(0)),
+        "the captured id is the live slot"
+    );
+
+    let applied = crate::game::interaction::submit_interaction_with_rejection(
+        &mut state,
+        PlayerId(0),
+        submission,
+    )
+    .expect("the captured press still admits");
+    assert_eq!(
+        applied.action,
+        pass_turn_action(),
+        "the opaque choice keeps its authoritative reaction-aware meaning"
+    );
+    assert_eq!(
+        state.auto_pass.get(&PlayerId(0)),
+        Some(&AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        })
+    );
+    assert!(
+        state.pass_turn_shortcuts.contains_key(&PlayerId(0)),
+        "the explicit request still writes its record under Standard"
+    );
+}
+
+/// Both declaration boundaries: the dedicated choice is recognized before the
+/// combat-relation response model, so a declaration prompt materializes the
+/// same install and does not prematurely submit the declaration when a phase
+/// stop keeps it open.
+#[test]
+fn bound_pass_turn_submission_roundtrips_at_both_declarations() {
+    let declarations = [
+        (
+            Phase::DeclareAttackers,
+            WaitingFor::DeclareAttackers {
+                player: PlayerId(0),
+                valid_attacker_ids: Vec::new(),
+                valid_attack_targets: Vec::new(),
+                valid_attack_targets_by_attacker: None,
+                attacker_constraints: Default::default(),
+            },
+        ),
+        (
+            Phase::DeclareBlockers,
+            WaitingFor::DeclareBlockers {
+                player: PlayerId(0),
+                valid_blocker_ids: Vec::new(),
+                valid_block_targets: Default::default(),
+                block_requirements: Default::default(),
+                blocker_constraints: Default::default(),
+                must_be_blocked_targets: Default::default(),
+                block_capacities: Default::default(),
+            },
+        ),
+    ];
+
+    for (phase, waiting_for) in declarations {
+        let mut state = priority_state();
+        state.phase = phase;
+        state.active_player = PlayerId(0);
+        state.waiting_for = waiting_for;
+        state
+            .phase_stops
+            .insert(PlayerId(0), vec![stop(phase, PhaseStopScope::AllTurns)]);
+        bind_pass_turn_test_authority(&mut state);
+
+        let submission = pass_turn_submission(&state, PlayerId(0));
+        assert_eq!(
+            submission.interaction_id,
+            slot_for_owner(&state, PlayerId(0)),
+            "{phase:?}: the bound slot is the declaration's owner"
+        );
+        let applied = crate::game::interaction::submit_interaction_with_rejection(
+            &mut state,
+            PlayerId(0),
+            submission,
+        )
+        .unwrap_or_else(|rejection| panic!("{phase:?}: {rejection:?}"));
+
+        assert_eq!(applied.action, pass_turn_action(), "{phase:?}");
+        assert_eq!(
+            state.auto_pass.get(&PlayerId(0)),
+            Some(&AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            }),
+            "{phase:?}: the request is stored"
+        );
+        assert!(
+            state.pass_turn_shortcuts.contains_key(&PlayerId(0)),
+            "{phase:?}: the record is written"
+        );
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. }
+            ),
+            "{phase:?}: the stop keeps the declaration open"
+        );
+    }
+}
+
+/// CR 805.5a + CR 805.5b: a teammate who already passed has no manual pass
+/// left, but the engine still publishes the Pass turn install for its own seat.
+/// It stores under that seat and passes nothing for the live holder.
+#[test]
+fn bound_pass_turn_is_offered_to_an_already_passed_teammate() {
+    let mut state = two_headed_giant_priority_state();
+    apply(&mut state, PlayerId(0), GameAction::PassPriority).expect("P0 passes");
+    assert!(state.priority_passes.contains(&PlayerId(0)));
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority {
+            player: PlayerId(1)
+        }
+    );
+
+    assert!(
+        crate::game::derived_views::derive_views(&state, Some(PlayerId(0)))
+            .pass_destination
+            .is_none(),
+        "reach guard: P0 has no manual pass left"
+    );
+    bind_pass_turn_test_authority(&mut state);
+    let submission = pass_turn_submission(&state, PlayerId(0));
+    assert_eq!(
+        submission.interaction_id,
+        slot_for_owner(&state, PlayerId(0)),
+        "the capability binds P0's own seat, not the holder's"
+    );
+
+    crate::game::interaction::submit_interaction_with_rejection(
+        &mut state,
+        PlayerId(0),
+        submission,
+    )
+    .expect("the already-passed seat may still arm");
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority {
+            player: PlayerId(1)
+        },
+        "arming passes nothing for the holder"
+    );
+    assert!(state.priority_passes.contains(&PlayerId(0)));
+    assert!(
+        state.pass_turn_shortcuts.contains_key(&PlayerId(0)),
+        "the request is stored under the already-passed seat"
+    );
+}
+
+/// The bound capability is a live decision, not a reusable one: after a
+/// teammate's public pass rotates the interaction slots, the captured
+/// submission is stale and mutates nothing.
+#[test]
+fn a_captured_pass_turn_submission_is_stale_after_a_teammate_pass() {
+    let mut state = two_headed_giant_priority_state();
+    bind_pass_turn_test_authority(&mut state);
+    let submission = pass_turn_submission(&state, PlayerId(0));
+
+    apply(&mut state, PlayerId(1), GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority {
+            player: PlayerId(0)
+        },
+        "reach guard: P0 still holds the team's unpassed window"
+    );
+
+    let rejection = crate::game::interaction::submit_interaction_with_rejection(
+        &mut state,
+        PlayerId(0),
+        submission,
+    )
+    .expect_err("the captured slot rotated with the teammate's decision");
+    assert_eq!(
+        rejection.code,
+        crate::types::action_rejection::ActionRejectionCode::StaleInteraction
+    );
+    assert!(!state.auto_pass.contains_key(&PlayerId(0)));
+    assert!(state.pass_turn_shortcuts.is_empty());
 }

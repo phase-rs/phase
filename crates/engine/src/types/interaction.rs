@@ -1477,6 +1477,27 @@ pub struct ViewerInteraction {
     pub authorized_submitters: Vec<u8>,
     pub can_submit: bool,
     pub auto_pass_recommended: bool,
+    /// The id of the STACK ENTRY a reaction-aware "Pass turn" request is being
+    /// held for (a spell's entry id is its object id; an activated or triggered
+    /// ability's entry id is not an object): set exactly while the viewer's armed
+    /// request has stopped on the top of the stack because the ordinary Standard
+    /// ladder would keep that window. That ladder counts any meaningful action,
+    /// including a land play or a special action such as Foretell, so the entry
+    /// is the top of the stack, not necessarily an object the viewer's response
+    /// answers. It is also set for a recurring opposing trigger the request has
+    /// come back round to and leaves to the viewer (CR 732.2b). Absent for every
+    /// other request, mode and window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "interaction-bindings", ts(type = "number", optional))]
+    pub pass_turn_response_to: Option<u64>,
+    /// The seats whose turn-boundary request the viewer's `CancelAutoPass` would
+    /// withdraw (CR 723.5): the viewer's own request, and every request the
+    /// viewer installed for a seat it controls. The viewer's filtered state
+    /// carries only its own `auto_pass` entry, so this is the engine's answer to
+    /// "can this viewer cancel a request": empty when it cannot (a spectator, a
+    /// controlled seat whose request its controller installed, nobody armed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass_turn_cancel_seats: Vec<u8>,
     pub opportunities: Vec<InteractionOpportunity>,
     #[serde(default)]
     #[cfg_attr(

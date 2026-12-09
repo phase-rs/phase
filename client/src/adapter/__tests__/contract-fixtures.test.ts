@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { InteractionSubmission } from "../generated/interaction";
 import type { GameAction, GameObject, GameState, WaitingFor } from "../types";
 import { PROTOCOL_VERSION, WebSocketAdapter } from "../ws-adapter";
+import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
 
 class MockWebSocket extends EventTarget {
   static OPEN = 1;
@@ -34,6 +35,7 @@ class MockWebSocket extends EventTarget {
 }
 
 vi.stubGlobal("WebSocket", MockWebSocket);
+disposePingingAdaptersAfterEach();
 
 const SERVER_HELLO = JSON.stringify({
   type: "ServerHello",

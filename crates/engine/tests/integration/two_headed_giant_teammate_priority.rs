@@ -1182,6 +1182,7 @@ fn teammate_direct_auto_pass_stores_own_key_and_passes_own_seat() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -1689,6 +1690,7 @@ fn teammate_cancel_removes_only_own_key_session_survives() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -2317,6 +2319,7 @@ fn declare_prompts_store_under_prompt_seat() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -2368,6 +2371,7 @@ fn declare_prompts_store_under_prompt_seat() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -3408,7 +3412,10 @@ fn a_stopped_pass_turn_request_does_not_stop_an_auto_pass_teammate() {
         arm_auto_pass(
             &mut runner,
             P0,
-            AutoPassRequest::UntilTurnBoundary { until },
+            AutoPassRequest::UntilTurnBoundary {
+                until,
+                first_pass: Default::default(),
+            },
         );
         assert_window(&runner, P2);
         let _committed = runner.cast(ids.bolt).target_player(P0).commit();
@@ -3496,6 +3503,7 @@ fn a_phase_stop_ending_the_holders_request_does_not_stop_an_auto_pass_teammate()
         P0,
         AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
         },
     );
     assert_window(&runner, P2);
@@ -3540,6 +3548,7 @@ fn a_holders_phase_stop_does_not_strand_an_auto_pass_teammate() {
         P0,
         AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
         },
     );
     assert_window(&runner, P2);
@@ -3613,6 +3622,7 @@ fn a_stopped_request_behind_a_full_control_holder_is_recommended_like_an_unarmed
         P1,
         AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
         },
     );
 
@@ -3703,6 +3713,7 @@ fn a_teammates_preference_never_changes_this_seats_pass_recommendation() {
             quiet,
             AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
             Vec::<&str>::new(),
         ),
@@ -3845,6 +3856,7 @@ fn a_bounded_request_behind_a_stopped_holder_waits_on_a_side_of_three() {
         P1,
         AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
         },
     );
     runner.pass_holding_team().expect("P2 and P3 pass");

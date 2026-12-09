@@ -7,6 +7,7 @@ import { clearPromptOverlayState } from "../sessionCleanup";
 import { nextGameSessionGeneration, useGameStore } from "../../stores/gameStore";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useUiStore } from "../../stores/uiStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor } from "../../test/factories/gameStateFactory";
 
@@ -119,6 +120,23 @@ describe("clearPromptOverlayState", () => {
     clearPromptOverlayState();
 
     expect(useUiStore.getState().scryOutcome).toBeNull();
+  });
+
+  it("cancels a hidden tab's pending turn banner at a game boundary", () => {
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      useUiStore.getState().flashTurnBanner("YOUR TURN", 3, true);
+      clearPromptOverlayState();
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(useUiStore.getState().showTurnBanner).toBe(false);
+    } finally {
+      visibility.mockRestore();
+      useUiStore.getState().resetTurnBanner?.();
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+    }
   });
 });
 

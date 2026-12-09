@@ -122,6 +122,7 @@ export function DiceRollOverlay() {
   // a bottom-docked log on a compact height leaves little board visible above
   // it, so the coin shrinks and the top padding tightens to fit.
   const logDocksBelow = !useMediaQuery("(min-width: 1024px)");
+  const coarsePointer = useMediaQuery("(pointer: coarse)");
   const tightHeight = isCompactHeight && logPanelOpen && logDocksBelow;
   const yieldsToPrompt =
     diceRoll?.context !== "startingPlayer" &&
@@ -154,13 +155,14 @@ export function DiceRollOverlay() {
     void loadCoin3DModule().catch(() => {});
   }, [shouldReduceMotion]);
 
-  // CR 103.1 contest holds for input, so its hint reads "tap to continue"; an
-  // ability roll auto-advances, so tapping early just skips it. The copy tracks
-  // the same `context` axis that decides whether the roll auto-advances (see
-  // `scheduleDiceAdvance` in uiStore), so affordance and behaviour stay in sync.
-  const dismissHint = t(
-    diceRoll?.context === "startingPlayer" ? "diceRoll.continue" : "diceRoll.skip",
-  );
+  // CR 103.1 contest holds for input, so its hint reads "click/tap to
+  // continue"; an ability roll auto-advances, so clicking or tapping early
+  // just skips it. The copy tracks the same `context` axis that decides whether
+  // the roll auto-advances (see `scheduleDiceAdvance` in uiStore), so
+  // affordance and behaviour stay in sync. The verb follows the pointer type.
+  const dismissHint = diceRoll?.context === "startingPlayer"
+    ? t(coarsePointer ? "diceRoll.continue" : "diceRoll.continueClick")
+    : t(coarsePointer ? "diceRoll.skip" : "diceRoll.skipClick");
 
   return (
     <AnimatePresence>
@@ -189,6 +191,7 @@ export function DiceRollOverlay() {
               className="absolute inset-0 cursor-pointer bg-[radial-gradient(circle_at_center,rgba(2,6,23,0.55),rgba(2,6,23,0.86)_70%)] backdrop-blur-[2px] pointer-events-auto"
             />
           )}
+          <div className={`relative flex w-full flex-col items-center ${tightHeight ? "gap-2" : "gap-6"}`}>
           {/* Keyed by payload identity so each roll the FIFO advances to gets a
               fresh component instance (resets settle state, re-runs the 3D mount),
               and by `animate` so a roll that falls back to its static face
@@ -201,7 +204,7 @@ export function DiceRollOverlay() {
           </DiceRollBoundary>
           {!yieldsToPrompt && (
             <motion.span
-              className="pointer-events-none absolute bottom-8 text-xs font-medium uppercase tracking-[0.2em] text-slate-400/70"
+              className={`pointer-events-none text-center font-medium uppercase tracking-[0.2em] text-slate-300 ${tightHeight ? "text-sm" : "text-[clamp(1rem,1.6vmin+0.5rem,2rem)]"}`}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ delay: 1, duration: 0.5 }}
@@ -209,6 +212,7 @@ export function DiceRollOverlay() {
               {dismissHint}
             </motion.span>
           )}
+          </div>
         </motion.div>
       )}
     </AnimatePresence>
