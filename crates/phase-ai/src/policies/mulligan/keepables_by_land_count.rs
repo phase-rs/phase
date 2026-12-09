@@ -8,12 +8,20 @@
 //! `card_floor::MulliganCardFloor`, the single process-level authority, whose
 //! `ForceKeep` outranks every verdict below.
 //!
+//! CR 103.5: under the London mulligan every redraw is a full seven-card hand
+//! (the bottoming comes after the keep), so the land floor below applies to the
+//! drawn hand at every mulligan depth. A one-land seven stays one land after
+//! bottoming and leaves the AI stuck on lands for the whole game.
+//!
 //! Outcomes are translated into structured `MulliganScore` verdicts:
-//! - Post-2-mulligan lenient accept (has land + has spell) → `Score { +2.0 }`.
-//! - Post-2-mulligan lenient reject (missing land or spell) →
+//! - Post-2-mulligan lenient accept (land floor met + has spell) →
+//!   `Score { +2.0 }`. Lenient means "no flood or curve checks", not "one land".
+//! - Post-2-mulligan lenient reject (below the land floor or no spell) →
 //!   `ForceMulligan`.
 //! - Full-size hand with bad land ratio → `ForceMulligan`.
 //! - Full-size hand with no early-castable spell → `ForceMulligan`.
+//! - Seven-card two-lander without enough cheap plays to bridge to a third land
+//!   (two on the play, one on the draw) → `ForceMulligan`.
 //! - Full-size hand that passes all checks → `Score { +3.0 }`.
 
 use engine::types::card_type::CoreType;
@@ -31,6 +39,33 @@ use super::{
 
 pub struct KeepablesByLandCount;
 
+/// Land sources a hand of six or more cards must hold to be kept. Below this
+/// the AI cannot make its second land drop without drawing into it.
+const MIN_LAND_SOURCES: i64 = 2;
+
+/// Highest mana value that counts as a "cheap play" for a two-land hand: a spell
+/// the hand can cast on curve before it needs a third land.
+const CHEAP_PLAY_MAX_MANA_VALUE: u32 = 2;
+
+/// Land floor for a hand of `hand_size` cards. Short hands (a variant that deals
+/// fewer than six) only need one land; everything else needs two.
+fn min_land_sources(hand_size: usize) -> i64 {
+    if hand_size >= 6 {
+        MIN_LAND_SOURCES
+    } else {
+        1
+    }
+}
+
+/// Cheap plays a two-land seven needs before it is a keep. On the play there is
+/// no extra draw before the third land drop, so the hand must do more by itself.
+fn required_cheap_plays(turn_order: TurnOrder) -> usize {
+    match turn_order {
+        TurnOrder::OnPlay => 2,
+        TurnOrder::OnDraw => 1,
+    }
+}
+
 impl MulliganPolicy for KeepablesByLandCount {
     fn id(&self) -> PolicyId {
         PolicyId::KeepablesByLandCount
@@ -42,35 +77,10 @@ impl MulliganPolicy for KeepablesByLandCount {
         state: &GameState,
         _features: &DeckFeatures,
         _plan: &PlanSnapshot, // input-unused: land-count policy uses mulligan count directly
-        _turn_order: TurnOrder, // input-unused: land-count policy uses mulligan count directly
+        turn_order: TurnOrder,
         mulligans_taken: u8,
     ) -> MulliganScore {
         let hand_size = hand.len();
-        // After 2+ mulligans, be much more lenient — keep any hand with at
-        // least 1 land + 1 spell.
-        if mulligans_taken >= 2 {
-            let has_land = hand
-                .iter()
-                .any(|&oid| state.objects.get(&oid).is_some_and(is_land_source));
-            let has_spell = hand
-                .iter()
-                .any(|&oid| state.objects.get(&oid).is_some_and(has_spell_face));
-            if has_land && has_spell {
-                return MulliganScore::Score {
-                    delta: 2.0,
-                    reason: PolicyReason::new("hand_lenient_after_mulligans")
-                        .with_fact("hand_size", hand_size as i64)
-                        .with_fact("mulligans_taken", mulligans_taken as i64),
-                };
-            }
-            return MulliganScore::ForceMulligan {
-                reason: PolicyReason::new("hand_lenient_reject")
-                    .with_fact("hand_size", hand_size as i64)
-                    .with_fact("mulligans_taken", mulligans_taken as i64)
-                    .with_fact("has_land", i64::from(has_land))
-                    .with_fact("has_spell", i64::from(has_spell)),
-            };
-        }
 
         let mut land_count: i64 = 0;
         let mut land_only_count: i64 = 0;
@@ -101,14 +111,41 @@ impl MulliganPolicy for KeepablesByLandCount {
             }
         }
 
+        let min_lands = min_land_sources(hand_size);
+
+        // After 2+ mulligans, be lenient about flood and curve (bottoming sheds
+        // surplus lands), but still require the land floor: the redraw is seven
+        // cards, and a one-lander stays a one-lander after bottoming.
+        // `MulliganCardFloor` force-keeps before this can chain toward zero.
+        if mulligans_taken >= 2 {
+            let has_spell = spell_count >= 1;
+            if land_count >= min_lands && has_spell {
+                return MulliganScore::Score {
+                    delta: 2.0,
+                    reason: PolicyReason::new("hand_lenient_after_mulligans")
+                        .with_fact("hand_size", hand_size as i64)
+                        .with_fact("land_count", land_count)
+                        .with_fact("mulligans_taken", mulligans_taken as i64),
+                };
+            }
+            return MulliganScore::ForceMulligan {
+                reason: PolicyReason::new("hand_lenient_reject")
+                    .with_fact("hand_size", hand_size as i64)
+                    .with_fact("mulligans_taken", mulligans_taken as i64)
+                    .with_fact("land_count", land_count)
+                    .with_fact("min_lands", min_lands)
+                    .with_fact("has_spell", i64::from(has_spell)),
+            };
+        }
+
         let land_ok = if hand_size >= 6 {
-            land_count >= 2 && land_only_count <= 5
+            land_count >= min_lands && land_only_count <= 5
         } else {
-            land_count >= 1 && spell_count >= 1
+            land_count >= min_lands && spell_count >= 1
         };
 
         if !land_ok {
-            let kind = if land_count < 2 {
+            let kind = if land_count < min_lands {
                 "hand_too_few_lands"
             } else {
                 "hand_too_many_lands"
@@ -123,29 +160,13 @@ impl MulliganPolicy for KeepablesByLandCount {
 
         // Castability check: count spells castable in the first 3 turns given
         // available land colors and expected mana progression.
-        let castable_early = hand
-            .iter()
-            .filter(|&&oid| {
-                let Some(obj) = state.objects.get(&oid) else {
-                    return false;
-                };
-                spell_face_is_early_castable(
-                    &obj.card_types.core_types,
-                    &obj.mana_cost,
-                    land_count,
-                    &available_colors,
-                    has_two_or_more_color_source,
-                ) || modal_back_face(obj).is_some_and(|face| {
-                    spell_face_is_early_castable(
-                        &face.card_types.core_types,
-                        &face.mana_cost,
-                        land_count,
-                        &available_colors,
-                        has_two_or_more_color_source,
-                    )
-                })
-            })
-            .count();
+        let castable_early = count_castable(
+            hand,
+            state,
+            land_count as u32 + 1,
+            &available_colors,
+            has_two_or_more_color_source,
+        );
 
         if castable_early == 0 && spell_count > 0 {
             return MulliganScore::ForceMulligan {
@@ -154,6 +175,30 @@ impl MulliganPolicy for KeepablesByLandCount {
                     .with_fact("land_count", land_count)
                     .with_fact("spell_count", spell_count),
             };
+        }
+
+        // A free seven with exactly two lands needs cheap plays to bridge to the
+        // third land; otherwise it stalls on two and should mulligan for three.
+        // Only the free seven is held to this: after one mulligan the floor above
+        // is enough.
+        if mulligans_taken == 0 && hand_size >= 7 && land_count == MIN_LAND_SOURCES {
+            let cheap_plays = count_castable(
+                hand,
+                state,
+                CHEAP_PLAY_MAX_MANA_VALUE,
+                &available_colors,
+                has_two_or_more_color_source,
+            );
+            let required = required_cheap_plays(turn_order);
+            if cheap_plays < required {
+                return MulliganScore::ForceMulligan {
+                    reason: PolicyReason::new("hand_two_lands_no_cheap_plays")
+                        .with_fact("hand_size", hand_size as i64)
+                        .with_fact("land_count", land_count)
+                        .with_fact("cheap_plays", cheap_plays as i64)
+                        .with_fact("required", required as i64),
+                };
+            }
         }
 
         MulliganScore::Score {
@@ -265,14 +310,47 @@ fn land_produced_color_types(obj: &engine::game::game_object::GameObject) -> Vec
     colors
 }
 
-fn spell_face_is_early_castable(
+/// Hand cards with a spell face (either face of an MDFC) whose mana value is at
+/// most `max_mana_value` and whose colors the hand's lands can produce.
+fn count_castable(
+    hand: &[ObjectId],
+    state: &GameState,
+    max_mana_value: u32,
+    available_colors: &[ManaType],
+    has_two_or_more_color_source: bool,
+) -> usize {
+    hand.iter()
+        .filter(|&&oid| {
+            let Some(obj) = state.objects.get(&oid) else {
+                return false;
+            };
+            spell_face_is_castable(
+                &obj.card_types.core_types,
+                &obj.mana_cost,
+                max_mana_value,
+                available_colors,
+                has_two_or_more_color_source,
+            ) || modal_back_face(obj).is_some_and(|face| {
+                spell_face_is_castable(
+                    &face.card_types.core_types,
+                    &face.mana_cost,
+                    max_mana_value,
+                    available_colors,
+                    has_two_or_more_color_source,
+                )
+            })
+        })
+        .count()
+}
+
+fn spell_face_is_castable(
     core_types: &[CoreType],
     mana_cost: &ManaCost,
-    land_count: i64,
+    max_mana_value: u32,
     available_colors: &[ManaType],
     has_two_or_more_color_source: bool,
 ) -> bool {
-    if core_types.contains(&CoreType::Land) || mana_cost.mana_value() > (land_count as u32 + 1) {
+    if core_types.contains(&CoreType::Land) || mana_cost.mana_value() > max_mana_value {
         return false;
     }
     spell_colors_available(mana_cost, available_colors, has_two_or_more_color_source)
@@ -625,5 +703,139 @@ mod tests {
             }
             _ => panic!("expected Score"),
         }
+    }
+
+    fn spell_costing(name: &str, color: ManaCostShard, generic: u32) -> HandCard {
+        HandCard {
+            name: name.to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![color],
+                generic,
+            },
+        }
+    }
+
+    /// `lands` Mountains, `cheap` red one-drops, and red three-drops filling
+    /// the rest of a seven-card hand.
+    fn seven_card_hand(lands: usize, cheap: usize) -> GameState {
+        let mut cards = Vec::new();
+        for i in 0..lands {
+            cards.push(land(&format!("Mountain {i}"), "Mountain"));
+        }
+        for i in 0..cheap {
+            cards.push(spell_cheap(&format!("One Drop {i}"), ManaCostShard::Red));
+        }
+        for i in 0..(7 - lands - cheap) {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Red,
+                2,
+            ));
+        }
+        setup_game(cards)
+    }
+
+    fn evaluate(state: &GameState, turn_order: TurnOrder, mulligans_taken: u8) -> MulliganScore {
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        KeepablesByLandCount.evaluate(
+            &hand,
+            state,
+            &features(),
+            &plan(),
+            turn_order,
+            mulligans_taken,
+        )
+    }
+
+    fn reason_kind(score: &MulliganScore) -> &'static str {
+        match score {
+            MulliganScore::ForceKeep { reason }
+            | MulliganScore::ForceMulligan { reason }
+            | MulliganScore::Score { reason, .. } => reason.kind,
+        }
+    }
+
+    #[test]
+    fn seven_card_one_lander_is_mulliganed_at_every_depth() {
+        // A London redraw is always seven cards, so the land floor must hold at
+        // every depth the card floor has not yet taken over: a one-land seven
+        // stays one land after bottoming.
+        let state = seven_card_hand(1, 6);
+        for mulligans_taken in 0..=3 {
+            for turn_order in [TurnOrder::OnPlay, TurnOrder::OnDraw] {
+                let score = evaluate(&state, turn_order, mulligans_taken);
+                assert!(
+                    matches!(score, MulliganScore::ForceMulligan { .. }),
+                    "one-lander must mulligan at depth {mulligans_taken} {turn_order:?}, got {score:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seven_card_two_lander_is_lenient_after_two_mulligans() {
+        // Past two mulligans the curve check is waived; two lands is enough.
+        let state = seven_card_hand(2, 0);
+        let score = evaluate(&state, TurnOrder::OnPlay, 2);
+        assert_eq!(reason_kind(&score), "hand_lenient_after_mulligans");
+    }
+
+    #[test]
+    fn free_seven_two_lander_needs_cheap_plays_on_the_play() {
+        for (cheap, keeps) in [(0, false), (1, false), (2, true), (5, true)] {
+            let score = evaluate(&seven_card_hand(2, cheap), TurnOrder::OnPlay, 0);
+            if keeps {
+                assert_eq!(reason_kind(&score), "hand_has_land_range", "cheap={cheap}");
+            } else {
+                assert!(
+                    matches!(
+                        score,
+                        MulliganScore::ForceMulligan { ref reason }
+                            if reason.kind == "hand_two_lands_no_cheap_plays"
+                    ),
+                    "cheap={cheap}: expected two-land mulligan, got {score:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn free_seven_two_lander_needs_one_cheap_play_on_the_draw() {
+        let score = evaluate(&seven_card_hand(2, 0), TurnOrder::OnDraw, 0);
+        assert_eq!(reason_kind(&score), "hand_two_lands_no_cheap_plays");
+        let score = evaluate(&seven_card_hand(2, 1), TurnOrder::OnDraw, 0);
+        assert_eq!(reason_kind(&score), "hand_has_land_range");
+    }
+
+    #[test]
+    fn cheap_plays_must_be_castable_with_the_hands_colors() {
+        // Two Islands and two red one-drops: the one-drops are cheap but not
+        // castable, so the hand has no bridge to a third land. The blue
+        // three-drops keep it clear of the no-early-castable check.
+        let mut cards = vec![land("Island 1", "Island"), land("Island 2", "Island")];
+        cards.push(spell_cheap("Red One Drop 1", ManaCostShard::Red));
+        cards.push(spell_cheap("Red One Drop 2", ManaCostShard::Red));
+        for i in 0..3 {
+            cards.push(spell_costing(
+                &format!("Blue Three Drop {i}"),
+                ManaCostShard::Blue,
+                2,
+            ));
+        }
+        let state = setup_game(cards);
+        let score = evaluate(&state, TurnOrder::OnPlay, 0);
+        assert_eq!(reason_kind(&score), "hand_two_lands_no_cheap_plays");
+    }
+
+    #[test]
+    fn three_landers_and_post_mulligan_two_landers_skip_the_cheap_play_check() {
+        // Three lands: the curve check does not apply.
+        let score = evaluate(&seven_card_hand(3, 0), TurnOrder::OnPlay, 0);
+        assert_eq!(reason_kind(&score), "hand_has_land_range");
+        // After one mulligan, two lands with only three-drops is kept.
+        let score = evaluate(&seven_card_hand(2, 0), TurnOrder::OnPlay, 1);
+        assert_eq!(reason_kind(&score), "hand_has_land_range");
     }
 }
