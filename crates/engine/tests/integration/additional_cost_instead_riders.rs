@@ -653,11 +653,12 @@ fn foul_tongue_invocation_gains_life_for_revealing_or_controlling_a_dragon() {
 
 #[test]
 fn scorn_counters_the_announced_spell_or_offers_its_controller_payment() {
-    for (dragon_zone, pay) in [
-        (None, false),
-        (None, true),
-        (Some(Zone::Hand), false),
-        (Some(Zone::Battlefield), false),
+    for (dragon_zone, target_controller, pay) in [
+        (None, P0, false),
+        (None, P0, true),
+        (None, P1, true),
+        (Some(Zone::Hand), P0, false),
+        (Some(Zone::Battlefield), P0, false),
     ] {
         let mut scenario = setup();
         let scorn = card(&mut scenario, P1, "Silumgar's Scorn", Zone::Hand);
@@ -676,7 +677,7 @@ fn scorn_counters_the_announced_spell_or_offers_its_controller_payment() {
             ),
             _ => None,
         };
-        let target = card(&mut scenario, P0, "Opt", Zone::Hand);
+        let target = card(&mut scenario, target_controller, "Opt", Zone::Hand);
         let other = card(&mut scenario, P0, "Consider", Zone::Hand);
         scenario.with_mana_pool(
             P0,
@@ -684,13 +685,27 @@ fn scorn_counters_the_announced_spell_or_offers_its_controller_payment() {
                 .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
                 .collect(),
         );
-        for _ in 0..2 {
-            scenario.add_basic_land(P1, ManaColor::Blue);
+        if target_controller == P1 {
+            scenario.with_mana_pool(
+                P1,
+                (0..4)
+                    .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+        } else {
+            for _ in 0..2 {
+                scenario.add_basic_land(P1, ManaColor::Blue);
+            }
         }
         let mut runner = scenario.build();
-        cast(&mut runner, target, vec![]);
+        if target_controller == P0 {
+            cast(&mut runner, target, vec![]);
+        }
         cast(&mut runner, other, vec![]);
         runner.act(GameAction::PassPriority).unwrap();
+        if target_controller == P1 {
+            let _ = runner.cast(target).commit();
+        }
         cast(&mut runner, scorn, vec![target]);
         let mut revealed = false;
         let mut reveal_offered = false;
@@ -738,8 +753,10 @@ fn scorn_counters_the_announced_spell_or_offers_its_controller_payment() {
         );
         runner.resolve_top();
         if dragon_zone.is_none() {
+            assert_eq!(runner.state().active_player, P0);
+            // CR 118.12a: Scorn gives the targeted spell's controller the option to pay.
             let WaitingFor::UnlessPayment {
-                player: P0,
+                player,
                 cost: AbilityCost::Mana { cost },
                 ..
             } = &runner.state().waiting_for
@@ -749,6 +766,7 @@ fn scorn_counters_the_announced_spell_or_offers_its_controller_payment() {
                     runner.state().waiting_for
                 );
             };
+            assert_eq!(*player, target_controller);
             assert_eq!(*cost, ManaCost::generic(1));
             runner.act(GameAction::PayUnlessCost { pay }).unwrap();
         }

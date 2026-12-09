@@ -7448,7 +7448,11 @@ fn parse_normalized_oracle_ir(
                     *printed_additional_cost_ordinal = Some(0);
                     Some(filter.clone())
                 }
-                _ => None,
+                Some(AdditionalCost::Optional { .. })
+                | Some(AdditionalCost::Kicker { .. })
+                | Some(AdditionalCost::Choice(_))
+                | Some(AdditionalCost::Required(_))
+                | None => None,
             };
             if let Some(tail) = trailing_trigger {
                 let trigger = match &mut result.additional_cost {

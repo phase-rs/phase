@@ -9535,6 +9535,8 @@ pub(crate) fn handle_behold_for_cost(
         if snapshot.is_none() {
             let mut captured = CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent());
             if action == BeholdCostAction::ChooseOrReveal && from_battlefield {
+                // CR 608.2h: At resolution, use current information in the expected
+                // public zone and last known information if the object has left it.
                 captured.resolution_read_zone = Some(Zone::Battlefield);
             }
             snapshot = Some(captured);
