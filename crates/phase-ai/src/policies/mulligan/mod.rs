@@ -332,13 +332,22 @@ impl MulliganRegistry {
     }
 }
 
-/// Derive `TurnOrder` from the game state for a given player. CR 103.5 —
-/// the starting player declares first; subsequent mulligans follow turn
-/// order. For the purpose of evaluating hand quality, what matters is
-/// whether this player will be on the play (extra tempo, no free draw) or
-/// on the draw (free card, slower clock).
+/// Derive `TurnOrder` from the game state for a given player. For the purpose
+/// of evaluating hand quality, what matters is whether this player will be on
+/// the play (extra tempo, no first-turn draw) or on the draw (free card).
+///
+/// CR 103.8: only the starting side skips its first draw, and only where the
+/// engine's [`first_player_skips_first_draw`] says so — the starting player in
+/// a two-player game (CR 103.8a), the starting team in Two-Headed Giant
+/// (CR 103.8b). In every other multiplayer game no one skips it (CR 103.8c), so
+/// every seat is on the draw.
+///
+/// [`first_player_skips_first_draw`]: engine::game::turns::first_player_skips_first_draw
 pub fn turn_order_for(state: &GameState, player: PlayerId) -> TurnOrder {
-    if state.current_starting_player == player {
+    let starting = state.current_starting_player;
+    let on_starting_side =
+        starting == player || engine::game::players::teammates(state, starting).contains(&player);
+    if on_starting_side && engine::game::turns::first_player_skips_first_draw(state) {
         TurnOrder::OnPlay
     } else {
         TurnOrder::OnDraw
@@ -1273,5 +1282,53 @@ mod cedh_registration_tests {
         let bound = i32::from(FREE_REVEAL_BOUND);
         assert!(p.powi(bound + 1) < 1e-5, "p = {p}");
         assert!(p.powi(bound) >= 1e-5, "p = {p}");
+    }
+}
+
+#[cfg(test)]
+mod turn_order_tests {
+    use engine::types::format::FormatConfig;
+
+    use super::*;
+
+    /// CR 103.8a-c: on the play means skipping the first draw, which only the
+    /// starting side of a two-player or Two-Headed Giant game does.
+    #[test]
+    fn turn_order_follows_the_first_draw_skip_rule() {
+        let duel = GameState::new_two_player(42);
+        let starter = duel.current_starting_player;
+        let other = duel
+            .players
+            .iter()
+            .map(|p| p.id)
+            .find(|id| *id != starter)
+            .expect("two seats");
+        assert_eq!(turn_order_for(&duel, starter), TurnOrder::OnPlay);
+        assert_eq!(turn_order_for(&duel, other), TurnOrder::OnDraw);
+
+        // CR 103.8c: in a four-player Commander game no one skips the draw.
+        let pod = GameState::new(FormatConfig::commander(), 4, 42);
+        for player in pod.players.iter().map(|p| p.id) {
+            assert_eq!(
+                turn_order_for(&pod, player),
+                TurnOrder::OnDraw,
+                "{player:?}"
+            );
+        }
+
+        // CR 103.8b: the starting team in Two-Headed Giant skips it together.
+        let two_hg = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let starter = two_hg.current_starting_player;
+        let teammate = engine::game::players::teammates(&two_hg, starter)[0];
+        assert_eq!(turn_order_for(&two_hg, starter), TurnOrder::OnPlay);
+        assert_eq!(turn_order_for(&two_hg, teammate), TurnOrder::OnPlay);
+        for opponent in two_hg
+            .players
+            .iter()
+            .map(|p| p.id)
+            .filter(|id| *id != starter && *id != teammate)
+        {
+            assert_eq!(turn_order_for(&two_hg, opponent), TurnOrder::OnDraw);
+        }
     }
 }
