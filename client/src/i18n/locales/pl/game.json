@@ -3185,7 +3185,6 @@
     "more": "+{{n}} więcej"
   },
   "priorityControl": {
-    "info": "Co robią tryby priorytetu",
     "label": "Przekazywanie priorytetu",
     "FullControl": "Pełna kontrola",
     "Standard": "Normalnie",
@@ -3196,6 +3195,24 @@
       "Standard": "Zatrzymuje grę, gdy możesz coś zrobić, oraz w wybranych przez ciebie krokach.",
       "SkipLowUseWindows": "Dodatkowo pomija przy pustym stosie krok utrzymania, dobierania i końcowy w każdej turze, nawet gdy masz natychmiastowy czar lub zdolność do użycia. Twoje zatrzymania nadal działają.",
       "AutoPass": "Przekazuje priorytet w każdym oknie, także w odpowiedzi na czary i zdolności przeciwników. Zatrzymuje się tylko przy decyzjach, których gra wymaga od ciebie, albo do wyłączenia trybu."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Szczegóły paska",
+    "moreAria": "Pokaż więcej szczegółów paska"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Przed turą 1",
+      "named": "Tura: {{player}}",
+      "noOwner": "Tura trwa (brak aktywnego gracza)",
+      "teamNamed": "Tura: {{team}}",
+      "theirs": "Tura przeciwnika",
+      "yourTeam": "Tura twojej drużyny",
+      "yours": "Twoja tura"
+    },
+    "status": {
+      "openingHands": "Początkowe ręce"
     }
   }
 }

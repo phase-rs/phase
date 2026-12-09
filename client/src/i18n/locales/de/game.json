@@ -3185,7 +3185,6 @@
     "more": "+{{n}} weitere"
   },
   "priorityControl": {
-    "info": "Was die Prioritätsmodi tun",
     "label": "Prioritätssteuerung",
     "FullControl": "Volle Kontrolle",
     "Standard": "Normal",
@@ -3196,6 +3195,24 @@
       "Standard": "Hält an, wenn du handeln kannst, und an deinen gesetzten Stopps.",
       "SkipLowUseWindows": "Passt zusätzlich bei leerem Stapel im Versorgungs-, Zieh- und Endsegment in jedem Zug, auch mit einem Spontanzauber oder einer Fähigkeit. Deine Stopps gelten weiterhin.",
       "AutoPass": "Passt in jedem Zeitfenster mit Priorität, auch bei Sprüchen und Fähigkeiten deiner Gegner. Hält nur bei Entscheidungen an, die das Spiel von dir verlangt, oder bis du den Modus ausschaltest."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Details zur Leiste",
+    "moreAria": "Weitere Details zur Leiste anzeigen"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Vor Zug 1",
+      "named": "{{player}} ist am Zug",
+      "noOwner": "Zug läuft weiter (kein aktiver Spieler)",
+      "teamNamed": "Zug von {{team}}",
+      "theirs": "Gegner ist am Zug",
+      "yourTeam": "Zug deines Teams",
+      "yours": "Du bist am Zug"
+    },
+    "status": {
+      "openingHands": "Starthände"
     }
   }
 }

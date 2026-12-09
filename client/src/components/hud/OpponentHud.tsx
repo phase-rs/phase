@@ -1,3 +1,4 @@
+import { turnPlateStyle } from "./turnPlate.ts";
 import { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -53,6 +54,46 @@ import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
 import type { ObjectId } from "../../adapter/types.ts";
 
 const EMPTY_OBJECT_IDS: readonly ObjectId[] = [];
+
+// In focused multiplayer the two seats split the free space equally. A
+// basis of twice the tabs' extra height buys the opponent exactly that height
+// after the split, so a larger nameplate does not shrink its creature lane.
+function reserveTabHeight(tabs: HTMLDivElement | null) {
+  const seat = tabs?.closest<HTMLElement>("[data-focused-opponent]");
+  if (!tabs || !seat) return;
+  const measure = () => seat.style.setProperty("--opponent-tabs-height", `${tabs.offsetHeight}px`);
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(tabs);
+  return () => {
+    observer.disconnect();
+    seat.style.removeProperty("--opponent-tabs-height");
+  };
+}
+
+// The step chip yields to the player's name: it shows only while the name still
+// reads in full beside it. The step is also named on the shown board's strip.
+function yieldStepChipToName(chip: HTMLSpanElement | null) {
+  const tab = chip?.closest("button");
+  const name = tab?.querySelector<HTMLElement>("[data-opponent-tab-name]");
+  if (!chip || !tab || !name) return;
+  const measure = () => {
+    chip.style.display = "";
+    if (name.scrollWidth > name.clientWidth) chip.style.display = "none";
+  };
+  measure();
+  const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+  resizeObserver?.observe(tab);
+  resizeObserver?.observe(name);
+  // Badges mounting or the name changing can crowd the row without resizing it.
+  // Style writes are not watched, so `measure` cannot retrigger itself.
+  const contentObserver = new MutationObserver(measure);
+  contentObserver.observe(tab, { childList: true, characterData: true, subtree: true });
+  return () => {
+    resizeObserver?.disconnect();
+    contentObserver.disconnect();
+  };
+}
 
 interface OpponentHudProps {
   opponentName?: string | null;
@@ -283,7 +324,7 @@ export function OpponentHud({
     const opponentAvatarIdentity = primaryOpponentAvatarIdentity;
     const compact = forceCompactHud;
 
-    const hudTone = isValidTarget ? "cyan" : opponentTurnTone ?? "neutral";
+    const hudTone = isValidTarget ? "lime" : opponentTurnTone ?? "neutral";
     // As in PlayerHud: the plate is a target button only while this opponent
     // is a valid target; otherwise a tap on a badge shows its explanation.
     const badgeTouch = isValidTarget ? "ignore" : "toggle";
@@ -295,6 +336,7 @@ export function OpponentHud({
     return (
       <div
         data-player-hud={String(opponentId)}
+        style={{ zoom: "var(--screen-scale)" }}
         data-phased-out={isOpponentPhasedOut ? "true" : undefined}
         className={`relative flex items-center ${compact ? "gap-1 py-0.5" : "gap-1.5 py-1"} ${
           isOpponentPhasedOut ? "opacity-40 grayscale" : ""
@@ -304,6 +346,8 @@ export function OpponentHud({
           label={label}
           tone={hudTone}
           active={isOpponentTurn}
+          turnActive={isOpponentTurn}
+          turnSeatColor={opponentSeatColor}
           seatColor={opponentSeatColor}
           underAttack={isOpponentUnderAttack}
           avatarIdentity={opponentAvatarIdentity}
@@ -382,7 +426,7 @@ export function OpponentHud({
     // overlay portaled to document.body: this rail can sit inside a Flex Layout
     // DraggableWidget whose transform would otherwise become the containing
     // block for the dialog's `fixed` positioning and clip it to the rail box.
-    <div className={`flex w-full items-center justify-center ${splitOverview ? "gap-1 px-1 py-0.5" : "gap-1.5 px-2 py-1"}`}>
+    <div ref={reserveTabHeight} className={`game-scaled-chrome flex w-full items-center justify-center ${splitOverview ? "gap-1 px-1 py-0.5" : "gap-1.5 px-2 py-1"}`}>
       {allOpponents.map((opId) => (
         <OpponentTab
           key={opId}
@@ -597,6 +641,9 @@ function OpponentTab({
   // emerald for a teammate, rose for an opponent.
   const stateDisplay = useStateDisplay();
   const turnTone = seatTurnTone(stateDisplay, playerId);
+  const isTheirTurn = turnTone === "rose";
+  const turnActive = turnTone !== null;
+  const phase = gameState?.phase;
   const { waitingSeatId, reason } = useTurnStatus();
   const isWaitingOnThem = waitingSeatId === playerId;
   const seatColor = getSeatColor(playerId, gameState?.seat_order);
@@ -745,19 +792,22 @@ function OpponentTab({
   //   - Focused + targetable click → commit target on the player (commit).
   //   - Focused + not targetable click → no-op (already viewing).
   // The visual affordance reflects which step the next click will perform:
-  // cyan accent on any targetable opponent, but the prominent commit-ready
-  // treatment (pointer cursor, stronger border) appears only when
-  // also focused — so the user gets clear "the next click commits" feedback
-  // before they pull the trigger.
+  // dashed lime on any targetable opponent (the same "you could pick this"
+  // mark the board and zones use), but the prominent commit-ready treatment
+  // (pointer cursor, stronger border) appears only when also focused — so the
+  // user gets clear "the next click commits" feedback before they pull the
+  // trigger.
   const commitReady = isValidTarget && isFocused;
   const borderClass = commitReady
-    ? "border-cyan-300/70 bg-cyan-950/72 ring-1 ring-cyan-300/70 cursor-pointer"
+    ? "border-lime-300/80 border-dashed bg-lime-950/50 ring-1 ring-lime-300/70 cursor-pointer"
     : isValidTarget
-      ? "border-cyan-400/45 bg-cyan-950/30 ring-1 ring-cyan-300/35"
+      ? "border-lime-400/50 border-dashed bg-lime-950/30 ring-1 ring-lime-300/35"
+      // The outline says whose side the turn is on; the seat colour fill below
+      // says whose seat it is.
       : turnTone === "rose"
-        ? "border-rose-300/70 bg-rose-950/72 ring-1 ring-rose-300/55 shadow-[0_0_0_1px_rgba(253,164,175,0.16),0_0_24px_rgba(244,63,94,0.30)]"
+        ? "border-rose-300/70 bg-slate-950/70"
       : turnTone === "emerald"
-        ? "border-emerald-300/70 bg-emerald-950/72 ring-1 ring-emerald-300/55 shadow-[0_0_0_1px_rgba(110,231,183,0.16),0_0_24px_rgba(16,185,129,0.30)]"
+        ? "border-emerald-300/70 bg-slate-950/70"
         : ally
           ? isFocused
             ? "border-emerald-400/40 bg-emerald-950/40 ring-1 ring-emerald-300/30"
@@ -788,19 +838,38 @@ function OpponentTab({
     ? "max-w-[12rem] min-w-[4.75rem] flex-1"
     : "max-w-[16rem] min-w-[5.5rem] flex-1";
 
+  // A legal-target tab keeps its dashed lime affordance even on the active
+  // turn; the seat fill is a turn mark, not a target mark.
+  const showTurnFill = turnActive && !isValidTarget;
   // Shared pieces so the comfortable (two-row) and compact (single-row) layouts
   // render identical content without duplication — only their arrangement differs.
   const nameSpan = (
-    <span
-      className="min-w-0 flex-1 truncate text-center text-[9px] font-semibold uppercase tracking-[0.1em] @min-[11rem]:text-[10px] @min-[11rem]:tracking-[0.18em]"
-      style={{ color: seatColor }}
-    >
-      {label}
+    <span className="flex min-w-0 flex-1 items-center justify-center gap-1">
+      <span
+        data-opponent-tab-name=""
+        className={`min-w-0 truncate text-center text-[9px] font-semibold uppercase tracking-[0.1em] @min-[11rem]:text-[10px] @min-[11rem]:tracking-[0.18em] ${showTurnFill ? "font-bold @min-[11rem]:text-[11px]" : ""}`}
+        style={{ color: showTurnFill ? "#f8fafc" : seatColor }}
+      >
+        {label}
+      </span>
     </span>
   );
 
   const statusCluster = (
     <div className="flex shrink-0 items-center gap-1">
+      {/* Tabbed layout: the active player's tab names the step. A narrow tab
+          drops it (the mock-up hides the chip on narrow panes too), as does one
+          where it would shorten the name; the strip on the shown board still
+          names it. */}
+      {isTheirTurn && phase ? (
+        <span
+          ref={yieldStepChipToName}
+          data-testid={`opponent-tab-step-${playerId}`}
+          className="hidden shrink-0 whitespace-nowrap rounded-sm border border-rose-300/40 bg-slate-950/80 px-1 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] text-rose-100 @min-[10rem]:inline-flex"
+        >
+          {t(`phaseShortName.${phase}`)}
+        </span>
+      ) : null}
       {waitingReasonText && (
         <span
           title={waitingReasonText}
@@ -899,6 +968,8 @@ function OpponentTab({
       title={titleTooltip}
       data-player-hud={String(playerId)}
       data-phased-out={isPhasedOut ? "true" : undefined}
+      data-turn-active={turnActive ? "true" : undefined}
+      style={showTurnFill ? turnPlateStyle(seatColor) : undefined}
       onMouseEnter={hoverEnabled ? openPopover : undefined}
       onMouseLeave={hoverEnabled ? scheduleClosePopover : undefined}
       onFocus={hoverEnabled ? openPopover : undefined}

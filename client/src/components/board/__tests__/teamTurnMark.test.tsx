@@ -83,6 +83,20 @@ describe("team turn mark on opponent surfaces (CR 805.4a)", () => {
     cleanup();
   });
 
+  for (const surface of SURFACES.filter((s) => s.name === "opponent tab" || s.name === "split-view header")) {
+    it(`${surface.name}: no seat colour overrides the turn border on a shared team turn`, () => {
+      useGameStore.setState({ gameState: teamTurn(2, [2, 3]) });
+      surface.mount();
+
+      for (const seat of [2, 3]) {
+        const marked = surface.find(seat) as HTMLElement;
+        expect(marked.classList.contains(surface.rose)).toBe(true);
+        // An inline border colour would beat the class above.
+        expect(marked.style.borderColor).toBe("");
+      }
+    });
+  }
+
   for (const surface of SURFACES) {
     it(`${surface.name}: a teammate's seat carries the emerald turn mark on the viewer's team turn`, () => {
       useGameStore.setState({ gameState: teamTurn(1, [0, 1]) });

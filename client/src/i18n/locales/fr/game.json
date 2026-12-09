@@ -3185,7 +3185,6 @@
     "more": "+{{n}} de plus"
   },
   "priorityControl": {
-    "info": "Rôle des modes de priorité",
     "label": "Gestion de la priorité",
     "FullControl": "Contrôle total",
     "Standard": "Normal",
@@ -3196,6 +3195,24 @@
       "Standard": "S’arrête quand vous pouvez agir et aux étapes que vous avez choisies.",
       "SkipLowUseWindows": "Passe aussi l'entretien, la pioche et la fin de tour avec une pile vide, à chaque tour, même avec un éphémère ou une capacité à utiliser. Vos arrêts s'appliquent toujours.",
       "AutoPass": "Passe dans toutes les fenêtres de priorité, y compris en réponse aux sorts et capacités de vos adversaires. Ne s’arrête que pour les décisions que le jeu exige de vous, ou jusqu’à ce que vous désactiviez ce mode."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Détails de la barre",
+    "moreAria": "Afficher plus de détails de la barre"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Avant le tour 1",
+      "named": "Tour de {{player}}",
+      "noOwner": "Le tour continue (aucun joueur actif)",
+      "teamNamed": "Tour de {{team}}",
+      "theirs": "Tour de l'adversaire",
+      "yourTeam": "Tour de votre équipe",
+      "yours": "Votre tour"
+    },
+    "status": {
+      "openingHands": "Mains de départ"
     }
   }
 }

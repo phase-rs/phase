@@ -330,20 +330,24 @@ export function ActionButton() {
   const idle = mode === "hidden" && !isEndingTurn;
   const blocked = idle || actionBlocked;
   const panelClassName =
-    "flex max-w-[min(32rem,calc(100vw-1.25rem))] flex-row flex-wrap items-center justify-end gap-1.5 rounded-[10px] border border-white/10 bg-slate-950/92 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.45)] max-lg:portrait:w-full max-lg:portrait:max-w-none max-lg:portrait:flex-col max-lg:portrait:flex-nowrap max-lg:portrait:gap-1 max-lg:portrait:p-1.5 lg:max-w-none [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:p-1 [@media(max-height:500px)]:rounded-[8px]";
-  const primaryButtonClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
-  const secondaryButtonClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
+    "flex max-w-[min(32rem,calc(100vw-1.25rem))] flex-row flex-wrap items-center justify-end gap-1.5 rounded-[10px] border border-white/10 bg-slate-950/92 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.45)] max-lg:portrait:w-full max-lg:portrait:max-w-none max-lg:portrait:flex-col max-lg:portrait:flex-nowrap max-lg:portrait:gap-1 max-lg:portrait:p-1.5 lg:max-w-none [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:p-1 [@media(max-height:500px)]:rounded-[8px] tight-rail:w-full tight-rail:gap-2 tight-rail:p-1.5";
+  const primaryBaseClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
+  const secondaryBaseClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
+  // On a narrow table the lone pass buttons shrink. The spell window's row
+  // buttons already size by what they say, so they take only the 44px height.
+  const primaryButtonClass = `${primaryBaseClass} tight-rail:!min-h-11 tight-rail:!min-w-[6rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight`;
+  const secondaryButtonClass = `${secondaryBaseClass} tight-rail:!min-h-11 tight-rail:!min-w-[4.5rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight`;
 
   // Three controls share the spell window's row, so each gives up its minimum
   // width and takes room by what it says: equal shares wrapped "Pass turn" in a
   // wider system font and made this row taller than the empty-stack one.
-  const rowButtonClass = "!min-w-0 flex-auto !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto max-sm:portrait:flex-1 max-sm:portrait:basis-0";
-  const passTurnButton = (rowClass = "") => (
+  const rowButtonClass = "!min-w-0 flex-auto !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto max-sm:portrait:flex-1 max-sm:portrait:basis-0 tight-rail:!min-h-11";
+  const passTurnButton = (rowClass?: string) => (
     <button
       disabled={blocked || autoPassRefused}
       onClick={() => void dispatchPassTurn()}
       aria-describedby={passToEndTooltipId}
-      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked || autoPassRefused, className: `${secondaryButtonClass}${rowClass}` })}`}
+      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked || autoPassRefused, className: rowClass ? `${secondaryBaseClass} ${rowClass}` : secondaryButtonClass })}`}
     >
       <span className="flex items-center gap-1">
         {t("actionButton.pass")}
@@ -362,14 +366,14 @@ export function ActionButton() {
     <button
       disabled={actionBlocked}
       onClick={() => dispatchAction({ type: "CancelAutoPass" })}
-      className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} ${rowButtonClass}` })}
+      className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: `${secondaryBaseClass} ${rowButtonClass}` })}
     >
       {t("actionButton.stopPassing")}
     </button>
   );
   const stackTurnControl = heldForResponse
     ? (cancelSeatCount ?? 0) > 0 ? stopPassingButton : null
-    : isEndingTurn ? null : passTurnButton(` ${rowButtonClass}`);
+    : isEndingTurn ? null : passTurnButton(rowButtonClass);
 
   return (
     <>
@@ -492,7 +496,7 @@ export function ActionButton() {
                 disabled={actionBlocked || passWithheld}
                 onClick={() => dispatchAction({ type: "PassPriority" })}
                 aria-describedby={resolveTooltipId}
-                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || passWithheld, className: `${primaryButtonClass} ${rowButtonClass} !grow-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
+                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || passWithheld, className: `${primaryBaseClass} ${rowButtonClass} !grow-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
               >
                 {t("actionButton.resolve")}
                 <GameplayTooltip id={resolveTooltipId}>
@@ -507,7 +511,7 @@ export function ActionButton() {
                     void dispatchResolveAll(playerId);
                   }}
                   aria-describedby={resolveAllTooltipId}
-                  className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} ${rowButtonClass} group relative` })}
+                  className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryBaseClass} ${rowButtonClass} group relative` })}
                 >
                   {t("actionButton.resolveAll")}
                   <GameplayTooltip id={resolveAllTooltipId}>

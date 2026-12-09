@@ -38,6 +38,7 @@ function setViewportWidth(width: number) {
 function createGameState(overrides: Partial<GameState> = {}): GameState {
   return buildGameState({
     active_player: 2,
+    derived: { turn: { owner: { type: "Individual", data: 2 } } },
     players: buildPlayers([
       { id: 0, life: 40 },
       { id: 1, life: 40 },
@@ -129,6 +130,49 @@ describe("OpponentHud", () => {
     usePreferencesStore.setState({ opponentHudDensity: "compact" });
     const compact = render(<OpponentHud />);
     expect(compact.container.querySelectorAll("[data-life-bar]")).toHaveLength(0);
+  });
+
+  describe("the step chip yields to the player's name", () => {
+    // Seat 2 is the active opponent. The test DOM lays nothing out, so the row's room
+    // is stood in for: the name is clipped when the chip takes space from it.
+    let tight = false;
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(60);
+      vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
+        function (this: HTMLElement) {
+          const chip = this.closest("button")?.querySelector<HTMLElement>(
+            '[data-testid^="opponent-tab-step-"]',
+          );
+          return tight && chip && chip.style.display !== "none" ? 80 : 60;
+        },
+      );
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("shows the chip when the name still reads in full beside it", () => {
+      tight = false;
+      render(<OpponentHud />);
+      expect(screen.getByTestId("opponent-tab-step-2").style.display).toBe("");
+    });
+
+    it("drops the chip when it would shorten the name", () => {
+      tight = true;
+      render(<OpponentHud />);
+      expect(screen.getByTestId("opponent-tab-step-2").style.display).toBe("none");
+    });
+
+    it("measures again when the tab's content changes", async () => {
+      tight = false;
+      render(<OpponentHud />);
+      const chip = screen.getByTestId("opponent-tab-step-2");
+      tight = true;
+      act(() => {
+        useGameStore.setState({ gameState: createGameState({ monarch: 2 }) });
+      });
+      await waitFor(() => expect(chip.style.display).toBe("none"));
+    });
   });
 
   describe("tab life number follows the starting total's tiers", () => {
