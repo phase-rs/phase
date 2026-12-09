@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { clear as idbClear } from "idb-keyval";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
@@ -77,13 +77,23 @@ import type {
   DraftCardInstance, DraftPlayerView, FifoClock, FifoPausedState, FifoPlayerView, FifoPromptId,
 } from "../../adapter/draft-adapter";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
+import type { ServerDraftAdapter } from "../../adapter/server-draft-adapter";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
-import { getDraftStore } from "../../services/draftPersistence";
+import {
+  getDraftStore,
+  inspectActiveNativeDraft,
+  loadPendingNativeDraftCommand,
+  publishActiveNativeDraft,
+  saveNativeDraftCapability,
+  savePendingNativeDraftCommand,
+} from "../../services/draftPersistence";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useDraftPodStore } from "../../stores/draftPodStore";
+import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
-import { buildGameState } from "../../test/factories/gameStateFactory";
+import { buildGameState, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { DraftLandingPage } from "../DraftLandingPage";
 import { DraftPodPage } from "../DraftPodPage";
 import { GamePage } from "../GamePage";
 
@@ -92,6 +102,18 @@ const SESSION = "native-session-1";
 const SEAT = 3;
 
 const store = () => useMultiplayerDraftStore.getState();
+
+/** The created host's seat and the joined guest's, as their saved commands are keyed. */
+const HOST_SEAT = { endpoint: ENDPOINT, draftCode: "NAT001", seatIndex: 0, playerToken: "tok-host" };
+const GUEST_SEAT = { endpoint: ENDPOINT, draftCode: "NAT001", seatIndex: SEAT, playerToken: "tok-seat-3" };
+
+/**
+ * Reach for a row that sends nothing: the seat saved no command, so none is
+ * on its way to the socket behind its save.
+ */
+async function expectNothingSaved(seat: typeof HOST_SEAT): Promise<void> {
+  await expect(loadPendingNativeDraftCommand(seat)).resolves.toEqual({ type: "absent" });
+}
 
 // ── Socket script ─────────────────────────────────────────────────────
 
@@ -106,6 +128,64 @@ function frames(ws: MockWebSocket): Frame[] {
 
 function draftActions(ws: MockWebSocket): Frame["data"][] {
   return frames(ws).filter(({ type }) => type === "DraftAction").map(({ data }) => data);
+}
+
+/**
+ * The `index`th draft action written on `ws`: written under `generation`, and
+ * saved for `seat` as the exact text written, all before any reply.
+ */
+async function sentUnder(
+  ws: MockWebSocket,
+  seat: typeof HOST_SEAT,
+  index: number,
+  generation: number,
+): Promise<Frame["data"]> {
+  const texts = () => ws.send.mock.calls
+    .map(([raw]) => raw as string)
+    .filter((raw) => (JSON.parse(raw) as Frame).type === "DraftAction");
+  await waitFor(() => expect(texts().length).toBeGreaterThan(index));
+  const text = texts()[index]!;
+  const frame = JSON.parse(text) as Frame;
+  expect(frame.data?.stream_generation).toBe(generation);
+  const loaded = await loadPendingNativeDraftCommand(seat);
+  expect(loaded.type === "present" ? loaded.record.frame : null).toBe(text);
+  return frame.data;
+}
+
+/** The game actions written on `ws`, by type. */
+function gameActionTypes(ws: MockWebSocket): string[] {
+  return frames(ws).filter(({ type }) => type === "Action").map(({ data }) => data?.action?.type ?? "");
+}
+
+/** The actions the game page sends as it mounts on each match game, each awaiting its reply before the next. */
+const MOUNT_ACTIONS = ["SetPhaseStops", "SetPhaseStops", "SetPriorityPassingMode", "UnAction"];
+
+/**
+ * Answers each of the `MOUNT_ACTIONS` the game page sent on `ws`, after the
+ * `before` game actions written for earlier games, under the match's full
+ * key; then plays a priority pass through the game store, waits for it to be
+ * written on `ws`, and answers it.
+ */
+async function playAnAction(
+  ws: MockWebSocket,
+  fullKey: { game_code: string; generation: number },
+  { before = 0 }: { before?: number } = {},
+): Promise<void> {
+  const answer = () => receive(ws, "StateUpdate", { state: buildGameState({ turn_number: 2 }), events: [], full_key: fullKey });
+  for (let index = 0; index < MOUNT_ACTIONS.length; index += 1) {
+    await waitFor(() => expect(gameActionTypes(ws).length).toBe(before + index + 1));
+    answer();
+  }
+  expect(gameActionTypes(ws).slice(before)).toEqual(MOUNT_ACTIONS);
+  let passing: Promise<unknown> = Promise.resolve();
+  act(() => {
+    passing = useGameStore.getState().dispatch({ type: "PassPriority" });
+  });
+  await waitFor(() => expect(gameActionTypes(ws).slice(before)).toEqual([...MOUNT_ACTIONS, "PassPriority"]));
+  answer();
+  await act(async () => {
+    await passing;
+  });
 }
 
 function receive(ws: MockWebSocket, type: string, data: unknown): void {
@@ -245,6 +325,7 @@ async function joinedSeat(): Promise<MockWebSocket> {
     data: {
       draft_code: "NAT001", player_token: "tok-seat-3", seat_index: SEAT,
       view: commanderView({ revision: 1, generation: null, pool: [], pack: null, status: "Lobby" }),
+      stream_generation: 1,
     },
   });
   await expect(opening).resolves.toEqual({ status: "opened" });
@@ -263,16 +344,28 @@ async function createdSeat(): Promise<MockWebSocket> {
   });
   const ws = await openSocket("CreateDraftWithSettings");
   accept(ws, "CreateDraftWithSettings", {
-    type: "Created", data: { draft_code: "NAT001", player_token: "tok-host", seat_index: 0 },
+    type: "Created", data: { draft_code: "NAT001", player_token: "tok-host", seat_index: 0, stream_generation: 1 },
   });
   await expect(opening).resolves.toEqual({ status: "opened" });
   return ws;
 }
 
+/** A reload's tab: the seat stored with its pointer, and no seat held. */
+async function storedSeat(participant: "host" | "guest", seatIndex: number, playerToken: string): Promise<void> {
+  const pointer = await saveNativeDraftCapability({
+    capabilityId: "cap-stored", endpoint: ENDPOINT, draftCode: "NAT001", playerToken, seatIndex, participant,
+  });
+  await publishActiveNativeDraft(pointer);
+}
+
 let pathname = "";
+let navigateTo: (to: string) => void = () => {
+  throw new Error("No page is rendered");
+};
 function Where() {
   const location = useLocation();
   pathname = location.pathname + location.search;
+  navigateTo = useNavigate();
   return null;
 }
 
@@ -282,6 +375,7 @@ async function renderPage(entry = "/draft-pod?entry=native"): Promise<void> {
     <MemoryRouter initialEntries={[entry]}>
       <Where />
       <Routes>
+        <Route path="/draft" element={<DraftLandingPage />} />
         <Route path="/draft-pod" element={<DraftPodPage />} />
         <Route path="/game/:id" element={<GamePage />} />
         <Route path="/" element={<div data-testid="home" />} />
@@ -360,11 +454,12 @@ describe("a Cogwork Librarian selection through the page", () => {
     fireEvent.click(packCard("Alpha Card"));
     fireEvent.click(screen.getByRole("button", { name: "Pick Gamma Card to Deck" }));
     expect(draftActions(ws)).toEqual([]);
+    await expectNothingSaved(GUEST_SEAT);
+    expect(draftActions(ws)).toEqual([]);
 
     fireEvent.click(packCard("Beta Card"));
     fireEvent.click(screen.getByRole("button", { name: "Pick Gamma Card to Deck" }));
-    await waitFor(() => expect(draftActions(ws)).toHaveLength(1));
-    expect(draftActions(ws)[0]?.action).toEqual({
+    expect((await sentUnder(ws, GUEST_SEAT, 0, 1))?.action).toEqual({
       type: "Select",
       data: {
         seat: SEAT, prompt_id: prompt(3), picked_card_instance_ids: ["gamma", "alpha", "beta"],
@@ -385,6 +480,28 @@ describe("a Cogwork Librarian selection through the page", () => {
       .toEqual([0, 1, 2]);
     expect(placements.cogwork).toBeUndefined();
     expect(screen.queryByText("Cogwork Librarian")).toBeNull();
+  });
+});
+
+describe("a legacy pick through the page", () => {
+  it("saves the pick under the seat's grant before it writes it", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ current_pack: [ALPHA, BETA], required_pick_count: 1 }));
+    await renderPage();
+    await enterDrafting();
+
+    fireEvent.click(packCard("Alpha Card"));
+    fireEvent.click(screen.getByRole("button", { name: "Pick Alpha Card to Deck" }));
+    expect((await sentUnder(ws, HOST_SEAT, 0, 1))?.action).toEqual({
+      type: "Pick", data: { seat: 0, card_instance_ids: ["alpha"] },
+    });
+
+    accept(ws, "DraftAction", {
+      type: "Applied",
+      data: { prompt_id: null, view: legacyView({ pick_number: 1, current_pack: [GAMMA], required_pick_count: 1, pool: [ALPHA] }) },
+    });
+    await waitFor(() => expect(store().pickInteractionLocked).toBe(false));
+    expect(store().view?.pool.map(({ instance_id }) => instance_id)).toEqual(["alpha"]);
   });
 });
 
@@ -560,9 +677,11 @@ describe("the native deck builder", () => {
   });
 });
 
-describe("one match identity seats the game", () => {
-  const FULL_KEY = { game_code: "GAME-M1", generation: 1 };
+const FULL_KEY = { game_code: "GAME-M1", generation: 1 };
+const FULL_KEY_M2 = { game_code: "GAME-M2", generation: 1 };
+const GAME_M1 = "/game/draft-match-m1?mode=draft-match";
 
+describe("one match identity seats the game", () => {
   /** A created seat whose match m1 the server announced (game players `yourPlayer` and `opponentPlayer`) and started. */
   async function seatInMatchM1(yourPlayer = 1, opponentPlayer = 0): Promise<MockWebSocket> {
     const ws = await createdSeat();
@@ -583,7 +702,7 @@ describe("one match identity seats the game", () => {
   });
 
   it("starts the announced match and seats the game from the server's your_player", async () => {
-    await seatInMatchM1();
+    const ws = await seatInMatchM1();
     await renderPage();
     expect(screen.getByText("vs Bo")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Start Match" }));
@@ -591,6 +710,7 @@ describe("one match identity seats the game", () => {
     await waitFor(() => expect(useMultiplayerStore.getState().activePlayerId).toBe(1));
     expect(useMultiplayerStore.getState().playerNames.get(0)).toBe("Bo");
     expect(useMultiplayerStore.getState().playerAvatars.get(0)).toEqual({ kind: "card", cardName: expect.any(String) });
+    await playAnAction(ws, FULL_KEY);
   });
 
   it("keys the opponent's name and avatar to the opponent's player the server assigned", async () => {
@@ -616,5 +736,246 @@ describe("one match identity seats the game", () => {
     expect(await screen.findByTestId("home")).toBeInTheDocument();
     expect(pathname).toBe("/");
     expect(useMultiplayerStore.getState().activePlayerId).toBeNull();
+  });
+});
+
+/** The server announcing match `matchId` to the seat holding `playerToken`, as player 1 against Bo, and starting it. */
+function matchStarts(ws: MockWebSocket, playerToken: string, matchId = "m1", fullKey = FULL_KEY): void {
+  receive(ws, "DraftMatchStart", {
+    match_id: matchId, round: 1, game_code: fullKey.game_code, full_key: fullKey,
+    player_token: playerToken, your_player: 1, opponent_name: "Bo", opponent_player: 0,
+  });
+  receive(ws, "GameStarted", { state: buildGameState(), your_player: 1, full_key: fullKey, legal_actions: [] });
+}
+
+/**
+ * The native route's recovery of a stored seat whose match m1 is live: its
+ * `ReconnectDraft` on a new socket, answered in the server's order.
+ */
+async function recoveredInMatch(playerToken: string): Promise<MockWebSocket> {
+  const ws = await openSocket("ReconnectDraft");
+  matchStarts(ws, playerToken);
+  accept(ws, "ReconnectDraft", {
+    type: "Reconnected",
+    data: { view: legacyView({ status: "MatchInProgress", current_round: 1 }), stream_generation: 2 },
+  });
+  await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
+  return ws;
+}
+
+function seatAdapter(): ServerDraftAdapter {
+  const adapter = recorded.adapters.at(-1);
+  if (!adapter) throw new Error("No native adapter was constructed");
+  return adapter as ServerDraftAdapter;
+}
+
+describe("a recovered seat's match", () => {
+  it.each([
+    ["host", 0, "tok-host"],
+    ["guest", SEAT, "tok-seat-3"],
+  ] as const)("keeps a recovered %s seated through Start Match and plays its game", async (participant, seatIndex, playerToken) => {
+    await storedSeat(participant, seatIndex, playerToken);
+    await renderPage();
+    const ws = await recoveredInMatch(playerToken);
+    const adapter = seatAdapter();
+    const dispose = vi.spyOn(adapter, "dispose");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Start Match" }));
+    await waitFor(() => expect(pathname).toBe(GAME_M1));
+    await playAnAction(ws, FULL_KEY);
+    expect(pathname).toBe(GAME_M1);
+    expect(dispose).not.toHaveBeenCalled();
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(useGameStore.getState().adapter).toBe(adapter);
+  });
+
+  it("recovers a seat through the draft menu's server pod and plays its match", async () => {
+    await storedSeat("guest", SEAT, "tok-seat-3");
+    await renderPage("/draft");
+    fireEvent.click(await screen.findByRole("button", { name: /Server-Hosted Pod/ }));
+    const ws = await recoveredInMatch("tok-seat-3");
+    // Reach: the card's entry is the native route, whose recovery wrote ReconnectDraft.
+    expect(pathname).toBe("/draft-pod?entry=native");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Start Match" }));
+    await waitFor(() => expect(pathname).toBe(GAME_M1));
+    await playAnAction(ws, FULL_KEY);
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it("starts a later round's match after a return to the pod page", async () => {
+    await storedSeat("host", 0, "tok-host");
+    await renderPage();
+    const ws = await recoveredInMatch("tok-host");
+    fireEvent.click(await screen.findByRole("button", { name: "Start Match" }));
+    await waitFor(() => expect(pathname).toBe(GAME_M1));
+    await playAnAction(ws, FULL_KEY);
+
+    act(() => navigateTo("/draft-pod"));
+    await waitFor(() => expect(pathname).toBe("/draft-pod"));
+    // Reach: the pod page holds the seat's session.
+    expect(store().transport).toBe("native");
+    push(ws, legacyView({ status: "MatchInProgress", current_round: 2 }));
+    matchStarts(ws, "tok-host", "m2", FULL_KEY_M2);
+    await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m2"));
+    const playedInM1 = gameActionTypes(ws).length;
+    fireEvent.click(await screen.findByRole("button", { name: "Start Match" }));
+    await waitFor(() => expect(pathname).toBe("/game/draft-match-m2?mode=draft-match"));
+    await playAnAction(ws, FULL_KEY_M2, { before: playedInM1 });
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it("ends a recovery abandoned before its answer with its route", async () => {
+    await storedSeat("host", 0, "tok-host");
+    await renderPage();
+    const ws = await openSocket("ReconnectDraft");
+    // Reach: the route's recovery wrote its ReconnectDraft.
+    expect(frames(ws).filter(({ type }) => type === "ReconnectDraft")).toHaveLength(1);
+
+    cleanup();
+    await waitFor(() => expect(ws.close).toHaveBeenCalled());
+    expect(store().transport).toBeNull();
+    expect(store().phase).toBe("idle");
+    expect(inspectActiveNativeDraft().type).toBe("present");
+    accept(ws, "ReconnectDraft", {
+      type: "Reconnected",
+      data: { view: legacyView({ status: "MatchInProgress", current_round: 1 }), stream_generation: 2 },
+    });
+    expect(store().transport).toBeNull();
+  });
+
+  it("ends a recovered seat whose route ends before Start Match", async () => {
+    await storedSeat("host", 0, "tok-host");
+    await renderPage();
+    const ws = await recoveredInMatch("tok-host");
+    const dispose = vi.spyOn(seatAdapter(), "dispose");
+    // Reach: the recovered seat is held before its route ends.
+    expect(store().transport).toBe("native");
+
+    act(() => navigateTo("/"));
+    await waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
+    expect(ws.close).toHaveBeenCalled();
+    expect(store().transport).toBeNull();
+    expect(store().phase).toBe("idle");
+    expect(inspectActiveNativeDraft().type).toBe("present");
+  });
+});
+
+describe("a native game whose socket closes", () => {
+  /** A created seat playing match m1 on the game page. */
+  async function playingM1(): Promise<MockWebSocket> {
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "MatchInProgress", current_round: 1 }));
+    matchStarts(ws, "tok-host");
+    await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Start Match" }));
+    await waitFor(() => expect(pathname).toBe(GAME_M1));
+    await playAnAction(ws, FULL_KEY);
+    return ws;
+  }
+
+  it("shows the lost connection and recovers the seat through Back to Draft", async () => {
+    const lost = await playingM1();
+    // Reach: the game page is mounted on the seat's open connection.
+    expect(store().nativeMatchSeat?.connection).toBe("open");
+    expect(screen.queryByText("Connection lost")).toBeNull();
+
+    act(() => {
+      lost.onclose?.();
+    });
+    const sentBeforeClose = lost.send.mock.calls.length;
+    expect(await screen.findByText("Connection lost")).toBeInTheDocument();
+    MockWebSocket.last = null;
+    fireEvent.click(screen.getByRole("button", { name: "Back to Draft" }));
+    await waitFor(() => expect(pathname).toBe("/draft-pod?entry=native"));
+    const next = await recoveredInMatch("tok-host");
+    expect(next).not.toBe(lost);
+    expect(frames(next).find(({ type }) => type === "ReconnectDraft")?.data?.pending_command).toBeUndefined();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Start Match" }));
+    await waitFor(() => expect(pathname).toBe(GAME_M1));
+    await playAnAction(next, FULL_KEY);
+    // The replacement's game, under the same game id, shows no loss.
+    expect(screen.queryByText("Connection lost")).toBeNull();
+    expect(store().nativeMatchSeat?.connection).toBe("open");
+    expect(lost.onclose).toBeNull();
+    expect(lost.onmessage).toBeNull();
+    expect(lost.send.mock.calls.length).toBe(sentBeforeClose);
+  });
+
+  it("shows no lost connection for a game that is over", async () => {
+    const ws = await playingM1();
+    receive(ws, "StateUpdate", { state: gameStateFactory.gameOver(1).build(), events: [], full_key: FULL_KEY });
+    await waitFor(() => expect(useGameStore.getState().waitingFor?.type).toBe("GameOver"));
+
+    act(() => {
+      ws.onclose?.();
+    });
+    // Reach: the store marked the seat's connection lost.
+    expect(store().nativeMatchSeat?.connection).toBe("lost");
+    expect(screen.queryByText("Connection lost")).toBeNull();
+    expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
+  });
+});
+
+describe("a between-rounds deck edit", () => {
+  const roundComplete = () => legacyView({
+    status: "RoundComplete", current_round: 1, pod_policy: "Casual", deck_submission_open: true,
+    pool: [ALPHA], min_deck_size: 1,
+  });
+
+  /** The created seat's standings, its deck editor opened and its submission confirmed. */
+  async function confirmEdit(ws: MockWebSocket): Promise<void> {
+    push(ws, roundComplete());
+    await renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Deck" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Submit Deck" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Submission" }));
+  }
+
+  it("keeps the editor open with the server's refusal", async () => {
+    const ws = await createdSeat();
+    await confirmEdit(ws);
+    expect((await sentUnder(ws, HOST_SEAT, 0, 1))?.action?.type).toBe("SubmitDeck");
+
+    receive(ws, "DraftCommandRefused", {
+      request_id: lastRequestId(ws, "DraftAction"),
+      refusal: { type: "Rejected", data: { reason: "deck too small" } },
+    });
+    expect(await screen.findByText("deck too small")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to Standings" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit Deck" })).toBeNull();
+    expect(store().submittedDeck).toEqual([]);
+  });
+
+  it("keeps the editor open when another tab displaced the edit's save", async () => {
+    const ws = await createdSeat();
+    await expect(savePendingNativeDraftCommand({
+      ...HOST_SEAT, generation: 5, requestId: 1,
+      frame: JSON.stringify({
+        type: "DraftAction",
+        data: { draft_code: "NAT001", action: { type: "StartDraft" }, request_id: 1, stream_generation: 5 },
+      }),
+    })).resolves.toBe("saved");
+    await confirmEdit(ws);
+
+    // Reach: the edit's own save failed, so the confirmation ran.
+    expect((await screen.findAllByText("Could not save draft recovery details")).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Back to Standings" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit Deck" })).toBeNull();
+    expect(draftActions(ws)).toEqual([]);
+    const held = await loadPendingNativeDraftCommand(HOST_SEAT);
+    expect(held.type === "present" ? held.record.generation : null).toBe(5);
+  });
+
+  it("closes the editor once the server applies the deck", async () => {
+    const ws = await createdSeat();
+    await confirmEdit(ws);
+    expect((await sentUnder(ws, HOST_SEAT, 0, 1))?.action?.type).toBe("SubmitDeck");
+
+    accept(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view: roundComplete() } });
+    expect(await screen.findByRole("button", { name: "Edit Deck" })).toBeInTheDocument();
+    expect(store().submittedDeck).toEqual(["Alpha Card"]);
   });
 });

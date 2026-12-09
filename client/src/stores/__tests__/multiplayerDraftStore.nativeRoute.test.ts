@@ -657,7 +657,7 @@ describe("native deck submission", () => {
     const submitting = store().submitDeck();
     await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["SubmitDeck"]));
     refused(ws, "deck too small");
-    await submitting;
+    await expect(submitting).rejects.toThrow("deck too small");
     expect(store().submittedDeck).toEqual([]);
     expect(store().error).toBe("deck too small");
   });
@@ -669,7 +669,7 @@ describe("native deck submission", () => {
     // Reach: the SubmitDeck frame was written.
     await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["SubmitDeck"]));
     route.abort();
-    await submitting;
+    await expect(submitting).rejects.toThrow();
     expect(store().submittedDeck).toEqual([]);
     expect(store().error).toBeNull();
     expect(autosave.calls).toEqual([]);
@@ -828,6 +828,7 @@ describe("the native match seat", () => {
     expect(store().nativeMatchSeat).toMatchObject({
       gameId: "draft-match-m1", matchId: "m1", yourPlayer: 1, opponentPlayer: 0, opponentName: "Bo",
     });
+    const m1Session = useGameStore.getState().gameSessionGeneration;
     await expect(store().startMatch()).resolves.toBe("draft-match-m1");
 
     receive(ws, "StateUpdate", {
@@ -840,10 +841,79 @@ describe("the native match seat", () => {
     expect(store().nativeMatchSeat).toBeNull();
     gameStarted(ws, FULL_KEY_M2, "m2");
     await vi.waitFor(() => expect(store().nativeMatchSeat?.matchId).toBe("m2"));
+    // The later match's game runs on the same adapter, as a new session.
+    expect(useGameStore.getState().adapter).toBe(adapter);
+    expect(useGameStore.getState().gameSessionGeneration).not.toBe(m1Session);
 
     await store().leave(true);
     expect(store().nativeMatchSeat).toBeNull();
     expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  /** A reload's tab: the host's seat stored, recovered on a route that `route` ends. */
+  async function recoveredOnRoute(route: AbortController, answer: (ws: MockWebSocket) => void): Promise<MockWebSocket> {
+    const pointer = await saveNativeDraftCapability({
+      capabilityId: "cap-route", endpoint: ENDPOINT, draftCode: "NAT001",
+      playerToken: "tok-host", seatIndex: 0, participant: "host",
+    });
+    await publishActiveNativeDraft(pointer);
+    MockWebSocket.last = null;
+    const resuming = store().resumeNativeDraft({ signal: route.signal });
+    const ws = await openSocket("ReconnectDraft");
+    answer(ws);
+    accept(ws, "ReconnectDraft", {
+      type: "Reconnected",
+      data: { view: legacyView({ status: "MatchInProgress", current_round: 1 }), stream_generation: 2 },
+    });
+    await expect(resuming).resolves.toEqual({ status: "resumed" });
+    return ws;
+  }
+
+  it("ends a recovered seat with its route while no match is installed", async () => {
+    const route = new AbortController();
+    const ws = await recoveredOnRoute(route, () => {});
+    const dispose = vi.spyOn(nativeAdapter(), "dispose");
+    // Reach: the recovered seat is installed and live.
+    expect(store().transport).toBe("native");
+    expect(isMultiplayerDraftPodLive(store())).toBe(true);
+    await expect(store().startMatch()).resolves.toBeNull();
+
+    route.abort();
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
+    expect(ws.close).toHaveBeenCalled();
+    expect(store().transport).toBeNull();
+    expect(store().phase).toBe("idle");
+  });
+
+  it("keeps a recovered seat past its route once Start Match opens its installed match", async () => {
+    const route = new AbortController();
+    await recoveredOnRoute(route, (ws) => {
+      matchStart(ws, "m1", FULL_KEY_M1);
+      gameStarted(ws, FULL_KEY_M1, "m1");
+    });
+    await vi.waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
+    const dispose = vi.spyOn(nativeAdapter(), "dispose");
+    await expect(store().startMatch()).resolves.toBe("draft-match-m1");
+
+    route.abort();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(store().transport).toBe("native");
+    expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1");
+    expect(useGameStore.getState().gameId).toBe("draft-match-m1");
+    expect(useGameStore.getState().adapter).toBe(nativeAdapter());
+  });
+
+  it("publishes the lost connection of a match whose socket closed while its runtime installed", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "MatchInProgress", current_round: 1 }));
+    matchStart(ws, "m1", FULL_KEY_M1);
+    gameStarted(ws, FULL_KEY_M1, "m1");
+    ws.onclose?.();
+    // Reach: the closed socket's match still installed its runtime.
+    await vi.waitFor(() => expect(store().nativeMatchSeat).not.toBeNull());
+    expect(useGameStore.getState().gameId).toBe("draft-match-m1");
+    expect(store().nativeMatchSeat).toMatchObject({ gameId: "draft-match-m1", connection: "lost" });
+    expect(store().phase).toBe("error");
   });
 });
 

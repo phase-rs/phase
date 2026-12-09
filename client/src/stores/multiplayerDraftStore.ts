@@ -63,7 +63,7 @@ import type { HostResult, JoinResult } from "../network/connection";
 import { debugLog } from "../game/debugLog";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
-import { useGameStore } from "./gameStore";
+import { nextGameSessionGeneration, useGameStore } from "./gameStore";
 import {
   DraftPodHostAdapter,
   preflightDraftPodHostRecovery,
@@ -354,6 +354,9 @@ export function intergamePromptKey(
     : null;
 }
 
+/** Whether the socket a native seat's game runs on is still the seat's: `lost` once it closed. */
+export type NativeMatchConnection = "open" | "lost";
+
 /** The game a native seat plays for one draft match, as the server announced and started it. */
 export interface NativeMatchSeat {
   gameId: string;
@@ -363,6 +366,8 @@ export interface NativeMatchSeat {
   /** The opponent's player in the game, as the server assigned it. */
   opponentPlayer: PlayerId;
   opponentName: string;
+  /** Whether the socket this seat's game runs on is still the seat's. */
+  connection: NativeMatchConnection;
 }
 
 export interface PairingInfo {
@@ -567,7 +572,7 @@ interface MultiplayerDraftActions {
   removeBasicLand: (name: string) => void;
   retryWorkspaceSync: () => Promise<void>;
   setIntergameWorkspaceState: (next: DraftWorkspaceState) => void;
-  /** Both: submit the built deck. */
+  /** Both: submit the built deck. Rejects when the submission did not commit. */
   submitDeck: (commanders?: string[], companion?: string | null) => Promise<void>;
   /** Host: kick a player from the pod. */
   kickPlayer: (seat: number, reason?: string) => void;
@@ -655,8 +660,12 @@ interface OwnerLifetime {
   readonly generation: number;
   /** Ends the event gate, which delivers only while this owner is installed. */
   readonly unsubscribe: () => void;
-  /** The route signal whose abort ends this owner, and its listener. */
-  readonly route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
+  /**
+   * The route signal whose abort ends this owner, and its listener; null for
+   * an owner no route ends: one opened with no route, and a native owner
+   * Start Match handed to its match.
+   */
+  route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
 }
 
 /** The tab's one installed draft owner. Each install is a new object, so identity says whether it is still installed. */
@@ -1938,6 +1947,10 @@ async function installMatchRuntime(
       gameId,
       gameMode: "draft-match",
       adapter,
+      // A match's game is a new engine game, so it is a new session, even on
+      // an adapter an earlier match used: what was sent to the earlier game,
+      // such as the player's gameplay preferences, is owed to this one again.
+      gameSessionGeneration: nextGameSessionGeneration(),
       events: [] as GameEvent[],
       eventHistory: [] as GameEvent[],
       logHistory: initLogEntries,
@@ -2136,6 +2149,8 @@ interface NativeMatchRecord {
   /** Aborted when the record is retired, so its install writes nothing after. */
   readonly abort: AbortController;
   state: "announced" | "installing" | "installed";
+  /** Whether the owner's socket is still open; `lost` once it closed, for the rest of this record. */
+  connection: NativeMatchConnection;
   /** The install, then each later update, delivered in arrival order. */
   delivery: Promise<void>;
   controller: GameLoopController | null;
@@ -2182,10 +2197,24 @@ function announceNativeMatch(
     gameId: `draft-match-${event.matchId}`,
     abort: new AbortController(),
     state: "announced",
+    connection: "open",
     delivery: Promise.resolve(),
     controller: null,
   };
   set({ nativeMatchSeat: null });
+}
+
+/**
+ * The installed owner's socket closed: its current match, if any, has lost
+ * the connection its game runs on, and the seat already published for that
+ * match says so. A seat published later reads it from the record.
+ */
+function loseNativeMatchConnection(owner: InstalledNativeOwner, set: SetFn): void {
+  const record = nativeMatch;
+  if (record === null || record.owner !== owner) return;
+  record.connection = "lost";
+  const seat = useMultiplayerDraftStore.getState().nativeMatchSeat;
+  if (seat !== null && seat.gameId === record.gameId) set({ nativeMatchSeat: { ...seat, connection: "lost" } });
 }
 
 /**
@@ -2248,6 +2277,7 @@ async function bindNativeMatchRuntime(record: NativeMatchRecord, set: SetFn): Pr
         yourPlayer: identity.yourPlayer,
         opponentPlayer,
         opponentName,
+        connection: record.connection,
       },
     });
   } catch (error) {
@@ -2333,8 +2363,9 @@ type DraftOwnerInstall =
  * recovery's commit and a guest join alike. The caller has already advanced
  * `draftAdapterEpoch` and detached the previous owner. It begins the owner's
  * lifecycle, makes it the installed owner, delivers the adapter's events only
- * while this owner is installed, ends the owner when `routeSignal` aborts, and
- * publishes its connecting session. It contains no await.
+ * while this owner is installed, ends the owner when `routeSignal` aborts
+ * (until Start Match hands a native owner to its match), and publishes its
+ * connecting session. It contains no await.
  */
 function installDraftOwner(
   set: SetFn,
@@ -2436,6 +2467,19 @@ function installDraftOwner(
   }
 
   return owner;
+}
+
+/**
+ * Start Match hands a native owner to its installed match: the route that
+ * installed it no longer ends it, so leaving the pod page for the game keeps
+ * the seat. Its own leave, a later replacement or a failed restore still ends
+ * it. It writes no state and contains no await.
+ */
+function handNativeOwnerToMatch(owner: InstalledNativeOwner): void {
+  const { route } = owner.lifetime;
+  if (route === null) return;
+  route.signal.removeEventListener("abort", route.listener);
+  owner.lifetime.route = null;
 }
 
 /**
@@ -3610,7 +3654,7 @@ export const useMultiplayerDraftStore = create<
       } catch (error) {
         if (isCurrentNativeOwner(native)) set({ error: error instanceof Error ? error.message : String(error) });
         installSettledNativeView(native);
-        return;
+        throw error;
       }
       if (!isCurrentNativeOwner(native)) return;
       // A pod update can already have installed a newer view in the meantime.
@@ -4269,7 +4313,22 @@ export const useMultiplayerDraftStore = create<
 
   startMatch: async () => {
     // A native seat's game is installed on its accepted `GameStarted`; before then there is none to open.
-    if (installedNative()) return get().nativeMatchSeat?.gameId ?? null;
+    const native = installedNative();
+    if (native) {
+      const match = nativeMatch;
+      if (
+        match === null
+        || match.owner !== native
+        || match.state !== "installed"
+        || get().nativeMatchSeat?.gameId !== match.gameId
+      ) {
+        return null;
+      }
+      // The announced match takes the owner past the pod page, whose route
+      // ends as the game opens.
+      handNativeOwnerToMatch(native);
+      return match.gameId;
+    }
     const { matchPairing, matchAdapter } = get();
     if (!matchPairing) return null;
     const gameId = `draft-match-${matchPairing.matchId}`;
@@ -5381,6 +5440,7 @@ function handleNativeEvent(event: ServerDraftAdapterEvent, set: SetFn, owner: In
       });
       break;
     case "disconnected":
+      loseNativeMatchConnection(owner, set);
       set({ phase: "error", nativeReadings: null });
       break;
     case "error":

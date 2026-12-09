@@ -7,7 +7,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate, type InitialEntr
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftProcedureFixture } from "../../adapter/__tests__/draftProcedureFixture";
 import { Draft27IncompatibilityError } from "../../adapter/draft-compatibility";
-import i18n from "i18next";
+import i18n from "../../i18n";
 import { resources, SUPPORTED_LNGS } from "../../i18n/resources";
 
 /*
@@ -217,6 +217,7 @@ import {
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useConnectivityStore } from "../../stores/connectivityStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { getDraftStore, publishActiveNativeDraft, saveNativeDraftCapability } from "../../services/draftPersistence";
 
 const ENDPOINT = "ws://native.example:9374/ws";
@@ -439,6 +440,47 @@ describe("DraftPodPage native setup route", () => {
       expect(screen.getByRole("button", { name: /Host a Pod/ })).toBeInTheDocument();
       expect(native.state.instances).toHaveLength(1);
     });
+
+    const kindRadios = () => screen.getAllByRole("radio")
+      .filter((radio) => radio.getAttribute("name") === "draftKind")
+      .map((radio) => radio.closest("label")?.textContent);
+
+    it("offers no Commander Draft, which the P2P form still offers", async () => {
+      renderApp(["/", admittedEntry()]);
+      await openHostForm();
+      // Reach: native mode.
+      expect(screen.queryByRole("button", { name: "Cube" })).toBeNull();
+      expect(kindRadios()).toEqual(["Premier", "Traditional", "Sealed", "Winston"]);
+      cleanup();
+
+      renderApp(["/", "/draft-pod"]);
+      await openHostForm();
+      // Reach: P2P mode.
+      expect(screen.getByRole("button", { name: "Cube" })).toBeInTheDocument();
+      expect(kindRadios()).toEqual(["Premier", "Traditional", "Sealed", "Commander", "Winston"]);
+    });
+
+    it("admits a Commander kind the P2P form left as the native default, with its procedure cleared", async () => {
+      await act(async () => {
+        await useDraftPodStore.getState().enterKind("CommanderDraft");
+      });
+      // Reach: the P2P entry published Commander's procedure.
+      expect(useDraftPodStore.getState().config.kind).toBe("CommanderDraft");
+      expect(useDraftPodStore.getState().procedureCacheKey?.kind).toBe("CommanderDraft");
+
+      const entry = admittedEntry();
+      expect(useDraftPodStore.getState().config.kind).toBe("Premier");
+      expect(useDraftPodStore.getState().procedureCacheKey).toBeNull();
+      expect(useDraftPodStore.getState().postDraftPlay).toBeNull();
+
+      renderApp(["/", entry]);
+      await openHostForm();
+      expect(screen.getByRole("radio", { name: "Premier" })).toBeChecked();
+      expect(screen.queryByRole("radio", { name: "Commander" })).toBeNull();
+      await createPod();
+      await waitFor(() => expect(native.state.instances[0]?.createCalls).toHaveLength(1));
+      expect(lastCreate()).toMatchObject({ kind: "Premier" });
+    });
   });
 
   describe("an admitted setup's join form", () => {
@@ -583,7 +625,7 @@ describe("DraftPodPage native setup route", () => {
 
     afterEach(async () => {
       await act(async () => {
-        await i18n.changeLanguage("en");
+        usePreferencesStore.getState().setLanguage("en");
       });
     });
 
@@ -679,10 +721,10 @@ describe("DraftPodPage native setup route", () => {
           draft: { podError: { displayNameRequired: string }; podSetup: { createPod: string } };
         };
         await act(async () => {
-          i18n.addResourceBundle(lng, "draft", bundle.draft, true, true);
-          await i18n.changeLanguage(lng);
+          usePreferencesStore.getState().setLanguage(lng);
         });
-        // Reach: the form now renders in the locale.
+        // Reach: the language owner moved i18next, and the form now renders in the locale.
+        expect(i18n.language).toBe(lng);
         const createLabel = await screen.findByRole("button", { name: bundle.draft.podSetup.createPod });
 
         await userEvent.setup().click(createLabel);
@@ -743,7 +785,7 @@ describe("DraftPodPage native setup route", () => {
 
     afterEach(async () => {
       await act(async () => {
-        await i18n.changeLanguage("en");
+        usePreferencesStore.getState().setLanguage("en");
       });
     });
 
@@ -804,10 +846,10 @@ describe("DraftPodPage native setup route", () => {
           draft: { podError: { recoverySave: string }; podSetup: { hostCardTitle: string } };
         };
         await act(async () => {
-          i18n.addResourceBundle(lng, "draft", bundle.draft, true, true);
-          await i18n.changeLanguage(lng);
+          usePreferencesStore.getState().setLanguage(lng);
         });
-        // Reach: the choice screen now renders in the locale.
+        // Reach: the language owner moved i18next, and the choice screen now renders in the locale.
+        expect(i18n.language).toBe(lng);
         const hostTitle = new RegExp(bundle.draft.podSetup.hostCardTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
         expect(await screen.findByRole("button", { name: hostTitle })).toBeInTheDocument();
 

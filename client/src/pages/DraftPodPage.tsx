@@ -426,16 +426,19 @@ function PodSetup({
               />
               {t("podSetup.kindSealed")}
             </label>
-            <label className="flex min-h-11 items-center gap-2 py-2 text-sm text-white/70">
-              <input
-                type="radio"
-                name="draftKind"
-                checked={config.kind === "CommanderDraft"}
-                onChange={() => setConfig({ kind: "CommanderDraft" })}
-                className="accent-emerald-400"
-              />
-              {t("podSetup.kindCommanderDraft")}
-            </label>
+            {/* A native setup offers no Commander Draft: the server refuses its launch. */}
+            {nativeSetup === null && (
+              <label className="flex min-h-11 items-center gap-2 py-2 text-sm text-white/70">
+                <input
+                  type="radio"
+                  name="draftKind"
+                  checked={config.kind === "CommanderDraft"}
+                  onChange={() => setConfig({ kind: "CommanderDraft" })}
+                  className="accent-emerald-400"
+                />
+                {t("podSetup.kindCommanderDraft")}
+              </label>
+            )}
             <label className="flex min-h-11 items-center gap-2 py-2 text-sm text-white/70">
               <input
                 type="radio"

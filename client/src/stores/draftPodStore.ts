@@ -1693,6 +1693,10 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
     admitNativeDraftSetup: (endpoint) => {
       const canonical = canonicalNativeDraftEndpoint(endpoint);
       if (canonical === null) return { type: "refused" };
+      // A native setup offers no Commander Draft: a kind the P2P form left
+      // moves through the one authority for a kind change, which clears the
+      // procedure cached for it.
+      if (get().config.kind === "CommanderDraft") get().setConfig({ kind: initialState.config.kind });
       const token = crypto.randomUUID();
       set({ nativeSetup: { endpoint: canonical, token } });
       return { type: "admitted", to: "/draft-pod?entry=native", state: { nativeDraftSetup: token } };
