@@ -8948,6 +8948,30 @@ fn append_unreadable_dig_filter(
     ));
 }
 
+/// The verb heading a dig keep clause.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DigKeepVerb {
+    Put,
+    Return,
+    Reveal,
+    Exile,
+}
+
+/// "[you may] put/return/reveal/exile " heading a dig keep clause. The
+/// optional "you may " is returned so each keep form decides what it means.
+fn parse_dig_keep_lead(input: &str) -> OracleResult<'_, (Option<&str>, DigKeepVerb)> {
+    (
+        opt(tag("you may ")),
+        alt((
+            value(DigKeepVerb::Put, tag("put ")),
+            value(DigKeepVerb::Return, tag("return ")),
+            value(DigKeepVerb::Reveal, tag("reveal ")),
+            value(DigKeepVerb::Exile, tag("exile ")),
+        )),
+    )
+        .parse(input)
+}
+
 /// CR 701.20e + CR 608.2c: Parse "put/return up to N [filter] from among
 /// them/those cards onto the battlefield / into your hand / to your hand" into
 /// a DigFromAmong continuation that patches the preceding Dig effect. The
@@ -9157,30 +9181,22 @@ pub(super) fn parse_dig_from_among(
     {
         let before_from = before_from.trim();
 
-        // Strip leading "put " or "you may reveal " using nom combinators.
+        // Strip the leading "[you may] <verb> " (or a bare "puts ") using nom
+        // combinators.
         // CR 701.20a vs 701.20e: capture whether the stripped verb was "reveal"
         // (a public action) vs "put"/"return" (a private look) so the patch arm can
         // promote the Dig to `reveal: true` even when the kept card routes to a
         // fixed destination (Fertile Thicket).
-        let (after_put, (reveal_verb, exile_verb)) = alt((
-            value(
-                (true, false),
-                tag::<_, _, OracleError<'_>>("you may reveal "),
-            ),
-            value((false, false), tag("you may put ")),
-            value((false, false), tag("you may return ")),
-            value((false, true), tag("you may exile ")),
-            value((false, false), tag("put ")),
-            value((false, false), tag("puts ")),
-            value((true, false), tag("reveal ")),
-            value((false, false), tag("return ")),
-            value((false, true), tag("exile ")),
+        let (after_put, verb) = alt((
+            parse_dig_keep_lead,
+            value((None, DigKeepVerb::Put), tag("puts ")),
         ))
         .parse(before_from)
-        .unwrap_or((before_from, (false, false)));
+        .map_or((before_from, None), |(rest, (_, verb))| (rest, Some(verb)));
+        let reveal_verb = verb == Some(DigKeepVerb::Reveal);
         // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
         // selection; the kept cards go to exile.
-        let destination = if exile_verb {
+        let destination = if verb == Some(DigKeepVerb::Exile) {
             Some(Zone::Exile)
         } else {
             destination
@@ -9295,21 +9311,10 @@ pub(super) fn parse_dig_from_among(
     .parse(lower)
     {
         let before_of = before_of.trim();
-        if let Ok((after_put, (prefix_optional, exile_verb))) = alt((
-            value((true, false), tag::<_, _, OracleError<'_>>("you may put ")),
-            value((false, false), tag("put ")),
-            value((true, false), tag("you may reveal ")),
-            value((false, false), tag("reveal ")),
-            value((true, false), tag("you may return ")),
-            value((false, false), tag("return ")),
-            value((true, true), tag("you may exile ")),
-            value((false, true), tag("exile ")),
-        ))
-        .parse(before_of)
-        {
+        if let Ok((after_put, (you_may, verb))) = parse_dig_keep_lead(before_of) {
             // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
             // selection; the kept cards go to exile.
-            let destination = if exile_verb {
+            let destination = if verb == DigKeepVerb::Exile {
                 Some(Zone::Exile)
             } else {
                 destination
@@ -9333,7 +9338,7 @@ pub(super) fn parse_dig_from_among(
             } else if let Some((expr, _)) = parse_count_expr(after_put).ok()? {
                 // CR 701.20e: literal → `Fixed`; "X" → `Variable` (dynamic keep).
                 // CR 608.2d: a "you may" verb prefix makes the keep optional.
-                if prefix_optional {
+                if you_may.is_some() {
                     PutCount::Up(expr)
                 } else {
                     PutCount::Exactly(expr)
@@ -17071,6 +17076,87 @@ mod tests {
         let (quantity, destination) = bare_keep_quantity("you may put all of them into your hand");
         assert_eq!(destination, Some(Zone::Hand));
         assert_eq!(quantity, PutCount::All);
+    }
+
+    /// CR 701.20a + CR 701.20e + CR 701.13a: every lead of the filtered
+    /// "from among them" keep. "reveal" marks the keep public with or without
+    /// "you may", "exile" sends it to exile, and "puts" is accepted only bare.
+    /// A lead outside the vocabulary is left in the filter text, which then
+    /// fails honestly.
+    #[test]
+    fn dig_from_among_keep_lead_vocabulary() {
+        for (lead, reveal_verb, destination) in [
+            ("you may reveal ", true, Zone::Hand),
+            ("you may put ", false, Zone::Hand),
+            ("you may return ", false, Zone::Hand),
+            ("you may exile ", false, Zone::Exile),
+            ("reveal ", true, Zone::Hand),
+            ("put ", false, Zone::Hand),
+            ("puts ", false, Zone::Hand),
+            ("return ", false, Zone::Hand),
+            ("exile ", false, Zone::Exile),
+            ("", false, Zone::Hand),
+        ] {
+            let fragment = format!("{lead}a creature card from among them into your hand");
+            let mut ctx = ParseContext::default();
+            match parse_dig_from_among(&fragment, &fragment, &mut ctx) {
+                Some(ContinuationAst::DigFromAmong {
+                    reveal_verb: parsed_reveal,
+                    destination: parsed_destination,
+                    quantity,
+                    ..
+                }) => {
+                    assert_eq!(parsed_reveal, reveal_verb, "{fragment:?}");
+                    assert_eq!(parsed_destination, Some(destination), "{fragment:?}");
+                    assert_eq!(quantity, PutCount::up(1), "{fragment:?}");
+                }
+                other => panic!("{fragment:?} must parse as a keep, got {other:?}"),
+            }
+        }
+        for lead in ["you may puts ", "you may cast "] {
+            let fragment = format!("{lead}a creature card from among them into your hand");
+            let mut ctx = ParseContext::default();
+            assert!(
+                matches!(
+                    parse_dig_from_among(&fragment, &fragment, &mut ctx),
+                    Some(ContinuationAst::DigFromAmongFilterUnreadable { .. })
+                ),
+                "{fragment:?} must fail honestly"
+            );
+        }
+    }
+
+    /// CR 608.2d + CR 701.20e + CR 701.13a: every lead of the bare
+    /// "N of them" keep. "you may" makes an explicit count optional, "exile"
+    /// sends the keep to exile, and "puts" or an unknown verb is no keep.
+    #[test]
+    fn bare_dig_keep_lead_vocabulary() {
+        for (lead, quantity, destination) in [
+            ("you may put ", PutCount::up(2), Zone::Hand),
+            ("put ", PutCount::exactly(2), Zone::Hand),
+            ("you may reveal ", PutCount::up(2), Zone::Hand),
+            ("reveal ", PutCount::exactly(2), Zone::Hand),
+            ("you may return ", PutCount::up(2), Zone::Hand),
+            ("return ", PutCount::exactly(2), Zone::Hand),
+            ("you may exile ", PutCount::up(2), Zone::Exile),
+            ("exile ", PutCount::exactly(2), Zone::Exile),
+        ] {
+            let fragment = format!("{lead}two of them into your hand");
+            assert_eq!(
+                bare_keep_quantity(&fragment),
+                (quantity, Some(destination)),
+                "{fragment:?}"
+            );
+        }
+        for lead in ["puts ", "you may puts ", "you may cast ", ""] {
+            let fragment = format!("{lead}two of them into your hand");
+            let mut ctx = ParseContext::default();
+            assert_eq!(
+                parse_dig_from_among(&fragment, &fragment, &mut ctx),
+                None,
+                "{fragment:?} must not parse as a keep"
+            );
+        }
     }
 
     // ---- U20: the walk-back's ONLY witnesses -------------------------------

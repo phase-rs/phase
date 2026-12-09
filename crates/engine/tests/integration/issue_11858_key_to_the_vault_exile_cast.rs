@@ -22,7 +22,7 @@ use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{CastingPermission, Duration, TargetRef};
-use engine::types::actions::GameAction;
+use engine::types::actions::{CastChoice, GameAction};
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -116,9 +116,18 @@ struct Answers<'a> {
     /// The Dig choice selection ("exile … from among them").
     pick: &'a [ObjectId],
     /// The answer to the "you may cast/play the exiled card" offer.
-    accept: bool,
-    /// Stop (rather than answer) at a spell's target prompt.
-    stop_at_target: bool,
+    cast: CastChoice,
+    /// What to do at a spell's target prompt.
+    target_prompt: TargetPrompt,
+}
+
+/// How the driver handles a spell's target prompt.
+#[derive(Clone, Copy)]
+enum TargetPrompt {
+    /// Stop driving and leave the prompt pending.
+    Stop,
+    /// Answer it with P1.
+    Answer,
 }
 
 /// What the resolution showed on its way.
@@ -138,7 +147,7 @@ struct Seen {
 
 /// Drive the resolution through its prompts until the stack is empty after the
 /// Dig choice was answered (or a target prompt is reached with
-/// `stop_at_target`).
+/// `TargetPrompt::Stop`).
 fn drive(runner: &mut GameRunner, answers: Answers<'_>) -> Seen {
     let mut seen = Seen::default();
     for _ in 0..200 {
@@ -170,7 +179,10 @@ fn drive(runner: &mut GameRunner, answers: Answers<'_>) -> Seen {
                 seen.offers.push(decision_subject_id);
                 runner
                     .act(GameAction::DecideOptionalEffect {
-                        accept: answers.accept,
+                        accept: match answers.cast {
+                            CastChoice::Cast => true,
+                            CastChoice::Decline => false,
+                        },
                     })
                     .expect("answering the optional offer");
             }
@@ -188,14 +200,16 @@ fn drive(runner: &mut GameRunner, answers: Answers<'_>) -> Seen {
                     .expect("arranging the rest pile");
             }
             WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
-                if answers.stop_at_target {
-                    return seen;
+                match answers.target_prompt {
+                    TargetPrompt::Stop => return seen,
+                    TargetPrompt::Answer => {
+                        runner
+                            .act(GameAction::ChooseTarget {
+                                target: Some(TargetRef::Player(P1)),
+                            })
+                            .expect("choosing P1");
+                    }
                 }
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(P1)),
-                    })
-                    .expect("choosing P1");
             }
             WaitingFor::OrderTriggers { .. } => {
                 engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
@@ -275,8 +289,8 @@ fn key_exiles_the_picked_card_offers_its_free_cast_and_bottoms_the_rest() {
         giant,
         Answers {
             pick: &[divination],
-            accept: true,
-            stop_at_target: false,
+            cast: CastChoice::Cast,
+            target_prompt: TargetPrompt::Answer,
         },
     );
     let runner = &board.runner;
@@ -332,8 +346,8 @@ fn key_declining_the_exile_offers_no_cast_and_bottoms_all_looked_at_cards() {
         giant,
         Answers {
             pick: &[],
-            accept: true,
-            stop_at_target: false,
+            cast: CastChoice::Cast,
+            target_prompt: TargetPrompt::Answer,
         },
     );
     let runner = &board.runner;
@@ -376,8 +390,8 @@ fn key_declining_the_cast_leaves_the_card_in_exile() {
         giant,
         Answers {
             pick: &[divination],
-            accept: false,
-            stop_at_target: false,
+            cast: CastChoice::Decline,
+            target_prompt: TargetPrompt::Answer,
         },
     );
     assert_eq!(
@@ -410,8 +424,8 @@ fn key_exiles_only_the_chosen_card_when_two_qualify() {
         giant,
         Answers {
             pick: &[craw],
-            accept: false,
-            stop_at_target: false,
+            cast: CastChoice::Decline,
+            target_prompt: TargetPrompt::Answer,
         },
     );
     let runner = &board.runner;
@@ -448,8 +462,8 @@ fn key_with_no_nonland_card_looked_at_offers_no_cast() {
         giant,
         Answers {
             pick: &[],
-            accept: true,
-            stop_at_target: false,
+            cast: CastChoice::Cast,
+            target_prompt: TargetPrompt::Answer,
         },
     );
     let runner = &board.runner;
@@ -495,8 +509,8 @@ fn keldon_flamesage_where_x_filter_selects_and_casts_the_cheap_instant() {
         keldon,
         Answers {
             pick: &[bolt],
-            accept: true,
-            stop_at_target: true,
+            cast: CastChoice::Cast,
+            target_prompt: TargetPrompt::Stop,
         },
     );
     assert_eq!(
@@ -545,8 +559,8 @@ fn ancestral_knowledge_exiles_the_picks_and_puts_the_rest_back_on_top() {
         &mut runner,
         Answers {
             pick: &[divination, craw],
-            accept: true,
-            stop_at_target: false,
+            cast: CastChoice::Cast,
+            target_prompt: TargetPrompt::Answer,
         },
     );
     assert_eq!(seen.dig_up_to, Some(true), "reach guard: \"any number\"");
@@ -594,8 +608,8 @@ fn djeru_and_hazoret_grants_the_free_cast_only_to_the_exiled_card() {
             djeru,
             Answers {
                 pick,
-                accept: true,
-                stop_at_target: false,
+                cast: CastChoice::Cast,
+                target_prompt: TargetPrompt::Answer,
             },
         );
         assert_eq!(
@@ -661,8 +675,8 @@ fn feral_encounter_grants_the_permission_only_to_the_exiled_card() {
             &mut runner,
             Answers {
                 pick,
-                accept: true,
-                stop_at_target: false,
+                cast: CastChoice::Cast,
+                target_prompt: TargetPrompt::Answer,
             },
         );
         assert!(
@@ -790,8 +804,8 @@ fn make_your_own_luck(pick_divination: bool) -> (GameRunner, Seen, ObjectId) {
         &mut runner,
         Answers {
             pick,
-            accept: true,
-            stop_at_target: false,
+            cast: CastChoice::Cast,
+            target_prompt: TargetPrompt::Answer,
         },
     );
     (runner, seen, divination)
