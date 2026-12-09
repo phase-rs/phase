@@ -147,6 +147,87 @@ fn finish_blood_artist_placement(runner: &mut GameRunner, artists: [ObjectId; 2]
 }
 
 #[test]
+fn chosen_player_mana_from_a_two_color_source_pays_experiment_five() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_valleymaker(&mut scenario);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let marvin = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Marvin, Murderous Mimic",
+            2,
+            2,
+            "Marvin has all activated abilities of creatures you control that don't have the same name as this creature.",
+        )
+        .id();
+    scenario.add_creature_from_oracle(P0, "Iron Myr", 1, 1, "{T}: Add {R}.");
+    let experiment = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Experiment Five",
+            1,
+            1,
+            "{1}{Z}: Put a +1/+2 counter on Experiment Five. ({Z} is paid with one mana from any source that could produce two or more colors of mana.)",
+        )
+        .id();
+    let mut runner = scenario.build();
+    engine::game::layers::flush_layers(runner.state_mut());
+
+    let ability_index = runner.state().objects[&marvin]
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability
+                .description
+                .as_deref()
+                .is_some_and(|description| description.contains("Sacrifice a Forest"))
+        })
+        .expect("Marvin borrows Valleymaker's mana ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: marvin,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::PayCost { player: P0, choices, .. } if choices.contains(&forest))
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+    choose_mana_recipient(&mut runner, P0);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .units()
+            .map(|unit| (unit.source_id, unit.color))
+            .collect::<Vec<_>>(),
+        [(marvin, ManaType::Green); 3]
+    );
+
+    runner
+        .activate(experiment, 0)
+        .resolve()
+        .assert_power_toughness(experiment, 2, 3);
+    assert_eq!(runner.state().players[0].mana_pool.units().count(), 1);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+}
+
+#[test]
 fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);

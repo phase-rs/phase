@@ -5221,7 +5221,10 @@ pub(crate) fn source_could_produce_two_or_more_colors(
         {
             continue;
         }
-        let Effect::Mana { produced, .. } = &*ability.effect else {
+        // CR 106.7: Include mana the ability could produce after choosing its recipient.
+        let production =
+            crate::types::ability::chosen_player_mana_production(ability).unwrap_or(ability);
+        let Effect::Mana { produced, .. } = &*production.effect else {
             continue;
         };
         collect_production_colors(state, controller, object_id, produced, &mut colors);
