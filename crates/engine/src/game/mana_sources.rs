@@ -5022,8 +5022,9 @@ pub(crate) fn chosen_color_mana_type_options(
 }
 
 /// CR 106.1b: The live mana-type option set `produced` offers when `controller`
-/// activates `object_id`'s mana ability in `state` — the single authority for
-/// state-dependent producers (chosen color, "could produce", commander identity).
+/// activates `object_id`'s mana ability in `state`, as auto-payment and
+/// mana-source enumeration see it, including state-dependent producers (chosen
+/// color, "could produce", commander identity).
 pub fn mana_options_from_production(
     state: &GameState,
     controller: PlayerId,
