@@ -124,7 +124,6 @@ import {
   type ActiveNativeDraftPointer,
   type NativeDraftCapabilityHold,
   type PersistedDraftGuestSession,
-  type RecoverableDraftRoomLaunch,
   type NativeDraftRepublication,
 } from "../services/draftPersistence";
 import { getEffectiveOffline } from "./connectivityStore";
@@ -564,11 +563,7 @@ interface MultiplayerDraftActions {
   reset: () => void;
   /** Both: start the match for the current pairing. */
   startMatch: (signal?: AbortSignal) => Promise<string | null>;
-  startMatchAttempt: (
-    signal?: AbortSignal,
-    recoveryOwner?: PersistedDraftGuestSession,
-    retainedLaunch?: RecoverableDraftRoomLaunch,
-  ) => Promise<DraftMatchRecoveryOutcome>;
+  startMatchAttempt: (signal?: AbortSignal, recoveryOwner?: PersistedDraftGuestSession) => Promise<DraftMatchRecoveryOutcome>;
   recoverDraftMatch: (gameId: string, signal: AbortSignal) => Promise<DraftMatchRecoveryOutcome>;
   /**
    * CR 903.13a: host the completed Commander pod's ONE shared N-seat game.
@@ -1714,10 +1709,14 @@ function localLaunchDeck(launch: DraftMatchLaunch) {
  * sideboard configuration. A re-delivered start for the SAME match
  * (reconnect) keeps the in-match configuration for the next game.
  */
-function matchStartState(state: MultiplayerDraftState, launch: DraftMatchLaunch): Partial<MultiplayerDraftState> {
+function matchStartState(
+  state: MultiplayerDraftState,
+  launch: DraftMatchLaunch,
+  phase: MultiplayerDraftPhase = "matchInProgress",
+): Partial<MultiplayerDraftState> {
   return {
     matchPairing: launch,
-    phase: "matchInProgress",
+    phase,
     intergameWorkspaceState: state.matchPairing?.matchId === launch.matchId
       ? state.intergameWorkspaceState
       : null,
@@ -4050,11 +4049,9 @@ export const useMultiplayerDraftStore = create<
       const { matchPairing, seatIndex } = get();
       return matchPairing && seatIndex !== null && isDraftRoomLaunchForRoute(matchPairing, gameId, seatIndex);
     };
-    const recoverInstalledMatch = async (retainedLaunch?: RecoverableDraftRoomLaunch): Promise<DraftMatchRecoveryOutcome> => {
+    const recoverInstalledMatch = async (): Promise<DraftMatchRecoveryOutcome> => {
       const owner = installedDraftOwner;
-      const result = retainedLaunch
-        ? await get().startMatchAttempt(signal, undefined, retainedLaunch)
-        : await get().startMatchAttempt(signal);
+      const result = await get().startMatchAttempt(signal);
       if (result.status === "closed" && isCurrent() && owner && installedDraftOwner === owner) {
         const { route } = owner.lifetime;
         if (route?.signal === signal) {
@@ -4090,9 +4087,9 @@ export const useMultiplayerDraftStore = create<
       const { matchPairing, seatIndex } = get();
       if (!deadline.aborted && retained && !matchPairing && seatIndex !== null
         && isDraftRoomLaunchForRoute(retained, gameId, seatIndex)) {
-        // The retained launch can open the room endpoint. The reconnect view
-        // stays authoritative for the pod unless a playable match starts.
-        return recoverInstalledMatch(retained);
+        // Publish the room identity before its endpoint can receive events.
+        // The coordinator's reconnect view still controls the pod screen.
+        set((state) => matchStartState(state, retained, state.phase));
       }
       if (!matchesRoute()) {
         const reachedRoute = new Promise<void>((resolve) => {
@@ -4142,9 +4139,8 @@ export const useMultiplayerDraftStore = create<
     return result.status === "started" ? result.gameId : null;
   },
 
-  startMatchAttempt: async (signal, recoveryOwner, retainedLaunch) => {
-    const { matchPairing: currentPairing, matchAdapter } = get();
-    const matchPairing = retainedLaunch ?? currentPairing;
+  startMatchAttempt: async (signal, recoveryOwner) => {
+    const { matchPairing, matchAdapter } = get();
     if (!matchPairing) return { status: "unavailable" };
     const gameId = draftMatchGameId(matchPairing);
     if (draftCloseResponders.has(gameId)) return { status: "closed" };
@@ -4499,12 +4495,7 @@ export const useMultiplayerDraftStore = create<
       assertCurrent();
       controller = await installMatchRuntime(gameId, runtime.adapter, runtime.initResult, runtime.mode, abort.signal);
       assertCurrent();
-      set((state) => ({
-        ...(retainedLaunch && !state.matchPairing
-          ? matchStartState(state, retainedLaunch)
-          : { phase: "matchInProgress" }),
-        matchAdapter: runtime.adapter,
-      }));
+      set({ matchAdapter: runtime.adapter, phase: "matchInProgress" });
       return { status: "started", gameId };
     } catch (err) {
       unowned?.destroy();

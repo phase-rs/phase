@@ -1697,6 +1697,8 @@ it.each([
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
   "expires after an on-time proof when pod entry shows the host left",
   "shows completed standings from the reconnect ACK and answers the opponent",
+  "settles an opponent concession before the open room runtime installs",
+  "clears the departed room after acknowledged standings exit",
   "keeps the recovered pod while its lazy route loads past responder expiry",
 ] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
@@ -1735,11 +1737,14 @@ it.each([
     let page: RenderResult | undefined;
     let tokenKey: string | undefined;
     let unblockRead: (() => void) | undefined;
+    let unblockSnapshot: (() => void) | undefined;
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
     const hostLeftBeforeEntry = scenario === "expires after an on-time proof when pod entry shows the host left";
     const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
-    const completesBeforeEntry = scenario === "shows completed standings from the reconnect ACK and answers the opponent";
+    const leavesStandings = scenario === "clears the departed room after acknowledged standings exit";
+    const completesBeforeEntry = leavesStandings || scenario === "shows completed standings from the reconnect ACK and answers the opponent";
+    const concedesBeforeInstall = scenario === "settles an opponent concession before the open room runtime installs";
     const delayedEntry = scenario === "keeps the recovered pod while its lazy route loads past responder expiry";
     const offlineEntry = scenario === "keeps the next match after offline guest pod entry";
     const explicitEntry = offlineEntry || scenario === "keeps the next match after guest pod entry" ? "guest"
@@ -1767,11 +1772,12 @@ it.each([
       if (!token) throw new Error("Expected the opponent's retained game token");
       first.host.close();
       firstGuest.dispose();
-      await host.terminateGame();
-      const closed = await gamePersistence.loadP2PHostSessionStrict(gameId);
-      expect(closed).toMatchObject({ draftRoom: { closed: true } });
-      if (!closed?.draftRoom) throw new Error("Expected the closed room's recovery deadline");
-      const { recoverUntil } = closed.draftRoom;
+      if (concedesBeforeInstall) host.dispose();
+      else await host.terminateGame();
+      const saved = await gamePersistence.loadP2PHostSessionStrict(gameId);
+      if (!saved?.draftRoom) throw new Error("Expected the room's recovery deadline");
+      expect(saved.draftRoom.closed === true).toBe(!concedesBeforeInstall);
+      const { recoverUntil } = saved.draftRoom;
 
       const retainSeat = async (launch: typeof hostLaunch | typeof guestLaunch) => {
         const identity = {
@@ -1857,11 +1863,45 @@ it.each([
         return;
       }
 
-      if (!completesBeforeEntry) {
+      if (!completesBeforeEntry && !concedesBeforeInstall) {
         // Replay the active launch after recovery has begun, as on a live reconnect.
         await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
           type: "draft_match_start", launch: hostLaunch,
         }));
+      }
+      if (concedesBeforeInstall) {
+        const snapshot = P2PHostAdapter.prototype.getSnapshot;
+        const snapshotGate = new Promise<void>((resolve) => { unblockSnapshot = resolve; });
+        const pendingSnapshot = vi.spyOn(P2PHostAdapter.prototype, "getSnapshot").mockImplementationOnce(async function (this: P2PHostAdapter) {
+          const result = await snapshot.call(this);
+          await snapshotGate;
+          return result;
+        });
+        unblockRead?.();
+        await vi.waitFor(() => expect(pendingSnapshot).toHaveBeenCalledOnce());
+        const returning = connectPair(accept, hostPeerId, peer.id);
+        firstGuest = new P2PGuestAdapter({ player: guestLaunch.localDeck }, peer, hostPeerId, returning.guest,
+          token.playerToken, undefined, admission.credential, gameId, undefined, true,
+          { playerId: 1, binding: admission.binding });
+        const setup = firstGuest.initializeGame();
+        void setup.catch(() => {});
+        await firstGuest.initialize();
+        await setup;
+        expect(await returning.host.getSentMessages()).toContainEqual(expect.objectContaining({ type: "reconnect_ack" }));
+        expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
+
+        firstGuest.sendMatchConcede();
+        await vi.waitFor(async () => expect(await gamePersistence.loadP2PHostSessionStrict(gameId))
+          .toMatchObject({ draftRoom: { closed: true } }));
+        const frames = await Promise.all(sendPodFrame.mock.calls.map(([bytes]) =>
+          draftProtocol.decodeDraftWireMessage(bytes as Uint8Array)));
+        expect(frames.filter((frame) => frame.type === "draft_match_settlement")).toEqual([
+          expect.objectContaining({
+            settlement: expect.objectContaining({ binding: hostLaunch.binding, winnerSeat: hostLaunch.localSeat }),
+          }),
+        ]);
+        expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
+        return;
       }
       unblockRead?.();
       if (delayedEntry || abandonsLazyEntry) {
@@ -1874,6 +1914,49 @@ it.each([
       if (completesBeforeEntry) {
         expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
         expect(page.queryByRole("button", { name: "Start Match" })).not.toBeInTheDocument();
+      }
+      if (leavesStandings) {
+        const roomTokenKey = (owner: typeof matchHost) =>
+          `${owner.capabilityId}:${gameId}:${admission.binding.lifetime}`;
+        tokenKey = roomTokenKey(matchHost);
+        await p2pSession.saveP2PSessionStrict(tokenKey, token);
+        const failedLeave = expect(store.leave(false)).rejects.toThrow("Draft host did not acknowledge leave");
+        const leaveFrame = async () => {
+          const frames = await Promise.all(sendPodFrame.mock.calls.map(([bytes]) =>
+            draftProtocol.decodeDraftWireMessage(bytes as Uint8Array)));
+          return frames.filter((frame) => frame.type === "draft_leave");
+        };
+        await vi.waitFor(async () => expect(await leaveFrame()).toHaveLength(1));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        await failedLeave;
+        expect(await draftPersistence.loadDraftRoomLaunch(matchHost, gameId)).toEqual(hostLaunch);
+        expect(await loadP2PSession(tokenKey)).not.toBeNull();
+        expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
+
+        await act(async () => { page?.getByRole("button", { name: "Return to Menu" }).click(); });
+        await vi.waitFor(async () => expect(await leaveFrame()).toEqual([
+          expect.objectContaining({ draftToken: matchHost.draftToken }),
+          expect.objectContaining({ draftToken: matchHost.draftToken }),
+        ]));
+        expect(await draftPersistence.loadDraftRoomLaunch(matchHost, gameId)).toEqual(hostLaunch);
+        const successor = await retainSeat(hostLaunch);
+        const successorKey = roomTokenKey(successor);
+        await p2pSession.saveP2PSessionStrict(successorKey, token);
+        try {
+          await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+            type: "draft_leave_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
+            draftToken: matchHost.draftToken,
+          }));
+          await vi.waitFor(() => expect(page?.getByText("Home destination")).toBeInTheDocument());
+          expect(await draftPersistence.loadDraftRoomLaunch(matchHost, gameId)).toBeNull();
+          expect(await loadP2PSession(tokenKey)).toBeNull();
+          expect(await draftPersistence.loadDraftRoomLaunch(successor, gameId)).toEqual(hostLaunch);
+          expect(await loadP2PSession(successorKey)).not.toBeNull();
+          expect(draftPersistence.loadActiveDraftGuest()).toMatchObject({ capabilityId: successor.capabilityId });
+        } finally {
+          await clearP2PSession(successorKey);
+        }
+        return;
       }
       if (delayedEntry) {
         await act(async () => { await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1); });
@@ -2030,8 +2113,9 @@ it.each([
       expect(destroyMatch).toHaveBeenCalledOnce();
       expect(destroyPod).not.toHaveBeenCalled();
     } finally {
-      unblockRead?.();
       page?.unmount();
+      unblockSnapshot?.();
+      unblockRead?.();
       if (offlineEntry) useConnectivityStore.setState({ browserOnline });
       store.reset();
       vi.useRealTimers();
