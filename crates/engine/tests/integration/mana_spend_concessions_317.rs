@@ -1,8 +1,10 @@
 use engine::ai_support::legal_actions;
+use engine::database::card_db::CardDatabase;
 use engine::game::mana_sources::{
     activatable_land_mana_options, activatable_mana_source_selections,
 };
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -58,10 +60,25 @@ fn choose_mana_recipient(runner: &mut GameRunner, recipient: PlayerId) {
 
 #[test]
 fn valleymaker_sacrifices_a_tapped_forest_to_fund_shimmering_grotto_and_cast_bolt() {
+    cast_bolt_with_valleymaker(None);
+}
+
+#[test]
+fn valleymaker_castability_probe_defers_blood_artist_until_bolt_is_paid() {
+    cast_bolt_with_valleymaker(Some("Dryad Arbor"));
+}
+
+fn cast_bolt_with_valleymaker(creature_forest: Option<&str>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let valleymaker = add_valleymaker(&mut scenario);
-    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let (forest, artist) = if let Some(name) = creature_forest {
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let forest = scenario.add_real_card(P0, name, Zone::Battlefield, &db);
+        (forest, Some(add_blood_artist(&mut scenario)))
+    } else {
+        (scenario.add_basic_land(P0, ManaColor::Green), None)
+    };
     let grotto = scenario
         .add_land_from_oracle(
             P0,
@@ -155,8 +172,28 @@ fn valleymaker_sacrifices_a_tapped_forest_to_fund_shimmering_grotto_and_cast_bol
     let life = runner.state().players[1].life;
     runner.act(GameAction::PassPriority).unwrap();
     assert_eq!(runner.state().objects[&bolt].zone, Zone::Stack);
+    if let Some(artist) = artist {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection {
+                player: P0,
+                source_id: Some(source),
+                ..
+            } if source == artist
+        ));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            })
+            .unwrap();
+        assert_eq!(runner.state().stack.len(), 2);
+        assert_eq!(runner.state().stack.last().unwrap().source_id, artist);
+    }
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().players[1].life, life - 3);
+    assert_eq!(
+        runner.state().players[1].life,
+        life - 3 - i32::from(artist.is_some())
+    );
     assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
     assert!(matches!(
         runner.state().waiting_for,
@@ -184,18 +221,20 @@ fn add_valleymaker(scenario: &mut GameScenario) -> ObjectId {
     ).id()
 }
 
+fn add_blood_artist(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(
+            P0,
+            "Blood Artist",
+            0,
+            1,
+            "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.",
+        )
+        .id()
+}
+
 fn add_blood_artists(scenario: &mut GameScenario) -> [ObjectId; 2] {
-    std::array::from_fn(|_| {
-        scenario
-            .add_creature_from_oracle(
-                P0,
-                "Blood Artist",
-                0,
-                1,
-                "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.",
-            )
-            .id()
-    })
+    std::array::from_fn(|_| add_blood_artist(scenario))
 }
 
 fn finish_blood_artist_placement(runner: &mut GameRunner, artists: [ObjectId; 2]) {

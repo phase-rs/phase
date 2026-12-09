@@ -1082,9 +1082,11 @@ impl PriorityCastProbe {
             match step {
                 FilterLandRouteStep::Producer(producer) => {
                     let mut children = Vec::new();
-                    for after_producer in
-                        exact_mana_ability_successors(self.state.clone(), self.player, &producer)
-                    {
+                    for after_producer in exact_cast_payment_mana_successors(
+                        self.state.clone(),
+                        self.player,
+                        &producer,
+                    ) {
                         for filter in
                             route_filter_selections(&after_producer, self.player, &producer)
                         {
@@ -28015,6 +28017,29 @@ fn is_costed_tap_mana_selection(state: &GameState, selection: &ManaSourceSelecti
         })
 }
 
+/// CR 601.2g + CR 603.3: Start the cast's mana route in its prospective
+/// payment window so the reducer defers ordinary triggers until priority.
+fn exact_cast_payment_mana_successors(
+    mut state: GameState,
+    player: PlayerId,
+    selection: &ManaSourceSelection,
+) -> Vec<GameState> {
+    match &state.waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => {
+            if state.pending_cast.is_none() {
+                state.pending_cast = Some(pending_cast.clone());
+            }
+        }
+        WaitingFor::Priority { .. } => {}
+        _ => return exact_mana_ability_successors(state, player, selection),
+    }
+    state.waiting_for = WaitingFor::ManaPayment {
+        player,
+        convoke_mode: None,
+    };
+    exact_mana_ability_successors(state, player, selection)
+}
+
 /// Applies one exact mana action on a clone, then follows only the
 /// mana-ability prompts that have a finite engine-authored answer set.
 ///
@@ -28026,17 +28051,6 @@ fn exact_mana_ability_successors(
     player: PlayerId,
     selection: &ManaSourceSelection,
 ) -> Vec<GameState> {
-    // CR 601.2g: When the cast's target answer is still being reduced, prove
-    // the activation in the upcoming payment window on the scratch state.
-    if let WaitingFor::TargetSelection { pending_cast, .. } = &state.waiting_for {
-        if state.pending_cast.is_none() {
-            state.pending_cast = Some(pending_cast.clone());
-        }
-        state.waiting_for = WaitingFor::ManaPayment {
-            player,
-            convoke_mode: None,
-        };
-    }
     let action = match super::mana_sources::priority_mana_route(&state, selection) {
         Some(super::mana_sources::PriorityManaRoute::LandTap) => GameAction::TapLandForMana {
             selection: selection.clone(),
@@ -28194,7 +28208,7 @@ fn for_each_producer_filter_land_route(
     producer: &ManaSourceSelection,
     mut visit: impl FnMut(GameState) -> bool,
 ) -> bool {
-    for after_producer in exact_mana_ability_successors(state.clone(), player, producer) {
+    for after_producer in exact_cast_payment_mana_successors(state.clone(), player, producer) {
         for filter in route_filter_selections(&after_producer, player, producer) {
             for after_filter in
                 exact_mana_ability_successors(after_producer.clone(), player, &filter)
@@ -44891,7 +44905,8 @@ mod pt_exact_mana_tests {
             .events
             .iter()
             .all(|e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"));
-        let successors = super::exact_mana_ability_successors(original.clone(), P0, &selection);
+        let successors =
+            super::exact_cast_payment_mana_successors(original.clone(), P0, &selection);
         assert!(
             !successors.is_empty(),
             "the exact walk executed the printed mana cost"
@@ -44901,7 +44916,7 @@ mod pt_exact_mana_tests {
             assert_eq!(next.objects[&wall].toughness, Some(4));
             assert!(matches!(
                 next.waiting_for,
-                crate::types::game_state::WaitingFor::Priority { .. }
+                crate::types::game_state::WaitingFor::ManaPayment { player: P0, .. }
             ));
             assert_ne!(
                 next.objects[&wall].counters,
