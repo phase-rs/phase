@@ -12764,9 +12764,9 @@ fn collect_scan_zones(
 /// already-pushed grant at index `>= base_end`. A printed base ability and a stamped grant of the same body are
 /// distinct instances (CR 113.2c + CR 602.5c "other, identically worded
 /// abilities") and coexist; only a byte-identical repeat emission of the same
-/// static grant (same provider incarnation, same stamp, same body) collapses.
-/// Resolution-created grants carry a transient stamp so distinct resolutions
-/// also remain independent. The `[..base_end]` range is never consulted.
+/// grant collapses. Grants with a mana-spend concession carry the transient
+/// modification's identity to keep each rider bound to its own instance.
+/// The `[..base_end]` range is never consulted.
 fn grant_ability_is_duplicate(
     obj: &crate::game::game_object::GameObject,
     granted: &AbilityDefinition,
@@ -13746,24 +13746,30 @@ fn apply_continuous_effect_filtered(
             // modifications (e.g., Ragost parses the "have ..." clause twice)
             // or from multiple static sources giving the same definition —
             // is collapsed by `grant_ability_is_duplicate` when the full
-            // definitions match. A granter stamp (CR 201.5a) or transient
-            // instance keeps independent copies distinct (CR 113.2c).
+            // definitions match. A granter stamp (CR 201.5a) or a bound
+            // mana-spend concession keeps independent copies distinct (CR 113.2c).
             ContinuousModification::GrantAbility { definition } => {
                 let mut granted = *definition.clone();
-                // CR 113.2c + CR 613.1f: Each transient grant installs its own
-                // instance, even when another grant donates the same text.
+                // CR 609.4b: A previously bound concession applies to the
+                // original grant's activation costs.
                 if granted.kind == AbilityKind::Activated {
-                    if granted.activated_ability_grant.is_some() {
+                    if granted.activated_ability_grant.take().is_some() {
                         granted.activation_mana_spend_concession = None;
                     }
-                    granted.activated_ability_grant = effect.transient_id.map(|transient_id| {
-                        crate::types::ability::ActivatedAbilityGrant {
-                            transient_id,
-                            mod_index: effect.mod_index,
-                            recipient: ObjectIncarnationRef::of(obj.id, obj.incarnation),
-                            beneficiary: effect.controller,
-                        }
-                    });
+                    // CR 113.2c + CR 613.1f: Bind the rider to this specific
+                    // installed ability, including across identical grants.
+                    if let (Some(_), Some(transient_id)) = (
+                        granted.activation_mana_spend_concession,
+                        effect.transient_id,
+                    ) {
+                        granted.activated_ability_grant =
+                            Some(crate::types::ability::ActivatedAbilityGrant {
+                                transient_id,
+                                mod_index: effect.mod_index,
+                                recipient: ObjectIncarnationRef::of(obj.id, obj.incarnation),
+                                beneficiary: effect.controller,
+                            });
+                    }
                 }
                 if !grant_ability_is_duplicate(obj, &granted) {
                     // CR 613.1f + CR 607.1: layer-6 grants follow the

@@ -68,6 +68,13 @@ pub const WORD_CARRIERS: &[WordCarrier] = &[
     carrier(Some("ExileWithAggregate"), "ManaSymbolCount", COLOR, SYMBOL),
     carrier(Some("Fixed"), "colors[]", COLOR, SYMBOL),
     carrier(Some("Fixed"), "value[]", COLOR, SYMBOL),
+    // A filtered payment concession's input is printed as a color word.
+    carrier(
+        Some("GainActivatedAbilitiesOfTarget"),
+        "input_type",
+        COLOR,
+        W,
+    ),
     carrier(Some("GenericEffect"), "filter", COLOR, W),
     carrier(Some("HasColor"), "color", COLOR, W),
     carrier(Some("ManaSymbol"), "color", COLOR, SYMBOL),
@@ -79,6 +86,7 @@ pub const WORD_CARRIERS: &[WordCarrier] = &[
     carrier(None, "color", COLOR, W),
     carrier(None, "colors[]", COLOR, W),
     carrier(None, "filter", COLOR, W),
+    carrier(None, "input_type", COLOR, W),
     carrier(Some("NotColor"), "color", COLOR, W),
     carrier(Some("OfColor"), "color", COLOR, W),
     carrier(Some("PropertyAggregate"), "ManaSymbolCount", COLOR, SYMBOL),

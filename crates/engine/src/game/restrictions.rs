@@ -1262,8 +1262,8 @@ pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
             leaf.clear();
         }
     });
-    // CR 113.2c + CR 602.5c: Identical abilities installed by different
-    // transient modifications have independent activation budgets.
+    // CR 113.2c + CR 602.5c: Identical abilities carrying concessions from
+    // different transient modifications have independent activation budgets.
     match definition.activated_ability_grant {
         Some(grant) => format!("{value:?}@{}:{}", grant.transient_id, grant.mod_index),
         None => format!("{value:?}"),
