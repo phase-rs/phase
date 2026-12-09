@@ -790,6 +790,75 @@ pub(crate) fn apply_actionless_priority_pass_for_prospective(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorityPreflightSummary {
+    Actionless,
+    Actionable,
+    NotPriorityWindow,
+    IndeterminateReducerRejected,
+    IndeterminateOther,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeywordPriorityPreflightCounts {
+    pub crew: usize,
+    pub station: usize,
+    pub saddle: usize,
+    pub ninjutsu: usize,
+    pub play_face_down: usize,
+    pub preflight: PriorityPreflightSummary,
+}
+
+/// Read-only inspection of priority preflight and keyword-activation
+/// announcement counts for integration tests (`test-support` feature only).
+/// Keeps `PriorityPreflight`, `PriorityPrincipal`, and provider announcements
+/// strictly `pub(in crate::game)` in production builds.
+#[cfg(any(test, feature = "test-support"))]
+pub fn keyword_priority_preflight_for_tests(state: &GameState) -> KeywordPriorityPreflightCounts {
+    let (crew, station, saddle, ninjutsu, play_face_down) =
+        match priority_principal_for_preflight(state) {
+            Ok(principal) => {
+                let (crew, station, saddle) =
+                    super::crew_payment::priority_tap_payment_announcements(state, &principal)
+                        .into_partitioned();
+                let ninjutsu = super::keywords::priority_ninjutsu_announcements(state, &principal);
+                let play_face_down =
+                    super::morph::priority_play_face_down_announcements(state, &principal);
+                (
+                    crew.len(),
+                    station.len(),
+                    saddle.len(),
+                    ninjutsu.len(),
+                    play_face_down.len(),
+                )
+            }
+            Err(_) => (0, 0, 0, 0, 0),
+        };
+    let preflight = match preflight_priority_window(state) {
+        PriorityPreflight::Actionless => PriorityPreflightSummary::Actionless,
+        PriorityPreflight::Actionable { .. } => PriorityPreflightSummary::Actionable,
+        PriorityPreflight::NotPriorityWindow => PriorityPreflightSummary::NotPriorityWindow,
+        PriorityPreflight::Indeterminate {
+            block: PriorityPreflightBlock::ReducerRejected,
+            ..
+        } => PriorityPreflightSummary::IndeterminateReducerRejected,
+        PriorityPreflight::Indeterminate {
+            block: PriorityPreflightBlock::Principal(_) | PriorityPreflightBlock::RequiresChosenX,
+            ..
+        } => PriorityPreflightSummary::IndeterminateOther,
+    };
+    KeywordPriorityPreflightCounts {
+        crew,
+        station,
+        saddle,
+        ninjutsu,
+        play_face_down,
+        preflight,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicFinalizeMode {
     Immediate,
@@ -18319,9 +18388,11 @@ fn apply_non_priority_pass_action(
             },
             GameAction::ChooseTarget { target },
         ) => {
-            if turn_control::authorized_submitter(state) != Some(*player) {
-                return Err(EngineError::WrongPlayer);
-            }
+            // CR 723.5: a player's controller makes that player's decisions.
+            // CR 303.4f: the player under whose control the Aura enters chooses
+            // its host. check_actor_authorization checks authority once at the public
+            // boundary; admitted internal replay (apply_admitted_recorded_action,
+            // payment_transaction) deliberately re-runs admitted transcript entries.
             let chosen = match target {
                 Some(target) if legal_targets.contains(&target) => target.clone(),
                 _ => {
@@ -19064,18 +19135,16 @@ fn apply_non_priority_pass_action(
             {
                 return Err(EngineError::NotYourPriority);
             }
-            let p = team_priority_acting;
-            // Validate object_id matches card_id and is in hand
-            let valid = state.objects.get(&object_id).is_some_and(|obj| {
-                obj.card_id == card_id && obj.owner == p && obj.zone == Zone::Hand
-            });
-            if !valid {
-                return Err(EngineError::InvalidAction(
-                    "Card not found in hand".to_string(),
-                ));
-            }
-            super::morph::play_face_down(state, p, object_id, &mut events)?;
-            WaitingFor::Priority { player: p }
+            // CR 702.37c / CR 702.168b + CR 708.4: casting a card face down is a
+            // spell cast onto the stack for {3}, subject to the same timing,
+            // zone, prohibition, and payment authority as `GameAction::CastSpell`.
+            casting::handle_play_face_down(
+                state,
+                team_priority_acting,
+                object_id,
+                card_id,
+                &mut events,
+            )?
         }
         (WaitingFor::Priority { player }, GameAction::TurnFaceUp { object_id, x }) => {
             if state.priority_player
@@ -23084,6 +23153,17 @@ fn handle_crew_activation(
         })
         .ok_or_else(|| EngineError::InvalidAction("Vehicle has no Crew keyword".to_string()))?;
 
+    // CR 702.122a + CR 602.5: Crew is a non-mana activated ability; reject when a
+    // `CantActivateDuring` static prohibits activating abilities of this Vehicle.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state, player, vehicle_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
+                .to_string(),
+        ));
+    }
+
     // CR 602.5b: "Activate only once each turn" — reject a second crew activation
     // of this Vehicle in the same turn.
     if crew_once_per_turn && crew_activated_this_turn_contains(state, vehicle_id) {
@@ -23193,6 +23273,15 @@ fn handle_crew_announcement(
     if vehicle.zone != Zone::Battlefield || vehicle.controller != player {
         return Err(EngineError::InvalidAction(
             "Vehicle is no longer valid for crewing".to_string(),
+        ));
+    }
+    // CR 702.122a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state, player, vehicle_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
+                .to_string(),
         ));
     }
 
@@ -23305,6 +23394,19 @@ fn handle_station_activation(
         ));
     }
 
+    // CR 702.184a + CR 602.5: Station is a non-mana activated ability; reject when a
+    // `CantActivateDuring` static prohibits activating abilities of this Spacecraft.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state,
+        player,
+        spacecraft_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
+                .to_string(),
+        ));
+    }
+
     // CR 702.184a: "Activate only as a sorcery."
     if !super::restrictions::is_sorcery_speed_window(state, player) {
         return Err(EngineError::ActionNotAllowed(
@@ -23364,6 +23466,17 @@ fn handle_station_announcement(
     if spacecraft.zone != Zone::Battlefield || spacecraft.controller != player {
         return Err(EngineError::InvalidAction(
             "Spacecraft is no longer valid for stationing".to_string(),
+        ));
+    }
+    // CR 702.184a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state,
+        player,
+        spacecraft_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
+                .to_string(),
         ));
     }
 
@@ -23456,6 +23569,17 @@ fn handle_saddle_activation(
         })
         .ok_or_else(|| EngineError::InvalidAction("Object has no Saddle keyword".to_string()))?;
 
+    // CR 702.171a + CR 602.5: Saddle is a non-mana activated ability; reject when a
+    // `CantActivateDuring` static prohibits activating abilities of this Mount.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state, player, mount_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
+                .to_string(),
+        ));
+    }
+
     // CR 702.171a: "Activate only as a sorcery."
     if !super::restrictions::is_sorcery_speed_window(state, player) {
         return Err(EngineError::ActionNotAllowed(
@@ -23526,6 +23650,15 @@ fn handle_saddle_announcement(
     if mount.zone != Zone::Battlefield || mount.controller != player {
         return Err(EngineError::InvalidAction(
             "Mount is no longer valid for saddling".to_string(),
+        ));
+    }
+    // CR 702.171a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state, player, mount_id,
+    ) {
+        return Err(EngineError::ActionNotAllowed(
+            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
+                .to_string(),
         ));
     }
 
@@ -25058,8 +25191,10 @@ mod priority_principal_tests {
             .expect("the reconstructed face-down announcement must reduce successfully");
         assert!(projected.waiting_for.pending_cast_ref().is_none());
         assert!(projected.pending_cast.is_none());
-        assert_eq!(projected.objects[&morph].zone, Zone::Battlefield);
+        assert_eq!(projected.objects[&morph].zone, Zone::Stack);
+        assert_eq!(projected.stack.len(), 1);
         assert!(projected.objects[&morph].face_down);
+        assert_eq!(projected.players[0].mana_pool.total(), 0);
     }
 
     #[test]

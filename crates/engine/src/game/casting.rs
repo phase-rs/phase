@@ -975,6 +975,10 @@ struct PreparedSpellCast {
     /// instance-elected method (`keywords::instance_elected_kind`); `None`
     /// otherwise. Copied onto every pending cast built from this preparation.
     alternative_cost_keyword: Option<Keyword>,
+    /// CR 406.3a + CR 702.168b + CR 733.1: Whether a face-down cast originated
+    /// from an object that was already face down in its origin zone (e.g.,
+    /// face-down exile), so rolling back restores `face_down = true`.
+    restore_face_down_in_origin_zone: Option<bool>,
 }
 
 /// CR 601.2b: how a preparation picks the keyword instance of an
@@ -1174,68 +1178,9 @@ fn restriction_scope_matches_player(
     affected_players: &RestrictionPlayerScope,
     caster: PlayerId,
 ) -> bool {
-    // CR 101.2: Restriction scope defines who is affected by the prohibition.
-    match affected_players {
-        RestrictionPlayerScope::AllPlayers => true,
-        RestrictionPlayerScope::SpecificPlayer(player) => *player == caster,
-        RestrictionPlayerScope::TargetedPlayer => {
-            debug_assert!(
-                false,
-                "TargetedPlayer should be resolved by add_restriction"
-            );
-            false
-        }
-        RestrictionPlayerScope::ParentTargetedPlayer => {
-            debug_assert!(
-                false,
-                "ParentTargetedPlayer should be resolved by add_restriction"
-            );
-            false
-        }
-        RestrictionPlayerScope::DefendingPlayer => {
-            // CR 508.5a: resolved to `SpecificPlayer` by `add_restriction` when
-            // the restriction is created. An unresolved scope here means the
-            // source was not attacking, so it restricts no one.
-            debug_assert!(
-                false,
-                "DefendingPlayer should be resolved by add_restriction"
-            );
-            false
-        }
-        RestrictionPlayerScope::ScopedPlayer => {
-            // CR 109.5: resolved to `SpecificPlayer` by `add_restriction` when
-            // the restriction is created, so an unresolved scope here is a bug.
-            debug_assert!(false, "ScopedPlayer should be resolved by add_restriction");
-            false
-        }
-        RestrictionPlayerScope::ParentObjectTarget { .. } => {
-            // CR 608.2h: add_restriction resolves the affected player from the
-            // referenced object. Without a referent the scope matches no player.
-            false
-        }
-        RestrictionPlayerScope::OpponentsOfSourceController => {
-            source_controller.is_some_and(|controller| controller != caster)
-        }
-        // CR 109.5 + CR 611.2a: the affected "you" ("you can't cast additional
-        // spells this turn" — Conduit of Worlds) is the player who activated the
-        // ability (CR 109.5: an activated ability's "you" is the activator), fixed
-        // at resolution, and the resulting continuous effect lasts until end of
-        // turn independent of its source (CR 611.2a). `add_restriction` lowers
-        // `SourceController` to `SpecificPlayer` at creation so the ban stays with
-        // the activator even after the source leaves play or changes controller —
-        // reading it live here would silently drop the ban when the source is
-        // gone (`source_controller == None`). An unresolved scope here is a bug:
-        // a corrupt/forged snapshot is scrubbed of it on restore by
-        // `GameState::drop_unresolved_source_controller_restrictions`, so a raw
-        // scope reaching this arm means the invariant was violated in a live state.
-        RestrictionPlayerScope::SourceController => {
-            debug_assert!(
-                false,
-                "SourceController should be resolved by add_restriction"
-            );
-            false
-        }
-    }
+    restrictions::restriction_scope_matches_player(affected_players, caster, || {
+        source_controller.is_some_and(|controller| controller != caster)
+    })
 }
 
 fn is_blocked_by_cast_only_from_zones(
@@ -12700,6 +12645,7 @@ fn prepare_spell_cast_announced_inner(
         top_of_library_cast_latch: top_of_library_permission_src
             .map(|grant| Box::new(grant.latch())),
         alternative_cost_keyword,
+        restore_face_down_in_origin_zone: None,
     })
 }
 
@@ -20705,7 +20651,11 @@ pub(crate) fn face_down_cast_is_permitted(
 /// face-down block, which asks the same three questions before it offers the
 /// choice or auto-routes to the face-down cast — a cast the reducer would
 /// accept must also be offered.
-fn face_down_cast_is_feasible(state: &GameState, player: PlayerId, object_id: ObjectId) -> bool {
+pub(crate) fn face_down_cast_is_feasible(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
     object_has_effective_face_down_keyword(state, object_id)
         && face_down_cast_is_permitted(state, player, object_id)
         && can_afford_face_down_cast(
@@ -20716,6 +20666,82 @@ fn face_down_cast_is_feasible(state: &GameState, player: PlayerId, object_id: Ob
         )
 }
 
+/// CR 702.37c / CR 702.168b + CR 708.4: Handle `GameAction::PlayFaceDown`
+/// through the single face-down spell-casting authority so zone, timing,
+/// prohibition, stack announcement, and `{3}` cost payment all mirror
+/// `GameAction::CastSpell`.
+pub fn handle_play_face_down(
+    state: &mut GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    card_id: CardId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    // CR 402.3 + CR 406.3a + CR 601.2a + CR 702.168b: Enforce existence, coarse
+    // castable zone, face-up status (except `Zone::Exile`, where a card exiled
+    // face down such as by Gonti may be cast face down once authorized), and
+    // actor cast-zone authority BEFORE inspecting `obj.card_id` or effective
+    // face-down keywords, returning one uniform rejection so unauthorized callers
+    // cannot probe hidden zones for object existence, card IDs, or morph/disguise
+    // keywords (and so `apply_face_down_entry_profile` can never overwrite
+    // `back_face` on a permanent or stack object).
+    let unauthorized = || EngineError::InvalidAction("Card is not in a castable zone".to_string());
+    let obj = state.objects.get(&object_id).ok_or_else(unauthorized)?;
+    let coarse_zone_ok = match obj.zone {
+        Zone::Hand => true,
+        Zone::Command => state.format_config.command_zone && obj.uses_command_zone_rules(),
+        Zone::Exile | Zone::Graveyard | Zone::Library => true,
+        _ => false,
+    };
+    if !coarse_zone_ok {
+        return Err(unauthorized());
+    }
+    if obj.face_down && obj.zone != Zone::Exile {
+        return Err(unauthorized());
+    }
+    let actor_has_zone_authority = if obj.zone == Zone::Hand && obj.owner == player {
+        true
+    } else {
+        // Keyword-independent probe: blank with vanilla 2/2 regardless of the
+        // card's printed keywords so zone-cast authority cannot distinguish
+        // hidden cards by their face-down keyword or printed type.
+        let mut authority_probe = state.clone();
+        let probe_profile = crate::types::ability::FaceDownProfile::vanilla_2_2()
+            .caused_by(crate::types::ability::FaceDownCause::Morph);
+        super::zone_pipeline::apply_face_down_entry_profile(
+            &mut authority_probe,
+            object_id,
+            &probe_profile,
+        );
+        authority_probe
+            .objects
+            .get(&object_id)
+            .is_some_and(|probe_obj| {
+                castable_from_current_zone(
+                    &authority_probe,
+                    probe_obj,
+                    player,
+                    Some(CastingVariant::FaceDown),
+                )
+            })
+    };
+    if !actor_has_zone_authority {
+        return Err(unauthorized());
+    }
+    if obj.card_id != card_id {
+        return Err(EngineError::InvalidAction(format!(
+            "Object {:?} does not match card_id {:?}",
+            object_id, card_id
+        )));
+    }
+    if !object_has_effective_face_down_keyword(state, object_id) {
+        return Err(EngineError::ActionNotAllowed(
+            "Card does not have morph, megamorph, or disguise".to_string(),
+        ));
+    }
+    continue_cast_face_down(state, player, object_id, CastPaymentMode::Auto, events)
+}
+
 fn continue_cast_face_down(
     state: &mut GameState,
     player: PlayerId,
@@ -20723,6 +20749,10 @@ fn continue_cast_face_down(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let prior_face_down = state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.face_down);
     let profile = face_down_cast_profile(state, object_id);
     // CR 708.4: turn the object face down (single-authority 3-step stash) before
     // it goes on the stack.
@@ -20737,25 +20767,40 @@ fn continue_cast_face_down(
         Ok(prepared) => prepared,
         Err(err) => {
             // Restore the real face if preparation fails, so a rejected
-            // face-down cast doesn't strand the card blanked in hand.
-            restore_face_down_cast_object(state, object_id);
+            // face-down cast doesn't strand the card blanked in its origin zone.
+            restore_face_down_cast_object(state, object_id, prior_face_down);
             return Err(err);
         }
     };
     prepared.payment_mode = payment_mode;
-    continue_with_prepared(state, player, prepared, events)
+    prepared.restore_face_down_in_origin_zone = Some(prior_face_down);
+    match continue_with_prepared(state, player, prepared, events) {
+        Ok(waiting) => Ok(waiting),
+        Err(err) => {
+            // Restore the real face if announcement or payment fails, so a
+            // rejected face-down cast doesn't strand the card blanked in its origin zone.
+            restore_face_down_cast_object(state, object_id, prior_face_down);
+            Err(err)
+        }
+    }
 }
 
-/// Undo `apply_face_down_entry_profile`: reveal the stashed real card and clear
-/// the face-down flag. Used only on the error path of a face-down cast that
-/// never reaches the stack (CR 708.9's leave-the-stack reveal is handled
-/// separately by `apply_zone_exit_cleanup`).
-fn restore_face_down_cast_object(state: &mut GameState, object_id: ObjectId) {
+/// Undo `apply_face_down_entry_profile`: restore the stashed real card, reinstate
+/// `restore_face_down` (preserving face-down status for face-down exile), and
+/// clear `face_down_cause`. Used only on the error/cancel path of a face-down
+/// cast that never reaches the stack (CR 708.9's leave-the-stack reveal is
+/// handled separately by `apply_zone_exit_cleanup`).
+fn restore_face_down_cast_object(
+    state: &mut GameState,
+    object_id: ObjectId,
+    restore_face_down: bool,
+) {
     if let Some(obj) = state.objects.get_mut(&object_id) {
         if let Some(back_face) = obj.back_face.take() {
             super::printed_cards::apply_back_face_to_object(obj, back_face);
         }
-        obj.face_down = false;
+        obj.face_down = restore_face_down;
+        obj.face_down_cause = None;
     }
 }
 
@@ -23653,6 +23698,7 @@ fn pending_cast_from_prepared(
     pending.origin_zone = prepared.origin_zone;
     pending.linked_exile.clone_from(&prepared.linked_exile);
     pending.payment_mode = prepared.payment_mode;
+    pending.restore_face_down_in_origin_zone = prepared.restore_face_down_in_origin_zone;
     pending
 }
 
@@ -23823,6 +23869,8 @@ fn continue_with_prepared(
                 .linked_exile
                 .clone_from(&prepared.linked_exile);
             pending_modal.payment_mode = prepared.payment_mode;
+            pending_modal.restore_face_down_in_origin_zone =
+                prepared.restore_face_down_in_origin_zone;
             // CR 700.2e: the mode-choice prompt is routed to the modal's
             // chooser (the controller for standard modals; the opponent for
             // "an opponent chooses —"). Target selection still belongs to the
@@ -23919,6 +23967,7 @@ fn continue_with_prepared(
                     prepared.payment_mode,
                     prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
+                    prepared.restore_face_down_in_origin_zone,
                     events,
                 );
             } else {
@@ -23978,6 +24027,7 @@ fn continue_with_prepared(
                     prepared.payment_mode,
                     prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
+                    prepared.restore_face_down_in_origin_zone,
                     events,
                 );
             } else {
@@ -24114,6 +24164,7 @@ fn continue_with_prepared(
             pending_x.origin_zone = prepared.origin_zone;
             pending_x.linked_exile.clone_from(&prepared.linked_exile);
             pending_x.payment_mode = prepared.payment_mode;
+            pending_x.restore_face_down_in_origin_zone = prepared.restore_face_down_in_origin_zone;
             pending_x.deferred_target_selection = true;
             state.pending_cast = Some(Box::new(pending_x));
             return casting_costs::enter_payment_step(state, player, None, events);
@@ -24245,6 +24296,8 @@ fn continue_with_prepared(
                 pending.origin_zone = prepared.origin_zone;
                 pending.linked_exile.clone_from(&prepared.linked_exile);
                 pending.payment_mode = prepared.payment_mode;
+                pending.restore_face_down_in_origin_zone =
+                    prepared.restore_face_down_in_origin_zone;
                 pending.target_constraints = target_constraints;
                 pending.deferred_target_selection = true;
                 return Ok(WaitingFor::ChooseAnnouncingOpponent {
@@ -24423,6 +24476,7 @@ fn continue_with_prepared(
                 prepared.payment_mode,
                 prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
+                prepared.restore_face_down_in_origin_zone,
                 events,
             );
         }
@@ -24460,6 +24514,7 @@ fn continue_with_prepared(
         prepared.payment_mode,
         prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
+        prepared.restore_face_down_in_origin_zone,
         events,
     )
 }
@@ -24601,6 +24656,7 @@ fn continue_with_no_ability(
         prepared.payment_mode,
         prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
+        prepared.restore_face_down_in_origin_zone,
         events,
     )
 }
@@ -34221,8 +34277,9 @@ pub(crate) fn activation_verdict(
         if is_blocked_by_cant_be_activated(state, player, source_id, &ability_def) {
             return ActivationVerdict::Illegal;
         }
-        // CR 602.5 + CR 117.1b: Time-axis activation prohibition (City of Solitude class).
-        if is_blocked_by_cant_activate_during(state, player, &ability_def) {
+        // CR 602.5 + CR 117.1b: Time-axis activation prohibition (City of Solitude,
+        // Yuriko, Hand to Hand, Grand Abolisher, Myrel class).
+        if is_blocked_by_cant_activate_during(state, player, source_id, &ability_def) {
             return ActivationVerdict::Illegal;
         }
         if is_blocked_by_cant_activate_abilities(state, player, &ability_def) {
@@ -35776,10 +35833,10 @@ fn activate_with_cost_carrier(
             ));
         }
         // CR 602.5 + CR 117.1b: Reject activation if any CantActivateDuring static
-        // prohibits activation during the current turn condition (City of Solitude class).
-        if is_blocked_by_cant_activate_during(state, player, &ability_def) {
+        // prohibits activation during the current turn/phase condition.
+        if is_blocked_by_cant_activate_during(state, player, source_id, &ability_def) {
             return Err(EngineError::ActionNotAllowed(
-                "Activated abilities can't be activated during this turn (CR 602.5 + CR 117.1b)"
+                "Activated abilities can't be activated at this time (CR 602.5 + CR 117.1b)"
                     .to_string(),
             ));
         }
@@ -37813,7 +37870,11 @@ pub fn handle_cancel_cast(
         // `apply_face_down_entry_profile` never sets `modal_back_face`, so the
         // alternative-spell-face restore above does not also fire — this branch is
         // the sole rollback for a canceled face-down cast.
-        restore_face_down_cast_object(state, pending.object_id);
+        restore_face_down_cast_object(
+            state,
+            pending.object_id,
+            pending.restore_face_down_in_origin_zone.unwrap_or(false),
+        );
     }
 
     if let Some(source_id) = pending.cancel_restore_prepared_source {
@@ -41479,9 +41540,9 @@ fn cast_prohibition(
     if is_blocked_from_casting_from_zone(state, obj, player) {
         return Some("A static ability prevents casting from this zone");
     }
-    // Teferi, Time Raveler: "Each opponent can cast spells only any time they could cast a
-    // sorcery."
-    if is_blocked_by_cant_cast_during(state, player) {
+    // CR 101.2 + CR 601.3 + CR 702.102b: Time-scoped casting prohibitions
+    // (Teferi, Time Raveler; Grand Abolisher; Myrel; Yuriko; Hand to Hand).
+    if is_blocked_by_cant_cast_during_for(state, player, Some(obj), fused) {
         return Some("A static ability prevents casting during this phase/turn");
     }
     // Silence: "Your opponents can't cast spells this turn."
@@ -41732,13 +41793,20 @@ fn evaluate_casting_prohibition_condition(
     }
 }
 
-/// CR 101.2: Check if any CantCastDuring static on the battlefield prevents the
-/// given player from casting spells during the current turn/phase.
-/// E.g., Teferi, Time Raveler: "Your opponents can't cast spells during your turn."
-/// E.g., Basandra, Battle Seraph: "Players can't cast spells during combat."
-/// E.g., Dosan, the Falling Leaf (`who=AllPlayers, when=NotDuringAffectedPlayersTurn`):
-///   each player can only cast on their own turn.
-fn is_blocked_by_cant_cast_during(state: &GameState, caster: PlayerId) -> bool {
+/// CR 101.2 + CR 601.3 + CR 702.102b: Check if any `CantCastDuring` static on
+/// the battlefield prevents `caster` from casting `spell_obj` (optionally fused)
+/// during the current turn/phase.
+///
+/// E.g., Teferi, Time Raveler (`NotSorcerySpeed`), Grand Abolisher / Myrel
+/// (`affected: None`, `DuringYourTurn`), Yuriko (`affected: None`,
+/// `DuringCombat`), Hand to Hand (`affected: Instant`, `DuringCombat`), Dosan
+/// (`NotDuringAffectedPlayersTurn`).
+fn is_blocked_by_cant_cast_during_for(
+    state: &GameState,
+    caster: PlayerId,
+    spell_obj: Option<&GameObject>,
+    fused: bool,
+) -> bool {
     // CR 604.1: O(1) presence gate — no CantCastDuring static means no restriction.
     if !static_kind_present(state, StaticModeKind::CantCastDuring) {
         return false;
@@ -41756,33 +41824,44 @@ fn is_blocked_by_cant_cast_during(state: &GameState, caster: PlayerId) -> bool {
         // CR 109.5 / CR 102.1: Bind the timing predicate via the single-authority
         // evaluator. The (source_controller, caster) pair is passed verbatim;
         // each `CastingProhibitionCondition` arm picks the binding it needs.
-        if evaluate_casting_prohibition_condition(state, when, bf_obj.controller, caster) {
-            return true;
+        if !evaluate_casting_prohibition_condition(state, when, bf_obj.controller, caster) {
+            continue;
         }
+        // CR 601.3 + CR 702.102b: When the static narrows the prohibited spell
+        // class (e.g., Hand to Hand: "instant spells"), only spells matching
+        // `def.affected` are blocked.
+        if let Some(ref affected) = def.affected {
+            let Some(spell) = spell_obj else {
+                continue;
+            };
+            if !cant_cast_filter_matches_for(state, spell, affected, bf_obj, caster, fused, None) {
+                continue;
+            }
+        }
+        return true;
     }
     false
 }
 
-/// CR 602.5 + CR 117.1b: Check if any active `CantActivateDuring` static on
-/// the battlefield prevents the given player from activating the given
-/// activated ability during the current turn condition.
+/// Unfiltered test shim matching only `CantCastDuring` statics with `affected: None`.
+#[cfg(test)]
+fn is_blocked_by_cant_cast_during(state: &GameState, caster: PlayerId) -> bool {
+    is_blocked_by_cant_cast_during_for(state, caster, None, false)
+}
+
+/// CR 602.5 + CR 117.1b + CR 109.2 + CR 605.1a: Shared single-authority predicate —
+/// does one `CantActivateDuring` static (`bf_obj`/`def`) prohibit an ability on
+/// `activating_source_id` (with `is_mana_ability` pre-classified per CR 605.1a)
+/// for `activator` right now?
 ///
-/// E.g., City of Solitude — both casting and activating are prohibited unless
-/// it's the affected player's own turn.
-///
-/// CR 605.1a: When the static carries `exemption: ManaAbilities`, abilities
-/// classified as mana abilities (CR 605.1a) by `mana_abilities::is_mana_ability`
-/// bypass the prohibition. City of Solitude emits `ActivationExemption::None`
-/// per its 2009-10-01 ruling ("This stops players from activating mana
-/// abilities") — mana abilities are NOT exempt for that card.
-///
-/// CR 602.5 + CR 117.1b: shared predicate — does one `CantActivateDuring` static
-/// (`bf_obj`/`def`) prohibit `activating_ability` for `activator` right now? Sole
-/// authority both the bool enforcement shim and the source collector consult.
-fn cant_activate_during_static_hits(
+/// Sole authority consulted by `is_blocked_by_cant_activate_during`,
+/// `is_non_mana_activation_blocked_by_cant_activate_during`, and
+/// `cant_activate_during_sources` so enforcement and display can never drift.
+fn cant_activate_during_static_hits_for(
     state: &GameState,
     activator: PlayerId,
-    activating_ability: &AbilityDefinition,
+    activating_source_id: ObjectId,
+    is_mana_ability: bool,
     bf_obj: &GameObject,
     def: &StaticDefinition,
 ) -> bool {
@@ -41800,20 +41879,51 @@ fn cant_activate_during_static_hits(
     if !evaluate_casting_prohibition_condition(state, when, bf_obj.controller, activator) {
         return false;
     }
+    // CR 602.5 + CR 109.2: When the static narrows the prohibited ability's
+    // source (e.g. Grand Abolisher / Myrel: "of artifacts, creatures, or
+    // enchantments" — battlefield permanents per CR 109.2), only objects
+    // matching `def.affected` are prohibited.
+    if let Some(ref affected) = def.affected {
+        let filter_ctx = super::filter::FilterContext::from_source(state, bf_obj.id);
+        if !super::filter::matches_target_filter(state, activating_source_id, affected, &filter_ctx)
+        {
+            return false;
+        }
+    }
     // CR 605.1a: Apply the exemption gate via the single classifier authority.
     match exemption {
         ActivationExemption::None => true,
-        ActivationExemption::ManaAbilities => {
-            !super::mana_abilities::is_mana_ability(activating_ability)
-        }
+        ActivationExemption::ManaAbilities => !is_mana_ability,
     }
 }
 
+/// CR 602.5 + CR 117.1b: Shared predicate for an `AbilityDefinition`-backed
+/// activated ability, classifying mana abilities via `mana_abilities::is_mana_ability`.
+fn cant_activate_during_static_hits(
+    state: &GameState,
+    activator: PlayerId,
+    activating_source_id: ObjectId,
+    activating_ability: &AbilityDefinition,
+    bf_obj: &GameObject,
+    def: &StaticDefinition,
+) -> bool {
+    cant_activate_during_static_hits_for(
+        state,
+        activator,
+        activating_source_id,
+        super::mana_abilities::is_mana_ability(activating_ability),
+        bf_obj,
+        def,
+    )
+}
+
 /// CR 602.5 + CR 117.1b: sorted, deduped carriers of every `CantActivateDuring`
-/// static prohibiting `activating_ability` for `activator` right now.
+/// static prohibiting `activating_ability` on `activating_source_id` for
+/// `activator` right now.
 fn cant_activate_during_sources(
     state: &GameState,
     activator: PlayerId,
+    activating_source_id: ObjectId,
     activating_ability: &AbilityDefinition,
 ) -> Vec<ObjectId> {
     // CR 604.1: O(1) presence gate — no CantActivateDuring static means no restriction.
@@ -41825,8 +41935,15 @@ fn cant_activate_during_sources(
     let mut sources: Vec<ObjectId> =
         super::functioning_abilities::battlefield_active_statics(state)
             .filter_map(|(bf_obj, def)| {
-                cant_activate_during_static_hits(state, activator, activating_ability, bf_obj, def)
-                    .then_some(bf_obj.id)
+                cant_activate_during_static_hits(
+                    state,
+                    activator,
+                    activating_source_id,
+                    activating_ability,
+                    bf_obj,
+                    def,
+                )
+                .then_some(bf_obj.id)
             })
             .collect();
     sources.sort_unstable();
@@ -41834,16 +41951,18 @@ fn cant_activate_during_sources(
     sources
 }
 
-/// CR 602.5 + CR 117.1b: reason core for the `CantActivateDuring` static gate
-/// (City of Solitude). Carries every prohibiting source paired with
+/// CR 602.5 + CR 117.1b: reason core for the `CantActivateDuring` static gate.
+/// Carries every prohibiting source paired with
 /// `AbilityBlockKind::CantActivateDuring` (via `cant_activate_during_sources`),
 /// or `None` when no static applies.
 fn cant_activate_during_reason(
     state: &GameState,
     activator: PlayerId,
+    activating_source_id: ObjectId,
     activating_ability: &AbilityDefinition,
 ) -> Option<AbilityBlockReason> {
-    let sources = cant_activate_during_sources(state, activator, activating_ability);
+    let sources =
+        cant_activate_during_sources(state, activator, activating_source_id, activating_ability);
     (!sources.is_empty()).then_some(AbilityBlockReason {
         sources,
         kind: AbilityBlockKind::CantActivateDuring,
@@ -41853,6 +41972,7 @@ fn cant_activate_during_reason(
 pub(super) fn is_blocked_by_cant_activate_during(
     state: &GameState,
     activator: PlayerId,
+    activating_source_id: ObjectId,
     activating_ability: &AbilityDefinition,
 ) -> bool {
     // CR 604.1: O(1) presence gate — no CantActivateDuring static means no restriction.
@@ -41862,7 +41982,41 @@ pub(super) fn is_blocked_by_cant_activate_during(
     crate::game::perf_counters::record_static_full_scan();
     // CR 702.26b + CR 604.1: Functioning gate owned by `battlefield_active_statics`.
     super::functioning_abilities::battlefield_active_statics(state).any(|(bf_obj, def)| {
-        cant_activate_during_static_hits(state, activator, activating_ability, bf_obj, def)
+        cant_activate_during_static_hits(
+            state,
+            activator,
+            activating_source_id,
+            activating_ability,
+            bf_obj,
+            def,
+        )
+    })
+}
+
+/// CR 602.5 + CR 117.1b: Check if any active `CantActivateDuring` static blocks
+/// a non-mana keyword activated ability (Crew CR 702.122a, Ninjutsu CR 702.49a,
+/// Saddle CR 702.171a, Station CR 702.184a) on `activating_source_id` that does
+/// not construct an `AbilityDefinition`.
+pub(crate) fn is_non_mana_activation_blocked_by_cant_activate_during(
+    state: &GameState,
+    activator: PlayerId,
+    activating_source_id: ObjectId,
+) -> bool {
+    // CR 604.1: O(1) presence gate — no CantActivateDuring static means no restriction.
+    if !static_kind_present(state, StaticModeKind::CantActivateDuring) {
+        return false;
+    }
+    crate::game::perf_counters::record_static_full_scan();
+    // CR 702.26b + CR 604.1: Functioning gate owned by `battlefield_active_statics`.
+    super::functioning_abilities::battlefield_active_statics(state).any(|(bf_obj, def)| {
+        cant_activate_during_static_hits_for(
+            state,
+            activator,
+            activating_source_id,
+            false,
+            bf_obj,
+            def,
+        )
     })
 }
 
@@ -41879,7 +42033,7 @@ pub(super) fn activation_prohibition_reason(
     ability: &AbilityDefinition,
 ) -> Option<AbilityBlockReason> {
     cant_be_activated_reason(state, player, source_id, ability)
-        .or_else(|| cant_activate_during_reason(state, player, ability))
+        .or_else(|| cant_activate_during_reason(state, player, source_id, ability))
         .or_else(|| cant_activate_abilities_reason(state, player, ability))
 }
 

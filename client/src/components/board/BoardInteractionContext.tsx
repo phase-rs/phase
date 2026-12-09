@@ -16,6 +16,8 @@ interface BoardInteractionState {
   manaTappableObjectIds: Set<number>;
   selectableSacrificeObjectIds: Set<number>;
   selectableManaCostCreatureIds: Set<number>;
+  /** Shared priority-pause decoration only; legal actions stay available. */
+  showActivationRings: boolean;
   undoableTapObjectIds: Set<number>;
   validAttackerIds: Set<number>;
   validTargetObjectIds: Set<number>;
@@ -33,6 +35,7 @@ const EMPTY_STATE: BoardInteractionState = {
   manaTappableObjectIds: EMPTY_SET,
   selectableSacrificeObjectIds: EMPTY_SET,
   selectableManaCostCreatureIds: EMPTY_SET,
+  showActivationRings: true,
   undoableTapObjectIds: EMPTY_SET,
   validAttackerIds: EMPTY_SET,
   validTargetObjectIds: EMPTY_SET,

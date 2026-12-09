@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "LifeChanged.new_total becomes {total, projection?} and DerivedViews publishes life_projections (tier and bar numbers); the client no longer derives life tiers or bars. A hit's life loss names its damage source (LifeChanged.damage_source)."
+}

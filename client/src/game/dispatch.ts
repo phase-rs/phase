@@ -1672,6 +1672,7 @@ async function processRemoteUpdateInner(
   if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) return;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
+    presentEvents: !skipAnimation,
     logEntries,
     extraState: { restoredStackAutomation: null },
   });

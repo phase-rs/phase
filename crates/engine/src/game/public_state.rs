@@ -504,6 +504,20 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
                 mark_public_state_all_dirty(state);
                 return;
             }
+            // CR 506.1 + CR 602.5: Phase-scoped `CantActivateDuring` statics
+            // (Yuriko, Blade of the Mighty; Hand to Hand — `DuringCombat`) flip
+            // `blocked_abilities` (and mana availability when non-exempt) on
+            // combat entry/exit with no layer change. O(1) presence gate keeps
+            // normal games free of extra display sweeps.
+            GameEvent::PhaseChanged { .. } | GameEvent::PhaseChangedFor { .. } => {
+                if super::functioning_abilities::static_kind_present(
+                    state,
+                    crate::types::statics::StaticModeKind::CantActivateDuring,
+                ) {
+                    mark_battlefield_display_dirty(state);
+                    mark_mana_display_dirty(state);
+                }
+            }
             // No display-field impact, OR already covered by `layers_dirty`
             // (Gate 1) / a paired object event above. These events change no
             // field `derive_display_state` computes. Grouped explicitly (never
@@ -515,8 +529,6 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             // the paired `ZoneChanged` in the same batch, and no player-level
             // display field depends on the mill itself.
             | GameEvent::Milled { .. }
-            | GameEvent::PhaseChanged { .. }
-            | GameEvent::PhaseChangedFor { .. }
             | GameEvent::PriorityPassed { .. }
             | GameEvent::SpellCast { .. }
             | GameEvent::SpellCopied { .. }

@@ -1,5 +1,6 @@
 // CR 601.3 — casting/activation restriction statics.
 
+use nom::bytes::complete::take_till;
 use nom::combinator::opt;
 use nom::sequence::{pair, preceded};
 
@@ -1798,70 +1799,347 @@ pub(crate) fn parse_passive_cant_be_cast(tp: &str, text: &str) -> Option<StaticD
     )
 }
 
-/// CR 101.2: Parse "During [time], [subject] can't cast [type] spells [or activate abilities]"
-/// patterns where the temporal clause appears as a leading prefix.
-///
-/// Handles:
-/// - "During your turn, your opponents can't cast spells or activate abilities..."
-/// - "During combat, players can't cast instant spells or activate abilities..."
-pub(crate) fn parse_temporal_prefix_cant_cast(tp: &str, text: &str) -> Option<StaticDefinition> {
-    // Require "during " prefix
-    let after_during = nom_tag_lower(tp, tp, "during ")?;
+/// CR 101.2 + CR 601.3 + CR 602.5: Parse the leading temporal prefix of a
+/// `"During [your turn | combat], ..."` prohibition.
+fn parse_temporal_prohibition_prefix(input: &str) -> OracleResult<'_, CastingProhibitionCondition> {
+    let (input, _) = tag("during ").parse(input)?;
+    let (input, when) = alt((
+        value(
+            CastingProhibitionCondition::DuringYourTurn,
+            tag("your turn"),
+        ),
+        value(CastingProhibitionCondition::DuringCombat, tag("combat")),
+    ))
+    .parse(input)?;
+    let (input, _) = tag(", ").parse(input)?;
+    Ok((input, when))
+}
 
-    // Parse temporal condition
-    let (when, after_when) =
-        if let Some(rest) = nom_tag_lower(after_during, after_during, "your turn") {
-            (CastingProhibitionCondition::DuringYourTurn, rest)
-        } else {
-            let rest = nom_tag_lower(after_during, after_during, "combat")?;
-            (CastingProhibitionCondition::DuringCombat, rest)
-        };
+fn is_non_empty_typed(tf: &TypedFilter) -> bool {
+    !tf.type_filters.is_empty() || tf.controller.is_some() || !tf.properties.is_empty()
+}
 
-    // Require ", " separator after temporal clause
-    let after_comma = nom_tag_lower(after_when, after_when, ", ")?;
+enum TemporalFilterShape {
+    Typed(TypedFilter),
+    Or(Vec<TargetFilter>),
+    Unsupported,
+}
 
-    // Extract subject scope
-    let (who, predicate) = strip_casting_prohibition_subject(after_comma)?;
+/// Exhaustive over every `TargetFilter` variant (no catch-all wildcard) so a
+/// newly added variant forces an explicit decision here rather than silently
+/// falling through.
+fn classify_temporal_filter(filter: TargetFilter) -> TemporalFilterShape {
+    match filter {
+        TargetFilter::Typed(tf) => TemporalFilterShape::Typed(tf),
+        TargetFilter::Or { filters } => TemporalFilterShape::Or(filters),
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => TemporalFilterShape::Unsupported,
+    }
+}
 
-    // Match "can't cast "
-    let after_cant_cast = nom_tag_lower(predicate, predicate, "can't cast ")?;
+enum TemporalTypedFilter {
+    Single(TypedFilter),
+    Disjunction(Vec<TypedFilter>),
+}
 
-    // Strip trailing period and "or activate abilities..." suffix
-    let trimmed = after_cant_cast.trim_end_matches('.');
-    let trimmed = trimmed
-        .split(" or activate abilities")
-        .next()
-        .unwrap_or(trimmed)
-        .trim();
-
-    // Extract optional spell type filter: "instant spells", "spells", etc.
-    let spell_filter = if let Some(before_spells) = trimmed
-        .strip_suffix(" spells") // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-        .or_else(|| trimmed.strip_suffix(" spell"))
-    // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-    {
-        let type_text = before_spells.trim();
-        if type_text.is_empty() || type_text == "spells" {
-            None
-        } else {
-            let (filter, _) = parse_type_phrase_folding(type_text);
-            match &filter {
-                TargetFilter::Typed(tf) if !tf.type_filters.is_empty() => Some(filter),
-                _ => None,
-            }
+/// Fail-closed structural guard for `parse_type_phrase_folding`: accepts only
+/// a non-empty `Typed` filter or a non-empty `Or` of non-empty `Typed` legs.
+fn extract_temporal_typed_filter(filter: TargetFilter) -> Option<TemporalTypedFilter> {
+    match classify_temporal_filter(filter) {
+        TemporalFilterShape::Typed(tf) => {
+            is_non_empty_typed(&tf).then_some(TemporalTypedFilter::Single(tf))
         }
-    } else if trimmed == "spells" || trimmed.is_empty() {
-        None
-    } else {
+        TemporalFilterShape::Or(filters) if !filters.is_empty() => {
+            let legs = filters
+                .into_iter()
+                .map(|leg| match classify_temporal_filter(leg) {
+                    TemporalFilterShape::Typed(tf) if is_non_empty_typed(&tf) => Some(tf),
+                    TemporalFilterShape::Typed(_)
+                    | TemporalFilterShape::Or(_)
+                    | TemporalFilterShape::Unsupported => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(TemporalTypedFilter::Disjunction(legs))
+        }
+        TemporalFilterShape::Or(_) | TemporalFilterShape::Unsupported => None,
+    }
+}
+
+/// CR 109.2: An unqualified object description naming a card type or subtype
+/// without naming a non-battlefield zone or "card" refers to a permanent on
+/// the battlefield. Delegates card-type detection to
+/// `oracle_target::type_filter_includes_card` and zone classification to
+/// `shared::properties_allow_only_battlefield`.
+pub(super) fn constrain_typed_to_battlefield_if_unzoned(mut tf: TypedFilter) -> TypedFilter {
+    let names_card = tf.type_filters.iter().any(type_filter_includes_card);
+    if !names_card
+        && properties_allow_only_battlefield(&tf.properties)
+        && !tf.properties.contains(&FilterProp::InZone {
+            zone: Zone::Battlefield,
+        })
+    {
+        tf.properties.push(FilterProp::InZone {
+            zone: Zone::Battlefield,
+        });
+    }
+    tf
+}
+
+impl TemporalTypedFilter {
+    fn into_target_filter(self) -> TargetFilter {
+        match self {
+            Self::Single(tf) => TargetFilter::Typed(tf),
+            Self::Disjunction(legs) => TargetFilter::Or {
+                filters: legs.into_iter().map(TargetFilter::Typed).collect(),
+            },
+        }
+    }
+
+    fn into_battlefield_defaulted_filter(self) -> TargetFilter {
+        match self {
+            Self::Single(tf) => TargetFilter::Typed(constrain_typed_to_battlefield_if_unzoned(tf)),
+            Self::Disjunction(legs) => TargetFilter::Or {
+                filters: legs
+                    .into_iter()
+                    .map(constrain_typed_to_battlefield_if_unzoned)
+                    .map(TargetFilter::Typed)
+                    .collect(),
+            },
+        }
+    }
+}
+
+/// CR 601.3: Parse the spell-filter object of `"can't cast <clause>"` in a
+/// temporal-prefix prohibition.
+/// - `"spells"` → `Some(None)` (unfiltered)
+/// - `"<type> spell[s]"` → `Some(Some(filter))` (fail-closed if any qualifier
+///   remains unconsumed or if `parse_type_phrase_folding` yields an empty or
+///   non-typed filter)
+fn parse_temporal_cast_spell_filter(cast_clause_lower: &str) -> Option<Option<TargetFilter>> {
+    let (_, body) = all_consuming(terminated(
+        take_till::<_, _, OracleError<'_>>(|c| c == '.'),
+        (opt(tag(".")), space0),
+    ))
+    .parse(cast_clause_lower)
+    .ok()?;
+
+    if all_consuming(tag::<_, _, OracleError<'_>>("spells"))
+        .parse(body)
+        .is_ok()
+    {
+        return Some(None);
+    }
+
+    let (_, type_text) = alt((
+        terminated(
+            take_until::<_, _, OracleError<'_>>(" spells"),
+            all_consuming(tag(" spells")),
+        ),
+        terminated(
+            take_until::<_, _, OracleError<'_>>(" spell"),
+            all_consuming(tag(" spell")),
+        ),
+    ))
+    .parse(body)
+    .ok()?;
+
+    let (filter, remainder) = parse_type_phrase_folding(type_text);
+    if !remainder.trim().is_empty() {
         return None;
+    }
+    let typed_filter = extract_temporal_typed_filter(filter)?;
+    Some(Some(typed_filter.into_target_filter()))
+}
+
+/// CR 602.5 + CR 109.2 + CR 605.1a: Parse the optional tail following
+/// `" or activate abilities"` in a temporal-prefix prohibition.
+///
+/// Accepts:
+/// - `""` / `"."` → `(None, ActivationExemption::None)`
+/// - `" that aren't mana abilities."` / `" unless they're mana abilities."` →
+///   `(None, ActivationExemption::ManaAbilities)`
+/// - `" of <type-phrase>[ <exemption>]."` →
+///   `(Some(typed_filter.into_battlefield_defaulted_filter()), exemption)`
+///
+/// Fails closed (`None`) on empty/unrecognized `"of ..."` phrases or any
+/// unconsumed trailing clause.
+fn parse_temporal_activate_clause(
+    activate_tail_orig: &str,
+    activate_tail_lower: &str,
+) -> Option<(Option<TargetFilter>, ActivationExemption)> {
+    let (_, body_lower) = all_consuming(terminated(
+        take_till::<_, _, OracleError<'_>>(|c| c == '.'),
+        (opt(tag(".")), space0),
+    ))
+    .parse(activate_tail_lower)
+    .ok()?;
+    let body_orig = activate_tail_orig.get(..body_lower.len())?;
+
+    if let Ok((filter_lower, _)) = tag::<_, _, OracleError<'_>>(" of ").parse(body_lower) {
+        let prefix_len = body_lower.len() - filter_lower.len();
+        let filter_orig = body_orig.get(prefix_len..)?;
+        let (raw_filter, after_filter) = parse_type_phrase_folding(filter_orig);
+        if after_filter.len() >= filter_orig.len() {
+            return None;
+        }
+        let typed_filter = extract_temporal_typed_filter(raw_filter)?;
+        let consumed = filter_orig.len() - after_filter.len();
+        let after_filter_lower = filter_lower.get(consumed..)?;
+        let (_, exemption) = all_consuming(terminated(parse_activation_exemption_suffix, space0))
+            .parse(after_filter_lower)
+            .ok()?;
+        return Some((
+            Some(typed_filter.into_battlefield_defaulted_filter()),
+            exemption,
+        ));
+    }
+
+    let (_, exemption) = all_consuming(terminated(parse_activation_exemption_suffix, space0))
+        .parse(body_lower)
+        .ok()?;
+    Some((None, exemption))
+}
+
+/// CR 101.2 + CR 601.3 + CR 602.5 + CR 109.2 + CR 605.1a: Parse
+/// `"During [your turn | combat], [subject] can't cast [type] spells [or activate abilities [of <types>] [that aren't mana abilities]]."`
+///
+/// Emits `CantCastDuring` alone for cast-only lines, or paired
+/// `[CantCastDuring, CantActivateDuring]` for compound cast+activate lines:
+/// - Yuriko, Blade of the Mighty (`DuringCombat`, `AllPlayers`, `ManaAbilities`)
+/// - Hand to Hand (`DuringCombat`, `AllPlayers`, `affected: Instant`, `ManaAbilities`)
+/// - Grand Abolisher & Myrel, Shield of Argive (`DuringYourTurn`, `Opponents`,
+///   activate `affected: Artifact | Creature | Enchantment` in `Zone::Battlefield`,
+///   `ActivationExemption::None`)
+pub(crate) fn parse_temporal_prefix_cant_cast_or_activate(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<Vec<StaticDefinition>> {
+    let (after_prefix, when) = parse_temporal_prohibition_prefix(tp.lower).ok()?;
+    let (who, predicate) = strip_casting_prohibition_subject(after_prefix)?;
+    let (after_cant_cast, _) = (
+        tag::<_, _, OracleError<'_>>("can"),
+        nom_condition::parse_apostrophe,
+        tag("t cast "),
+    )
+        .parse(predicate)
+        .ok()?;
+
+    let (cast_clause_lower, activate_tail) = if let Ok((activate_tail_lower, (cast_lower, _))) = (
+        take_until::<_, _, OracleError<'_>>(" or activate abilities"),
+        tag(" or activate abilities"),
+    )
+        .parse(after_cant_cast)
+    {
+        let tail_offset = tp.lower.len().checked_sub(activate_tail_lower.len())?;
+        let activate_tail_orig = tp.original.get(tail_offset..)?;
+        (cast_lower, Some((activate_tail_orig, activate_tail_lower)))
+    } else {
+        (after_cant_cast, None)
     };
 
-    let mut def = StaticDefinition::new(StaticMode::CantCastDuring { who, when })
-        .description(text.to_string());
+    let spell_filter = parse_temporal_cast_spell_filter(cast_clause_lower)?;
+
+    let mut cast_def = StaticDefinition::new(StaticMode::CantCastDuring {
+        who: who.clone(),
+        when: when.clone(),
+    })
+    .description(text.to_string());
     if let Some(filter) = spell_filter {
-        def = def.affected(filter);
+        cast_def = cast_def.affected(filter);
     }
-    Some(def)
+
+    let mut defs = vec![cast_def];
+    if let Some((activate_tail_orig, activate_tail_lower)) = activate_tail {
+        let (activate_affected, exemption) =
+            parse_temporal_activate_clause(activate_tail_orig, activate_tail_lower)?;
+        let mut act_def = StaticDefinition::new(StaticMode::CantActivateDuring {
+            who,
+            when,
+            exemption,
+        })
+        .description(text.to_string());
+        if let Some(filter) = activate_affected {
+            act_def = act_def.affected(filter);
+        }
+        defs.push(act_def);
+    }
+
+    Some(defs)
+}
+
+/// CR 101.2 + CR 601.3: Single-static fallback for cast-only temporal-prefix
+/// prohibitions (`"During [time], [subject] can't cast [type] spells."`).
+///
+/// Fails closed (`None`) on compound cast+activate lines so single-return
+/// `parse_static_line` never silently drops the activation half.
+pub(crate) fn parse_temporal_prefix_cant_cast(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    let mut defs = parse_temporal_prefix_cant_cast_or_activate(tp, text)?;
+    if defs.len() == 1 {
+        defs.pop()
+    } else {
+        None
+    }
 }
 
 /// Parse "Enchanted creature's controller can't cast [type] spells" pattern.

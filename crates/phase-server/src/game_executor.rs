@@ -1354,6 +1354,7 @@ mod tests {
                         player_id: PlayerId(0),
                         amount,
                         new_total: Default::default(),
+                        damage_source: Default::default(),
                     })
                     .collect()
             };

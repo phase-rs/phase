@@ -284,7 +284,7 @@ class CardVfxController {
             this.presentDamage(this.scene, spec, classic, onImpact);
             return;
           case "blow":
-            this.presentBlow(this.scene, spec, classic);
+            this.presentBlow(this.scene, spec, classic, onImpact);
             return;
           case "knockback":
             this.presentKnockback(spec, classic);
@@ -575,6 +575,7 @@ class CardVfxController {
       amount: spec.amount,
       tier: this.tier,
       pace: spec.pace,
+      awaited: spec.awaited,
     };
     if (target.kind === "player") {
       scene.startDamageStrike({ ...strike, hit: null, onImpact });
@@ -612,7 +613,7 @@ class CardVfxController {
   }
 
   // Both surfaces are measured now, before the slam moves its creature.
-  private presentBlow(scene: CardVfxScene, spec: DamageBlowSpec, classic: () => void) {
+  private presentBlow(scene: CardVfxScene, spec: DamageBlowSpec, classic: () => void, onImpact: () => void) {
     const { target, sourceId } = spec;
     const targetEl = "Player" in target ? playerHudSurface(target.Player) : permanentSurface(target.Object);
     if (!targetEl || !this.canvas || spec.pace <= 0) {
@@ -629,6 +630,8 @@ class CardVfxController {
       pace: spec.pace,
       startMs: spec.startMs,
       impactS: spec.impactDelayMs / 1000 / spec.pace,
+      onImpact,
+      awaited: spec.awaited,
     });
   }
 

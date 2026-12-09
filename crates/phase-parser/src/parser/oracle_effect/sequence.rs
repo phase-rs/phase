@@ -1180,11 +1180,13 @@ fn append_definition_to_sub_chain(ability: &mut AbilityDefinition, mut next: Abi
     let mut cursor = ability;
     loop {
         if cursor.sub_ability.is_none() {
-            if cursor.optional
-                && super::lower::is_linked_exile_cast_bottom_cleanup(&cursor.effect, &next.effect)
-            {
-                super::lower::normalize_linked_exile_cast_bottom_cleanup(&mut next.effect);
-                cursor.else_ability = Some(Box::new(next.clone()));
+            if super::lower::is_linked_exile_cast_bottom_cleanup(cursor, &next.effect) {
+                super::lower::normalize_linked_exile_cast_bottom_cleanup(cursor, &mut next.effect);
+                // CR 608.2d: only an `OptionalEffectChoice` has a decline branch;
+                // the resolution window's continuation runs the cleanup on every path.
+                if cursor.optional {
+                    cursor.else_ability = Some(Box::new(next.clone()));
+                }
             } else if super::lower::is_exile_until_hit_bottom_cleanup(
                 &head_effect,
                 &cursor.effect,

@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 # which decodes transparently). Fail early if brotli is missing.
 command -v brotli >/dev/null || { echo "ERROR: brotli required (brew install brotli)"; exit 1; }
 
+# This bundle serves the locale card-art shards itself, so every declared shard
+# must be present and no stale whole map may ride into dist. Checked before any
+# upload or build, not at Pages' file-size cap at the very end.
+bash scripts/lib/require-locale-art-shards.sh bundled data-files.json client/public
+
 PROJECT_NAME="${1:-phase-rs}"
 R2_BUCKET="phase-rs-data"
 R2_PUBLIC="https://data.phase-rs.dev"
@@ -19,8 +24,6 @@ export AUDIO_BASE_URL="${AUDIO_BASE_URL:-$R2_PUBLIC/audio}"
 # Per-locale content-i18n sidecars are offloaded to R2 like card-data.json;
 # the {lng} template resolves to where the upload loop below PUTs them.
 export CARD_DATA_LOCALE_URL_TEMPLATE="${CARD_DATA_LOCALE_URL_TEMPLATE:-$R2_PUBLIC/card-data.{lng}.json}"
-# Per-locale card-art maps, same lifecycle as the content sidecars above.
-export SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE="${SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE:-$R2_PUBLIC/scryfall-images.v2.{lng}.json}"
 
 DEPLOY_CACHE=".deploy-cache"
 touch "$DEPLOY_CACHE"
@@ -47,12 +50,7 @@ upload_to_r2() {
     "card-data.it.json:public/card-data.it.json" \
     "card-data.ja.json:public/card-data.ja.json" \
     "card-data.pt.json:public/card-data.pt.json" \
-    "scryfall-images.v2.de.json:public/scryfall-images.v2.de.json" \
-    "scryfall-images.v2.es.json:public/scryfall-images.v2.es.json" \
-    "scryfall-images.v2.fr.json:public/scryfall-images.v2.fr.json" \
-    "scryfall-images.v2.it.json:public/scryfall-images.v2.it.json" \
-    "scryfall-images.v2.ja.json:public/scryfall-images.v2.ja.json" \
-    "scryfall-images.v2.pt.json:public/scryfall-images.v2.pt.json" \
+    "card-data.zh.json:public/card-data.zh.json" \
     "coverage-data.json:public/coverage-data.json" \
     "coverage-summary.json:public/coverage-summary.json"; do
     key="${entry%%:*}"
@@ -149,8 +147,7 @@ echo "  AUDIO_BASE_URL=$AUDIO_BASE_URL"
 rm -f client/dist/card-data.json client/dist/card-data.json.br
 # Locale sidecars (card-data.<lng>.json) — served from R2, strip from bundle.
 rm -f client/dist/card-data.??.json client/dist/card-data.??.json.br
-# Locale card-art maps (scryfall-images.v2.<lng>.json) — same, served from R2.
-rm -f client/dist/scryfall-images.v2.??.json client/dist/scryfall-images.v2.??.json.br
+# Locale card-art shards (scryfall-images.v2.<lng>.shard-<p>.json, ~2.4–3.6 MB each) stay in the bundle: with no DATA_BASE_URL the client reads them from the site root, as it reads the printings shards.
 rm -f client/dist/coverage-data.json client/dist/coverage-data.json.br
 rm -f client/dist/coverage-summary.json client/dist/coverage-summary.json.br
 rm -f client/dist/audio/music/planeswalker-*.m4a
