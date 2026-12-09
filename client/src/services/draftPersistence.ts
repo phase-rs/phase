@@ -294,6 +294,8 @@ export interface NativeDraftCommand extends NativeDraftCommandSeat {
 /**
  * The stored form of a seat's one pending command, kept under its seat
  * (endpoint, draft code and seat index), so every tab of the seat shares it.
+ * Its `timestamp` records the save; the record's age never makes it stale,
+ * since only the server's answer to the command settles it.
  */
 export interface PendingNativeDraftCommand extends NativeDraftCommand {
   readonly endpoint: string;
@@ -1627,10 +1629,11 @@ export async function savePendingNativeDraftCommand(
 
 /**
  * Reads a seat's pending command record. Never mutates. A malformed record,
- * one older than the guest session lifetime, or one whose frame or fields do
- * not match the seat is `invalid`; another token's record is `absent` for this
- * seat, and so is everything for a seat with no canonical endpoint, which is
- * not read.
+ * or one whose frame or fields do not match the seat, is `invalid`; another
+ * token's record is `absent` for this seat, and so is everything for a seat
+ * with no canonical endpoint, which is not read. Its age is not judged: the
+ * record stays eligible for as long as its seat's native capability loads,
+ * and the server's definitive answer to the command clears it.
  */
 export async function loadPendingNativeDraftCommand(
   seat: NativeDraftCommandSeat,
@@ -1646,7 +1649,6 @@ export async function loadPendingNativeDraftCommand(
   if (value === undefined) return { type: "absent" };
   if (
     !isPendingNativeDraftCommand(value)
-    || Date.now() - value.timestamp > GUEST_SESSION_TTL_MS
     || value.endpoint !== endpoint
     || value.draftCode !== seat.draftCode
     || value.seatIndex !== seat.seatIndex

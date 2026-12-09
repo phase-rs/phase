@@ -240,7 +240,7 @@ async function finishSnapshot(attachment: Attachment, socket: ControlledWebSocke
     await attachment.completion;
     socket.receive({ type: "DraftMatchStart", data: {
       match_id: "r1-t0", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
-      player_token: "match-token", your_player: 0, opponent_name: "Bob",
+      player_token: "match-token", your_player: 0, opponent_name: "Bob", opponent_player: 1,
     } });
   }
   const started = { type: "GameStarted", data: {

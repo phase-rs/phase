@@ -89,6 +89,7 @@ import type { NativeDraftReadings, ServerDraftAdapter } from "../../adapter/serv
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import {
   getDraftStore,
+  inspectActiveNativeDraft,
   loadPendingNativeDraftCommand,
   publishActiveNativeDraft,
   saveNativeDraftCapability,
@@ -109,6 +110,18 @@ const FULL_KEY_M1 = { game_code: "GAME-M1", generation: 1 };
 const FULL_KEY_M2 = { game_code: "GAME-M2", generation: 1 };
 
 const store = () => useMultiplayerDraftStore.getState();
+
+/** The created host's seat and the joined guest's, as their saved commands are keyed. */
+const HOST_SEAT = { endpoint: ENDPOINT, draftCode: "NAT001", seatIndex: 0, playerToken: "tok-host" };
+const GUEST_SEAT = { endpoint: ENDPOINT, draftCode: "NAT001", seatIndex: SEAT, playerToken: "tok-seat-3" };
+
+/**
+ * Reach for a row that sends nothing: the seat saved no command, so none is
+ * on its way to the socket behind its save.
+ */
+async function expectNothingSaved(seat: typeof HOST_SEAT): Promise<void> {
+  await expect(loadPendingNativeDraftCommand(seat)).resolves.toEqual({ type: "absent" });
+}
 
 function nativeAdapter(): ServerDraftAdapter {
   const adapter = recorded.adapters.at(-1);
@@ -133,6 +146,13 @@ function draftActions(ws: MockWebSocket): Frame["data"][] {
 
 function actionTypes(ws: MockWebSocket): string[] {
   return draftActions(ws).map((data) => data?.action?.type ?? "");
+}
+
+/** The exact text of every draft action written on `ws`. */
+function actionTexts(ws: MockWebSocket): string[] {
+  return ws.send.mock.calls
+    .map(([raw]) => raw as string)
+    .filter((raw) => (JSON.parse(raw) as Frame).type === "DraftAction");
 }
 
 function receive(ws: MockWebSocket, type: string, data: unknown): void {
@@ -325,7 +345,7 @@ async function createdSeat(signal?: AbortSignal): Promise<MockWebSocket> {
   const opening = store().createNativeDraft({ endpoint: ENDPOINT, settings: createSettings, signal });
   const ws = await openSocket("CreateDraftWithSettings");
   accept(ws, "CreateDraftWithSettings", {
-    type: "Created", data: { draft_code: "NAT001", player_token: "tok-host", seat_index: 0 },
+    type: "Created", data: { draft_code: "NAT001", player_token: "tok-host", seat_index: 0, stream_generation: 1 },
   });
   await expect(opening).resolves.toEqual({ status: "opened" });
   return ws;
@@ -341,6 +361,7 @@ async function joinedSeat(signal?: AbortSignal): Promise<MockWebSocket> {
     data: {
       draft_code: "NAT001", player_token: "tok-seat-3", seat_index: SEAT,
       view: fifoView({ revision: 1, status: "Lobby", prompt: null, pack: null }),
+      stream_generation: 1,
     },
   });
   await expect(opening).resolves.toEqual({ status: "opened" });
@@ -366,7 +387,7 @@ async function resumeReattaches(view: DraftPlayerView, readings?: NativeDraftRea
   const resuming = store().resumeNativeDraft();
   const ws = await openSocket("ReconnectDraft");
   expect(recorded.adapters.length).toBe(built + 1);
-  accept(ws, "ReconnectDraft", { type: "Reconnected", data: { view, ...(readings ? { readings } : {}) } });
+  accept(ws, "ReconnectDraft", { type: "Reconnected", data: { view, stream_generation: 2, ...(readings ? { readings } : {}) } });
   await expect(resuming).resolves.toEqual({ status: "resumed" });
 }
 
@@ -391,7 +412,7 @@ describe("native start through the lifecycle store", () => {
   it("starts a created pod with StartDraft and installs the view the server displays", async () => {
     const ws = await createdSeat();
     const starting = store().startDraft();
-    expect(actionTypes(ws)).toEqual(["StartDraft"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["StartDraft"]));
     expect(draftActions(ws)[0]?.action).toEqual({ type: "StartDraft" });
     applied(ws, legacyView({ status: "Drafting", current_pack: [card("a")], required_pick_count: 1 }));
     await starting;
@@ -402,6 +423,7 @@ describe("native start through the lifecycle store", () => {
   it("sends no start for a native guest", async () => {
     const ws = await joinedSeat();
     await store().startDraft();
+    await expectNothingSaved(GUEST_SEAT);
     expect(actionTypes(ws)).toEqual([]);
   });
 
@@ -410,7 +432,7 @@ describe("native start through the lifecycle store", () => {
     const ws = await createdSeat(route.signal);
     const starting = store().startDraft();
     // Reach: the StartDraft frame was written.
-    expect(actionTypes(ws)).toEqual(["StartDraft"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["StartDraft"]));
     route.abort();
     const afterAbort = { ...store() };
     await starting;
@@ -421,7 +443,7 @@ describe("native start through the lifecycle store", () => {
   it("installs nothing into a reset store when a pending StartDraft is applied", async () => {
     const ws = await createdSeat();
     const starting = store().startDraft();
-    expect(actionTypes(ws)).toEqual(["StartDraft"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["StartDraft"]));
     store().reset();
     const resetPhase = store().phase;
     applied(ws, legacyView({ status: "Drafting", current_pack: [card("a")], required_pick_count: 1 }));
@@ -435,6 +457,7 @@ describe("native FIFO selections by prompt", () => {
   it("selects on the view's prompt and installs the adapter's displayed view", async () => {
     const ws = await fifoSeatAtG3();
     const picking = store().submitPick("a");
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(1));
     expect(draftActions(ws)).toEqual([expect.objectContaining({
       action: {
         type: "Select",
@@ -455,6 +478,7 @@ describe("native FIFO selections by prompt", () => {
     await expect(store().autoPickCard()).resolves.toEqual({ status: "rejected", reason: "invalid-request" });
     push(ws, fifoView({ revision: 3, prompt: null, pool: [card("cheap", 1)] }));
     await expect(store().submitPick("a")).resolves.toEqual({ status: "rejected", reason: "invalid-request" });
+    await expectNothingSaved(GUEST_SEAT);
     expect(actionTypes(ws)).toEqual([]);
   });
 
@@ -467,9 +491,11 @@ describe("native FIFO selections by prompt", () => {
       .resolves.toEqual({ status: "rejected", reason: "invalid-request" });
     await expect(store().submitPickStep(["a", "b", "c"]))
       .resolves.toEqual({ status: "rejected", reason: "invalid-request" });
+    await expectNothingSaved(GUEST_SEAT);
     expect(actionTypes(ws)).toEqual([]);
 
     const picking = store().submitPickWithDraftEffect("cogwork", ["a", "b", "c"]);
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(1));
     expect(draftActions(ws)[0]?.action?.data).toMatchObject({
       picked_card_instance_ids: ["a", "b", "c"], effect_card_instance_ids: ["cogwork"],
     });
@@ -485,6 +511,7 @@ describe("native FIFO selections by prompt", () => {
     const ws = await joinedSeat();
     push(ws, commanderView(2, 3, [LIBRARIAN, second], ["cogwork", "cogwork-2"]));
     const picking = store().submitPickWithDraftEffect("cogwork", ["a", "b", "c"]);
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(1));
     applied(ws, commanderView(3, 4, [second, card("a"), card("b"), card("c")], []), prompt(3));
     await expect(picking).resolves.toEqual({ status: "acknowledged" });
     expect(store().view?.pool.map((entry) => entry.instance_id)).toEqual(["cogwork-2", "a", "b", "c"]);
@@ -497,7 +524,7 @@ describe("native FIFO selections by prompt", () => {
     const before = store();
     const picking = store().submitPick("a");
     // Reach: the Select frame was written, composing no burn.
-    expect(draftActions(ws)[0]?.action?.data).toMatchObject({ burned_card_instance_ids: [] });
+    await vi.waitFor(() => expect(draftActions(ws)[0]?.action?.data).toMatchObject({ burned_card_instance_ids: [] }));
     refused(ws, "the prompt requires a burn");
     await expect(picking).resolves.toEqual({ status: "rejected", reason: "adapter" });
     expect(store().view).toBe(before.view);
@@ -511,6 +538,7 @@ describe("native legacy picks", () => {
     const ws = await createdSeat();
     push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1, pool: [{ ...LIBRARIAN, instance_id: "cog" }] }));
     const effect = store().submitPickWithDraftEffect("cog", ["a", "b"]);
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(1));
     expect(draftActions(ws)[0]?.action).toEqual({
       type: "PickWithDraftEffect", data: { seat: 0, effect_card_instance_id: "cog", card_instance_ids: ["a", "b"] },
     });
@@ -522,6 +550,7 @@ describe("native legacy picks", () => {
       required_pick_count: 2, pool: [card("a"), card("b")],
     }));
     const step = store().submitPickStep(["c", "d"]);
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(2));
     expect(draftActions(ws)[1]?.action).toEqual({ type: "Pick", data: { seat: 0, card_instance_ids: ["c", "d"] } });
     applied(ws, legacyView({ kind: "CommanderDraft", pick_number: 2, pool: [card("a"), card("b"), card("c"), card("d")] }));
     await expect(step).resolves.toEqual({ status: "acknowledged" });
@@ -553,6 +582,7 @@ describe("the prompt fence", () => {
       }
     });
     const picking = store().submitPick("a");
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(1));
     applied(ws, fifoView({ revision: 5, prompt: prompt(5), pool: [card("cheap", 1), card("a")] }), prompt(4));
     await expect(picking).resolves.toEqual({ status: "acknowledged" });
     unsubscribe();
@@ -682,7 +712,7 @@ describe("native shared-stack decisions", () => {
     const ws = await createdSeat();
     push(ws, winstonView({ decisions: 4, activeSeat: 0, pool: [card("cheap", 1)] }));
     const deciding = store().submitSharedStackDecision(0, "Take");
-    expect(draftActions(ws)[0]?.action).toEqual({ type: "SharedStackDecision", data: { seat: 0, pile: 0, decision: "Take" } });
+    await vi.waitFor(() => expect(draftActions(ws)[0]?.action).toEqual({ type: "SharedStackDecision", data: { seat: 0, pile: 0, decision: "Take" } }));
     applied(ws, winstonView({ decisions: 5, activeSeat: 1, pool: [card("cheap", 1), card("taken", 3)] }));
     await expect(deciding).resolves.toEqual({ status: "acknowledged" });
   });
@@ -692,7 +722,7 @@ describe("native shared-stack decisions", () => {
     push(ws, winstonView({ decisions: 4, activeSeat: 0, pool: [card("cheap", 1)] }));
     const deciding = store().submitSharedStackDecision(0, "Take");
     // Guard: the SharedStackDecision frame was written.
-    expect(actionTypes(ws)).toEqual(["SharedStackDecision"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["SharedStackDecision"]));
     push(ws, winstonView({ decisions: 5, activeSeat: 1, pool: [card("cheap", 1), card("costly", 5)], timer: 45000 }));
     // Guard: the push reached the adapter while the store skipped it.
     expect(nativeAdapter().currentDraftView?.shared_stack?.active_seat).toBe(1);
@@ -709,7 +739,7 @@ describe("native shared-stack decisions", () => {
     const ws = await createdSeat();
     push(ws, winstonView({ decisions: 4, activeSeat: 0, pool: [card("cheap", 1)] }));
     const deciding = store().submitSharedStackDecision(0, "Take");
-    expect(actionTypes(ws)).toEqual(["SharedStackDecision"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["SharedStackDecision"]));
     push(ws, winstonView({ decisions: 5, activeSeat: 1, pool: [card("cheap", 1), card("costly", 5)] }));
     // Reach: the adapter displays the frame the decision held back.
     expect(nativeAdapter().currentDraftView?.shared_stack?.active_seat).toBe(1);
@@ -725,7 +755,7 @@ describe("native shared-stack decisions", () => {
     const ws = await createdSeat();
     push(ws, winstonView({ decisions: 4, activeSeat: 0, pool: [card("cheap", 1)] }));
     const deciding = store().submitSharedStackDecision(0, "Take");
-    expect(actionTypes(ws)).toEqual(["SharedStackDecision"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["SharedStackDecision"]));
     const answered = winstonView({ decisions: 5, activeSeat: 1, pool: [card("cheap", 1), card("taken", 3)] });
     // The answer and the close in one task, before the decision's continuation
     // runs: the order a compressed answer and a close held during its inflate arrive in.
@@ -765,7 +795,7 @@ describe("the native match seat", () => {
   function matchStart(ws: MockWebSocket, matchId: string, fullKey: typeof FULL_KEY_M1): void {
     receive(ws, "DraftMatchStart", {
       match_id: matchId, round: 1, game_code: fullKey.game_code, full_key: fullKey,
-      player_token: "tok-host", your_player: 1, opponent_name: "Bo",
+      player_token: "tok-host", your_player: 1, opponent_name: "Bo", opponent_player: 0,
     });
   }
 
@@ -795,7 +825,9 @@ describe("the native match seat", () => {
     await vi.waitFor(() => expect(store().nativeMatchSeat).not.toBeNull());
     expect(useGameStore.getState().gameId).toBe("draft-match-m1");
     expect(useGameStore.getState().adapter).toBe(adapter);
-    expect(store().nativeMatchSeat).toMatchObject({ gameId: "draft-match-m1", matchId: "m1", yourPlayer: 1, opponentName: "Bo" });
+    expect(store().nativeMatchSeat).toMatchObject({
+      gameId: "draft-match-m1", matchId: "m1", yourPlayer: 1, opponentPlayer: 0, opponentName: "Bo",
+    });
     await expect(store().startMatch()).resolves.toBe("draft-match-m1");
 
     receive(ws, "StateUpdate", {
@@ -821,7 +853,7 @@ describe("a view pushed during an in-flight native pick", () => {
     store().selectCard("a");
     const picking = store().submitPick("a");
     // Guard: the Select frame was written.
-    expect(actionTypes(ws)).toEqual(["Select"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["Select"]));
     push(ws, pushed);
     // Guard: the push reached the adapter while the store skipped it.
     expect(nativeAdapter().currentDraftView).toEqual(pushed);
@@ -877,7 +909,7 @@ describe("a view pushed during an in-flight native pick", () => {
     const ws = await createdSeat();
     push(ws, legacyView({ current_pack: [card("a"), card("costly", 5)], required_pick_count: 1, pool: [card("cheap", 1)] }));
     const picking = store().submitPick("a");
-    expect(actionTypes(ws)).toEqual(["Pick"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["Pick"]));
     const pushed = legacyView({
       pick_number: 1, current_pack: [card("b")], required_pick_count: 1,
       pool: [card("cheap", 1), card("costly", 5)], timer_remaining_ms: 45000,
@@ -947,6 +979,29 @@ describe("a reload's native resume", () => {
     expect(revisionOf(store().view)).toBe(revision);
     await vi.waitFor(async () => expect(await loadPendingNativeDraftCommand(RELOADED_SEAT)).toEqual({ type: "absent" }));
   });
+
+  it.each([
+    ["not committed", Q, { type: "NotCommitted" }, 2],
+    ["receipt expired", Q, { type: "ReceiptExpired" }, 2],
+    ["committed", W, { type: "Committed", data: { prompt_id: Q_PROMPT, view: Q } }, 5],
+  ] as const)("a reload four hours after the save still asks about the command: %s", async (_label, view, outcome, revision) => {
+    const requestId = await reloadedTab();
+    // Only the wall clock moves, so the store's own IndexedDB keeps running.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 4 * 60 * 60 * 1000 + 60 * 1000);
+    // Reach: the seat's pointer reads as lapsed, which a reload still resumes.
+    expect(inspectActiveNativeDraft().type).toBe("lapsed");
+    const resuming = store().resumeNativeDraft();
+    const ws = await openSocket("ReconnectDraft");
+    expect(frames(ws).filter(({ type }) => type === "ReconnectDraft").map(({ data }) => data?.pending_command))
+      .toEqual([{ stream_generation: 3, request_id: requestId }]);
+    accept(ws, "ReconnectDraft", {
+      type: "Reconnected", data: { view, stream_generation: 4, pending_command: outcome },
+    });
+    await expect(resuming).resolves.toEqual({ status: "resumed" });
+    expect(revisionOf(store().view)).toBe(revision);
+    await vi.waitFor(async () => expect(await loadPendingNativeDraftCommand(RELOADED_SEAT)).toEqual({ type: "absent" }));
+  });
 });
 
 describe("the native host's controls", () => {
@@ -1002,7 +1057,7 @@ describe("the native host's controls", () => {
     ];
     for (const [index, [act, action]] of commands.entries()) {
       act();
-      expect(draftActions(ws)).toHaveLength(index + 1);
+      await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(index + 1));
       expect(draftActions(ws)[index]?.action).toEqual(action);
       applied(ws, hostView(3 + index));
       await settle();
@@ -1010,9 +1065,11 @@ describe("the native host's controls", () => {
     expect(store().error).toBeNull();
 
     // Kick is never sent on the native route; the Replace frame above is its reach.
+    await vi.waitFor(() => expectNothingSaved(HOST_SEAT));
     store().kickPlayer(1);
+    await settle();
+    await expectNothingSaved(HOST_SEAT);
     expect(actionTypes(ws)).toHaveLength(commands.length);
-
   });
 
   it("pauses only a FIFO view", async () => {
@@ -1023,10 +1080,11 @@ describe("the native host's controls", () => {
     expect(store().phase).toBe("drafting");
     store().requestPause();
     store().requestResume();
+    await expectNothingSaved(HOST_SEAT);
     expect(actionTypes(ws)).toEqual([]);
     // The same host's other control is sent.
     store().replaceSeatWithBot(1);
-    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]));
   });
 
   it("sends none of the host's controls for a native guest", async () => {
@@ -1037,10 +1095,11 @@ describe("the native host's controls", () => {
     store().overrideMatchResult("m1", 2);
     store().requestPause();
     store().requestResume();
+    await expectNothingSaved(GUEST_SEAT);
     expect(actionTypes(ws)).toEqual([]);
     // Reach: the same seat's own selection is sent.
     void store().submitPick("a");
-    expect(actionTypes(ws)).toEqual(["Select"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["Select"]));
   });
 
   it("records a start refused for an unfilled seat as the seat count", async () => {
@@ -1050,7 +1109,7 @@ describe("the native host's controls", () => {
     const ws = await createdSeat();
     push(ws, lobby(WITH_OPEN), readingsOf([0, 1, 3], "WaitsForSeats", [1, 2]));
     const starting = store().startDraft();
-    expect(actionTypes(ws)).toEqual(["StartDraft"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["StartDraft"]));
     refused(ws, reason);
     await starting;
     expect(store().error).toBe(DRAFT_START_SEATS_UNFILLED);
@@ -1058,13 +1117,14 @@ describe("the native host's controls", () => {
     // Every published seat filled: the refusal's own message.
     push(ws, lobby(FILLED), readingsOf([0, 1, 2, 3], "Admitted", [1, 2]));
     const filled = store().startDraft();
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(2));
     refused(ws, reason);
     await filled;
     expect(store().error).toBe(reason);
 
     // The server's order: the departure is published, then the start refused.
     const departing = store().startDraft();
-    expect(actionTypes(ws)).toEqual(["StartDraft", "StartDraft", "StartDraft"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["StartDraft", "StartDraft", "StartDraft"]));
     push(
       ws,
       lobby([seat(0, "Host"), seat(1, "Alice"), seat(2, "Bob", { connected: false }), seat(3, "Seat 4", { is_bot: true })]),
@@ -1088,7 +1148,7 @@ describe("the native host's controls", () => {
     push(ws, legacyView({ status: "MatchInProgress", current_round: 1, seats: FILLED }));
     store().replaceSeatWithBot(1);
     // Reach: the frame was written.
-    expect(draftActions(ws)[0]?.action).toEqual({ type: "ReplaceSeatWithBot", data: { seat: 1 } });
+    await vi.waitFor(() => expect(draftActions(ws)[0]?.action).toEqual({ type: "ReplaceSeatWithBot", data: { seat: 1 } }));
     refused(ws, serverReason("REPLACE_WAITS_FOR_THE_SEATS_GAME"));
     await settle();
     expect(store().error).toBe("Waiting for match results...");
@@ -1099,7 +1159,7 @@ describe("the native host's controls", () => {
     push(ws, legacyView({ status: "MatchInProgress", current_round: 1, seats: FILLED }));
     const before = store().view;
     store().advanceRound();
-    expect(actionTypes(ws)).toEqual(["AdvanceRound"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["AdvanceRound"]));
     refused(ws, "the round is not complete");
     await settle();
     expect(store().error).toBe("the round is not complete");
@@ -1112,7 +1172,7 @@ describe("the native host's controls", () => {
     push(ws, legacyView({ status: "MatchInProgress", current_round: 1, seats: FILLED }));
     store().advanceRound();
     // Reach: the AdvanceRound frame was written.
-    expect(actionTypes(ws)).toEqual(["AdvanceRound"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["AdvanceRound"]));
     route.abort();
     const afterAbort = { ...store() };
     await settle();
@@ -1124,7 +1184,7 @@ describe("the native host's controls", () => {
     const ws = await createdSeat();
     push(ws, fifoView({ revision: 3, status: "Lobby", prompt: null, pack: null }));
     store().replaceSeatWithBot(1);
-    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]));
     push(ws, fifoView({ revision: 5, status: "Lobby", prompt: null, pack: null }));
     expect(revisionOf(store().view)).toBe(5);
     applied(ws, fifoView({ revision: 4, status: "Lobby", prompt: null, pack: null }));
@@ -1138,9 +1198,13 @@ describe("the native host's controls", () => {
     push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1 }));
     const picking = store().submitPick("a");
     // Reach: the pick's frame.
-    expect(actionTypes(ws)).toEqual(["Pick"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["Pick"]));
+    const pick = await loadPendingNativeDraftCommand(HOST_SEAT);
     store().replaceSeatWithBot(1);
     await settle();
+    // The seat's saved command is still the pick's: no replacement was saved behind it.
+    await expect(loadPendingNativeDraftCommand(HOST_SEAT)).resolves.toEqual(pick);
+    expect(pick).toMatchObject({ type: "present", record: { frame: actionTexts(ws)[0] } });
     expect(actionTypes(ws)).toEqual(["Pick"]);
     expect(store().error).toBe("Another draft action is still in flight; ReplaceSeatWithBot was not sent");
     applied(ws, legacyView({ pick_number: 1, pool: [card("a")] }));
@@ -1153,11 +1217,13 @@ describe("the native host's controls", () => {
     const before = store().view;
     store().replaceSeatWithBot(2);
     // Reach: the frame was written before the refusal.
-    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]));
     refused(ws, "This socket's draft session identity is no longer current");
     await settle();
-    expect(store().error).toBe("This socket's draft session identity is no longer current");
+    // The refusal cleared the saved command, and nothing was saved to send again.
+    await vi.waitFor(() => expectNothingSaved(HOST_SEAT));
     expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    expect(store().error).toBe("This socket's draft session identity is no longer current");
     expect(store().view).toBe(before);
   });
 });
@@ -1185,7 +1251,7 @@ describe("the readings the server publishes beside a native view", () => {
 
     // A host command's settle.
     store().replaceSeatWithBot(1);
-    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot"]));
     applied(ws, lobbyAt(3), null, READ_B);
     await settle();
     expect(store().nativeReadings).toEqual(READ_B);
@@ -1199,7 +1265,7 @@ describe("the readings the server publishes beside a native view", () => {
     // A pick's acknowledgement.
     push(ws, fifoView({ revision: 4, prompt: hostPrompt(3) }), READ_C);
     const picking = store().submitPick("a");
-    expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot", "Select"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["ReplaceSeatWithBot", "Select"]));
     applied(ws, fifoView({ revision: 5, prompt: hostPrompt(4), pool: [card("a")] }), hostPrompt(3), READ_D);
     await expect(picking).resolves.toEqual({ status: "acknowledged" });
     expect(store().nativeReadings).toEqual(READ_D);
@@ -1234,6 +1300,7 @@ describe("the readings the server publishes beside a native view", () => {
     // Every seat reads filled, but the server says the pod waits for seats.
     push(ws, legacyView({ status: "Lobby", seats: [seat(0, "Host"), seat(1, "Alice")] }), readingsOf([0], "WaitsForSeats"));
     const waiting = store().startDraft();
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(1));
     refused(ws, reason);
     await waiting;
     expect(store().error).toBe(DRAFT_START_SEATS_UNFILLED);
@@ -1241,11 +1308,12 @@ describe("the readings the server publishes beside a native view", () => {
     // A seat reads open, but the server admitted the start it then refused.
     push(ws, legacyView({ status: "Lobby", seats: [seat(0, "Host"), seat(1, "")] }), readingsOf([0, 1], "Admitted"));
     const admitted = store().startDraft();
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(2));
     refused(ws, reason);
     await admitted;
     expect(store().error).toBe(reason);
     // Reach: both StartDraft frames were written.
-    expect(actionTypes(ws)).toEqual(["StartDraft", "StartDraft"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["StartDraft", "StartDraft"]));
   });
 
   it("drops its readings when the attachment ends or its view is refused, and keeps the view", async () => {
@@ -1276,7 +1344,7 @@ describe("the readings the server publishes beside a native view", () => {
     const ws = await fifoSeatAtG3();
     store().selectCard("a");
     const picking = store().submitPick("a");
-    expect(actionTypes(ws)).toEqual(["Select"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["Select"]));
     push(ws, fifoView({ revision: 3, prompt: prompt(4), pool: [card("cheap", 1)] }), readingsOf([0, 1, 2, 3], "PastLobby"));
     // Reach: the token held the frame back from the store.
     expect(nativeAdapter().currentDraftView).not.toBe(store().view);
@@ -1295,7 +1363,7 @@ describe("the readings the server publishes beside a native view", () => {
     const ws = await createdSeat();
     push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1 }), READ_A);
     const picking = store().submitPick("a");
-    expect(actionTypes(ws)).toEqual(["Pick"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["Pick"]));
     push(ws, legacyView({ pick_number: 1, current_pack: [card("b")], required_pick_count: 1 }), READ_A);
     // Reach: the token held the frame back from the store.
     expect(nativeAdapter().currentDraftView).not.toBe(store().view);
@@ -1331,7 +1399,7 @@ describe("an accepted answer that arrives with its socket's close", () => {
     const ws = await createdSeat();
     push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1 }), READ_A);
     const picking = store().submitPick("a");
-    expect(actionTypes(ws)).toEqual(["Pick"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["Pick"]));
     const answered = legacyView({ pick_number: 1, current_pack: [card("b")], required_pick_count: 1, pool: [card("a")] });
     applied(ws, answered, null, READ_A);
     ws.onclose?.();
@@ -1354,7 +1422,7 @@ describe("an accepted answer that arrives with its socket's close", () => {
     const ws = await fifoSeatAtG3();
     store().selectCard("a");
     const picking = store().submitPick("a");
-    expect(actionTypes(ws)).toEqual(["Select"]);
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["Select"]));
     const answered = fifoView({ revision: 3, prompt: prompt(4), pool: [card("cheap", 1), card("a")] });
     applied(ws, answered, prompt(3), READ);
     ws.onclose?.();
@@ -1394,5 +1462,90 @@ describe("an accepted answer that arrives with its socket's close", () => {
     expect(store().phase).toBe("lobby");
     expect(revisionOf(store().view)).toBe(1);
     expect(store().nativeReadings).toEqual(READ);
+  });
+});
+
+describe("a granted seat's actions on the store's route", () => {
+  /** The one draft action written on `ws`, its stream generation, and the seat's saved record of it. */
+  async function writtenAndSaved(ws: MockWebSocket, seat: typeof HOST_SEAT) {
+    await vi.waitFor(() => expect(actionTexts(ws)).toHaveLength(1));
+    const text = actionTexts(ws)[0]!;
+    const loaded = await loadPendingNativeDraftCommand(seat);
+    const record = loaded.type === "present" ? loaded.record : null;
+    return { text, frame: JSON.parse(text) as Frame, record };
+  }
+
+  it("saves a created seat's StartDraft under its grant before it writes it", async () => {
+    const ws = await createdSeat();
+    const starting = store().startDraft();
+    const { text, frame, record } = await writtenAndSaved(ws, HOST_SEAT);
+    expect(frame.data?.action).toEqual({ type: "StartDraft" });
+    expect(frame.data?.stream_generation).toBe(1);
+    expect(record?.frame).toBe(text);
+    expect(record?.generation).toBe(1);
+    applied(ws, legacyView({ status: "Drafting", current_pack: [card("a")], required_pick_count: 1 }));
+    await starting;
+    expect(store().phase).toBe("drafting");
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+  });
+
+  it("saves a joined FIFO seat's selection under its grant before it writes it", async () => {
+    const ws = await fifoSeatAtG3();
+    const picking = store().submitPick("a");
+    const { text, frame, record } = await writtenAndSaved(ws, GUEST_SEAT);
+    expect(frame.data?.action?.type).toBe("Select");
+    expect(frame.data?.stream_generation).toBe(1);
+    expect(record?.frame).toBe(text);
+    expect(record?.generation).toBe(1);
+    applied(ws, fifoView({ revision: 3, prompt: prompt(4), pool: [card("cheap", 1), card("a")] }), prompt(3));
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+  });
+
+  it("saves a resumed seat's selection under the reconnect's grant, not the join's", async () => {
+    const lost = await fifoSeatAtG3();
+    lost.onclose?.();
+    expect(store().phase).toBe("error");
+    await resumeReattaches(fifoView({ revision: 3, prompt: prompt(3), pool: [card("cheap", 1)] }));
+    const ws = MockWebSocket.last!;
+    // Reach: the resumed seat drafts on its own new socket.
+    expect(ws).not.toBe(lost);
+    expect(store().phase).toBe("drafting");
+    const picking = store().submitPick("a");
+    const { text, frame, record } = await writtenAndSaved(ws, GUEST_SEAT);
+    expect(frame.data?.action?.type).toBe("Select");
+    expect(frame.data?.stream_generation).toBe(2);
+    expect(record?.frame).toBe(text);
+    expect(record?.generation).toBe(2);
+    applied(ws, fifoView({ revision: 4, prompt: prompt(4), pool: [card("cheap", 1), card("a")] }), prompt(3));
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+  });
+
+  it("saves a legacy pick step under its grant before it writes it", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ kind: "CommanderDraft", current_pack: [card("c"), card("d"), card("e")], required_pick_count: 2 }));
+    const step = store().submitPickStep(["c", "d"]);
+    const { text, frame, record } = await writtenAndSaved(ws, HOST_SEAT);
+    expect(frame.data?.action).toEqual({ type: "Pick", data: { seat: 0, card_instance_ids: ["c", "d"] } });
+    expect(frame.data?.stream_generation).toBe(1);
+    expect(record?.frame).toBe(text);
+    expect(record?.generation).toBe(1);
+    applied(ws, legacyView({ kind: "CommanderDraft", pick_number: 1, pool: [card("c"), card("d")] }));
+    await expect(step).resolves.toEqual({ status: "acknowledged" });
+  });
+
+  it("shows a resumed seat the refusal of its match attachment and drafts under the reconnect's grant", async () => {
+    const REFUSAL = "Reconnect grace period expired";
+    const lost = await fifoSeatAtG3();
+    lost.onclose?.();
+    await resumeReattaches(fifoView({ revision: 3, prompt: prompt(3), pool: [card("cheap", 1)] }));
+    const ws = MockWebSocket.last!;
+    // Reach: the resume settled before the refusal arrived.
+    expect(store().phase).toBe("drafting");
+    expect(store().error).toBeNull();
+    receive(ws, "RequestRejected", { reason: REFUSAL });
+    expect(store().error).toBe(REFUSAL);
+    void store().submitPick("a");
+    await vi.waitFor(() => expect(draftActions(ws)).toHaveLength(1));
+    expect(draftActions(ws)[0]?.stream_generation).toBe(2);
   });
 });

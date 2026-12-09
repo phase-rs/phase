@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { draftViewPresentation, type FifoClock } from "../../adapter/draft-adapter";
+import { draftViewPresentation, type DraftPlayerView, type FifoClock } from "../../adapter/draft-adapter";
+import { nativeDraftServerNowMs } from "../../adapter/server-draft-adapter";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
 // ── Component ───────────────────────────────────────────────────────────
@@ -10,10 +11,14 @@ import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
  * The engine-published clock for this seat. A FIFO view shows its seat's pick
  * clock while drafting and the session's review clock in Review: a `Frozen`
  * clock shows the remaining time it publishes, a `Running` one counts down to
- * its deadline. A legacy view keeps the Competitive pod's pick timer.
+ * its deadline. A server-hosted view counts down from the server's clock
+ * reading published with it (`nativeDraftServerNowMs`), so the device's wall
+ * clock never moves it; a view with no reading counts down by the wall clock.
+ * A legacy view keeps the Competitive pod's pick timer.
  */
 export function PickTimer() {
   const timerRemainingMs = useMultiplayerDraftStore((s) => s.timerRemainingMs);
+  const view = useMultiplayerDraftStore((s) => s.view);
   const podPolicy = useMultiplayerDraftStore((s) => s.view?.pod_policy);
   const fifoClock = useMultiplayerDraftStore((s) => {
     const view = s.view;
@@ -26,27 +31,33 @@ export function PickTimer() {
     return view?.flow === "FifoAsync" && draftViewPresentation(view).podPhase === "review";
   });
 
-  if (fifoClock) {
+  if (fifoClock && view) {
     // Keyed by its deadline, so a new deadline starts from a fresh reading of the time.
     const key = fifoClock.state.type === "Running" ? fifoClock.state.deadline_ms : "frozen";
-    return <FifoClockDisplay key={key} clock={fifoClock} review={isReview} />;
+    return <FifoClockDisplay key={key} clock={fifoClock} view={view} review={isReview} />;
   }
   if (timerRemainingMs === null || podPolicy !== "Competitive") return null;
   return <TimerDisplay remainingMs={timerRemainingMs} review={false} />;
 }
 
-function FifoClockDisplay({ clock, review }: { clock: FifoClock; review: boolean }) {
+/** The device's wall clock and its monotonic clock, read together. */
+function readDeviceClocks(): { wall: number; mono: number } {
+  return { wall: Date.now(), mono: performance.now() };
+}
+
+function FifoClockDisplay({ clock, view, review }: { clock: FifoClock; view: DraftPlayerView; review: boolean }) {
   const deadline = clock.state.type === "Running" ? clock.state.deadline_ms : null;
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(readDeviceClocks);
 
   useEffect(() => {
     if (deadline === null) return;
-    const interval = setInterval(() => setNow(Date.now()), 1000);
+    const interval = setInterval(() => setNow(readDeviceClocks()), 1000);
     return () => clearInterval(interval);
   }, [deadline]);
 
+  // A frozen clock's published remaining time is authoritative: no reading applies.
   const remainingMs = clock.state.type === "Running"
-    ? Math.max(0, clock.state.deadline_ms - now)
+    ? Math.max(0, clock.state.deadline_ms - (nativeDraftServerNowMs(view, now.mono) ?? now.wall))
     : clock.state.remaining_ms;
   return <TimerDisplay remainingMs={remainingMs} review={review} />;
 }

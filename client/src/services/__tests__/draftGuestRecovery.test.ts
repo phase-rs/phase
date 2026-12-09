@@ -2399,10 +2399,14 @@ describe("guest recovery records", () => {
         await expect(loadPendingNativeDraftCommand({ ...SEAT, endpoint: null })).resolves.toEqual({ type: "absent" });
         expect(spies.getSpy).not.toHaveBeenCalled();
 
+        // A record's age does not make it stale: one saved five hours ago is the seat's to ask about.
         const valid = record as Record<string, unknown>;
+        const aged = { ...valid, timestamp: Date.now() - FIVE_HOURS_MS };
+        await set(KEY, aged, getDraftStore());
+        await expect(loadPendingNativeDraftCommand(SEAT)).resolves.toEqual({ type: "present", record: aged });
+
         for (const invalid of [
           { malformed: true },
-          { ...valid, timestamp: Date.now() - FIVE_HOURS_MS },
           { ...valid, frame: frame(3, 8) },
           { ...valid, seatIndex: 3 },
         ]) {

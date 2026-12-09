@@ -124,8 +124,9 @@ function accept(ws: MockWebSocket, type: string, result: unknown): void {
   receive(ws, "DraftCommandAccepted", { request_id: lastRequestId(ws, type), result });
 }
 
-function push(ws: MockWebSocket, view: DraftPlayerView): void {
-  receive(ws, "DraftStateUpdate", { view });
+/** The pod's update of `view`, with the server's clock reading when it was sent, if one is given. */
+function push(ws: MockWebSocket, view: DraftPlayerView, serverNowMs?: number): void {
+  receive(ws, "DraftStateUpdate", { view, ...(serverNowMs === undefined ? {} : { server_now_ms: serverNowMs }) });
 }
 
 async function openSocket(setupType: string): Promise<MockWebSocket> {
@@ -392,12 +393,12 @@ describe("the engine-published clock", () => {
 
   it("counts a running pick clock down and shows the review clock in Review", async () => {
     const ws = await joinedSeat();
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setInterval", "clearInterval"] });
     const running: FifoClock = {
       target: { type: "Pick", prompt_id: prompt(3) },
       state: { type: "Running", deadline_ms: Date.now() + 30000 },
     };
-    push(ws, commanderView({ revision: 2, generation: 3, pool: [], clock: running }));
+    push(ws, commanderView({ revision: 2, generation: 3, pool: [], clock: running }), Date.now());
     await renderPage();
     await enterDrafting();
     expect(screen.getByText("Pick Timer")).toBeInTheDocument();
@@ -408,19 +409,19 @@ describe("the engine-published clock", () => {
     push(ws, commanderView({
       revision: 3, generation: null, pool: [], pack: null, status: "Review",
       reviewClock: { target: REVIEW_TARGET, state: { type: "Running", deadline_ms: Date.now() + 45000 } },
-    }));
+    }), Date.now());
     await waitFor(() => expect(screen.getByText("Review Timer")).toBeInTheDocument());
     expect(screen.getByText("45s")).toBeInTheDocument();
   });
 
   it("holds the frozen pick clock of a pick paused by its host", async () => {
     const ws = await joinedSeat();
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setInterval", "clearInterval"] });
     const target: FifoClock["target"] = { type: "Pick", prompt_id: prompt(3) };
     push(ws, commanderView({
       revision: 2, generation: 3, pool: [],
       clock: { target, state: { type: "Running", deadline_ms: Date.now() + 30000 } },
-    }));
+    }), Date.now());
     await renderPage();
     await enterDrafting();
     // Reach: the drafting page shows the running pick clock.
@@ -430,7 +431,7 @@ describe("the engine-published clock", () => {
       revision: 3, generation: 3, pool: [], status: "Paused",
       paused: { phase: "Drafting", reason: "PausedByHost" },
       clock: { target, state: { type: "Frozen", remaining_ms: 12000 } },
-    }));
+    }), Date.now());
     // Reach: the paused view is the store's.
     expect(store().paused).toBe(true);
     expect(store().view?.status).toBe("Paused");
@@ -442,11 +443,11 @@ describe("the engine-published clock", () => {
 
   it("holds the frozen review clock of a Review paused by its host", async () => {
     const ws = await joinedSeat();
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setInterval", "clearInterval"] });
     push(ws, commanderView({
       revision: 2, generation: null, pool: [], pack: null, status: "Review",
       reviewClock: { target: REVIEW_TARGET, state: { type: "Running", deadline_ms: Date.now() + 45000 } },
-    }));
+    }), Date.now());
     await renderPage();
     await enterDrafting();
     // Reach: the page shows the running review clock.
@@ -457,7 +458,7 @@ describe("the engine-published clock", () => {
       revision: 3, generation: null, pool: [], pack: null, status: "Paused",
       paused: { phase: "Review", reason: "PausedByHost" },
       reviewClock: { target: REVIEW_TARGET, state: { type: "Frozen", remaining_ms: 20000 } },
-    }));
+    }), Date.now());
     // Reach: the paused Review is the store's.
     expect(store().paused).toBe(true);
     expect(store().view?.status).toBe("Paused");
@@ -466,6 +467,71 @@ describe("the engine-published clock", () => {
     act(() => { vi.advanceTimersByTime(3000); });
     expect(screen.getByText("Review Timer")).toBeInTheDocument();
     expect(screen.getByText("20s")).toBeInTheDocument();
+  });
+
+  describe("on a device whose wall clock is off the server's", () => {
+    /** The server's clock when it sent each publication below, in the domain of its deadlines. */
+    const SERVER_NOW = 1_800_000_000_000;
+    const SKEWS = [["30 s behind", -30_000], ["exact", 0], ["30 s ahead", 30_000]] as const;
+
+    /** A joined seat whose device wall clock reads the server's time plus `skewMs`. */
+    async function skewedSeat(skewMs: number): Promise<MockWebSocket> {
+      const ws = await joinedSeat();
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setInterval", "clearInterval"] });
+      vi.setSystemTime(SERVER_NOW + skewMs);
+      return ws;
+    }
+
+    it.each(SKEWS)("counts a running pick clock from the server's reading (%s)", async (_label, skewMs) => {
+      const ws = await skewedSeat(skewMs);
+      push(ws, commanderView({
+        revision: 2, generation: 3, pool: [],
+        clock: { target: { type: "Pick", prompt_id: prompt(3) }, state: { type: "Running", deadline_ms: SERVER_NOW + 30000 } },
+      }), SERVER_NOW);
+      await renderPage();
+      await enterDrafting();
+      // Reach: the drafting page shows the pick clock.
+      expect(screen.getByText("Pick Timer")).toBeInTheDocument();
+      expect(screen.getByText("30s")).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(10000); });
+      expect(screen.getByText("20s")).toBeInTheDocument();
+    });
+
+    it("keeps a frozen pick clock's published remaining time", async () => {
+      const ws = await skewedSeat(-30_000);
+      const target: FifoClock["target"] = { type: "Pick", prompt_id: prompt(3) };
+      push(ws, commanderView({
+        revision: 2, generation: 3, pool: [],
+        clock: { target, state: { type: "Running", deadline_ms: SERVER_NOW + 30000 } },
+      }), SERVER_NOW);
+      await renderPage();
+      await enterDrafting();
+      // Reach: the drafting page shows the pick clock.
+      expect(screen.getByText("Pick Timer")).toBeInTheDocument();
+      push(ws, commanderView({
+        revision: 3, generation: 3, pool: [], status: "Paused",
+        paused: { phase: "Drafting", reason: "PausedByHost" },
+        clock: { target, state: { type: "Frozen", remaining_ms: 12000 } },
+      }), SERVER_NOW);
+      expect(screen.getByText("12s")).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(screen.getByText("12s")).toBeInTheDocument();
+    });
+
+    it("counts the review clock from the server's reading", async () => {
+      const ws = await skewedSeat(30_000);
+      push(ws, commanderView({
+        revision: 2, generation: null, pool: [], pack: null, status: "Review",
+        reviewClock: { target: REVIEW_TARGET, state: { type: "Running", deadline_ms: SERVER_NOW + 45000 } },
+      }), SERVER_NOW);
+      await renderPage();
+      await enterDrafting();
+      // Reach: the page shows the review clock.
+      await waitFor(() => expect(screen.getByText("Review Timer")).toBeInTheDocument());
+      expect(screen.getByText("45s")).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(10000); });
+      expect(screen.getByText("35s")).toBeInTheDocument();
+    });
   });
 
   it("keeps a legacy Competitive view's pick timer and shows none on a Casual one", async () => {
@@ -497,16 +563,16 @@ describe("the native deck builder", () => {
 describe("one match identity seats the game", () => {
   const FULL_KEY = { game_code: "GAME-M1", generation: 1 };
 
-  /** A created seat whose match m1 the server announced (game seat 1) and started. */
-  async function seatInMatchM1(): Promise<MockWebSocket> {
+  /** A created seat whose match m1 the server announced (game players `yourPlayer` and `opponentPlayer`) and started. */
+  async function seatInMatchM1(yourPlayer = 1, opponentPlayer = 0): Promise<MockWebSocket> {
     const ws = await createdSeat();
     push(ws, legacyView({ status: "MatchInProgress", current_round: 1 }));
     receive(ws, "DraftMatchStart", {
       match_id: "m1", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
-      player_token: "tok-host", your_player: 1, opponent_name: "Bo",
+      player_token: "tok-host", your_player: yourPlayer, opponent_name: "Bo", opponent_player: opponentPlayer,
     });
     receive(ws, "GameStarted", {
-      state: buildGameState(), your_player: 1, full_key: FULL_KEY, legal_actions: [],
+      state: buildGameState(), your_player: yourPlayer, full_key: FULL_KEY, legal_actions: [],
     });
     await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
     return ws;
@@ -524,6 +590,22 @@ describe("one match identity seats the game", () => {
     await waitFor(() => expect(pathname).toBe("/game/draft-match-m1?mode=draft-match"));
     await waitFor(() => expect(useMultiplayerStore.getState().activePlayerId).toBe(1));
     expect(useMultiplayerStore.getState().playerNames.get(0)).toBe("Bo");
+    expect(useMultiplayerStore.getState().playerAvatars.get(0)).toEqual({ kind: "card", cardName: expect.any(String) });
+  });
+
+  it("keys the opponent's name and avatar to the opponent's player the server assigned", async () => {
+    // Labelled: no two-seat server sends a pair that is not 0 and 1; only this
+    // pair tells the server's value from the other seat of `your_player`.
+    await seatInMatchM1(0, 3);
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Start Match" }));
+    await waitFor(() => expect(pathname).toBe("/game/draft-match-m1?mode=draft-match"));
+    await waitFor(() => expect(useMultiplayerStore.getState().activePlayerId).toBe(0));
+    const { playerNames, playerAvatars } = useMultiplayerStore.getState();
+    expect(playerNames.get(3)).toBe("Bo");
+    expect(playerNames.has(1)).toBe(false);
+    expect(playerAvatars.get(3)).toEqual({ kind: "card", cardName: expect.any(String) });
+    expect(playerAvatars.has(1)).toBe(false);
   });
 
   it("seats no game whose route names another match", async () => {

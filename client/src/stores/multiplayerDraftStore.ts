@@ -360,6 +360,8 @@ export interface NativeMatchSeat {
   matchId: string;
   fullKey: FullSessionKey;
   yourPlayer: PlayerId;
+  /** The opponent's player in the game, as the server assigned it. */
+  opponentPlayer: PlayerId;
   opponentName: string;
 }
 
@@ -2128,6 +2130,7 @@ function disposeCapturedMatchRuntime(adapter: unknown, controller: GameLoopContr
 interface NativeMatchRecord {
   readonly owner: InstalledNativeOwner;
   readonly identity: NativeDraftMatchIdentity;
+  readonly opponentPlayer: PlayerId;
   readonly opponentName: string;
   readonly gameId: string;
   /** Aborted when the record is retired, so its install writes nothing after. */
@@ -2174,6 +2177,7 @@ function announceNativeMatch(
   nativeMatch = {
     owner,
     identity,
+    opponentPlayer: event.opponentPlayer,
     opponentName: event.opponentName,
     gameId: `draft-match-${event.matchId}`,
     abort: new AbortController(),
@@ -2220,9 +2224,12 @@ function deliverNativeMatchUpdate(
     });
 }
 
-/** Installs a native match's runtime on the draft adapter and publishes its seat, the server's `your_player`. */
+/**
+ * Installs a native match's runtime on the draft adapter and publishes its
+ * seat: the server's `your_player` and `opponent_player`.
+ */
 async function bindNativeMatchRuntime(record: NativeMatchRecord, set: SetFn): Promise<void> {
-  const { owner, identity, gameId, opponentName } = record;
+  const { owner, identity, gameId, opponentPlayer, opponentName } = record;
   try {
     activateOwnGameSleeve(gameId, identity.yourPlayer, captureSeatSleeve().localSleeve);
     const controller = await installMatchRuntime(gameId, owner.adapter, { events: [] }, "online", record.abort.signal);
@@ -2239,6 +2246,7 @@ async function bindNativeMatchRuntime(record: NativeMatchRecord, set: SetFn): Pr
         matchId: identity.matchId,
         fullKey: identity.fullKey,
         yourPlayer: identity.yourPlayer,
+        opponentPlayer,
         opponentName,
       },
     });

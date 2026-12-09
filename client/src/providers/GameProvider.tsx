@@ -297,13 +297,18 @@ function setupDraftMatchAvatars(seed: string) {
   const { matchPairing, commanderLaunch, commanderSeat, transport, nativeMatchSeat } = useMultiplayerDraftStore.getState();
 
   // A native seat's game is seated only from the match the server announced
-  // and started for it, and only for that match's game: the seat is the
-  // server's `your_player`, never the 1v1 derivation below. A native session
-  // with no binding for this game writes nothing (as the Commander branch: a
-  // missing seat is never 0).
+  // and started for it, and only for that match's game: the seats are the
+  // server's `your_player` and `opponent_player`, never the 1v1 derivation
+  // below. A native session with no binding for this game writes nothing (as
+  // the Commander branch: a missing seat is never 0).
   if (transport === "native") {
     if (nativeMatchSeat?.gameId === seed) {
-      writeOneVsOneDraftMatchSeats(seed, nativeMatchSeat.yourPlayer, nativeMatchSeat.opponentName);
+      writeOneVsOneDraftMatchSeats(
+        seed,
+        nativeMatchSeat.yourPlayer,
+        nativeMatchSeat.opponentPlayer,
+        nativeMatchSeat.opponentName,
+      );
     }
     return;
   }
@@ -334,32 +339,42 @@ function setupDraftMatchAvatars(seed: string) {
     return;
   }
 
+  // A P2P pod's match game has two players, 0 and 1, and this client knows
+  // its own from its pairing: the opponent is the other one.
   const localPlayerId = matchPairing?.type === "HumanGuest" ? 1 : 0;
   const opponentName = matchPairing
     ? matchPairing.type === "Bot"
       ? matchPairing.botName
       : matchPairing.opponentName
     : null;
-  writeOneVsOneDraftMatchSeats(seed, localPlayerId, opponentName);
+  writeOneVsOneDraftMatchSeats(seed, localPlayerId, localPlayerId === 0 ? 1 : 0, opponentName);
 }
 
 /**
  * The seat, names and avatars of a 1v1 draft-match game: this client plays
- * `localPlayerId`, its opponent the other seat, named `opponentName` (a
- * seeded random name when none is known).
+ * `localPlayerId`, its opponent `opponentPlayerId` (each as the caller's
+ * authority assigned them), named `knownOpponentName` (a seeded random name
+ * when none is known).
  */
-function writeOneVsOneDraftMatchSeats(seed: string, localPlayerId: number, knownOpponentName: string | null) {
+function writeOneVsOneDraftMatchSeats(
+  seed: string,
+  localPlayerId: number,
+  opponentPlayerId: number,
+  knownOpponentName: string | null,
+) {
   const randomAvatars = assignRandomAvatars(2, seed);
   const names = new Map<number, string>();
 
-  const opponentPlayerId = localPlayerId === 0 ? 1 : 0;
   const opponentName = knownOpponentName ?? randomAvatars[1]?.name ?? "Opponent";
   names.set(localPlayerId, "You");
   names.set(opponentPlayerId, opponentName);
 
   const avatarCards = new Map<number, string | undefined>([
     [localPlayerId, randomAvatars[localPlayerId]?.cardName ?? randomAvatars[0]?.cardName],
-    [opponentPlayerId, avatarCardNameForName(opponentName) ?? randomAvatars[opponentPlayerId]?.cardName],
+    [
+      opponentPlayerId,
+      avatarCardNameForName(opponentName) ?? randomAvatars[opponentPlayerId]?.cardName ?? randomAvatars[1]?.cardName,
+    ],
   ]);
   const playerAvatars = new Map<number, PlayerAvatarIdentity>();
   for (const [playerId, cardName] of avatarCards) {

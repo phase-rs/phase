@@ -167,6 +167,22 @@ export interface StartReadiness {
 export interface HostOffers {
   replace_seats: number[];
   override_matches: string[];
+  /**
+   * Every result the host may record now for each pairing in
+   * `override_matches`, in the same order; absent on an offer an earlier
+   * build saved.
+   */
+  override_results?: OverrideOffer[];
+  /** The round the host's advance would open, present exactly when the server takes one now. */
+  advance_round?: number;
+}
+
+/** One pairing the host may record a result for, with every winner the server takes for it now. */
+// @sync-with: crates/server-core/src/protocol.rs `OverrideOffer`
+export interface OverrideOffer {
+  match_id: string;
+  /** Each winning seat the server takes; `null` is a draw. */
+  winner_seats: (number | null)[];
 }
 
 /** What the server publishes beside a native seat's view: the start readiness, and the host's offers on the host's seat alone. */
@@ -192,6 +208,7 @@ export type DraftCommandResult =
       view: DraftPlayerView;
       readings?: NativeDraftReadings;
       stream_generation?: number;
+      server_now_ms?: number;
     };
   }
   | {
@@ -201,11 +218,17 @@ export type DraftCommandResult =
       readings?: NativeDraftReadings;
       stream_generation?: number;
       pending_command?: PendingCommandOutcome;
+      server_now_ms?: number;
     };
   }
   | {
     type: "Applied";
-    data: { prompt_id: FifoPromptId | null; view: DraftPlayerView; readings?: NativeDraftReadings };
+    data: {
+      prompt_id: FifoPromptId | null;
+      view: DraftPlayerView;
+      readings?: NativeDraftReadings;
+      server_now_ms?: number;
+    };
   };
 
 /** Why a native draft command was refused (`DraftCommandRefused.refusal`). */
@@ -324,6 +347,8 @@ export type ServerDraftAdapterEvent =
     matchId: string;
     fullKey: FullSessionKey;
     yourPlayer: PlayerId;
+    /** The opponent's player in the Full game, as the server assigned it. */
+    opponentPlayer: PlayerId;
     round: number;
     opponentName: string;
     gameCode: string;
@@ -517,10 +542,24 @@ function admitNativeDraftView(raw: DraftPlayerView, seat: number | null): Native
   return admission.ok ? { ok: true, view: structuredClone(raw) } : admission;
 }
 
+/** Whether a received value is a non-negative integer: a seat index, a round or a clock reading. */
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 /** Whether a received value is a list of seat indexes. */
 function isSeatIndexList(value: unknown): value is number[] {
-  return Array.isArray(value)
-    && value.every((seat) => typeof seat === "number" && Number.isSafeInteger(seat) && seat >= 0);
+  return Array.isArray(value) && value.every(isNonNegativeInteger);
+}
+
+/** Whether a received value lists the results the host may record: each pairing's winners, `null` a draw. */
+function isOverrideOfferList(value: unknown): value is OverrideOffer[] {
+  return Array.isArray(value) && value.every((offer: unknown) => {
+    if (typeof offer !== "object" || offer === null) return false;
+    const { match_id: matchId, winner_seats: winners } = offer as { match_id?: unknown; winner_seats?: unknown };
+    return typeof matchId === "string" && Array.isArray(winners)
+      && winners.every((seat) => seat === null || isNonNegativeInteger(seat));
+  });
 }
 
 /** Whether a received value is one of the server's start answers. */
@@ -543,15 +582,32 @@ function admitNativeDraftReadings(raw: unknown): NativeDraftReadings | null {
   const readiness: StartReadiness = { filled_seats: [...filled], start: admission };
   if (offers === undefined) return { start: readiness };
   if (typeof offers !== "object" || offers === null) return null;
-  const { replace_seats: replace, override_matches: overrides } = offers as {
+  const {
+    replace_seats: replace,
+    override_matches: overrides,
+    override_results: results,
+    advance_round: advance,
+  } = offers as {
     replace_seats?: unknown;
     override_matches?: unknown;
+    override_results?: unknown;
+    advance_round?: unknown;
   };
   if (!isSeatIndexList(replace) || !Array.isArray(overrides)
-    || !overrides.every((matchId) => typeof matchId === "string")) {
+    || !overrides.every((matchId) => typeof matchId === "string")
+    || (results !== undefined && !isOverrideOfferList(results))
+    || (advance !== undefined && !isNonNegativeInteger(advance))) {
     return null;
   }
-  return { start: readiness, host_offers: { replace_seats: [...replace], override_matches: [...overrides] } };
+  const hostOffers: HostOffers = { replace_seats: [...replace], override_matches: [...overrides] };
+  if (results !== undefined) {
+    hostOffers.override_results = results.map(({ match_id, winner_seats }) => ({
+      match_id,
+      winner_seats: [...winner_seats],
+    }));
+  }
+  if (advance !== undefined) hostOffers.advance_round = advance;
+  return { start: readiness, host_offers: hostOffers };
 }
 
 /** Whether the seat attachment that admitted a view has ended. */
@@ -559,10 +615,27 @@ interface NativeSeatAttachment {
   ended: boolean;
 }
 
-/** Each admitted view's one clone, with the readings it arrived with and the attachment that admitted it. */
+/**
+ * The server's clock reading a carrier held beside its view (`server_now_ms`,
+ * in the domain of the view's deadlines), with the device's monotonic clock
+ * (`performance.now()`) when the view was admitted.
+ */
+interface NativeDraftServerClock {
+  readonly serverNowMs: number;
+  readonly receivedAtMs: number;
+}
+
+/**
+ * Each admitted view's one clone, with the readings and the server clock
+ * reading it arrived with, and the attachment that admitted it.
+ */
 const admittedViews = new WeakMap<
   DraftPlayerView,
-  { readonly readings: NativeDraftReadings | null; readonly attachment: NativeSeatAttachment }
+  {
+    readonly readings: NativeDraftReadings | null;
+    readonly clock: NativeDraftServerClock | null;
+    readonly attachment: NativeSeatAttachment;
+  }
 >();
 
 /**
@@ -585,19 +658,40 @@ export function nativeDraftAttachmentEnded(view: DraftPlayerView): boolean {
 }
 
 /**
+ * The server's clock now, estimated for `view`: the reading the server sent
+ * beside it plus the device's monotonic time elapsed since it arrived
+ * (`monotonicNowMs` is a `performance.now()` reading), so a skewed wall clock
+ * never moves it. Null when `view` arrived with no reading: a P2P view, a
+ * native view from a server that sends none, or a clone this route did not
+ * admit. The reading outlives its attachment, since the server's clock does
+ * not depend on the socket.
+ */
+export function nativeDraftServerNowMs(view: DraftPlayerView, monotonicNowMs: number): number | null {
+  const clock = admittedViews.get(view)?.clock ?? null;
+  if (clock === null) return null;
+  return clock.serverNowMs + Math.max(0, monotonicNowMs - clock.receivedAtMs);
+}
+
+/**
  * A carrier's view through the route's one door (`admitNativeDraftView`),
- * recorded with the readings it arrived with and the attachment that admitted
- * it. A refused view has no clone, so nothing is recorded for it.
+ * recorded with the readings and the server clock reading it arrived with,
+ * and the attachment that admitted it. A reading that is not a non-negative
+ * integer records no clock. A refused view has no clone, so nothing is
+ * recorded for it.
  */
 function admitNativeDraftPublication(
   rawView: DraftPlayerView,
   rawReadings: unknown,
+  rawServerNowMs: unknown,
   seat: number | null,
   attachment: NativeSeatAttachment,
 ): NativeViewAdmission {
   const admission = admitNativeDraftView(rawView, seat);
   if (!admission.ok) return admission;
-  admittedViews.set(admission.view, { readings: admitNativeDraftReadings(rawReadings), attachment });
+  const clock = isNonNegativeInteger(rawServerNowMs)
+    ? { serverNowMs: rawServerNowMs, receivedAtMs: performance.now() }
+    : null;
+  admittedViews.set(admission.view, { readings: admitNativeDraftReadings(rawReadings), clock, attachment });
   return admission;
 }
 
@@ -691,7 +785,7 @@ export interface ServerDraftAdapterOptions {
  * `DraftCommandRefused` that carries that id, on the socket the command was
  * written on, and only with the result kind the command expects; a `Select`
  * settles only on an `Applied` echoing its prompt. An unsolicited
- * `DraftStateUpdate`, a peer's broadcast, an `Error`, another socket's frame
+ * `DraftStateUpdate`, a peer's broadcast, an `Error`, a `RequestRejected`, another socket's frame
  * or another command's result settles nothing, and a result no pending
  * command owns changes nothing. Every view a result or update carries is
  * admitted (`admitNativeDraftView`) before any effect, and the display only
@@ -1569,7 +1663,9 @@ export class ServerDraftAdapter implements EngineAdapter {
       if (this.draftActionCommand === command) this.settleDraftAction(commandSaveError());
       return;
     }
-    if (saved === "saved" && this.seatStream.kind === "granted") {
+    // Only the seat that saved it asks about it: another seat's attachment
+    // never carries it, while the same seat keeps it across a newer grant.
+    if (saved === "saved" && this.seatStream.kind === "granted" && this.holdsCommandSeat(saving)) {
       this.seatStream = { ...this.seatStream, unanswered: saving };
     }
     // A close, a dispose or another settlement already answered the caller.
@@ -1597,6 +1693,14 @@ export class ServerDraftAdapter implements EngineAdapter {
     if (failure === null) return;
     this.settleDraftAction(new AdapterError("WS_CLOSED", "Failed to send draft action", true));
     this.emit({ type: "error", message: failure });
+  }
+
+  /** Whether `seat` is the seat this adapter holds now: its endpoint, draft, seat index and token. */
+  private holdsCommandSeat(seat: NativeDraftCommandSeat): boolean {
+    return seat.endpoint === this.commandEndpoint
+      && seat.draftCode === this.draftCode
+      && seat.seatIndex === this.seatIndex
+      && seat.playerToken === this.draftToken;
   }
 
   /**
@@ -1820,7 +1924,13 @@ export class ServerDraftAdapter implements EngineAdapter {
           return;
         }
         const seat = result.type === "Joined" ? result.data.seat_index : this.seatIndex;
-        const admission = admitNativeDraftPublication(result.data.view, result.data.readings, seat, this.seatAttachment);
+        const admission = admitNativeDraftPublication(
+          result.data.view,
+          result.data.readings,
+          result.data.server_now_ms,
+          seat,
+          this.seatAttachment,
+        );
         if (!admission.ok) {
           this.refuseView(admission.error, sourceSocket, owner);
           return;
@@ -1832,7 +1942,8 @@ export class ServerDraftAdapter implements EngineAdapter {
           : null;
         const outcome = asked !== null && result.type === "Reconnected" ? result.data.pending_command ?? null : null;
         // Its original result, when it answers the prompt the command did, is
-        // admitted and displayed as any view is.
+        // admitted and displayed as any view is, with the reattach's clock
+        // reading, which the server took when it sent both.
         let recovered: DraftPlayerView | null = null;
         let refusedRecovery: Draft27CompatibilityError | null = null;
         if (asked !== null && outcome?.type === "Committed"
@@ -1840,6 +1951,7 @@ export class ServerDraftAdapter implements EngineAdapter {
           const recovery = admitNativeDraftPublication(
             outcome.data.view,
             outcome.data.readings,
+            result.data.server_now_ms,
             seat,
             this.seatAttachment,
           );
@@ -2672,8 +2784,14 @@ export class ServerDraftAdapter implements EngineAdapter {
         // Unsolicited: the pod's fan-out after a change, or the view that
         // follows a refused match attachment. It settles no command, and is
         // announced only when it became the displayed view.
-        const data = msg.data as { view: DraftPlayerView; readings?: unknown };
-        const admission = admitNativeDraftPublication(data.view, data.readings, this.seatIndex, this.seatAttachment);
+        const data = msg.data as { view: DraftPlayerView; readings?: unknown; server_now_ms?: unknown };
+        const admission = admitNativeDraftPublication(
+          data.view,
+          data.readings,
+          data.server_now_ms,
+          this.seatIndex,
+          this.seatAttachment,
+        );
         if (!admission.ok) {
           this.refuseView(admission.error, sourceSocket, null);
           break;
@@ -2696,11 +2814,18 @@ export class ServerDraftAdapter implements EngineAdapter {
           player_token: string;
           your_player: PlayerId;
           opponent_name: string;
+          opponent_player?: unknown;
         };
+        // The opponent's game player is part of the match's identity: the
+        // presenter seats the opponent by it, so a frame without a valid one
+        // is refused as one without its Full session key is.
+        const opponentPlayer = data.opponent_player;
         if (
           !data.full_key
           || data.full_key.game_code !== data.game_code
           || data.full_key.generation < 1
+          || !isNonNegativeInteger(opponentPlayer)
+          || opponentPlayer === data.your_player
         ) {
           this.emit({
             type: "error",
@@ -2780,6 +2905,7 @@ export class ServerDraftAdapter implements EngineAdapter {
               matchId: data.match_id,
               fullKey: data.full_key,
               yourPlayer: data.your_player,
+              opponentPlayer,
               round: data.round,
               opponentName: data.opponent_name,
               gameCode: data.game_code,
@@ -3133,6 +3259,16 @@ export class ServerDraftAdapter implements EngineAdapter {
         // draft host, so it settles none and is only surfaced.
         const data = msg.data as { message: string };
         this.emit({ type: "error", message: data.message });
+        break;
+      }
+
+      case "RequestRejected": {
+        // The refusal of a match attachment, sent after the reattach's own
+        // `Reconnected`, which already settled the reattach and granted the
+        // seat's stream. It settles nothing and is only surfaced, in the
+        // server's words; a reason that is not text surfaces nothing.
+        const { reason } = (msg.data ?? {}) as { reason?: unknown };
+        if (typeof reason === "string") this.emit({ type: "error", message: reason });
         break;
       }
     }
