@@ -460,7 +460,8 @@ pub fn handle_submit_sideboard(
             "Main deck has {submitted_main_total} cards (minimum {min_main_deck_size})"
         ));
     }
-    // CR 100.4a: a constructed sideboard holds at most fifteen cards (the format's cap).
+    // CR 100.4a: the sideboard cap is per-format (fifteen cards in constructed play). Counts
+    // are client-supplied: an overflowing total is refused, never wrapped.
     let submitted_sideboard_total = checked_count_total(sideboard.iter().map(|card| card.count))
         .ok_or_else(|| "Sideboard card count overflows".to_string())?;
     if let Some(max) = max_sideboard_size {
