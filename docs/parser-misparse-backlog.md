@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4370
-- **Total card appearances across root causes:** 4400 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4369
+- **Total card appearances across root causes:** 4399 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -77,7 +77,7 @@ per-player target announcement.
 | 4 | Conjoined / chained second effect clause dropped | 374 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
 | 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 312 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 221 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
-| 7 | Wrong / dropped zone parameters on zone-change effect | 201 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
+| 7 | Wrong / dropped zone parameters on zone-change effect | 200 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
 | 8 | Additional / alternative casting cost dropped | 204 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
 | 9 | Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed) | 173 | oracle parser ControllerRef binding — resolve scoped/defending/iterated player refs instead of defaulting to You |
 | 10 | Trigger event/mode unrecognized → Unknown | 161 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2326/4403 ≈ 52.8% of all misparse appearances; the top 10 cover 3286/4403 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The top **5** root causes cover 2326/4402 ≈ 52.8% of all misparse appearances; the top 10 cover 3285/4402 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -2719,7 +2719,7 @@ per-player target announcement.
 
 </details>
 
-### 7. Wrong / dropped zone parameters on zone-change effect  (201 cards)
+### 7. Wrong / dropped zone parameters on zone-change effect  (200 cards)
 
 **Signature.** ChangeZone/ChangeZoneAll/Dig uses the wrong origin/destination zone, drops a count, inverts hand↔library, defaults origin to Exile, or omits a graveyard/owner-library routing.
 
@@ -2833,7 +2833,6 @@ per-player target announcement.
 - Merchant of Many Hats
 - Merfolk Wayfinder
 - Mikey & Don, Party Planners
-- Mission Briefing
 - Moment of Truth
 - Moonlight Bargain
 - Moonring Mirror
