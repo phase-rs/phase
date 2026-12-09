@@ -1,12 +1,14 @@
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::game::visibility::filter_state_for_viewer;
+use engine::types::ability::{AbilityDefinition, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -157,6 +159,145 @@ fn reunion_rechecks_live_graveyard_cda_before_return_or_self_exile() {
     assert_complete(&runner);
 }
 
+fn assert_concealed_pt(runner: &GameRunner, card: ObjectId) {
+    let view = filter_state_for_viewer(runner.state(), P1);
+    let snapshot = serde_json::to_value(&view).unwrap();
+    let id = card.0.to_string();
+    let object = snapshot["objects"].get(&id).expect("projected card");
+    for field in [
+        "power",
+        "toughness",
+        "layer_base_power",
+        "layer_base_toughness",
+    ] {
+        assert!(object[field].is_null(), "projected {field} for card {id}");
+    }
+    assert!(snapshot["attribution"].get(&id).is_none());
+}
+
+#[test]
+fn hidden_zones_do_not_materialize_or_publish_pt_cdas() {
+    let mut setup = scenario(&[(ManaType::Black, 1)]);
+    let in_hand = hand(&mut setup, "Tarmogoyf");
+    let in_library = setup.add_real_card(P0, "Tarmogoyf", Zone::Library, fixture());
+    let in_graveyard = grave(&mut setup, "Tarmogoyf");
+    grave(&mut setup, "Forest");
+    let ritual = hand(&mut setup, "Dark Ritual");
+    let mut runner = setup.build();
+    runner.cast(ritual).resolve();
+    assert_zone(&runner, ritual, Zone::Graveyard);
+    assert_complete(&runner);
+
+    // The same layer refresh sees land, creature and instant in the graveyard.
+    let public = &runner.state().objects[&in_graveyard];
+    assert_eq!((public.power, public.toughness), (Some(3), Some(4)));
+    for (card, zone) in [(in_hand, Zone::Hand), (in_library, Zone::Library)] {
+        assert_zone(&runner, card, zone);
+        let object = &runner.state().objects[&card];
+        assert_eq!(
+            (object.power, object.toughness),
+            (object.base_power, object.base_toughness)
+        );
+        assert!(!runner.state().attribution.contains_key(&card));
+        assert_concealed_pt(&runner, card);
+    }
+}
+
+#[test]
+fn courier_exile_does_not_materialize_face_down_pt_cda() {
+    let mut setup = scenario(&[]);
+    setup.add_basic_land(P0, ManaColor::Black);
+    let courier = setup.add_real_card(P0, "Bomat Courier", Zone::Battlefield, fixture());
+    let goyf = setup.add_real_card(P0, "Tarmogoyf", Zone::Library, fixture());
+    let ritual = hand(&mut setup, "Dark Ritual");
+    grave(&mut setup, "Forest");
+    let mut runner = setup.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(courier, AttackTarget::Player(P1))])
+        .unwrap();
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    assert_zone(&runner, goyf, Zone::Exile);
+    assert!(runner.state().objects[&goyf].face_down);
+    runner.cast(ritual).resolve();
+    assert_zone(&runner, ritual, Zone::Graveyard);
+    assert_complete(&runner);
+
+    let object = &runner.state().objects[&goyf];
+    assert_eq!(
+        (object.power, object.toughness),
+        (object.base_power, object.base_toughness)
+    );
+    assert!(!runner.state().attribution.contains_key(&goyf));
+    assert_concealed_pt(&runner, goyf);
+}
+
+#[test]
+fn face_up_exile_keeps_pt_cda_live() {
+    let mut setup = scenario(&[(ManaType::White, 4)]);
+    grave(&mut setup, "Forest");
+    let goyf = setup.add_real_card(P0, "Tarmogoyf", Zone::Battlefield, fixture());
+    let swords = hand(&mut setup, "Swords to Plowshares");
+    let patch_up = hand(&mut setup, "Patch Up");
+    let mut runner = setup.build();
+
+    runner.cast(swords).target_object(goyf).resolve();
+    assert_zone(&runner, goyf, Zone::Exile);
+    assert!(!runner.state().objects[&goyf].face_down);
+    let object = &runner.state().objects[&goyf];
+    assert_eq!((object.power, object.toughness), (Some(2), Some(3)));
+    // Patch Up can return zero cards and adds sorcery to the graveyard.
+    runner.cast(patch_up).resolve();
+    assert_zone(&runner, patch_up, Zone::Graveyard);
+    let object = &runner.state().objects[&goyf];
+    assert_eq!((object.power, object.toughness), (Some(3), Some(4)));
+    assert_complete(&runner);
+}
+
+#[test]
+fn legacy_total_mana_value_rejects_over_cap_targets() {
+    let mut setup = scenario(&[(ManaType::White, 3)]);
+    let face = fixture().get_face_by_name("Patch Up").unwrap();
+    let mut wire = serde_json::to_value(&face.abilities[0]).unwrap();
+    wire["target_constraints"] = serde_json::json!([{
+        "type": "TotalManaValue", "comparator": "LE", "value": {"type": "Fixed", "value": 3}
+    }]);
+    let ability: AbilityDefinition = serde_json::from_value(wire).unwrap();
+    let patch_up = setup
+        .add_spell_to_hand(P0, "Patch Up", false)
+        .with_mana_cost(face.mana_cost.clone())
+        .with_ability_definition(ability)
+        .id();
+    let first_bear = grave(&mut setup, "Grizzly Bears");
+    let ornithopter = grave(&mut setup, "Ornithopter of Paradise");
+    let elves = grave(&mut setup, "Llanowar Elves");
+    let mut runner = setup.build();
+
+    begin_cast(&mut runner, patch_up);
+    assert!(offered_targets(&runner).contains(&TargetRef::Object(ornithopter)));
+    runner.act(choose(first_bear)).unwrap();
+    // The pair has power 2 and mana value 4. Only the latter exceeds the cap.
+    assert!(runner.act(choose(ornithopter)).is_err());
+    assert!(offered_targets(&runner).contains(&TargetRef::Object(elves)));
+    runner.act(choose(elves)).unwrap();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget { target: None })
+            .unwrap();
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    assert_zone(&runner, first_bear, Zone::Battlefield);
+    assert_zone(&runner, elves, Zone::Battlefield);
+    assert_zone(&runner, ornithopter, Zone::Graveyard);
+    assert_complete(&runner);
+}
+
 #[test]
 fn agadeem_uses_announced_x_for_distinct_creature_mana_values() {
     let mut setup = scenario(&[(ManaType::Black, 6)]);
@@ -254,6 +395,10 @@ fn eerie_chooses_on_resolution_and_returns_the_set_together() {
         assert!(forests.iter().all(|forest| cards.contains(forest)));
         assert!(!cards.contains(&bolt));
 
+        // The bounded enumerator only sees the first 12 prompt entries.
+        assert!(cards[..12].iter().all(|card| forests.contains(card)));
+        let singleton_beyond_cap = cards[12];
+
         // CR 201.2b: a same-name pair is illegal even though each card is offered.
         assert!(runner
             .act(GameAction::SelectCards {
@@ -270,11 +415,9 @@ fn eerie_chooses_on_resolution_and_returns_the_set_together() {
                 if cards.len() == 3 && cards.contains(&warden) && cards.contains(&bear)
                     && cards.iter().any(|id| forests.contains(id))
         )));
-        for &forest in &forests[..2] {
-            assert!(offered.iter().any(|action| matches!(
-                action, GameAction::SelectCards { cards } if cards.as_slice() == [forest]
-            )));
-        }
+        assert!(offered.iter().any(|action| matches!(
+            action, GameAction::SelectCards { cards } if cards.as_slice() == [singleton_beyond_cap]
+        )));
         runner
             .act(GameAction::SelectCards {
                 cards: if choose_empty {

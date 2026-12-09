@@ -173,9 +173,9 @@ fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Opt
 /// 4. its layer is one the remote-recipient bookkeeping restores
 ///    (`layer_restored_on_remote_objects`), so what is written can be undone;
 ///    Layer 6 stays on demand (`off_zone_characteristics`);
-/// 5. the source is off the battlefield and
-/// 6. is a member of the zone it claims (a `Zone::Stack` object needs a real
-///    stack entry).
+/// 5. the source is off the battlefield and is a member of the zone it claims
+///    (a `Zone::Stack` object needs a real spell entry);
+/// 6. for a CDA, the source is face up in a public zone.
 ///
 /// Admission (`static_functions_in_zone`) already happened when the effect was
 /// gathered, and the effect's condition is evaluated by the ordinary apply path.
@@ -190,9 +190,14 @@ fn declared_zone_self_static_candidates(
     {
         return None;
     }
-    let zone = state.objects.get(&effect.source_id)?.zone;
+    let source = state.objects.get(&effect.source_id)?;
+    let zone = source.zone;
     if effect.characteristic_defining {
-        if effect.layer != Layer::CharDef {
+        // CR 208.2a + CR 604.3 + CR 613.4a: P/T CDAs function in all zones.
+        // This eager projection is limited to public zones (CR 400.2):
+        // graveyard, face-up exile, command, and face-up spells on the stack.
+        // CR 406.3a: Face-down exiled cards have no characteristics.
+        if effect.layer != Layer::CharDef || !zone.is_public() || source.face_down {
             return None;
         }
         if zone == Zone::Stack {
@@ -209,8 +214,6 @@ fn declared_zone_self_static_candidates(
                 })
                 .then(|| vec![effect.source_id]);
         }
-        // CR 604.3 + CR 613.4a: the same P/T layer also materializes
-        // the CDA on its card in off-battlefield zones.
     }
     if zone == Zone::Battlefield || !zone_cache.zone_contains(state, zone, effect.source_id) {
         return None;
