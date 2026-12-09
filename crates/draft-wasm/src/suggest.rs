@@ -349,11 +349,12 @@ fn find_best_colors<'a>(
 ) -> Vec<&'a str> {
     match card_db {
         // Without a database: every card gets the uniform fallback quality (1.0)
-        // plus a rarity prior. The prior is zero for commons, so a pool of only
-        // commons would give every colour exactly the same f64 sum (1.0 per card)
-        // and floating-point addition order could make those sums diverge in the
-        // last bit. Accumulate in fixed-point integers so the total is
-        // order-independent and the color-key tie-break is stable.
+        // plus a rarity prior. Commons add exactly 1.0, so their totals are exact
+        // card counts, but the fractional rarity weights (for example 0.4 for an
+        // uncommon) make mixed-rarity f64 sums depend on addition order, which
+        // can split two equal totals in the last bit. Accumulate in fixed-point
+        // integers so the total is order-independent and the color-key
+        // tie-break is stable.
         None => {
             const SCORE_SCALE: f64 = 1_000_000.0;
             let mut color_scores: HashMap<&str, i64> = HashMap::new();
@@ -1045,12 +1046,7 @@ mod tests {
             ));
         }
         for i in 0..3 {
-            let mut uc = instance(
-                &format!("Red Uncommon {i}"),
-                &["R"],
-                3,
-                "Creature — Shaman",
-            );
+            let mut uc = instance(&format!("Red Uncommon {i}"), &["R"], 3, "Creature — Shaman");
             uc.rarity = "uncommon".to_string();
             pool.push(uc);
         }
