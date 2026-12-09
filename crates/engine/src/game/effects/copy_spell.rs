@@ -4693,6 +4693,7 @@ mod tests {
         );
         original.cost_paid_object = Some(CostPaidObjectSnapshot {
             resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Sacrifice".to_string(),

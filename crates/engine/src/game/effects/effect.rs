@@ -2712,6 +2712,7 @@ mod tests {
         );
         let snapshot = crate::types::ability::CostPaidObjectSnapshot {
             resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: army,
             lki: state.objects[&army].snapshot_public_characteristics(),
             incarnation: 0,
@@ -2775,6 +2776,7 @@ mod tests {
         );
         let snapshot = crate::types::ability::CostPaidObjectSnapshot {
             resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: paid,
             lki: state.objects[&paid].snapshot_public_characteristics(),
             incarnation: 0,
@@ -2858,6 +2860,7 @@ mod tests {
         if with_cost {
             ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
                 resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: competing,
                 lki: state.objects[&competing].snapshot_public_characteristics(),
                 incarnation: 0,

@@ -11738,6 +11738,7 @@ mod tests {
             .push(DeferredSpellSacrifice::Selected {
                 instance: None,
                 payment_start: None,
+                origin: Default::default(),
                 object_id: reserved,
                 filter: TargetFilter::Typed(TypedFilter::permanent()),
             });
@@ -18053,6 +18054,7 @@ mod tests {
         paid.mana_cost = crate::types::mana::ManaCost::generic(5);
         ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
             resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: paid.id,
             lki: paid.snapshot_for_mana_spent(),
             incarnation: 0,

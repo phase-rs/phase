@@ -10058,6 +10058,8 @@ mod tests {
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
+            object_cost_origin: Default::default(),
+            deferred_discard_origin: Default::default(),
             additional_cost_source: crate::types::game_state::SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -14831,6 +14833,7 @@ mod tests {
         pending.chosen_exiled = vec![hidden];
         pending.cost_paid_object = Some(CostPaidObjectSnapshot {
             resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: hidden,
             lki: state.objects[&hidden].snapshot_for_mana_spent(),
             incarnation: 0,

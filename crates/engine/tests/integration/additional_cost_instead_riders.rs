@@ -613,6 +613,153 @@ fn retrace_keeps_the_chosen_or_revealed_cost_object() {
 }
 
 #[test]
+fn retrace_nasty_end_draws_for_the_printed_sacrifice() {
+    assert_retraced_sacrifice_spell(
+        "Nasty End",
+        ManaColor::Black,
+        2,
+        [
+            ("Isamaru, Hound of Konda", "Hill Giant", 3),
+            ("Hill Giant", "Isamaru, Hound of Konda", 2),
+        ],
+        0,
+    );
+}
+
+#[test]
+fn retrace_splitting_the_powerstone_draws_for_the_printed_sacrifice() {
+    assert_retraced_sacrifice_spell(
+        "Splitting the Powerstone",
+        ManaColor::Blue,
+        3,
+        [
+            ("Hope of Ghirapur", "Ornithopter", 1),
+            ("Ornithopter", "Hope of Ghirapur", 0),
+        ],
+        2,
+    );
+}
+
+fn assert_retraced_sacrifice_spell(
+    name: &str,
+    mana: ManaColor,
+    lands: usize,
+    cases: [(&str, &str, usize); 2],
+    expected_powerstones: usize,
+) {
+    let db = crate::support::shared_card_db().expect("integration fixture");
+    let oracle = db
+        .get_face_by_name("Wrenn and Six")
+        .unwrap()
+        .oracle_text
+        .as_deref()
+        .unwrap();
+    for (victim, decoy, expected_draws) in cases {
+        let mut scenario = setup();
+        let wrenn = scenario
+            .add_planeswalker_from_oracle(P0, "Wrenn and Six", "Wrenn", 7, oracle)
+            .id();
+        let spell = card(&mut scenario, P0, name, Zone::Graveyard);
+        let sacrificed = card(&mut scenario, P0, victim, Zone::Battlefield);
+        let kept = card(&mut scenario, P0, decoy, Zone::Battlefield);
+        let discarded = card(&mut scenario, P0, "Forest", Zone::Hand);
+        let kept_land = card(&mut scenario, P0, "Forest", Zone::Hand);
+        for _ in 0..lands {
+            scenario.add_basic_land(P0, mana);
+        }
+
+        let mut runner = scenario.build();
+        let ultimate = runner.state().objects[&wrenn]
+            .abilities
+            .iter()
+            .position(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -7 })))
+            .expect("Wrenn and Six's emblem ability");
+        runner.activate(wrenn, ultimate).resolve();
+        assert_priority(&runner);
+        assert!(runner.state().stack.is_empty());
+        assert!(runner.state().command_zone.iter().any(|id| {
+            let object = &runner.state().objects[id];
+            object.is_emblem && object.controller == P0
+        }));
+
+        cast(&mut runner, spell, vec![]);
+        let mut selected_sacrifice = false;
+        let mut selected_discard = false;
+        for _ in 0..2 {
+            let WaitingFor::PayCost {
+                player: P0,
+                kind,
+                choices,
+                count: 1,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!(
+                    "{name}: expected sacrifice or discard, got {:?}",
+                    runner.state().waiting_for
+                );
+            };
+            let paid = match kind {
+                PayCostKind::Sacrifice => {
+                    assert!(
+                        !selected_sacrifice
+                            && choices.contains(&sacrificed)
+                            && choices.contains(&kept)
+                    );
+                    selected_sacrifice = true;
+                    sacrificed
+                }
+                PayCostKind::Discard => {
+                    assert!(
+                        !selected_discard
+                            && choices.contains(&discarded)
+                            && choices.contains(&kept_land)
+                    );
+                    selected_discard = true;
+                    discarded
+                }
+                other => panic!("{name}: unexpected cost {other:?}"),
+            };
+            runner
+                .act(GameAction::SelectCards { cards: vec![paid] })
+                .unwrap();
+        }
+        assert!(selected_sacrifice && selected_discard);
+        assert_priority(&runner);
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+        for paid in [sacrificed, discarded] {
+            assert_eq!(runner.state().objects[&paid].zone, Zone::Graveyard);
+        }
+        assert_eq!(runner.state().objects[&kept].zone, Zone::Battlefield);
+        assert_eq!(runner.state().players[0].hand.len(), 1);
+        assert!(runner.state().players[0].hand.contains(&kept_land));
+
+        runner.resolve_top();
+        assert_priority(&runner);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            1 + expected_draws,
+            "{name}, sacrificed {victim}"
+        );
+        let powerstones: Vec<_> = runner
+            .state()
+            .objects
+            .values()
+            .filter(|object| {
+                object.zone == Zone::Battlefield && object.is_token && object.name == "Powerstone"
+            })
+            .collect();
+        assert_eq!(powerstones.len(), expected_powerstones);
+        assert!(powerstones
+            .iter()
+            .all(|token| token.controller == P0 && token.tapped));
+    }
+}
+
+#[test]
 fn paying_casualty_does_not_enable_the_declined_behold_rider() {
     let mut scenario = setup();
     let fire = card(&mut scenario, P0, "Dragon's Fire", Zone::Hand);

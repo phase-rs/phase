@@ -35492,6 +35492,7 @@ pub mod tests {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
                 resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -35564,6 +35565,7 @@ pub mod tests {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
                 resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -35759,6 +35761,7 @@ pub mod tests {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
                 resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,

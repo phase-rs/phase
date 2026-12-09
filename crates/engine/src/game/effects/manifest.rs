@@ -374,6 +374,7 @@ mod tests {
             make_manifest_ability_for_target(1, TargetFilter::ParentTargetController, vec![]);
         ability.effect_context_object = Some(crate::types::ability::CostPaidObjectSnapshot {
             resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(404),
             lki: crate::types::game_state::LKISnapshot {
                 name: "Exiled Creature".to_string(),

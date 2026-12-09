@@ -11910,6 +11910,7 @@ fn cost_paid_object_resolves_as_put_counter_effect_target() {
     );
     ability.cost_paid_object = Some(CostPaidObjectSnapshot {
         resolution_read_zone: None,
+        cost_origin: Default::default(),
         object_id: recipient,
         lki: snapshot,
         incarnation: 0,

@@ -29816,6 +29816,7 @@ mod tests {
         let mut ability = make_simple_ability(vec![], ObjectId(0));
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
             resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone_id,
             lki: LKISnapshot {
                 name: "Exiled Creature".to_string(),

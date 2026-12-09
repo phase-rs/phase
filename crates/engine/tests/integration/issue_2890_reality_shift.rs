@@ -141,6 +141,7 @@ fn reality_shift_manifest_resolves_via_effect_context_object_snapshot() {
     );
     ability.effect_context_object = Some(CostPaidObjectSnapshot {
         resolution_read_zone: None,
+        cost_origin: Default::default(),
         object_id: ObjectId(404),
         lki: LKISnapshot {
             name: "Exiled Creature".to_string(),
