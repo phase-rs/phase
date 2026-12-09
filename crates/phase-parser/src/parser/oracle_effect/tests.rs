@@ -21506,6 +21506,67 @@ fn assassin_initiate_three_way_keyword_choice_grant_is_generic() {
     assert_eq!(granted, expected);
 }
 
+/// Walking Sponge's "loses your choice of" menu is the removal counterpart to
+/// the direct keyword-grant menu above. The choice is made as the ability
+/// resolves, so each branch removes exactly one keyword from the announced
+/// target; it is not the separate persisted-choice `RemoveChosenKeyword` path.
+#[test]
+fn walking_sponge_three_way_keyword_choice_removal_is_generic() {
+    let def = parse_effect_chain(
+        "Target creature loses your choice of flying, first strike, or trample until end of turn",
+        AbilityKind::Spell,
+    );
+
+    let Effect::TargetOnly {
+        target: TargetFilter::Typed(target),
+    } = &*def.effect
+    else {
+        panic!("expected TargetOnly head, got {:?}", def.effect);
+    };
+    assert_eq!(target.controller, None);
+
+    let choice = def
+        .sub_ability
+        .as_deref()
+        .expect("targeted keyword removal must chain a choice prompt");
+    let Effect::ChooseOneOf {
+        chooser, branches, ..
+    } = &*choice.effect
+    else {
+        panic!("expected ChooseOneOf sub-ability, got {:?}", choice.effect);
+    };
+    assert_eq!(*chooser, PlayerFilter::Controller);
+    assert_eq!(branches.len(), 3);
+
+    for (branch, keyword) in [
+        (&branches[0], Keyword::Flying),
+        (&branches[1], Keyword::FirstStrike),
+        (&branches[2], Keyword::Trample),
+    ] {
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            end_cost: _,
+        } = &*branch.effect
+        else {
+            panic!(
+                "expected keyword GenericEffect branch, got {:?}",
+                branch.effect
+            );
+        };
+        assert_eq!(*duration, Some(Duration::UntilEndOfTurn));
+        assert_eq!(*target, None);
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::ParentTarget)
+        );
+        assert!(static_abilities[0]
+            .modifications
+            .contains(&ContinuousModification::RemoveKeyword { keyword }));
+    }
+}
+
 #[test]
 fn shared_target_tap_or_untap_uses_resolution_choice() {
     let def = parse_effect_chain("Tap or untap target permanent", AbilityKind::Spell);

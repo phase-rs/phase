@@ -4,7 +4,7 @@ Consolidated from 50 per-batch clustering passes over the whole card database. S
 
 - **Canonical root causes:** 29
 - **Distinct cards implicated:** 4365
-- **Total card appearances across root causes:** 4396 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Total card appearances across root causes:** 4395 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -80,7 +80,7 @@ per-player target announcement.
 | 7 | Wrong / dropped zone parameters on zone-change effect | 201 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
 | 8 | Additional / alternative casting cost dropped | 204 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
 | 9 | Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed) | 173 | oracle parser ControllerRef binding — resolve scoped/defending/iterated player refs instead of defaulting to You |
-| 10 | Trigger event/mode unrecognized → Unknown | 161 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
+| 10 | Trigger event/mode unrecognized → Unknown | 160 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
 | 11 | Replacement / prevention / 'instead' effect mis-modeled | 149 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
 | 12 | Modal 'choose one/N' parsed as independent abilities | 129 | oracle.rs modal dispatch — detect 'Choose one —' header, wrap modes in Effect::ChooseOneOf |
 | 13 | State/game-state condition → StaticCondition::Unrecognized | 123 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
@@ -3320,7 +3320,6 @@ per-player target announcement.
 - Visions of Dread
 - Vohar, Vodalian Desecrator
 - Voracious Fell Beast
-- Walking Sponge
 - Wrong Turn
 - Yosei, the Morning Star
 
