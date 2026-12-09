@@ -619,7 +619,7 @@ pub(super) fn prepare_mana_ability_excluding(
             "Activated abilities of this permanent can't be activated (CR 602.5)".to_string(),
         ));
     }
-    if super::casting::is_blocked_by_cant_activate_during(state, player, ability_def) {
+    if super::casting::is_blocked_by_cant_activate_during(state, player, source_id, ability_def) {
         return Err(EngineError::ActionNotAllowed(
             "Activated abilities can't be activated at this time (CR 602.5)".to_string(),
         ));
@@ -1566,9 +1566,9 @@ fn begin_mana_ability_activation(
             "Activated abilities of this permanent can't be activated (CR 602.5)".to_string(),
         ));
     }
-    if super::casting::is_blocked_by_cant_activate_during(state, player, ability_def) {
+    if super::casting::is_blocked_by_cant_activate_during(state, player, source_id, ability_def) {
         return Err(EngineError::ActionNotAllowed(
-            "Activated abilities can't be activated during this turn (CR 602.5 + CR 117.1b)"
+            "Activated abilities can't be activated at this time (CR 602.5 + CR 117.1b)"
                 .to_string(),
         ));
     }
@@ -1822,16 +1822,23 @@ pub(crate) fn mana_choice_prompt(
                 (None, Some(_)) => None,
             }
         }
-        // CR 106.7 + CR 106.1b: Reflecting Pool class — surface the union of
-        // mana types that filter-matching lands could produce, including
-        // `Colorless`. With 0 or 1 options the resolver handles it without a
+        // CR 106.7 + CR 106.1b / CR 105.1: Reflecting Pool / Plaza of Harmony
+        // class (types, `Colorless` included) and Exotic Orchard / Gond Gate
+        // class (colors, never `Colorless`) — surface the union that
+        // filter-matching lands could produce, projected by the clause's
+        // measure. With 0 or 1 options the resolver handles it without a
         // prompt (CR 106.5: empty union → no mana; single option auto-picks).
         // CR 608.2k: the cost-referent form ("the sacrificed land") offers the
         // referent's own could-produce set from the ability's cost-paid snapshot.
-        ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
+        ManaProduction::AnyProduceableBy {
+            measure,
+            land_filter,
+            ..
+        } => {
             let owner = state.objects.get(&source_id).map(|obj| obj.controller)?;
-            let options = super::could_produce::types_for_clause(
+            let options = super::could_produce::options_for_clause(
                 state,
+                *measure,
                 land_filter,
                 owner,
                 source_id,
@@ -1870,32 +1877,6 @@ pub(crate) fn mana_choice_prompt(
                 Some(ManaChoicePrompt::SingleColor {
                     options: identity.iter().map(mana_color_to_type).collect(),
                 })
-            } else {
-                None
-            }
-        }
-        // CR 106.7 (issue #1556): Exotic Orchard class — "add one mana of any
-        // color that a land an opponent controls could produce." Surface the
-        // union of producible colors as a choice; with 0 or 1 option the
-        // resolver handles it without a prompt (CR 106.5: empty union → no mana;
-        // single option auto-picks). Mirrors `AnyTypeProduceableBy`.
-        ManaProduction::OpponentLandColors { .. } => {
-            let owner = state.objects.get(&source_id).map(|obj| obj.controller)?;
-            let options = super::could_produce::census(
-                state,
-                super::could_produce::CouldProducePopulation::OpponentLands { controller: owner },
-                super::could_produce::CouldProduceMeasure::Colors,
-            );
-            // CR 106.5: An ability that would produce mana of an undefined type
-            // produces no mana, so it needs no color choice.
-            let produces_mana = count_ability
-                .map(|ability| {
-                    !super::effects::mana::resolve_mana_types_for_ability(produced, state, ability)
-                        .is_empty()
-                })
-                .unwrap_or(true);
-            if options.len() > 1 && produces_mana {
-                Some(ManaChoicePrompt::SingleColor { options })
             } else {
                 None
             }
@@ -2610,9 +2591,9 @@ pub(crate) fn mana_ability_ready_without_simulation_gated(
     {
         return false;
     }
-    // CR 602.5 + CR 117.1b: CantActivateDuring blocks activation this turn.
+    // CR 602.5 + CR 117.1b: CantActivateDuring blocks activation during this turn/phase.
     if gates.has_cant_activate_during
-        && super::casting::is_blocked_by_cant_activate_during(state, player, ability_def)
+        && super::casting::is_blocked_by_cant_activate_during(state, player, source_id, ability_def)
     {
         return false;
     }
@@ -7553,7 +7534,8 @@ mod tests {
     use crate::types::game_state::{ExileLink, ExileLinkKind, PendingReplacement};
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::mana::{
-        ManaColor, ManaCost, ManaCostShard, ManaRestriction, ManaType, ManaUnit,
+        CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaRestriction, ManaType,
+        ManaUnit,
     };
     use crate::types::proposed_event::{DrawEventStage, ProposedEvent, ReplacementId};
     use crate::types::statics::{CostPaymentProhibition, ProhibitionScope, StaticMode};
@@ -7745,8 +7727,12 @@ mod tests {
                 }),
             );
         }
-        let ability = make_mana_ability(ManaProduction::OpponentLandColors {
+        let ability = make_mana_ability(ManaProduction::AnyProduceableBy {
             count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Colors,
+            land_filter: TargetFilter::Typed(
+                TypedFilter::land().controller(ControllerRef::Opponent),
+            ),
         })
         .player_scope(PlayerFilter::Opponent);
         let mut events = Vec::new();
@@ -11738,6 +11724,7 @@ mod tests {
             .push(DeferredSpellSacrifice::Selected {
                 instance: None,
                 payment_start: None,
+                origin: Default::default(),
                 object_id: reserved,
                 filter: TargetFilter::Typed(TypedFilter::permanent()),
             });
@@ -18052,6 +18039,8 @@ mod tests {
         );
         paid.mana_cost = crate::types::mana::ManaCost::generic(5);
         ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: paid.id,
             lki: paid.snapshot_for_mana_spent(),
             incarnation: 0,

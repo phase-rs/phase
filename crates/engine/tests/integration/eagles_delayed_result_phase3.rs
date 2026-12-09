@@ -617,7 +617,10 @@ fn selected_second_return_uses_its_own_result_key_after_an_earlier_producer() {
         first = *first.sub_ability.expect("return producer");
     }
     let mut second = first.clone();
-    let second_result = second.declares_return_result.expect("second result id");
+    let second_result = second
+        .declares_return_result
+        .expect("second result id")
+        .id();
     second.reads_chosen_group = None;
     second.sub_link = SubAbilityLink::SequentialSibling;
     second.effect = Box::new(Effect::BounceAll {
@@ -631,7 +634,9 @@ fn selected_second_return_uses_its_own_result_key_after_an_earlier_producer() {
         .expect("delayed reader")
         .sub_link = SubAbilityLink::ContinuationStep;
     first.reads_chosen_group = None;
-    first.declares_return_result = Some(ReturnResultId(100));
+    first.declares_return_result = Some(
+        engine::types::ability::InstructionResultDeclaration::ZoneChanges(ReturnResultId(100)),
+    );
     first.effect = Box::new(Effect::BounceAll {
         target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
         destination: None,
@@ -958,7 +963,9 @@ fn nested_repeat_does_not_shadow_an_outer_named_return_result() {
         .take()
         .expect("the delayed reader follows the return");
     let mut inner = outer.clone();
-    inner.declares_return_result = Some(ReturnResultId(100));
+    inner.declares_return_result = Some(
+        engine::types::ability::InstructionResultDeclaration::ZoneChanges(ReturnResultId(100)),
+    );
     inner.repeat_for = Some(QuantityExpr::Fixed { value: 2 });
     inner.effect = Box::new(Effect::BounceAll {
         target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
@@ -1049,7 +1056,9 @@ fn eagles_preserves_printed_delayed_token_and_binds_exact_return() {
     let delayed = delayed.expect("delayed clause reads the result");
     assert_eq!(
         delayed.reads_return_result.as_ref().map(|(id, _)| *id),
-        producer.declares_return_result
+        producer
+            .declares_return_result
+            .map(engine::types::ability::InstructionResultDeclaration::id)
     );
     let Effect::CreateDelayedTrigger {
         condition, effect, ..
@@ -1750,7 +1759,10 @@ fn paused_return_result_restore_rejects_corrupt_authority_before_resume() {
         .return_result_frames
         .get_mut(&occurrence_id)
         .unwrap()
-        .insert(ReturnResultId(u32::MAX), vec![secret_record]);
+        .insert(
+            ReturnResultId(u32::MAX),
+            engine::types::game_state::InstructionResult::ZoneChanges(vec![secret_record]),
+        );
     leak_probe.active_return_result_occurrence = Some(occurrence_id);
     assert!(serde_json::to_string(&leak_probe)
         .expect("private result carrier serializes")
@@ -2389,9 +2401,13 @@ fn interleaved_artifact_return_does_not_feed_creature_result_reader() {
     loop {
         if let Effect::BounceAll { .. } = &*cursor.effect {
             if creature_result.is_none() {
-                creature_result = cursor.declares_return_result;
+                creature_result = cursor
+                    .declares_return_result
+                    .map(engine::types::ability::InstructionResultDeclaration::id);
             } else {
-                artifact_result = cursor.declares_return_result;
+                artifact_result = cursor
+                    .declares_return_result
+                    .map(engine::types::ability::InstructionResultDeclaration::id);
             }
         }
         if cursor.reads_return_result.is_some() {
@@ -2451,7 +2467,7 @@ fn distinct_same_verb_results_survive_an_interleaved_return() {
     let mut readers = Vec::new();
     loop {
         if let Some(id) = node.declares_return_result {
-            producers.push(id);
+            producers.push(id.id());
         }
         if let Some((id, _)) = &node.reads_return_result {
             readers.push(*id);

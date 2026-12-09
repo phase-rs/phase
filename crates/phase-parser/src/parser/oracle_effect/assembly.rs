@@ -1891,6 +1891,7 @@ fn subject_anchored_optional_actor(
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -2038,6 +2039,7 @@ fn subject_anchored_optional_actor(
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -3708,14 +3710,21 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         def.declares_chosen_group = clause_ir.declared_group();
         def.reads_chosen_group = clause_ir.reads_chosen_clause.map(|id| ChosenGroupId(id.0));
         def.target_reads = clause_ir.target_reads;
-        if ir.clauses.iter().any(|reader| {
-            reader
-                .reads_return_result
-                .as_ref()
-                .is_some_and(|(id, _)| *id == clause_ir.id)
-        }) {
-            def.declares_return_result = Some(ReturnResultId(clause_ir.id.0));
-        }
+        use crate::types::ability::{InstructionResultDeclaration, InstructionResultRead};
+        def.declares_return_result = ir.clauses.iter().find_map(|reader| {
+            let (id, spec) = reader.reads_return_result.as_ref()?;
+            (*id == clause_ir.id).then(|| {
+                let id = ReturnResultId(id.0);
+                match spec {
+                    InstructionResultRead::ZoneChanges(_) => {
+                        InstructionResultDeclaration::ZoneChanges(id)
+                    }
+                    InstructionResultRead::Choice { .. } => {
+                        InstructionResultDeclaration::Choice { id }
+                    }
+                }
+            })
+        });
         def.reads_return_result = clause_ir
             .reads_return_result
             .as_ref()
@@ -3957,7 +3966,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // mill/draw body.
         let is_join_forces_pay_any_amount_mana_cost = clause_ir.player_scope
             == Some(PlayerFilter::All)
-            && clause_ir.starting_with == Some(ControllerRef::You)
+            && clause_ir.starting_with == Some(ControllerRef::You.into())
             && matches!(
                 &clause_ir.parsed.effect,
                 Effect::PayCost {

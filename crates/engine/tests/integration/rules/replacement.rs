@@ -309,6 +309,53 @@ fn spelunking_order_can_leave_tapland_untapped() {
     );
 }
 
+/// CR 614.12 + CR 616.1e (#11883): Gond Gate's "Gates you control enter
+/// untapped." competes with a Guildgate's own "This land enters tapped." —
+/// applying the tapped replacement first lets Gond Gate's untap it, so the
+/// Gate enters untapped. The ordering prompt is the reach-guard that both
+/// replacements apply to the entering Gate.
+#[test]
+fn gond_gate_lets_a_gate_that_enters_tapped_enter_untapped() {
+    const GOND_GATE: &str = "Gates you control enter untapped.\n{T}: Add {C}.\n{T}: Add one \
+         mana of any color that a Gate you control could produce.";
+    const BOROS_GUILDGATE: &str = "This land enters tapped.\n{T}: Add {R} or {W}.";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_land(P0, "Gond Gate")
+        .with_subtypes(vec!["Gate"])
+        .from_oracle_text(GOND_GATE);
+    let land_id = scenario
+        .add_land_to_hand(P0, "Boros Guildgate")
+        .with_subtypes(vec!["Gate"])
+        .from_oracle_text(BOROS_GUILDGATE)
+        .id();
+
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&land_id].card_id;
+
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land_id,
+            card_id,
+        })
+        .expect("play land should succeed");
+    let tapland_first = replacement_choice_index(&runner, "Enters tapped");
+    runner
+        .act(GameAction::ChooseReplacement {
+            index: tapland_first,
+        })
+        .expect("replacement choice should resolve");
+
+    let obj = &runner.state().objects[&land_id];
+    assert_eq!(obj.zone, Zone::Battlefield);
+    assert!(
+        !obj.tapped,
+        "Gond Gate's untap replacement applies after the Gate's own tapped one"
+    );
+}
+
 #[test]
 fn archelos_untapped_makes_other_taplands_enter_untapped() {
     let mut scenario = GameScenario::new();

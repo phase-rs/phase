@@ -761,6 +761,7 @@ impl EventObjectSnapshot {
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledCardByIndex { .. }
             | TargetFilter::TriggeringSource
@@ -1012,6 +1013,156 @@ impl EventObjectSnapshot {
     }
 }
 
+/// Display tier of a life total against its starting total: above half, above a
+/// quarter, else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifeTier {
+    High,
+    Mid,
+    Low,
+}
+
+/// Further multiples of the starting total a life bar can show (2x through 10x).
+pub const MAX_LIFE_BAR_LAYERS: u8 = 9;
+
+/// The numbers a life bar is drawn from, in life points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LifeBarView {
+    /// The denominator, always positive.
+    pub starting: i32,
+    /// The part of the total within the starting total: `0..=starting`.
+    pub filled: i32,
+    /// `0` at or below the starting total, `1` for 2x, capped at
+    /// [`MAX_LIFE_BAR_LAYERS`].
+    pub layer: u8,
+    /// The filled part of the current layer, `0` when `layer` is `0`.
+    pub layer_filled: i32,
+    /// Life above the starting total, `0` at or below it.
+    pub surplus: i32,
+}
+
+/// A life total measured against its starting life total, for display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LifeProjection {
+    pub tier: LifeTier,
+    /// Absent for an unbounded total, which has no bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar: Option<LifeBarView>,
+}
+
+impl LifeProjection {
+    /// An unbounded (infinite) total: the high tier and no bar.
+    pub const UNBOUNDED: Self = Self {
+        tier: LifeTier::High,
+        bar: None,
+    };
+
+    /// The single computation of a finite total's projection. `None` when
+    /// `starting` is not positive, which leaves nothing to measure against.
+    pub fn of(life: i32, starting: i32) -> Option<Self> {
+        if starting <= 0 {
+            return None;
+        }
+        let narrow = crate::game::arithmetic::i64_to_i32_saturating;
+        let (life, start) = (i64::from(life), i64::from(starting));
+        // Compared by multiplication, so an odd starting total is never truncated.
+        let tier = if 2 * life > start {
+            LifeTier::High
+        } else if 4 * life > start {
+            LifeTier::Mid
+        } else {
+            LifeTier::Low
+        };
+        let layer = if life > 0 {
+            ((life - 1) / start).min(i64::from(MAX_LIFE_BAR_LAYERS))
+        } else {
+            0
+        };
+        let layer_filled = if layer == 0 {
+            0
+        } else {
+            (life - layer * start).clamp(0, start)
+        };
+        Some(Self {
+            tier,
+            bar: Some(LifeBarView {
+                starting,
+                filled: narrow(life.clamp(0, start)),
+                layer: layer as u8,
+                layer_filled: narrow(layer_filled),
+                surplus: narrow((life - start).max(0)),
+            }),
+        })
+    }
+}
+
+/// A displayed life total together with its projection.
+///
+/// A bare integer, the form written before the projection existed, decodes as a
+/// total with no projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReportedLife {
+    pub total: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projection: Option<LifeProjection>,
+}
+
+impl<'de> Deserialize<'de> for ReportedLife {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ReportedLifeVisitor)
+    }
+}
+
+struct ReportedLifeVisitor;
+
+impl ReportedLifeVisitor {
+    fn bare<E: serde::de::Error>(total: impl TryInto<i32>) -> Result<ReportedLife, E> {
+        let total = total
+            .try_into()
+            .map_err(|_| E::custom("life total is out of range"))?;
+        Ok(ReportedLife {
+            total,
+            projection: None,
+        })
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for ReportedLifeVisitor {
+    type Value = ReportedLife;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a life total or a { total, projection } map")
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, total: i64) -> Result<Self::Value, E> {
+        Self::bare(total)
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, total: u64) -> Result<Self::Value, E> {
+        Self::bare(total)
+    }
+
+    /// A deserializer over JS values may hand a whole number over as a float.
+    fn visit_f64<E: serde::de::Error>(self, total: f64) -> Result<Self::Value, E> {
+        if total.fract() != 0.0 || total < f64::from(i32::MIN) || total > f64::from(i32::MAX) {
+            return Err(E::custom("life total is not a whole number in range"));
+        }
+        Self::bare(total as i32)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        #[derive(Deserialize)]
+        struct Full {
+            total: i32,
+            #[serde(default)]
+            projection: Option<LifeProjection>,
+        }
+        let Full { total, projection } =
+            Full::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+        Ok(ReportedLife { total, projection })
+    }
+}
+
 /// A life total reported alongside the change that produced it, for display.
 ///
 /// Its `PartialEq` is deliberately always true, which is what makes it safe to carry
@@ -1021,16 +1172,22 @@ impl EventObjectSnapshot {
 /// equality-transparent, the reading cannot perturb any comparison of game state, present
 /// or future, while the change itself (`amount`) stays fully compared.
 ///
-/// `None` means no total was reported: an event from a peer or a recording older than this
-/// field, where a consumer falls back to the accompanying state snapshot.
+/// `None` means nothing was reported: an event from a peer or a recording older than this
+/// field, where a consumer falls back to the accompanying state snapshot. A bare integer,
+/// written before the projection existed, decodes as a total with no projection.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct LifeTotalReading(pub Option<i32>);
+pub struct LifeTotalReading(pub Option<ReportedLife>);
 
 impl LifeTotalReading {
     /// Whether no total was reported, so serialization can leave the key out entirely.
     pub fn is_unreported(&self) -> bool {
         self.0.is_none()
+    }
+
+    /// The reported total, without its projection.
+    pub fn total(&self) -> Option<i32> {
+        self.0.map(|reading| reading.total)
     }
 }
 
@@ -1041,6 +1198,32 @@ impl PartialEq for LifeTotalReading {
 }
 
 impl Eq for LifeTotalReading {}
+
+/// CR 120.3a: set only on the life loss that a hit's damage causes. Names that
+/// hit's source. Its `DamageDealt` (same `source_id`, target = this player) is
+/// reported after this loss.
+///
+/// Equality-transparent like [`LifeTotalReading`]: CR 603.3b trigger ordering and
+/// loop detection compare events, and two equal losses from different sources
+/// must stay equal. Assert `.0`, never the whole event.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DamageResultSource(pub Option<ObjectId>);
+
+impl DamageResultSource {
+    /// Whether no source is named, so serialization can leave the key out entirely.
+    pub fn is_unreported(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl PartialEq for DamageResultSource {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DamageResultSource {}
 
 /// CR 701.43: the way a permanent came to be exerted. CR 701.43d links an attack
 /// exert to its own "when you do" trigger (CR 607.2h), so that trigger must not
@@ -1303,12 +1486,18 @@ pub enum GameEvent {
         /// counters carry the whole amount.
         amount: i32,
         /// CR 119.3 + CR 810.9a: displayed life after this settled change:
-        /// shared-side total for a pooled seat, otherwise individual life.
+        /// shared-side total for a pooled seat, otherwise individual life,
+        /// with its projection against the starting life total.
         /// Each event carries its intermediate reading, not the final snapshot.
         /// `player_id` and `amount` still identify the individual gain or loss.
         /// Missing on older events; clients retain their snapshot fallback.
+        /// A bare integer from an older writer carries no projection.
         #[serde(default, skip_serializing_if = "LifeTotalReading::is_unreported")]
         new_total: LifeTotalReading,
+        /// CR 120.3a: the source whose damage this loss is the result of. Unset
+        /// on every other life change.
+        #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
+        damage_source: DamageResultSource,
     },
     ManaAdded {
         player_id: PlayerId,
@@ -3390,5 +3579,25 @@ mod pt_wire_tests {
         let wire = serde_json::to_value(legacy).unwrap();
         assert_eq!(wire["data"]["kind"], "LayerReevaluation");
         assert!(wire["data"].get("incarnation").is_none());
+    }
+}
+
+#[cfg(test)]
+mod damage_result_source_tests {
+    use super::*;
+
+    /// CR 603.3b trigger ordering and loop detection compare events: the named damage
+    /// source must not tell two equal losses apart, while the amount still does.
+    #[test]
+    fn life_changed_equality_ignores_the_damage_source_but_not_the_amount() {
+        let loss = |amount, source| GameEvent::LifeChanged {
+            player_id: PlayerId(0),
+            amount,
+            new_total: Default::default(),
+            damage_source: DamageResultSource(source),
+        };
+        assert_eq!(loss(-2, Some(ObjectId(7))), loss(-2, Some(ObjectId(8))));
+        assert_eq!(loss(-2, Some(ObjectId(7))), loss(-2, None));
+        assert_ne!(loss(-2, Some(ObjectId(7))), loss(-3, Some(ObjectId(7))));
     }
 }

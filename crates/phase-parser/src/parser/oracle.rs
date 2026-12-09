@@ -7433,6 +7433,27 @@ fn parse_normalized_oracle_ir(
                 split_additional_cost_when_you_do(cost_line, &cost_line.to_lowercase());
             let cost_lower = cost_line.to_lowercase();
             result.additional_cost = parse_additional_cost_line(&cost_lower, cost_line);
+            ctx.printed_optional_behold_filter = match &mut result.additional_cost {
+                Some(AdditionalCost::Optional {
+                    cost:
+                        AbilityCost::Behold {
+                            filter,
+                            action: crate::types::ability::BeholdCostAction::ChooseOrReveal,
+                            ..
+                        },
+                    printed_additional_cost_ordinal,
+                    ..
+                }) => {
+                    // The spell face exports one printed additional-cost slot.
+                    *printed_additional_cost_ordinal = Some(0);
+                    Some(filter.clone())
+                }
+                Some(AdditionalCost::Optional { .. })
+                | Some(AdditionalCost::Kicker { .. })
+                | Some(AdditionalCost::Choice(_))
+                | Some(AdditionalCost::Required(_))
+                | None => None,
+            };
             if let Some(tail) = trailing_trigger {
                 let trigger = match &mut result.additional_cost {
                     Some(AdditionalCost::Optional {

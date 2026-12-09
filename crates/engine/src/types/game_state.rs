@@ -23,14 +23,14 @@ use super::ability::{
     default_target_filter_permanent, legacy_trigger_entry_list,
     materialize_legacy_printed_trigger_entries, AbilityCost, AbilityDefinition, AdditionalCost,
     AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
-    AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid, CastingPermission,
-    CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
-    CoinFlipResult, CommittedDamageRecipient, ContinuousModification, ControlWindow,
-    CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot,
-    CounterCostSelection, DamageContextSnapshot, DamageInstructionResult, DelayedTriggerCondition,
-    DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
-    EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
-    LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
+    AdditionalCostOrigin, AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid,
+    CastingPermission, CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint,
+    ChosenAttribute, CoinFlipResult, CommittedDamageRecipient, ContinuousModification,
+    ControlWindow, CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose,
+    CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot, DamageInstructionResult,
+    DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope,
+    Duration, EffectKind, EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction,
+    KickerVariant, LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
     SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
     TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
@@ -4365,6 +4365,31 @@ pub(crate) struct CreatedTokenSeatsHandoff {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ReturnResultOccurrenceId(pub u64);
 
+/// CR 608.2c + CR 400.7: Partition of the exact occurrences seen by a choice instruction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceResultBinding {
+    pub chosen: Vec<ObjectIncarnationRef>,
+    pub unchosen: Vec<ObjectIncarnationRef>,
+}
+
+/// CR 608.2c: The value published by an instruction in its resolving occurrence.
+/// Zone-change lists retain their existing wire representation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InstructionResult {
+    ZoneChanges(Vec<ZoneChangeRecord>),
+    Choice(ChoiceResultBinding),
+}
+
+impl InstructionResult {
+    pub(crate) fn zone_changes(&self) -> Option<&[ZoneChangeRecord]> {
+        match self {
+            Self::ZoneChanges(records) => Some(records),
+            Self::Choice(_) => None,
+        }
+    }
+}
+
 fn default_next_return_result_occurrence_id() -> u64 {
     1
 }
@@ -7283,6 +7308,14 @@ pub struct PendingChooseOneOf {
     pub trigger_context: Option<ResolvingTriggerContext>,
 }
 
+/// CR 608.2c + CR 400.7: Choice producer and pinned population while suspended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingChoiceResult {
+    pub producer: (ReturnResultOccurrenceId, ReturnResultId),
+    pub cohort: Vec<ObjectIncarnationRef>,
+    pub chosen: Vec<ObjectIncarnationRef>,
+}
+
 /// CR 101.4 + CR 608.2c: Per-player zone choices can use player-local pools
 /// or a shared public pool. A single chooser may order the pools they will
 /// select from (CR 101.4c), or a team representative may order teammates’
@@ -7292,6 +7325,18 @@ pub struct PendingChooseOneOf {
 /// accumulated tracked set.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingPerPlayerZoneChoice {
+    /// Seats whose slots were answered. A substitute's public answer names
+    /// its actual chooser, while this list records the seat chosen for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) completed_players: Vec<PlayerId>,
+    /// CR 800.4g: outstanding departed seats in `remaining_players`. Each
+    /// stores its elected substitute, or awaits an election when the slot opens.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::types::deterministic_serde::deserialize_numeric_btree_map"
+    )]
+    pub(crate) deferred_substitutes: BTreeMap<PlayerId, Option<PlayerId>>,
     #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
     pub prior_choices: PublicZoneChoices,
     /// The `Effect::ChooseFromZone` ability whose per-player body repeats. Its
@@ -7327,6 +7372,8 @@ pub struct PendingPerPlayerZoneChoice {
     /// every zone-backed (`Direct` / `Legacy`) or other source-bound pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracked_pool: Option<TrackedSetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_result: Option<PendingChoiceResult>,
 }
 
 /// CR 401.4 + CR 101.4 + CR 608.2c: Per-owner library-order prompts for one
@@ -13364,9 +13411,15 @@ pub enum DeferredSpellSacrifice {
         /// First deferred entry of a payment with no additional-cost instance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payment_start: Option<usize>,
+        #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+        origin: AdditionalCostOrigin,
     },
     /// CR 701.21a: "sacrifice all <filter>"; membership is read at the commit.
-    All { filter: TargetFilter },
+    All {
+        filter: TargetFilter,
+        #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+        origin: AdditionalCostOrigin,
+    },
 }
 
 /// CR 601.2b + CR 601.2h: a spell tap cost selected before the spell's targets
@@ -13750,6 +13803,12 @@ pub struct PendingCast {
     pub additional_cost_prompt: Option<AdditionalCostInstanceKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paying_additional_cost: Option<AdditionalCostInstanceKey>,
+    /// CR 608.2k: origin of the payment currently selecting an object.
+    #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+    pub object_cost_origin: AdditionalCostOrigin,
+    /// CR 601.2h: origin of the discard paid after the mana-ability window.
+    #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+    pub deferred_discard_origin: AdditionalCostOrigin,
     /// CR 601.2b + CR 702.48c: Source of the currently pending additional-cost
     /// component. This disambiguates same-shaped costs when a later object
     /// selection resumes payment.
@@ -13897,6 +13956,14 @@ pub struct PendingCast {
     /// pause until its mana is paid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_phyrexian_intent: Option<ActivationPhyrexianIntent>,
+    /// CR 406.3a + CR 702.168b + CR 733.1: Whether a `CastingVariant::FaceDown`
+    /// cast originated from an object that was already face down in its origin
+    /// zone (e.g., Gonti's face-down exile), so rolling back the cast restores
+    /// `face_down = true` instead of revealing it face up in exile. `Some(...)`
+    /// for every current-format face-down cast; `None` for non-face-down casts
+    /// and legacy saves predating this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_face_down_in_origin_zone: Option<bool>,
 }
 
 fn default_origin_zone() -> Zone {
@@ -14997,6 +15064,8 @@ impl PendingCast {
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
+            object_cost_origin: Default::default(),
+            deferred_discard_origin: Default::default(),
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -15024,6 +15093,7 @@ impl PendingCast {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: None,
         }
     }
 
@@ -15713,6 +15783,56 @@ impl GameState {
                 player: departing_player,
             };
         }
+    }
+
+    /// CR 406.3a + CR 702.168b + CR 733.1: Legacy saves predating
+    /// `PendingCast::restore_face_down_in_origin_zone` omit whether an in-flight
+    /// `CastingVariant::FaceDown` cast originated face down or face up. For
+    /// `Zone::Exile`, both orientations are legal and rolling back without that
+    /// bit could reveal a face-down exiled card (e.g. Gonti) — refuse restore.
+    /// For every non-exile origin zone, cards are never face down in the origin
+    /// zone, so repair `None` to `Some(false)`.
+    pub(crate) fn restore_or_refuse_legacy_face_down_pending_casts(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        let check_or_repair = |pending: &mut PendingCast| -> Result<(), PersistedRestoreError> {
+            if pending.casting_variant == CastingVariant::FaceDown
+                && pending.restore_face_down_in_origin_zone.is_none()
+            {
+                if pending.origin_zone == Zone::Exile {
+                    return Err(PersistedRestoreError::LegacyPendingCastNotRestorable(
+                        format!(
+                            "legacy face-down pending cast {:?} from exile lacks origin orientation",
+                            pending.object_id
+                        ),
+                    ));
+                }
+                pending.restore_face_down_in_origin_zone = Some(false);
+            }
+            Ok(())
+        };
+
+        for owner in PendingCastOwner::ALL {
+            if let Some(pending) = self.pending_cast_at_mut(owner) {
+                check_or_repair(pending)?;
+            }
+        }
+        if let Some(pending) = self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|o| o.resume_after_ordering.as_deref_mut())
+            .and_then(WaitingFor::pending_cast_mut)
+        {
+            check_or_repair(pending)?;
+        }
+        if let Some(pending) = self
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|t| t.base_waiting_for.pending_cast_mut())
+        {
+            check_or_repair(pending)?;
+        }
+        Ok(())
     }
 }
 
@@ -18408,8 +18528,19 @@ pub enum CostResume {
 pub enum SpellCostSource {
     #[default]
     Other,
+    /// CR 601.2b + CR 608.2k: the declared additional-cost instance.
+    Additional(AdditionalCostOrigin),
     Offering,
     Emerge,
+}
+
+impl SpellCostSource {
+    pub(crate) fn additional_cost_origin(self) -> AdditionalCostOrigin {
+        match self {
+            Self::Additional(origin) => origin,
+            Self::Other | Self::Offering | Self::Emerge => AdditionalCostOrigin::Other,
+        }
+    }
 }
 
 /// Serde default for offer-payload source fields added after the variant
@@ -20512,6 +20643,19 @@ pub(crate) fn reads_return_result_id(ability: &ResolvedAbility, result_id: Retur
             .any(|(_, child)| reads_return_result_id(child, result_id))
 }
 
+fn reads_choice_side(
+    ability: &ResolvedAbility,
+    result_id: ReturnResultId,
+    side: super::ability::ChoiceResultSide,
+) -> bool {
+    use super::ability::InstructionResultRead;
+    matches!(&ability.reads_return_result, Some((id, InstructionResultRead::Choice { side: actual }))
+        if *id == result_id && *actual == side)
+        || ability
+            .child_links()
+            .any(|(_, child)| reads_choice_side(child, result_id, side))
+}
+
 pub(crate) fn live_return_result_occurrences(
     state: &GameState,
 ) -> HashSet<ReturnResultOccurrenceId> {
@@ -20558,6 +20702,9 @@ pub(crate) fn live_return_result_occurrences(
                     live.extend(pending_return_result_producer.map(|(id, _)| id));
                 }
             }
+            ResolutionFrame::PerPlayerZoneChoice(frame) => {
+                live.extend(frame.choice_result.as_ref().map(|result| result.producer.0));
+            }
             ResolutionFrame::RepeatFor(_)
             | ResolutionFrame::RepeatUntil(_)
             | ResolutionFrame::RepeatedOptionalPayment(_)
@@ -20569,7 +20716,6 @@ pub(crate) fn live_return_result_occurrences(
             | ResolutionFrame::EachPlayerCopyChosen(_)
             | ResolutionFrame::ChooseOneOf(_)
             | ResolutionFrame::VoteBallot(_)
-            | ResolutionFrame::PerPlayerZoneChoice(_)
             | ResolutionFrame::PerCategoryZoneChoice(_)
             | ResolutionFrame::CoinFlip(_)
             | ResolutionFrame::DieRoll(_)
@@ -21550,11 +21696,13 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
             }
             Ok(())
         };
+    let mut nearest_continuation: Option<&PendingContinuation> = None;
     for frame in state.resolution_stack.iter() {
         match frame {
             ResolutionFrame::OptionalEffect(optional) => validate_optional_frame(optional)?,
             ResolutionFrame::AbilityContinuation(frame) => {
                 let pending = &frame.pending;
+                nearest_continuation = Some(pending);
                 match pending.return_result_occurrence {
                     Some(id) if !frame_exists(id) => {
                         return Err(format!(
@@ -21648,7 +21796,9 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
                         );
                     }
                     if pending_return_result_producer.map(|(_, result_id)| result_id)
-                        != ability.declares_return_result
+                        != ability
+                            .declares_return_result
+                            .map(super::ability::InstructionResultDeclaration::id)
                     {
                         return Err(
                             "destroy population result publisher disagrees with its instruction"
@@ -21658,6 +21808,35 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
                     if let Some(key) = pending_return_result_producer {
                         validate_parked_publisher(*key, "destroy population")?;
                     }
+                }
+            }
+            ResolutionFrame::PerPlayerZoneChoice(frame) => {
+                crate::game::effects::choose_from_zone::validate_choice_result_declaration(
+                    &frame.ability,
+                )
+                .map_err(|_| "invalid per-player choice-result producer stamp".to_string())?;
+                match (&frame.ability.declares_return_result, &frame.choice_result) {
+                    (
+                        Some(super::ability::InstructionResultDeclaration::Choice { id }),
+                        Some(result),
+                    ) if *id == result.producer.1 => {
+                        let agrees = nearest_continuation.is_some_and(|pending| {
+                            pending.return_result_occurrence == Some(result.producer.0)
+                                && pending.chain.source_id == frame.ability.source_id
+                                && [
+                                    super::ability::ChoiceResultSide::Chosen,
+                                    super::ability::ChoiceResultSide::Unchosen,
+                                ]
+                                .into_iter()
+                                .all(|side| reads_choice_side(&pending.chain, *id, side))
+                        });
+                        if !agrees {
+                            return Err("choice-result publisher disagrees with its disposition continuation".into());
+                        }
+                        validate_parked_publisher(result.producer, "per-player choice")?;
+                    }
+                    (None, None) => {}
+                    _ => return Err("invalid per-player choice-result producer stamp".into()),
                 }
             }
             ResolutionFrame::RepeatFor(_)
@@ -21671,7 +21850,6 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
             | ResolutionFrame::EachPlayerCopyChosen(_)
             | ResolutionFrame::ChooseOneOf(_)
             | ResolutionFrame::VoteBallot(_)
-            | ResolutionFrame::PerPlayerZoneChoice(_)
             | ResolutionFrame::PerCategoryZoneChoice(_)
             | ResolutionFrame::CoinFlip(_)
             | ResolutionFrame::DieRoll(_)
@@ -25557,6 +25735,7 @@ impl PersistedGameState {
             return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
         }
         state.restore_discard_occurrence_owners()?;
+        state.restore_or_refuse_legacy_face_down_pending_casts()?;
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -25575,6 +25754,9 @@ impl PersistedGameState {
                 return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
             }
             checkpoint.state.restore_discard_occurrence_owners()?;
+            checkpoint
+                .state
+                .restore_or_refuse_legacy_face_down_pending_casts()?;
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -34063,7 +34245,7 @@ declare_game_state! {
     /// CR 608.2c: Isolated instruction-result records for every live resolving root.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub return_result_frames:
-        BTreeMap<ReturnResultOccurrenceId, BTreeMap<ReturnResultId, Vec<ZoneChangeRecord>>>,
+        BTreeMap<ReturnResultOccurrenceId, BTreeMap<ReturnResultId, InstructionResult>>,
     /// The synchronous execution context; parked continuations carry their own stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_return_result_occurrence: Option<ReturnResultOccurrenceId>,
@@ -48984,6 +49166,8 @@ impl GameState {
                 object_id,
                 lki,
                 incarnation,
+                resolution_read_zone: _,
+                cost_origin: _,
             }) = cast_cost_paid_object
             {
                 incarnations(*object_id, incarnation);
@@ -49807,9 +49991,30 @@ impl GameState {
         for (reference, _) in self.triggered_abilities_added_mana_this_turn.iter() {
             collect_reference(reference, &mut present, &mut grants);
         }
+        self.resolution_stack
+            .for_each_choice_result_pin_mut(|reference| {
+                present
+                    .entry(reference.object_id)
+                    .or_default()
+                    .push(reference.incarnation);
+                carrier_read.insert(*reference);
+            });
         for frame in self.return_result_frames.values_mut() {
-            for records in frame.values_mut() {
-                for record in records.iter_mut() {
+            for result in frame.values_mut() {
+                let records = match result {
+                    InstructionResult::ZoneChanges(records) => records,
+                    InstructionResult::Choice(binding) => {
+                        for reference in binding.chosen.iter().chain(&binding.unchosen) {
+                            present
+                                .entry(reference.object_id)
+                                .or_default()
+                                .push(reference.incarnation);
+                            carrier_read.insert(*reference);
+                        }
+                        continue;
+                    }
+                };
+                for record in records {
                     record_entered_incarnation(record, &mut |object_id, incarnation| {
                         present.entry(object_id).or_default().push(*incarnation);
                         carrier_read.insert(ObjectIncarnationRef::of(object_id, *incarnation));
@@ -50154,9 +50359,23 @@ impl GameState {
             std::mem::take(&mut self.triggered_abilities_added_mana_this_turn),
             &mut |(reference, _)| rank_reference(reference),
         );
+        self.resolution_stack
+            .for_each_choice_result_pin_mut(|reference| {
+                reference.incarnation = canonical(reference.object_id, reference.incarnation);
+            });
         for frame in self.return_result_frames.values_mut() {
-            for records in frame.values_mut() {
-                for record in records.iter_mut() {
+            for result in frame.values_mut() {
+                let records = match result {
+                    InstructionResult::ZoneChanges(records) => records,
+                    InstructionResult::Choice(binding) => {
+                        for reference in binding.chosen.iter_mut().chain(&mut binding.unchosen) {
+                            reference.incarnation =
+                                canonical(reference.object_id, reference.incarnation);
+                        }
+                        continue;
+                    }
+                };
+                for record in records {
                     record_entered_incarnation(record, &mut |object_id, incarnation| {
                         *incarnation = canonical(object_id, *incarnation);
                     });
@@ -63058,6 +63277,7 @@ mod tests {
             player_id: PlayerId(1),
             amount: -2,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         state.current_trigger_events = vec![event.clone()];
 
@@ -65597,6 +65817,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             context.linked_exile_snapshot = vec![linked];
             context.lki.attachments = vec![attachment];
             context.cast_cost_paid_object = Some(CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: x,
                 lki: context.lki.clone(),
                 incarnation,
@@ -67147,6 +67369,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 lki.attachments = vec![aura_on(x, named)];
             }
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: x,
                 lki,
                 incarnation: named,
@@ -67420,7 +67644,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 let record = zone_change_record_naming(&state, x, named);
                 state.return_result_frames.insert(
                     ReturnResultOccurrenceId(1),
-                    BTreeMap::from([(ReturnResultId(1), vec![record])]),
+                    BTreeMap::from([(
+                        ReturnResultId(1),
+                        InstructionResult::ZoneChanges(vec![record]),
+                    )]),
                 );
             }
             CarrierKind::FrameGrantedEntry => {
@@ -67433,7 +67660,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 )];
                 state.return_result_frames.insert(
                     ReturnResultOccurrenceId(1),
-                    BTreeMap::from([(ReturnResultId(1), vec![record])]),
+                    BTreeMap::from([(
+                        ReturnResultId(1),
+                        InstructionResult::ZoneChanges(vec![record]),
+                    )]),
                 );
             }
             CarrierKind::DamageDealt => {
@@ -68464,7 +68694,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             record.combat_status.attack_target_identity = Some(ObjectIncarnationRef::of(x, target));
             state.return_result_frames.insert(
                 ReturnResultOccurrenceId(1),
-                BTreeMap::from([(ReturnResultId(1), vec![record])]),
+                BTreeMap::from([(
+                    ReturnResultId(1),
+                    InstructionResult::ZoneChanges(vec![record]),
+                )]),
             );
             state
         };
@@ -68570,7 +68803,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let printed = |printed_index: usize| {
             let mut state = early.clone();
             for records in state.return_result_frames.values_mut() {
-                for record in records.values_mut().flatten() {
+                for record in records.values_mut().flat_map(|result| match result {
+                    InstructionResult::ZoneChanges(records) => records.as_mut_slice(),
+                    InstructionResult::Choice(_) => &mut [],
+                }) {
                     record.trigger_definitions = vec![TriggerEntry::new(
                         TriggerDefinitionOccurrenceRef::Printed {
                             base_set: TriggerBaseSetInstanceRef::INITIAL,
@@ -68585,7 +68821,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(!normalized_equal(&printed(0), &printed(1)));
         let mut empty = early.clone();
         for records in empty.return_result_frames.values_mut() {
-            for record in records.values_mut().flatten() {
+            for record in records.values_mut().flat_map(|result| match result {
+                InstructionResult::ZoneChanges(records) => records.as_mut_slice(),
+                InstructionResult::Choice(_) => &mut [],
+            }) {
                 record.trigger_definitions.clear();
             }
         }
@@ -74126,6 +74365,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 additional_cost_queue: Vec::new(),
                 additional_cost_prompt: None,
                 paying_additional_cost: None,
+                object_cost_origin: Default::default(),
+                deferred_discard_origin: Default::default(),
                 additional_cost_source: SpellCostSource::Other,
                 additional_cost_payment_mode: None,
                 deferred_modal_choice: None,
@@ -74153,6 +74394,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 alt_cost_grant_source: None,
                 activation_trigger_collection: None,
                 activation_phyrexian_intent: None,
+                restore_face_down_in_origin_zone: None,
             })
         }
 
@@ -74890,6 +75132,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
+            object_cost_origin: Default::default(),
+            deferred_discard_origin: Default::default(),
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -74917,6 +75161,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: None,
         });
         let choose_x = WaitingFor::ChooseXValue {
             player: PlayerId(0),
@@ -80839,6 +81084,8 @@ mod restored_exact_attack_authority_tests {
                     iteration_progress: None,
                 }),
                 2 => ResolutionFrame::PerPlayerZoneChoice(PendingPerPlayerZoneChoice {
+                    completed_players: Vec::new(),
+                    deferred_substitutes: Default::default(),
                     prior_choices: Default::default(),
                     ability: node.clone(),
                     remaining_players: vec![P1],
@@ -80846,6 +81093,7 @@ mod restored_exact_attack_authority_tests {
                     current: None,
                     nominee: None,
                     tracked_pool: None,
+                    choice_result: None,
                 }),
                 3 => ResolutionFrame::PerCategoryZoneChoice(PerCategoryZoneChoiceFrame {
                     pending: PendingPerCategoryZoneChoice {
