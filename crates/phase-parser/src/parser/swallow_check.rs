@@ -10092,6 +10092,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
                 StaticMode::SpendManaAsAnyColor {
                     spell_filter: None,
                     activation_source_filter: None,
+                    input_type: None,
                     concession: crate::types::ability::ManaSpendPermission::AnyColor,
                 }
             )),

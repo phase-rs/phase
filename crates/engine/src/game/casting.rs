@@ -5973,7 +5973,7 @@ pub(super) fn player_mana_spend_permission_for_payment(
     player: PlayerId,
     source_id: Option<ObjectId>,
     ctx: Option<&PaymentContext<'_>>,
-) -> Option<crate::types::ability::ManaSpendPermission> {
+) -> Option<crate::types::mana::ManaSpendPolicy> {
     // CR 609.4b: Spend-as-any-color concessions change only how a cost is paid;
     // route each payment site to the static grants scoped for that context —
     // effect costs consult board-wide statics only, activation costs also
@@ -5982,6 +5982,7 @@ pub(super) fn player_mana_spend_permission_for_payment(
     match ctx {
         Some(PaymentContext::Effect | PaymentContext::SpecialAction(SpecialAction::Suspend)) => {
             super::static_abilities::player_board_wide_mana_spend_permission(state, player)
+                .map(Into::into)
         }
         Some(PaymentContext::Activation { .. }) => match source_id {
             Some(id) => {
@@ -5989,9 +5990,11 @@ pub(super) fn player_mana_spend_permission_for_payment(
                     state, player, id,
                 )
             }
-            None => super::static_abilities::player_board_wide_mana_spend_permission(state, player),
+            None => super::static_abilities::player_board_wide_mana_spend_permission(state, player)
+                .map(Into::into),
         },
-        _ => player_mana_spend_permission_for_optional_spell(state, player, source_id),
+        _ => player_mana_spend_permission_for_optional_spell(state, player, source_id)
+            .map(Into::into),
     }
 }
 
@@ -27868,7 +27871,7 @@ pub(crate) fn payment_mode_for_prepared_spell_cost(
 fn mana_source_selection_can_contribute_to_cost(
     selection: &ManaSourceSelection,
     cost: &ManaCost,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
 ) -> bool {
     let ManaCost::Cost { shards, generic } = cost else {
         return false;
@@ -27876,19 +27879,25 @@ fn mana_source_selection_can_contribute_to_cost(
     if *generic > 0 {
         return true;
     }
-    let produces = |required| match selection.output {
-        ManaSourceOutput::Concrete(output) => {
-            output == required
-                || selection
-                    .atomic_combination
-                    .as_ref()
-                    .is_some_and(|outputs| outputs.contains(&required))
-        }
-        ManaSourceOutput::DeferredColorChoice { .. } => required != ManaType::Colorless,
-    };
     let pays = |required| {
-        mana_spend_permission.is_some_and(|permission| permission.allows_payment_as(required))
-            || produces(required)
+        let accepts = |actual| {
+            mana_spend_permission
+                .unwrap_or_default()
+                .accepts(actual, required)
+        };
+        match selection.output {
+            ManaSourceOutput::Concrete(output) => {
+                accepts(output)
+                    || selection
+                        .atomic_combination
+                        .as_ref()
+                        .is_some_and(|outputs| outputs.iter().copied().any(accepts))
+            }
+            ManaSourceOutput::DeferredColorChoice { .. } => ManaType::ALL
+                .into_iter()
+                .filter(|&ty| ty != ManaType::Colorless)
+                .any(accepts),
+        }
     };
     shards.iter().any(|shard| {
         use mana_payment::ShardRequirement;
@@ -28707,7 +28716,7 @@ fn effect_payment_permissions(
     player: PlayerId,
 ) -> crate::types::mana::CostPermissionContext {
     let mana_spend_permission =
-        player_mana_spend_permission_for_optional_spell(simulated, player, None);
+        player_mana_spend_permission_for_optional_spell(simulated, player, None).map(Into::into);
     super::static_abilities::build_cost_permission_context(simulated, player, mana_spend_permission)
 }
 
@@ -29281,7 +29290,8 @@ pub(super) fn pay_mana_cost_from_pool_with_choices(
     let spell_meta = build_spell_meta(state, player, source_id);
     let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
     let permissions = {
-        let mana_spend_permission = cast_payment_mana_spend_permission(state, player, source_id);
+        let mana_spend_permission =
+            cast_payment_mana_spend_permission(state, player, source_id).map(Into::into);
         super::static_abilities::build_cost_permission_context(state, player, mana_spend_permission)
     };
     {
@@ -30013,7 +30023,7 @@ fn pay_non_cast_mana_cost(
     // payment can proceed without it.
     let permissions = {
         let mana_spend_permission =
-            player_mana_spend_permission_for_optional_spell(state, player, None);
+            player_mana_spend_permission_for_optional_spell(state, player, None).map(Into::into);
         super::static_abilities::build_cost_permission_context(state, player, mana_spend_permission)
     };
     let pool_covers = |state: &GameState| -> bool {

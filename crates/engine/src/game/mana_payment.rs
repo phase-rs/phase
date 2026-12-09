@@ -6,10 +6,12 @@ use crate::analysis::resource::ResourceAxis;
 use crate::game::quantity::{
     continuous_modification_uses_unspent_mana, static_condition_uses_unspent_mana,
 };
+#[cfg(test)]
 use crate::types::ability::ManaSpendPermission;
 use crate::types::events::{GameEvent, ManaTapState};
 use crate::types::game_state::{ActivationShardChoice, GameState, ShardChoice};
 use crate::types::identifiers::ObjectId;
+use crate::types::mana::ManaSpendPolicy;
 use crate::types::mana::{
     ExactManaRemovalError, ManaCost, ManaCostShard, ManaExpiry, ManaPipId, ManaPool,
     ManaRestriction, ManaShape, ManaSpellGrant, ManaType, ManaUnit, PaymentContext, PoolSlot,
@@ -278,6 +280,36 @@ pub fn outer_cost_color_demand(cost: &ManaCost) -> ColorDemand {
     if let ManaCost::Cost { shards, .. } = cost {
         for &shard in shards {
             accumulate_shard_demand(&mut demand, shard);
+        }
+    }
+    demand
+}
+
+pub(super) fn outer_cost_pool_color_demand(
+    cost: &ManaCost,
+    pool: &ManaPool,
+    context: Option<&PaymentContext<'_>>,
+    permission: Option<ManaSpendPolicy>,
+) -> ColorDemand {
+    let mut demand = outer_cost_color_demand(cost);
+    let Some(policy) = permission.filter(|policy| policy.has_filtered_inputs()) else {
+        return demand;
+    };
+    // CR 609.4b + CR 118.10: A nested generic cost can strand the outer
+    // payment by spending its only substitute, just as by spending an exact
+    // payer. Reserve available substitutes for shortages of native colors.
+    let counts = ManaType::ALL.map(|color| eligible_color_count(pool, color, context));
+    for (required, demanded) in ManaType::ALL.into_iter().zip(demand) {
+        let mut missing = (demanded as usize).saturating_sub(counts[required as usize]);
+        for actual in policy.substitution_types(required).colors().iter() {
+            if actual == required || missing == 0 {
+                continue;
+            }
+            let index = actual as usize;
+            let available = counts[index].saturating_sub(demand[index] as usize);
+            let reserved = available.min(missing);
+            demand[index] += reserved as u32;
+            missing -= reserved;
         }
     }
     demand
@@ -1042,9 +1074,11 @@ pub(crate) fn phyrexian_choice_vector(
 fn payment_shard_order(
     shards: &[ManaCostShard],
     life_colors: Option<crate::types::mana::LifePaymentColors>,
+    permission: Option<ManaSpendPolicy>,
 ) -> Vec<usize> {
     let mut order: Vec<_> = (0..shards.len()).collect();
     let has_snow = shards.contains(&ManaCostShard::Snow);
+    let filtered = permission.is_some_and(ManaSpendPolicy::has_filtered_inputs);
     order.sort_by_key(|&i| {
         let is_phyrexian = life_colors.is_some_and(|colors| {
             is_phyrexian_requirement(&effective_shard_requirement(
@@ -1052,7 +1086,17 @@ fn payment_shard_order(
                 colors,
             ))
         });
-        let quality_order = if !has_snow || is_phyrexian {
+        // CR 601.2h: Reserve the flexible units for requirements with no
+        // native payer before assigning hybrids or two-generic fallbacks.
+        let quality_order = if filtered && !is_phyrexian {
+            match shard_to_mana_type(shards[i]) {
+                ShardRequirement::Single(ManaType::Colorless) => 0,
+                ShardRequirement::Single(_) => 1,
+                ShardRequirement::Snow => 3,
+                ShardRequirement::TwoGenericHybrid(_) => 4,
+                _ => 2,
+            }
+        } else if !has_snow || is_phyrexian {
             0
         } else {
             match shard_to_mana_type(shards[i]) {
@@ -1193,7 +1237,7 @@ pub(crate) fn reduce_cost_by_pool(
     pool: &ManaPool,
     cost: &ManaCost,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     demand: Option<&ColorDemand>,
 ) -> ManaCost {
     reduce_cost_by_pool_with_fundability(pool, cost, spell, mana_spend_permission, demand, None)
@@ -1203,7 +1247,7 @@ pub(crate) fn reduce_cost_by_pool_with_fundability(
     pool: &ManaPool,
     cost: &ManaCost,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     demand: Option<&ColorDemand>,
     fundable: Option<&dyn Fn(&ManaCost) -> bool>,
 ) -> ManaCost {
@@ -1228,9 +1272,10 @@ pub(crate) fn reduce_cost_by_pool_with_fundability(
         ManaCost::Cost { shards, generic } => (shards, *generic),
     };
 
-    let order = payment_shard_order(shards, None);
+    let order = payment_shard_order(shards, None, mana_spend_permission);
     let mut memo = (fundable.is_some()
-        && mana_spend_permission.is_none()
+        && (mana_spend_permission.is_none()
+            || mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs))
         && shards.iter().any(|&shard| {
             let colors = hybrid_halves(shard_to_mana_type(shard));
             colors.is_some_and(|(a, b)| {
@@ -1406,7 +1451,7 @@ impl FailedPaymentStates {
         preferences: &[(ManaType, ManaType, ManaType)],
         max_life_payments: Option<usize>,
         spell: Option<&PaymentContext<'_>>,
-        mana_spend_permission: Option<ManaSpendPermission>,
+        mana_spend_permission: Option<ManaSpendPolicy>,
         life_colors: crate::types::mana::LifePaymentColors,
     ) -> FailedPaymentKey {
         let classes = self
@@ -1461,7 +1506,7 @@ impl HybridResidualMemo {
         continuation: PaymentContinuation<'_>,
         prefix: &[Option<ManaCostShard>],
         spell: Option<&PaymentContext<'_>>,
-        mana_spend_permission: Option<ManaSpendPermission>,
+        mana_spend_permission: Option<ManaSpendPolicy>,
         demand: Option<&ColorDemand>,
     ) -> HybridResidualKey {
         let mut pool_key = self.classes.pool_key(pool, &[]);
@@ -1497,7 +1542,7 @@ impl PaymentContinuation<'_> {
     fn pool_order_is_irrelevant(
         self,
         spell: Option<&PaymentContext<'_>>,
-        mana_spend_permission: Option<ManaSpendPermission>,
+        mana_spend_permission: Option<ManaSpendPolicy>,
         life_colors: Option<crate::types::mana::LifePaymentColors>,
     ) -> bool {
         if self.quality_demand != SourceQualityDemand::default()
@@ -1685,7 +1730,7 @@ impl PaymentContinuation<'_> {
         colors: (ManaType, ManaType),
         hand_demand: Option<&ColorDemand>,
         spell: Option<&PaymentContext<'_>>,
-        mana_spend_permission: Option<ManaSpendPermission>,
+        mana_spend_permission: Option<ManaSpendPolicy>,
         phyrexian_choices: Option<&[ShardChoice]>,
         life_colors: crate::types::mana::LifePaymentColors,
         pins: &[ManaPipId],
@@ -1731,17 +1776,40 @@ impl PaymentContinuation<'_> {
         let mut failure = PaymentError::InsufficientMana;
         // CR 107.4e + CR 118.3a: pins prioritize eligible units, not a
         // particular hybrid shard. Keep the other half as a payable fallback.
-        for color in [colors.0, colors.1] {
+        let preferred_pin = mana_spend_permission
+            .filter(|policy| policy.has_filtered_inputs())
+            .and_then(|policy| {
+                pool.first_pinned_where(pins, |unit| {
+                    !unit.is_convoke_payment()
+                        && spell_permits_unit(spell, unit)
+                        && self.quality_demand.preserves_after(pool, unit, spell)
+                        && (policy.accepts(unit.color, colors.0)
+                            || policy.accepts(unit.color, colors.1))
+                })
+            })
+            .map(|(_, unit)| unit.color);
+        let colors_to_try = preferred_pin.into_iter().chain(
+            hybrid_payment_colors(colors, mana_spend_permission)
+                .filter(|&color| Some(color) != preferred_pin),
+        );
+        for color in colors_to_try {
             let mut remaining = pool.clone();
             #[cfg(test)]
             record_hybrid_work(HybridWorkEvent::PaymentAlternativeClone);
-            let Some(unit) =
-                spend_eligible(&mut remaining, color, spell, pins, self.quality_demand)
-            else {
+            let Some(unit) = spend_hybrid_color(
+                &mut remaining,
+                color,
+                colors,
+                spell,
+                pins,
+                self.quality_demand,
+            ) else {
                 continue;
             };
             let mut preferences = preferred_hybrid_colors.to_vec();
-            remember_hybrid_payment_color(&mut preferences, colors.0, colors.1, color);
+            if color == colors.0 || color == colors.1 {
+                remember_hybrid_payment_color(&mut preferences, colors.0, colors.1, color);
+            }
             match pay_cost_with_demand_and_choices_from(
                 &mut remaining,
                 self,
@@ -1795,7 +1863,7 @@ impl PaymentContinuation<'_> {
         pool: &ManaPool,
         colors: (ManaType, ManaType),
         spell: Option<&PaymentContext<'_>>,
-        mana_spend_permission: Option<ManaSpendPermission>,
+        mana_spend_permission: Option<ManaSpendPolicy>,
         life_colors: crate::types::mana::LifePaymentColors,
         life_budget: u32,
         preferred_hybrid_colors: &mut Vec<(ManaType, ManaType, ManaType)>,
@@ -1820,7 +1888,9 @@ impl PaymentContinuation<'_> {
             .ok()
             .and_then(|(spent, _)| spent.first().map(|unit| unit.color))
             .unwrap_or(colors.0);
-        remember_hybrid_payment_color(preferred_hybrid_colors, colors.0, colors.1, color);
+        if color == colors.0 || color == colors.1 {
+            remember_hybrid_payment_color(preferred_hybrid_colors, colors.0, colors.1, color);
+        }
         color
     }
 
@@ -1833,7 +1903,7 @@ impl PaymentContinuation<'_> {
         self,
         pool: &ManaPool,
         spell: Option<&PaymentContext<'_>>,
-        permission: Option<ManaSpendPermission>,
+        permission: Option<ManaSpendPolicy>,
         choices: Option<&[ShardChoice]>,
         life_colors: crate::types::mana::LifePaymentColors,
     ) -> Option<usize> {
@@ -1844,7 +1914,7 @@ impl PaymentContinuation<'_> {
         let mut spare = pool.clone();
         spare.retain_shapes(|unit| quality.preserves_after(pool, unit, spell));
         let color_available =
-            |color| sim_phyrexian_mana_available(&spare, spell, permission.is_some(), color);
+            |color| sim_phyrexian_mana_available(&spare, spell, permission, color);
         let two_generic_available = || {
             let mut probe = spare.clone();
             spend_generic_eligible(&mut probe, spell, None, &[]).is_some()
@@ -1858,12 +1928,7 @@ impl PaymentContinuation<'_> {
                 effective_shard_requirement(shard_to_mana_type(self.shards[idx]), life_colors);
             let mana_available = match requirement {
                 ShardRequirement::Single(color) => {
-                    if !sim_phyrexian_mana_available(
-                        &spare,
-                        spell,
-                        permission.is_some_and(|p| p.allows_payment_as(color)),
-                        color,
-                    ) {
+                    if !sim_phyrexian_mana_available(&spare, spell, permission, color) {
                         return None;
                     }
                     minimum_units += 1;
@@ -2157,7 +2222,7 @@ fn reduce_cost_by_pool_from(
     pool: &ManaPool,
     continuation: PaymentContinuation<'_>,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     demand: Option<&ColorDemand>,
     residual_prefix: &[Option<ManaCostShard>],
     fundable: Option<&dyn Fn(&ManaCost) -> bool>,
@@ -2218,10 +2283,15 @@ fn reduce_cost_by_pool_from(
         // residual if neither allocation is fundable. All spending is scratch.
         let hybrid_halves = hybrid_halves(shard_to_mana_type(shard));
         if let Some(((a, b), accepts)) = hybrid_halves.zip(fundable).filter(|((a, b), _)| {
-            !any_color
+            let policy = mana_spend_permission.unwrap_or_default();
+            let substitutions = policy.substitutions_for(&[*a, *b]);
+            (!any_color || policy.has_filtered_inputs())
                 && scratch.count_where(|unit| {
                     is_eligible_color_unit(unit, *a, spell)
                         || is_eligible_color_unit(unit, *b, spell)
+                        || (!unit.is_convoke_payment()
+                            && spell_permits_unit(spell, unit)
+                            && substitutions.contains(unit.color))
                 }) > 0
         }) {
             #[cfg(test)]
@@ -2235,11 +2305,13 @@ fn reduce_cost_by_pool_from(
             let preferred = remaining_payment.hybrid_color(&scratch, a, b, spell, &[]);
             let other = if preferred == a { b } else { a };
             let mut residuals = Vec::new();
-            for color in [preferred, other] {
+            for color in hybrid_payment_colors((preferred, other), mana_spend_permission) {
                 let mut branch = scratch.clone();
                 #[cfg(test)]
                 record_hybrid_work(HybridWorkEvent::ReducerAlternativeClone);
-                if spend_eligible(&mut branch, color, spell, &[], quality_demand).is_none() {
+                if spend_hybrid_color(&mut branch, color, (a, b), spell, &[], quality_demand)
+                    .is_none()
+                {
                     continue;
                 }
                 let residual = reduce_cost_by_pool_from(
@@ -2290,27 +2362,21 @@ fn reduce_cost_by_pool_from(
             }
         }
         let paid = match shard_to_mana_type(shard) {
-            // CR 107.4a/f + CR 609.4b: Exact color required (any_color relaxes to any mana).
+            // CR 107.4a + CR 107.4f + CR 609.4b: Use the exact type or a permitted substitute.
             // Phyrexian's life-payment option lives in the real payment path — at the planner
             // layer we only check mana coverage; life-only payments leave the shard in the
             // residual but auto-tap's `needs` then generates zero sources (requires_life
             // ordering handles it downstream).
             ShardRequirement::Single(color) | ShardRequirement::Phyrexian(color) => {
-                if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    spend_any_for_required_colors(
-                        &mut scratch,
-                        &[color],
-                        spell,
-                        None,
-                        &[],
-                        quality_demand,
-                    )
-                    .is_some()
-                } else {
-                    spend_eligible(&mut scratch, color, spell, &[], quality_demand).is_some()
-                }
+                spend_for_required_type(
+                    &mut scratch,
+                    color,
+                    spell,
+                    mana_spend_permission,
+                    &[],
+                    quality_demand,
+                )
+                .is_some()
             }
             // CR 107.4e/f: Hybrid pays either half.
             ShardRequirement::Hybrid(a, b) | ShardRequirement::HybridPhyrexian(a, b) => {
@@ -2319,6 +2385,7 @@ fn reduce_cost_by_pool_from(
                         &mut scratch,
                         &[a, b],
                         spell,
+                        mana_spend_permission.unwrap_or_default(),
                         None,
                         &[],
                         quality_demand,
@@ -2344,6 +2411,7 @@ fn reduce_cost_by_pool_from(
                         &mut scratch,
                         &[ManaType::Colorless, color],
                         spell,
+                        mana_spend_permission.unwrap_or_default(),
                         None,
                         &[],
                         quality_demand,
@@ -2376,17 +2444,15 @@ fn reduce_cost_by_pool_from(
             // The 2-generic fallback is atomic: we restore the scratch pool if we can't
             // afford both halves, rather than half-draining it.
             ShardRequirement::TwoGenericHybrid(color) => {
-                if any_color {
-                    spend_any_for_required_colors(
-                        &mut scratch,
-                        &[color],
-                        spell,
-                        None,
-                        &[],
-                        quality_demand,
-                    )
-                    .is_some()
-                } else if spend_eligible(&mut scratch, color, spell, &[], quality_demand).is_some()
+                if spend_for_required_type(
+                    &mut scratch,
+                    color,
+                    spell,
+                    mana_spend_permission,
+                    &[],
+                    quality_demand,
+                )
+                .is_some()
                 {
                     true
                 } else {
@@ -2490,17 +2556,15 @@ fn reduce_cost_by_pool_from(
             // it, so this arm is unreachable through `reduce_cost_by_pool`'s
             // direct dispatch path. Pay-mana semantics mirror `TwoGenericHybrid`.
             ShardRequirement::TwoGenericHybridPhyrexian(color) => {
-                if any_color {
-                    spend_any_for_required_colors(
-                        &mut scratch,
-                        &[color],
-                        spell,
-                        None,
-                        &[],
-                        quality_demand,
-                    )
-                    .is_some()
-                } else if spend_eligible(&mut scratch, color, spell, &[], quality_demand).is_some()
+                if spend_for_required_type(
+                    &mut scratch,
+                    color,
+                    spell,
+                    mana_spend_permission,
+                    &[],
+                    quality_demand,
+                )
+                .is_some()
                 {
                     true
                 } else {
@@ -2544,7 +2608,7 @@ fn reduce_cost_by_pool_from(
             &mut scratch,
             &restricted_x_types,
             spell,
-            any_color,
+            mana_spend_permission,
             demand,
             &[],
         )
@@ -2593,7 +2657,7 @@ pub fn pay_cost_with_demand(
     cost: &ManaCost,
     hand_demand: Option<&ColorDemand>,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
 ) -> Result<(Vec<ManaUnit>, Vec<LifePayment>), PaymentError> {
     pay_cost_with_demand_and_choices(
         pool,
@@ -2622,7 +2686,7 @@ pub fn pay_cost_with_demand_and_choices(
     cost: &ManaCost,
     hand_demand: Option<&ColorDemand>,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     phyrexian_choices: Option<&[ShardChoice]>,
     life_colors: crate::types::mana::LifePaymentColors,
     // CR 118.3a: player-directed pin hints. At the real finalize spend this is
@@ -2655,7 +2719,7 @@ pub(crate) fn select_mana_payment(
     cost: &ManaCost,
     hand_demand: Option<&ColorDemand>,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     phyrexian_choices: Option<&[ShardChoice]>,
     life_colors: crate::types::mana::LifePaymentColors,
     pins: &[ManaPipId],
@@ -2679,7 +2743,7 @@ pub(crate) fn select_mana_payment_with_life_budget(
     cost: &ManaCost,
     hand_demand: Option<&ColorDemand>,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     phyrexian_choices: Option<&[ShardChoice]>,
     life_colors: crate::types::mana::LifePaymentColors,
     pins: &[ManaPipId],
@@ -2689,37 +2753,33 @@ pub(crate) fn select_mana_payment_with_life_budget(
     // continuation before a color choice is committed.
     // CR 601.2h: Partial payments are not allowed. Spend from scratch pools so a
     // failed attempt never leaks a partial payment into the caller's real pool.
-    let mut scratch = pool.clone();
-    match pay_cost_with_demand_and_choices_once(
-        &mut scratch,
-        cost,
-        hand_demand,
-        spell,
-        mana_spend_permission,
-        phyrexian_choices,
-        life_colors,
-        pins,
-        max_life_payments,
-    ) {
-        Ok(payment) => Ok(payment),
-        Err(PaymentError::InsufficientMana) if hand_demand.is_some() => {
-            let mut fallback = pool.clone();
-            match pay_cost_with_demand_and_choices_once(
-                &mut fallback,
-                cost,
-                None,
-                spell,
-                mana_spend_permission,
-                phyrexian_choices,
-                life_colors,
-                pins,
-                max_life_payments,
-            ) {
-                Ok(payment) => Ok(payment),
-                Err(error) => Err(error),
-            }
+    let pay = |demand, pins| {
+        pay_cost_with_demand_and_choices_once(
+            &mut pool.clone(),
+            cost,
+            demand,
+            spell,
+            mana_spend_permission,
+            phyrexian_choices,
+            life_colors,
+            pins,
+            max_life_payments,
+        )
+    };
+    let pay_with_pins = |pins| match pay(hand_demand, pins) {
+        Err(PaymentError::InsufficientMana) if hand_demand.is_some() => pay(None, pins),
+        result => result,
+    };
+    match pay_with_pins(pins) {
+        // CR 118.3a + CR 609.4b: Try the player's preferred units first, but
+        // allow a flexible pin to move to an eligible later shard.
+        Err(PaymentError::InsufficientMana)
+            if !pins.is_empty()
+                && mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs) =>
+        {
+            pay_with_pins(&[])
         }
-        Err(error) => Err(error),
+        result => result,
     }
 }
 
@@ -2729,7 +2789,7 @@ fn pay_cost_with_demand_and_choices_once(
     cost: &ManaCost,
     hand_demand: Option<&ColorDemand>,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     phyrexian_choices: Option<&[ShardChoice]>,
     life_colors: crate::types::mana::LifePaymentColors,
     pins: &[ManaPipId],
@@ -2741,7 +2801,7 @@ fn pay_cost_with_demand_and_choices_once(
         | ManaCost::SelfManaValue
         | ManaCost::SelfManaCostReduced { .. } => Ok((Vec::new(), Vec::new())),
         ManaCost::Cost { shards, generic } => {
-            let order = payment_shard_order(shards, Some(life_colors));
+            let order = payment_shard_order(shards, Some(life_colors), mana_spend_permission);
             #[cfg(test)]
             let _work_attempt = HybridWorkRoot::payment(
                 if hand_demand.is_some() {
@@ -2787,7 +2847,7 @@ fn pay_cost_with_demand_and_choices_from(
     continuation: PaymentContinuation<'_>,
     hand_demand: Option<&ColorDemand>,
     spell: Option<&PaymentContext<'_>>,
-    mana_spend_permission: Option<ManaSpendPermission>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     phyrexian_choices: Option<&[ShardChoice]>,
     life_colors: crate::types::mana::LifePaymentColors,
     pins: &[ManaPipId],
@@ -2804,37 +2864,32 @@ fn pay_cost_with_demand_and_choices_from(
         mut quality_demand,
     } = continuation;
     let any_color = mana_spend_permission.is_some();
+    let uniform_concession =
+        any_color && !mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs);
     let mut spent = Vec::new();
     let mut life_payments = Vec::new();
     for (position, &idx) in order.iter().enumerate().skip(next_position) {
         match effective_shard_requirement(shard_to_mana_type(shards[idx]), life_colors) {
             ShardRequirement::Single(mt) => {
-                // CR 609.4b: When any_color, any mana can pay colored costs.
-                if mana_spend_permission.is_some_and(|permission| permission.allows_payment_as(mt))
-                {
-                    let unit = spend_any_for_required_colors(
-                        pool,
-                        &[mt],
-                        spell,
-                        None,
-                        pins,
-                        quality_demand,
-                    )
-                    .ok_or(PaymentError::InsufficientMana)?;
-                    spent.push(unit);
-                } else {
-                    let unit = spend_eligible(pool, mt, spell, pins, quality_demand)
-                        .ok_or(PaymentError::InsufficientMana)?;
-                    spent.push(unit);
-                }
+                let unit = spend_for_required_type(
+                    pool,
+                    mt,
+                    spell,
+                    mana_spend_permission,
+                    pins,
+                    quality_demand,
+                )
+                .ok_or(PaymentError::InsufficientMana)?;
+                spent.push(unit);
             }
             // CR 107.4e: Hybrid mana — pay with either half.
             ShardRequirement::Hybrid(a, b) => {
-                if any_color {
+                if uniform_concession {
                     let unit = spend_any_for_required_colors(
                         pool,
                         &[a, b],
                         spell,
+                        mana_spend_permission.unwrap_or_default(),
                         None,
                         pins,
                         quality_demand,
@@ -2895,18 +2950,14 @@ fn pay_cost_with_demand_and_choices_from(
                         life_payments.push(LifePayment { amount: 2 });
                     }
                     Some(ShardChoice::PayMana) => {
-                        let unit = if any_color {
-                            spend_any_for_required_colors(
-                                pool,
-                                &[color],
-                                spell,
-                                None,
-                                pins,
-                                quality_demand,
-                            )
-                        } else {
-                            spend_eligible(pool, color, spell, pins, quality_demand)
-                        }
+                        let unit = spend_for_required_type(
+                            pool,
+                            color,
+                            spell,
+                            mana_spend_permission,
+                            pins,
+                            quality_demand,
+                        )
                         .ok_or(PaymentError::InsufficientMana)?;
                         spent.push(unit);
                     }
@@ -2915,18 +2966,14 @@ fn pay_cost_with_demand_and_choices_from(
                         // when spending it won't starve the generic portion.
                         let can_spare = pool.total() > generic as usize;
                         let mana_ok = if can_spare {
-                            if any_color {
-                                spend_any_for_required_colors(
-                                    pool,
-                                    &[color],
-                                    spell,
-                                    None,
-                                    pins,
-                                    quality_demand,
-                                )
-                            } else {
-                                spend_eligible(pool, color, spell, pins, quality_demand)
-                            }
+                            spend_for_required_type(
+                                pool,
+                                color,
+                                spell,
+                                mana_spend_permission,
+                                pins,
+                                quality_demand,
+                            )
                         } else {
                             None
                         };
@@ -2940,19 +2987,14 @@ fn pay_cost_with_demand_and_choices_from(
             }
             // CR 107.4e: Monocolored hybrid {2/C} — pay 1 colored or 2 generic.
             ShardRequirement::TwoGenericHybrid(color) => {
-                if any_color {
-                    let unit = spend_any_for_required_colors(
-                        pool,
-                        &[color],
-                        spell,
-                        None,
-                        pins,
-                        quality_demand,
-                    )
-                    .ok_or(PaymentError::InsufficientMana)?;
-                    spent.push(unit);
-                } else if let Some(unit) = spend_eligible(pool, color, spell, pins, quality_demand)
-                {
+                if let Some(unit) = spend_for_required_type(
+                    pool,
+                    color,
+                    spell,
+                    mana_spend_permission,
+                    pins,
+                    quality_demand,
+                ) {
                     spent.push(unit);
                 } else {
                     for _ in 0..2 {
@@ -3045,11 +3087,12 @@ fn pay_cost_with_demand_and_choices_from(
             // CR 107.4e + CR 601.2h: prefer colorless only when that half
             // leaves a complete payment of the remaining cost.
             ShardRequirement::ColorlessHybrid(color) => {
-                if any_color {
+                if uniform_concession {
                     let unit = spend_any_for_required_colors(
                         pool,
                         &[ManaType::Colorless, color],
                         spell,
+                        mana_spend_permission.unwrap_or_default(),
                         None,
                         pins,
                         quality_demand,
@@ -3107,11 +3150,12 @@ fn pay_cost_with_demand_and_choices_from(
                         life_payments.push(LifePayment { amount: 2 });
                     }
                     Some(ShardChoice::PayMana) => {
-                        let unit = if any_color {
+                        let unit = if uniform_concession {
                             spend_any_for_required_colors(
                                 pool,
                                 &[a, b],
                                 spell,
+                                mana_spend_permission.unwrap_or_default(),
                                 None,
                                 pins,
                                 quality_demand,
@@ -3167,11 +3211,12 @@ fn pay_cost_with_demand_and_choices_from(
                         // when spending it won't starve the generic portion.
                         let can_spare = pool.total() > generic as usize;
                         let mana_ok = if can_spare {
-                            if any_color {
+                            if uniform_concession {
                                 spend_any_for_required_colors(
                                     pool,
                                     &[a, b],
                                     spell,
+                                    mana_spend_permission.unwrap_or_default(),
                                     None,
                                     pins,
                                     quality_demand,
@@ -3250,20 +3295,14 @@ fn pay_cost_with_demand_and_choices_from(
                     }
                     Some(ShardChoice::PayMana) => {
                         // Mirror auto-pay preference: 1 colored, then 2 generic.
-                        if any_color {
-                            let unit = spend_any_for_required_colors(
-                                pool,
-                                &[color],
-                                spell,
-                                None,
-                                pins,
-                                quality_demand,
-                            )
-                            .ok_or(PaymentError::InsufficientMana)?;
-                            spent.push(unit);
-                        } else if let Some(unit) =
-                            spend_eligible(pool, color, spell, pins, quality_demand)
-                        {
+                        if let Some(unit) = spend_for_required_type(
+                            pool,
+                            color,
+                            spell,
+                            mana_spend_permission,
+                            pins,
+                            quality_demand,
+                        ) {
                             spent.push(unit);
                         } else {
                             for _ in 0..2 {
@@ -3278,23 +3317,14 @@ fn pay_cost_with_demand_and_choices_from(
                         // spending it won't starve generic.
                         let can_spare = pool.total() > generic as usize;
                         let mana_paid = if can_spare {
-                            if any_color {
-                                spend_any_for_required_colors(
-                                    pool,
-                                    &[color],
-                                    spell,
-                                    None,
-                                    pins,
-                                    quality_demand,
-                                )
-                                .map(|u| {
-                                    spent.push(u);
-                                    true
-                                })
-                                .unwrap_or(false)
-                            } else if let Some(u) =
-                                spend_eligible(pool, color, spell, pins, quality_demand)
-                            {
+                            if let Some(u) = spend_for_required_type(
+                                pool,
+                                color,
+                                spell,
+                                mana_spend_permission,
+                                pins,
+                                quality_demand,
+                            ) {
                                 spent.push(u);
                                 true
                             } else {
@@ -3351,7 +3381,7 @@ fn pay_cost_with_demand_and_choices_from(
             pool,
             &restricted_x_types,
             spell,
-            any_color,
+            mana_spend_permission,
             hand_demand,
             pins,
         )
@@ -3393,6 +3423,8 @@ pub fn compute_phyrexian_shards(
 
     let mana_spend_permission = permissions.mana_spend_permission;
     let any_color = mana_spend_permission.is_some();
+    let uniform_concession =
+        any_color && !mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs);
     let max_life_payments = permissions.max_life;
     let life_colors = permissions.life_colors;
     let (shards, generic) = match cost {
@@ -3415,30 +3447,26 @@ pub fn compute_phyrexian_shards(
     // mana from `sim`), then the deferred Phyrexian shards — so each shard's
     // `ShardOptions` reflects the pool after every strict requirement is met
     // (see `payment_shard_order`). K'rrik promotion is applied per shard.
-    let order = payment_shard_order(shards, Some(life_colors));
+    let order = payment_shard_order(shards, Some(life_colors), mana_spend_permission);
     for (position, &idx) in order.iter().enumerate() {
         match effective_shard_requirement(shard_to_mana_type(shards[idx]), life_colors) {
             ShardRequirement::Single(mt) => {
-                if mana_spend_permission.is_some_and(|permission| permission.allows_payment_as(mt))
-                {
-                    let _ = spend_any_for_required_colors(
-                        &mut sim,
-                        &[mt],
-                        spell,
-                        None,
-                        &[],
-                        quality_demand,
-                    );
-                } else {
-                    let _ = spend_eligible(&mut sim, mt, spell, &[], quality_demand);
-                }
+                let _ = spend_for_required_type(
+                    &mut sim,
+                    mt,
+                    spell,
+                    mana_spend_permission,
+                    &[],
+                    quality_demand,
+                );
             }
             ShardRequirement::Hybrid(a, b) => {
-                if any_color {
+                if uniform_concession {
                     let _ = spend_any_for_required_colors(
                         &mut sim,
                         &[a, b],
                         spell,
+                        mana_spend_permission.unwrap_or_default(),
                         None,
                         &[],
                         quality_demand,
@@ -3472,11 +3500,12 @@ pub fn compute_phyrexian_shards(
                         life_budget,
                         &mut preferred_hybrid_colors,
                     );
-                    let _ = spend_eligible(&mut sim, color, spell, &[], quality_demand);
+                    let _ = spend_hybrid_color(&mut sim, color, (a, b), spell, &[], quality_demand);
                 }
             }
             ShardRequirement::Phyrexian(color) => {
-                let mana_available = sim_phyrexian_mana_available(&sim, spell, any_color, color);
+                let mana_available =
+                    sim_phyrexian_mana_available(&sim, spell, mana_spend_permission, color);
                 // CR 107.4f + CR 118.3: Only offer mana when spending it
                 // wouldn't starve the generic portion of the cost.
                 let can_spare = sim.total() > generic as usize;
@@ -3497,33 +3526,29 @@ pub fn compute_phyrexian_shards(
                     options,
                 });
                 if matches!(options, ShardOptions::ManaOnly) {
-                    let _ = if any_color {
-                        spend_any_for_required_colors(
-                            &mut sim,
-                            &[color],
-                            spell,
-                            None,
-                            &[],
-                            quality_demand,
-                        )
-                    } else {
-                        spend_eligible(&mut sim, color, spell, &[], quality_demand)
-                    };
+                    let _ = spend_for_required_type(
+                        &mut sim,
+                        color,
+                        spell,
+                        mana_spend_permission,
+                        &[],
+                        quality_demand,
+                    );
                 } else if matches!(options, ShardOptions::LifeOnly) {
                     life_budget = life_budget.saturating_sub(1);
                 }
             }
             ShardRequirement::TwoGenericHybrid(color) => {
-                if any_color {
-                    let _ = spend_any_for_required_colors(
-                        &mut sim,
-                        &[color],
-                        spell,
-                        None,
-                        &[],
-                        quality_demand,
-                    );
-                } else if spend_eligible(&mut sim, color, spell, &[], quality_demand).is_none() {
+                if spend_for_required_type(
+                    &mut sim,
+                    color,
+                    spell,
+                    mana_spend_permission,
+                    &[],
+                    quality_demand,
+                )
+                .is_none()
+                {
                     for _ in 0..2 {
                         let _ = spend_generic_eligible(&mut sim, spell, None, &[]);
                     }
@@ -3598,11 +3623,12 @@ pub fn compute_phyrexian_shards(
             }
             ShardRequirement::X => {}
             ShardRequirement::ColorlessHybrid(color) => {
-                if any_color {
+                if uniform_concession {
                     let _ = spend_any_for_required_colors(
                         &mut sim,
                         &[ManaType::Colorless, color],
                         spell,
+                        mana_spend_permission.unwrap_or_default(),
                         None,
                         &[],
                         quality_demand,
@@ -3633,12 +3659,24 @@ pub fn compute_phyrexian_shards(
                         life_budget,
                         &mut preferred_hybrid_colors,
                     );
-                    let _ = spend_eligible(&mut sim, selected, spell, &[], quality_demand);
+                    let _ = spend_hybrid_color(
+                        &mut sim,
+                        selected,
+                        (ManaType::Colorless, color),
+                        spell,
+                        &[],
+                        quality_demand,
+                    );
                 }
             }
             ShardRequirement::HybridPhyrexian(a, b) => {
                 let mana_available = if any_color {
-                    sim_any_for_required_colors_available(&sim, spell, &[a, b])
+                    sim_any_for_required_colors_available(
+                        &sim,
+                        spell,
+                        mana_spend_permission.unwrap_or_default(),
+                        &[a, b],
+                    )
                 } else {
                     sim_color_available(&sim, spell, a) || sim_color_available(&sim, spell, b)
                 };
@@ -3667,6 +3705,7 @@ pub fn compute_phyrexian_shards(
                             &mut sim,
                             &[a, b],
                             spell,
+                            mana_spend_permission.unwrap_or_default(),
                             None,
                             &[],
                             quality_demand,
@@ -3715,7 +3754,12 @@ pub fn compute_phyrexian_shards(
                 // route is satisfiable from the simulated pool.
                 let mana_available = {
                     let colored_ok = if any_color {
-                        sim_any_for_required_colors_available(&sim, spell, &[color])
+                        sim_any_for_required_colors_available(
+                            &sim,
+                            spell,
+                            mana_spend_permission.unwrap_or_default(),
+                            &[color],
+                        )
                     } else {
                         sim_color_available(&sim, spell, color)
                     };
@@ -3746,16 +3790,15 @@ pub fn compute_phyrexian_shards(
                 if matches!(options, ShardOptions::ManaOnly) {
                     // Mirror `pay_cost_with_demand_and_choices`'s preference:
                     // prefer 1 colored, then atomic 2-generic fallback.
-                    if any_color {
-                        let _ = spend_any_for_required_colors(
-                            &mut sim,
-                            &[color],
-                            spell,
-                            None,
-                            &[],
-                            quality_demand,
-                        );
-                    } else if spend_eligible(&mut sim, color, spell, &[], quality_demand).is_none()
+                    if spend_for_required_type(
+                        &mut sim,
+                        color,
+                        spell,
+                        mana_spend_permission,
+                        &[],
+                        quality_demand,
+                    )
+                    .is_none()
                     {
                         let mut backup = sim.clone();
                         if spend_generic_eligible(&mut backup, spell, None, &[]).is_some()
@@ -3777,11 +3820,11 @@ pub fn compute_phyrexian_shards(
 fn sim_phyrexian_mana_available(
     pool: &ManaPool,
     spell: Option<&PaymentContext<'_>>,
-    any_color: bool,
+    permission: Option<ManaSpendPolicy>,
     color: ManaType,
 ) -> bool {
-    if any_color {
-        sim_any_for_required_colors_available(pool, spell, &[color])
+    if let Some(policy) = permission {
+        sim_any_for_required_colors_available(pool, spell, policy, &[color])
     } else {
         sim_color_available(pool, spell, color)
     }
@@ -3790,6 +3833,7 @@ fn sim_phyrexian_mana_available(
 fn sim_any_for_required_colors_available(
     pool: &ManaPool,
     spell: Option<&PaymentContext<'_>>,
+    policy: ManaSpendPolicy,
     required_colors: &[ManaType],
 ) -> bool {
     let mut clone = pool.clone();
@@ -3797,6 +3841,7 @@ fn sim_any_for_required_colors_available(
         &mut clone,
         required_colors,
         spell,
+        policy,
         None,
         &[],
         SourceQualityDemand::default(),
@@ -4531,14 +4576,104 @@ fn spend_any_eligible(
     }
 }
 
+fn spend_for_required_type(
+    pool: &mut ManaPool,
+    required: ManaType,
+    spell: Option<&PaymentContext<'_>>,
+    permission: Option<ManaSpendPolicy>,
+    pins: &[ManaPipId],
+    quality_demand: SourceQualityDemand,
+) -> Option<ManaUnit> {
+    match permission.filter(|policy| !policy.substitution_types(required).is_empty()) {
+        Some(policy) => spend_any_for_required_colors(
+            pool,
+            &[required],
+            spell,
+            policy,
+            None,
+            pins,
+            quality_demand,
+        ),
+        None => spend_eligible(pool, required, spell, pins, quality_demand),
+    }
+}
+
+fn hybrid_payment_colors(
+    colors: (ManaType, ManaType),
+    permission: Option<ManaSpendPolicy>,
+) -> impl Iterator<Item = ManaType> {
+    let substitutions = permission
+        .map(|policy| policy.substitutions_for(&[colors.0, colors.1]))
+        .unwrap_or_default();
+    [colors.0, colors.1].into_iter().chain(
+        substitutions
+            .iter()
+            .filter(move |&color| color != colors.0 && color != colors.1),
+    )
+}
+
+fn spend_hybrid_color(
+    pool: &mut ManaPool,
+    actual: ManaType,
+    requirements: (ManaType, ManaType),
+    spell: Option<&PaymentContext<'_>>,
+    pins: &[ManaPipId],
+    quality_demand: SourceQualityDemand,
+) -> Option<ManaUnit> {
+    if actual == requirements.0 || actual == requirements.1 {
+        spend_eligible(pool, actual, spell, pins, quality_demand)
+    } else {
+        spend_color_prefer_non_z(pool, actual, pins, quality_demand, spell, |unit| {
+            !unit.is_convoke_payment() && spell_permits_unit(spell, unit)
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spend_any_for_required_colors(
     pool: &mut ManaPool,
     required_colors: &[ManaType],
     spell: Option<&PaymentContext<'_>>,
+    policy: ManaSpendPolicy,
     demand: Option<&ColorDemand>,
     pins: &[ManaPipId],
     quality_demand: SourceQualityDemand,
 ) -> Option<ManaUnit> {
+    let substitutions = policy.substitutions_for(required_colors);
+    if substitutions != ManaType::ALL.into_iter().collect() {
+        let accepts = |pool: &ManaPool, unit: &ManaShape| {
+            (required_colors.contains(&unit.color) || substitutions.contains(unit.color))
+                && !unit.is_convoke_payment()
+                && spell_permits_unit(spell, unit)
+                && quality_demand.preserves_after(pool, unit, spell)
+        };
+        if let Some(unit) = spend_selected(pool, |pool| {
+            pool.first_pinned_where(pins, |unit| accepts(pool, unit))
+        }) {
+            return Some(unit);
+        }
+        // Spend an exact unit outside the substitution set first. A flexible
+        // unit with the printed color may still be needed by a later shard.
+        for color in required_colors
+            .iter()
+            .copied()
+            .filter(|&color| !substitutions.contains(color))
+        {
+            if let Some(unit) = spend_eligible(pool, color, spell, pins, quality_demand) {
+                return Some(unit);
+            }
+        }
+        for color in substitutions.iter() {
+            if let Some(unit) =
+                spend_color_prefer_non_z(pool, color, pins, quality_demand, spell, |unit| {
+                    !unit.is_convoke_payment() && spell_permits_unit(spell, unit)
+                })
+            {
+                return Some(unit);
+            }
+        }
+        return None;
+    }
     // CR 118.3a: this path pays a colored/hybrid requirement that any of
     // `required_colors` can satisfy. Scan a pinned unit across the eligible colors
     // first so a pin on (say) the white half of a W/U hybrid is honored before the
@@ -4599,15 +4734,16 @@ fn spend_restricted_x_generic_eligible(
     pool: &mut ManaPool,
     allowed_colors: &[ManaType],
     spell: Option<&PaymentContext<'_>>,
-    any_color: bool,
+    mana_spend_permission: Option<ManaSpendPolicy>,
     demand: Option<&ColorDemand>,
     pins: &[ManaPipId],
 ) -> Option<ManaUnit> {
-    if any_color {
+    if let Some(policy) = mana_spend_permission {
         return spend_any_for_required_colors(
             pool,
             allowed_colors,
             spell,
+            policy,
             demand,
             pins,
             SourceQualityDemand::default(),
@@ -5081,7 +5217,7 @@ mod tests {
                     generic: 1,
                 },
                 crate::types::mana::CostPermissionContext {
-                    mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+                    mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
                     ..Default::default()
                 },
                 true,
@@ -7497,7 +7633,7 @@ mod tests {
                     &[],
                     Some(0),
                     None,
-                    Some(permission),
+                    Some(permission.into()),
                     life_colors
                 )
                 .pool
@@ -7505,7 +7641,14 @@ mod tests {
                 .is_some());
             let mut memo = HybridResidualMemo::new(&pool, &order);
             assert!(memo
-                .key(&pool, continuation, &[None], None, Some(permission), None)
+                .key(
+                    &pool,
+                    continuation,
+                    &[None],
+                    None,
+                    Some(permission.into()),
+                    None
+                )
                 .pool
                 .ordered
                 .is_some());
@@ -10118,8 +10261,8 @@ mod tests {
         let pool = pool_with(&[(ManaType::Blue, 1)]);
         for (permission, payable) in [
             (None, false),
-            (Some(ManaSpendPermission::AnyColor), false),
-            (Some(ManaSpendPermission::AnyTypeOrColor), true),
+            (Some(ManaSpendPermission::AnyColor.into()), false),
+            (Some(ManaSpendPermission::AnyTypeOrColor.into()), true),
         ] {
             let permissions = crate::types::mana::CostPermissionContext {
                 mana_spend_permission: permission,
@@ -10152,7 +10295,7 @@ mod tests {
 
     #[test]
     fn any_type_does_not_supply_snow_or_turn_convoke_into_colorless_mana() {
-        let permission = Some(ManaSpendPermission::AnyTypeOrColor);
+        let permission = Some(ManaSpendPermission::AnyTypeOrColor.into());
         let mut ordinary = pool_with(&[(ManaType::Blue, 1)]);
         let snow = ManaCost::Cost {
             shards: vec![ManaCostShard::Snow],
@@ -10196,7 +10339,7 @@ mod tests {
             &cost,
             None,
             crate::types::mana::CostPermissionContext {
-                mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+                mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
                 max_life: 0,
                 life_colors: crate::types::mana::LifePaymentColors::EMPTY
             }
@@ -10224,7 +10367,7 @@ mod tests {
             generic: 0,
         };
         let as_though_any_color = crate::types::mana::CostPermissionContext {
-            mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+            mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
             ..crate::types::mana::CostPermissionContext::default()
         };
         assert!(
@@ -10270,7 +10413,7 @@ mod tests {
             &cost,
             None,
             None,
-            Some(ManaSpendPermission::AnyColor),
+            Some(ManaSpendPermission::AnyColor.into()),
         );
         assert!(result.is_ok());
         let (spent, _) = result.unwrap();
@@ -10292,7 +10435,7 @@ mod tests {
             &cost,
             None,
             crate::types::mana::CostPermissionContext {
-                mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+                mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
                 max_life: 0,
                 life_colors: crate::types::mana::LifePaymentColors::EMPTY
             }
@@ -10302,7 +10445,7 @@ mod tests {
             &cost,
             None,
             None,
-            Some(ManaSpendPermission::AnyColor)
+            Some(ManaSpendPermission::AnyColor.into())
         )
         .is_err());
     }
@@ -10321,7 +10464,7 @@ mod tests {
             &cost,
             None,
             crate::types::mana::CostPermissionContext {
-                mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+                mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
                 max_life: 0,
                 life_colors: crate::types::mana::LifePaymentColors::EMPTY
             }
@@ -10331,7 +10474,7 @@ mod tests {
             &cost,
             None,
             None,
-            Some(ManaSpendPermission::AnyColor),
+            Some(ManaSpendPermission::AnyColor.into()),
         )
         .unwrap();
         assert_eq!(spent.len(), 1);
@@ -10352,7 +10495,7 @@ mod tests {
             &cost,
             None,
             crate::types::mana::CostPermissionContext {
-                mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+                mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
                 max_life: 0,
                 life_colors: crate::types::mana::LifePaymentColors::EMPTY
             }
@@ -10372,7 +10515,7 @@ mod tests {
             &cost,
             None,
             crate::types::mana::CostPermissionContext {
-                mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+                mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
                 max_life: 0,
                 life_colors: crate::types::mana::LifePaymentColors::EMPTY
             }
@@ -10382,7 +10525,7 @@ mod tests {
             &cost,
             None,
             None,
-            Some(ManaSpendPermission::AnyColor),
+            Some(ManaSpendPermission::AnyColor.into()),
         )
         .unwrap();
         assert_eq!(spent.len(), 1);

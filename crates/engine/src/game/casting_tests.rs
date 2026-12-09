@@ -36830,7 +36830,8 @@ fn phyrexian_submit_rejects_stale_paylife_under_insufficient_life() {
     // Here we assert the shape is correct by re-computing shards.
     let spell_meta = build_spell_meta(&state, PlayerId(0), spell);
     let mana_spend_permission =
-        crate::game::static_abilities::player_board_wide_mana_spend_permission(&state, PlayerId(0));
+        crate::game::static_abilities::player_board_wide_mana_spend_permission(&state, PlayerId(0))
+            .map(Into::into);
     let permissions = crate::game::static_abilities::build_cost_permission_context(
         &state,
         PlayerId(0),
@@ -51250,6 +51251,7 @@ fn add_vizier_filtered_any_type_source(state: &mut GameState, player: PlayerId) 
     let def = StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
         spell_filter: Some(TargetFilter::Typed(TypedFilter::creature())),
         activation_source_filter: None,
+        input_type: None,
         concession: crate::types::ability::ManaSpendPermission::AnyTypeOrColor,
     })
     .affected(TargetFilter::Controller);
@@ -64288,7 +64290,7 @@ fn echo_upper_bound_defers_to_spend_any_color_permission() {
         Vec::new(),
     ));
     let any_color = crate::types::mana::CostPermissionContext {
-        mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+        mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
         ..Default::default()
     };
     assert!(

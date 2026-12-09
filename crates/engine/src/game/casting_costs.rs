@@ -21061,8 +21061,14 @@ fn auto_tap_mana_sources_inner(
                 // so the sub-cost's generic pips are funded from non-demanded mana,
                 // never a floated color the outer cost still needs (the Dimir/Gruul
                 // Signet over-consumption bug).
-                let demand: Option<mana_payment::ColorDemand> =
-                    sub_cost.map(|_| mana_payment::outer_cost_color_demand(cost));
+                let demand = sub_cost.map(|_| {
+                    mana_payment::outer_cost_pool_color_demand(
+                        cost,
+                        &state.players[player.0 as usize].mana_pool,
+                        effective_ctx,
+                        mana_spend_permission,
+                    )
+                });
                 let excluded: &HashSet<ObjectId> = if sub_cost.is_some() {
                     excluded_buf = excluded_sources
                         .union(&used_sources)
@@ -21522,7 +21528,7 @@ fn auto_tap_need_priority(
 /// requirements and the number of shards deferred to generic payment.
 fn auto_tap_needs(
     shards: &[crate::types::mana::ManaCostShard],
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
 ) -> (Vec<AutoTapNeed>, usize) {
     // CR 107.4f: Phyrexian shards can be paid with 2 life, so they should
     // not block using flexible mana sources (dual lands) for strict colored
@@ -21530,61 +21536,47 @@ fn auto_tap_needs(
     // them after strict colored shards (MCV will sort them as least constrained).
     let mut deferred_generic: usize = 0;
     let mut needs: Vec<AutoTapNeed> = Vec::new();
+    let acceptable_types = |required: &[ManaType]| {
+        let substitutes = mana_spend_permission
+            .unwrap_or_default()
+            .substitutions_for(required);
+        let mut acceptable = required.to_vec();
+        acceptable.extend(
+            substitutes
+                .iter()
+                .filter(|actual| !required.contains(actual)),
+        );
+        if acceptable.len() == ManaType::ALL.len() {
+            Vec::new()
+        } else {
+            acceptable
+        }
+    };
     for shard in shards {
         use crate::game::mana_payment::{shard_to_mana_type, ShardRequirement};
         match shard_to_mana_type(*shard) {
             ShardRequirement::Single(color) => {
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![color]
-                };
+                let acceptable = acceptable_types(&[color]);
                 needs.push((acceptable, false, false, false, None));
             }
             ShardRequirement::Phyrexian(color) => {
                 // CR 107.4f: Mark as phyrexian (4th field = true) so MCV deprioritizes it
                 // compared to strict Single color requirements. Phyrexian can be paid with
                 // life, so we should consume other mana sources for strict requirements first.
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![color]
-                };
+                let acceptable = acceptable_types(&[color]);
                 needs.push((acceptable, false, false, true, None));
             }
             ShardRequirement::Hybrid(a, b) => {
-                let acceptable = if mana_spend_permission.is_some_and(|permission| {
-                    permission.allows_payment_as(a) || permission.allows_payment_as(b)
-                }) {
-                    Vec::new()
-                } else {
-                    vec![a, b]
-                };
+                let acceptable = acceptable_types(&[a, b]);
                 needs.push((acceptable, false, false, false, None));
             }
             ShardRequirement::HybridPhyrexian(a, b) => {
                 // CR 107.4f: Hybrid Phyrexian also allows life payment, so deprioritize.
-                let acceptable = if mana_spend_permission.is_some_and(|permission| {
-                    permission.allows_payment_as(a) || permission.allows_payment_as(b)
-                }) {
-                    Vec::new()
-                } else {
-                    vec![a, b]
-                };
+                let acceptable = acceptable_types(&[a, b]);
                 needs.push((acceptable, false, false, true, None));
             }
             ShardRequirement::TwoGenericHybrid(color) => {
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![color]
-                };
+                let acceptable = acceptable_types(&[color]);
                 needs.push((acceptable, true, false, false, None));
             }
             // CR 107.4f: K'rrik promotion never reaches the auto-tap
@@ -21593,23 +21585,11 @@ fn auto_tap_needs(
             // tap-planning shape as the unpromoted `TwoGenericHybrid` but
             // with potential life payment, so deprioritize.
             ShardRequirement::TwoGenericHybridPhyrexian(color) => {
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![color]
-                };
+                let acceptable = acceptable_types(&[color]);
                 needs.push((acceptable, true, false, true, None));
             }
             ShardRequirement::ColorlessHybrid(color) => {
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![ManaType::Colorless, color]
-                };
+                let acceptable = acceptable_types(&[ManaType::Colorless, color]);
                 needs.push((acceptable, false, false, false, None));
             }
             ShardRequirement::TwoOrMoreColorSource => {
@@ -22433,7 +22413,6 @@ fn planned_mana_sub_costs_fundable(
             | ManaCost::SelfManaValue
             | ManaCost::SelfManaCostReduced { .. } => return false,
         };
-        let (needs, deferred_generic) = auto_tap_needs(shards, None);
         let remaining: Vec<ManaSourceOption> = rows
             .iter()
             .filter(|row| !consumed.contains(&row.object_id))
@@ -22445,6 +22424,13 @@ fn planned_mana_sub_costs_fundable(
             Some(ability_index),
         );
         let activation_ctx = activation_context.as_payment_context();
+        let permission = super::casting::player_mana_spend_permission_for_payment(
+            state,
+            state.objects[&option.object_id].controller,
+            Some(option.object_id),
+            Some(&activation_ctx),
+        );
+        let (needs, deferred_generic) = auto_tap_needs(shards, permission);
         let required_supertype = needs.iter().find_map(|need| need.4);
         let needs_projection = required_supertype.is_some()
             && remaining

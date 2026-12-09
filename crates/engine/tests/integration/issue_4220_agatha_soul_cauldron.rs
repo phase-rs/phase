@@ -91,6 +91,7 @@ fn build_agatha_yawgmoth_state() -> (GameState, ObjectId, usize) {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: Some(_),
+                input_type: None,
                 concession: engine::types::ability::ManaSpendPermission::AnyColor,
             }
         )),
@@ -206,6 +207,7 @@ fn agatha_spend_line_parses_activation_source_filter() {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: Some(_),
+                input_type: None,
                 concession: engine::types::ability::ManaSpendPermission::AnyColor,
             }
         )),

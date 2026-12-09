@@ -9321,7 +9321,9 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         StaticMode::SpendManaAsAnyColor {
             spell_filter,
             activation_source_filter,
-            ..
+            // Printed mana types and the substitution category are constants.
+            input_type: _,
+            concession: _,
         } => census_opt(spell_filter, mode).or(census_opt(activation_source_filter, mode)),
         StaticMode::Continuous
         | StaticMode::DamageNotRemovedDuringCleanup

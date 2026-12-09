@@ -15,7 +15,7 @@ use engine::types::game_state::{
     WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
-use engine::types::mana::ManaType;
+use engine::types::mana::{ManaColor, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -1357,6 +1357,71 @@ fn a_hybrid_answer_that_cannot_be_carried_out_reverses_the_filter_ability() {
     }
 }
 
+#[test]
+fn filter_land_hybrid_payment_uses_the_active_spend_concession() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let orrery = scenario
+        .add_artifact_from_oracle(
+            P0,
+            "Chromatic Orrery",
+            "You may spend mana as though it were mana of any color.\n{T}: Add {C}{C}{C}{C}{C}.\n{5}, {T}: Draw a card for each color among permanents you control.",
+        )
+        .id();
+    let ruins = scenario
+        .add_land_from_oracle(
+            P0,
+            "Sunken Ruins",
+            "{T}: Add {C}.\n{U/B}, {T}: Add {U}{U}, {U}{B}, or {B}{B}.",
+        )
+        .id();
+    let mountain = scenario.add_basic_land(P0, ManaColor::Red);
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&orrery).unwrap().tapped = true;
+    let tap = land_tap(runner.state(), mountain).expect("Mountain can produce red mana");
+    act(&mut runner, tap);
+    assert_eq!(pool(runner.state()), [(ManaType::Red, 1)]);
+
+    let activation = composite_costed(runner.state(), ruins);
+    act(&mut runner, activation);
+    let WaitingFor::PayManaAbilityMana {
+        player,
+        options,
+        pending_mana_ability,
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected both hybrid payment plans");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(pending_mana_ability.source_id, ruins);
+    assert_eq!(options, &[vec![ManaType::Blue], vec![ManaType::Black]]);
+
+    let payment = GameAction::PayManaAbilityMana {
+        payment: vec![ManaType::Black],
+    };
+    assert!(legal_actions(runner.state()).contains(&payment));
+    act(&mut runner, payment);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseManaColor { player, .. } if player == P0
+    ));
+    assert_eq!(pool_total(runner.state()), 0);
+    act(
+        &mut runner,
+        GameAction::ChooseManaColor {
+            choice: ManaChoice::Combination(vec![ManaType::Blue, ManaType::Black]),
+            count: 1,
+        },
+    );
+    assert!(at_priority(runner.state()));
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().objects[&ruins].tapped);
+    assert_eq!(
+        pool(runner.state()),
+        [(ManaType::Blue, 1), (ManaType::Black, 1)]
+    );
+}
+
 /// CR 733.1: no effect applies as a result of an undone action. Paying the suspended filter
 /// ability, submitted directly, activates the Signet before the Ruins turns out to be tapped; the
 /// action's events are those of the Ruins' tap alone.
@@ -2237,4 +2302,196 @@ fn an_identical_second_ability_is_activated_while_the_first_is_suspended() {
     assert_eq!(suspended(state), std::slice::from_ref(&first));
     assert_eq!(trace(state), [first]);
     assert_eq!(state.objects[&marvin].abilities.len(), 2);
+}
+
+const QUICKSILVER_ELEMENTAL: &str = "{U}: This creature gains all activated abilities of target creature until end of turn. (If any of the abilities use that creature's name, use this creature's name instead.)\nYou may spend blue mana as though it were mana of any color to pay the activation costs of this creature's abilities.";
+
+#[test]
+fn quicksilver_elemental_pays_only_its_own_activation_with_blue() {
+    use engine::game::casting::{activated_ability_definitions, can_activate_ability_now};
+    use engine::types::mana::ManaUnit;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let elemental = scenario
+        .add_creature_from_oracle(P0, "Quicksilver Elemental", 3, 4, QUICKSILVER_ELEMENTAL)
+        .id();
+    let dragon = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Shivan Dragon",
+            5,
+            5,
+            "Flying\n{R}: This creature gets +1/+0 until end of turn.",
+        )
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, elemental, false, vec![])],
+    );
+    let mut runner = scenario.build();
+    let copy_index = ability(runner.state(), elemental, false);
+    let dragon_index = ability(runner.state(), dragon, false);
+    runner
+        .activate(elemental, copy_index)
+        .target_object(dragon)
+        .resolve();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(pool_total(runner.state()), 0);
+    let acquired = activated_ability_definitions(runner.state(), elemental)
+        .into_iter()
+        .find(|(idx, def)| *idx != copy_index && def.kind == AbilityKind::Activated)
+        .expect("Dragon's activation was granted to the Elemental")
+        .0;
+    let _ = runner
+        .state_mut()
+        .add_mana_to_pool(P0, ManaUnit::new(ManaType::Green, elemental, false, vec![]));
+    assert!(!can_activate_ability_now(
+        runner.state(),
+        P0,
+        elemental,
+        acquired
+    ));
+    assert_refused(
+        &mut runner,
+        &GameAction::ActivateAbility {
+            source_id: elemental,
+            ability_index: acquired,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+
+    let _ = runner
+        .state_mut()
+        .add_mana_to_pool(P0, ManaUnit::new(ManaType::Blue, elemental, false, vec![]));
+    assert!(!can_activate_ability_now(
+        runner.state(),
+        P0,
+        dragon,
+        dragon_index
+    ));
+    assert_refused(
+        &mut runner,
+        &GameAction::ActivateAbility {
+            source_id: dragon,
+            ability_index: dragon_index,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    assert!(can_activate_ability_now(
+        runner.state(),
+        P0,
+        elemental,
+        acquired
+    ));
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: elemental,
+            ability_index: acquired,
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    let pip = |color| {
+        runner.state().players[P0.0 as usize]
+            .mana_pool
+            .units()
+            .find(|unit| unit.color == color)
+            .expect("the seeded mana is in the pool")
+            .pip_id
+    };
+    let blue = pip(ManaType::Blue);
+    let green = pip(ManaType::Green);
+    assert_refused(&mut runner, &GameAction::SpendPoolMana { pip_id: green });
+    act(&mut runner, GameAction::SpendPoolMana { pip_id: blue });
+    act(&mut runner, GameAction::PassPriority);
+    assert_eq!(runner.state().stack.len(), 1);
+    while !runner.state().stack.is_empty() {
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert!(at_priority(runner.state()));
+    assert_eq!(runner.state().objects[&elemental].power, Some(4));
+    assert_eq!(runner.state().objects[&dragon].power, Some(5));
+    let pool = &runner.state().players[P0.0 as usize].mana_pool;
+    assert_eq!(pool.total(), 1);
+    assert_eq!(pool.count_where(|unit| unit.color == ManaType::Green), 1);
+}
+
+#[test]
+fn quicksilver_elemental_counts_each_flexible_mana_unit_once() {
+    use engine::game::casting::{activated_ability_definitions, can_activate_ability_now};
+    use engine::types::mana::ManaUnit;
+
+    for (wider_concession, auto_tap) in [(false, false), (true, false), (false, true)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let elemental = scenario
+            .add_creature_from_oracle(P0, "Quicksilver Elemental", 3, 4, QUICKSILVER_ELEMENTAL)
+            .id();
+        let donor = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Two-color pump",
+                2,
+                2,
+                "{R}{G}: This creature gets +1/+1 until end of turn.",
+            )
+            .id();
+        if wider_concession {
+            scenario.add_artifact_from_oracle(
+                P0,
+                "Chromatic Orrery",
+                "You may spend mana as though it were mana of any color.",
+            );
+        }
+        let island = auto_tap.then(|| scenario.add_basic_land(P0, ManaColor::Blue));
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, elemental, false, vec![])],
+        );
+        let mut runner = scenario.build();
+        let copy_index = ability(runner.state(), elemental, false);
+        runner
+            .activate(elemental, copy_index)
+            .target_object(donor)
+            .resolve();
+        assert_eq!(pool_total(runner.state()), 0);
+        let acquired = activated_ability_definitions(runner.state(), elemental)
+            .into_iter()
+            .find(|(idx, def)| *idx != copy_index && def.kind == AbilityKind::Activated)
+            .expect("the two-color activation was granted to the Elemental")
+            .0;
+
+        for color in [ManaType::Blue, ManaType::Black] {
+            let _ = runner
+                .state_mut()
+                .add_mana_to_pool(P0, ManaUnit::new(color, elemental, false, vec![]));
+        }
+        assert_eq!(
+            can_activate_ability_now(runner.state(), P0, elemental, acquired),
+            wider_concession || auto_tap,
+            "the floating blue mana needs either the wider concession or another blue source"
+        );
+        if !wider_concession && !auto_tap {
+            let _ = runner
+                .state_mut()
+                .add_mana_to_pool(P0, ManaUnit::new(ManaType::Blue, elemental, false, vec![]));
+        }
+        let outcome = runner.activate(elemental, acquired).resolve();
+        outcome.assert_power_toughness(elemental, 4, 5);
+        assert!(outcome.state().stack.is_empty());
+        let expected = if wider_concession {
+            vec![]
+        } else {
+            vec![(ManaType::Black, 1)]
+        };
+        assert_eq!(pool(outcome.state()), expected);
+        if let Some(island) = island {
+            assert!(outcome.state().objects[&island].tapped);
+        }
+    }
 }

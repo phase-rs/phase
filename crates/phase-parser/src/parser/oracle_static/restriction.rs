@@ -4466,6 +4466,33 @@ fn strip_self_reference(lower: &str) -> Option<&str> {
         .find_map(|phrase| nom_tag_lower(lower, lower, phrase))
 }
 
+fn parse_activation_spend_prefix(input: &str) -> OracleResult<'_, Option<ManaType>> {
+    let (input, _) = opt(tag("you may ")).parse(input)?;
+    let (input, _) = tag("spend ").parse(input)?;
+    let (input, input_type) = opt(nom::sequence::terminated(
+        alt((
+            value(ManaType::Colorless, tag("colorless")),
+            nom::combinator::map(nom_primitives::parse_color, ManaType::from),
+        )),
+        tag(" "),
+    ))
+    .parse(input)?;
+    let (input, _) = tag("mana as though it were mana of any color to ").parse(input)?;
+    Ok((input, input_type))
+}
+
+pub(crate) fn is_activation_spend_static(lower: &str) -> bool {
+    preceded(
+        parse_activation_spend_prefix,
+        alt((
+            tag("activate abilities of "),
+            tag("pay the activation costs of "),
+        )),
+    )
+    .parse(lower)
+    .is_ok()
+}
+
 /// CR 609.4b: Parse the activation-source-filtered any-color-mana spend static —
 /// "You may spend mana as though it were mana of any color to activate abilities
 /// of <subject>." or "... to pay the activation costs of <subject>'s abilities."
@@ -4483,11 +4510,9 @@ pub(crate) fn try_parse_spend_any_color_to_activate_abilities(
     text: &str,
     tp: &TextPair<'_>,
 ) -> Option<StaticDefinition> {
-    let rest = nom_tag_tp(
-        tp,
-        "you may spend mana as though it were mana of any color to ",
-    )
-    .or_else(|| nom_tag_tp(tp, "spend mana as though it were mana of any color to "))?;
+    let (input_type, remaining) =
+        nom_on_lower(tp.original, tp.lower, parse_activation_spend_prefix)?;
+    let rest = TextPair::new(remaining, &tp.lower[tp.lower.len() - remaining.len()..]);
 
     let subject = nom_tag_tp(&rest, "activate abilities of ").or_else(|| {
         nom_tag_tp(&rest, "pay the activation costs of ")?
@@ -4496,12 +4521,18 @@ pub(crate) fn try_parse_spend_any_color_to_activate_abilities(
             .strip_suffix("'s abilities") // allow-noncombinator: strips the possessive qualifier after the fixed activation-cost prefix.
     })?;
     let subject = subject.trim_end().trim_end_matches('.');
-    let activation_source_filter = parse_continuous_subject_filter(subject.original)?;
+    let activation_source_filter = if strip_self_reference(subject.lower).is_some_and(str::is_empty)
+    {
+        TargetFilter::SelfRef
+    } else {
+        parse_continuous_subject_filter(subject.original)?
+    };
 
     Some(
         StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: Some(activation_source_filter),
+            input_type,
             concession: crate::types::ability::ManaSpendPermission::AnyColor,
         })
         .affected(TargetFilter::Player)
@@ -4577,6 +4608,7 @@ pub(crate) fn try_parse_filtered_spend_any_type_to_cast(
             spell_filter: Some(filter),
             activation_source_filter: None,
             // CR 118.14: "mana of any type" — colorless included.
+            input_type: None,
             concession: crate::types::ability::ManaSpendPermission::AnyTypeOrColor,
         })
         // For the filtered (`Some`) path `affected` is documentation-only:
@@ -5204,6 +5236,7 @@ mod spend_any_color_to_activate_abilities_tests {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: Some(TargetFilter::Typed(typed)),
+                input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyColor,
             } => {
                 assert!(typed.type_filters.contains(&TypeFilter::Creature));
@@ -5212,6 +5245,35 @@ mod spend_any_color_to_activate_abilities_tests {
             other => panic!(
                 "expected SpendManaAsAnyColor {{ activation_source_filter: Some(creatures you control) }}, got {other:?}"
             ),
+        }
+    }
+
+    #[test]
+    fn quicksilver_elemental_parses_filtered_self_activation_scope() {
+        for source in ["this creature", "Quicksilver Elemental"] {
+            let text = format!(
+                "You may spend blue mana as though it were mana of any color to pay the activation costs of {source}'s abilities."
+            );
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                &text,
+                "Quicksilver Elemental",
+                &[],
+                &["Creature".into()],
+                &["Elemental".into()],
+            );
+            assert!(matches!(
+                parsed.statics.as_slice(),
+                [StaticDefinition {
+                    mode: StaticMode::SpendManaAsAnyColor {
+                        spell_filter: None,
+                        activation_source_filter: Some(TargetFilter::SelfRef),
+                        input_type: Some(ManaType::Blue),
+                        concession: crate::types::ability::ManaSpendPermission::AnyColor,
+                    },
+                    affected: Some(TargetFilter::Player),
+                    ..
+                }]
+            ));
         }
     }
 
@@ -5229,6 +5291,7 @@ mod spend_any_color_to_activate_abilities_tests {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: Some(TargetFilter::SelfRef),
+                input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyColor,
             }
         ));
@@ -5523,6 +5586,7 @@ mod filtered_spend_any_type_tests {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: Some(TargetFilter::Typed(typed)),
                 activation_source_filter: None,
+                input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyTypeOrColor,
             } => assert!(
                 typed.type_filters.contains(&TypeFilter::Creature),

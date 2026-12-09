@@ -4684,7 +4684,7 @@ fn snow_pool_payment_preserves_permitted_off_color_mana() {
                 &cost,
                 None,
                 CostPermissionContext {
-                    mana_spend_permission: Some(permission),
+                    mana_spend_permission: Some(permission.into()),
                     ..Default::default()
                 }
             ));
@@ -4693,7 +4693,7 @@ fn snow_pool_payment_preserves_permitted_off_color_mana() {
                 &cost,
                 None,
                 None,
-                Some(permission),
+                Some(permission.into()),
                 None,
                 LifePaymentColors::EMPTY,
                 &[],
@@ -4710,7 +4710,7 @@ fn snow_pool_payment_preserves_permitted_off_color_mana() {
     // CR 106.6: an otherwise useful off-color unit remains unusable under
     // its attached restriction; rejecting the payment must remain atomic.
     let cost = parse_mtgjson_mana_cost("{S}{U}");
-    for permission in [None, Some(ManaSpendPermission::AnyColor)] {
+    for permission in [None, Some(ManaSpendPermission::AnyColor.into())] {
         let mut pool = ManaPool::from_units(vec![
             snow(ManaType::Blue, 1, false),
             ManaUnit {
@@ -4755,7 +4755,7 @@ fn snow_pool_payment_preserves_permitted_off_color_mana() {
                 &parse_mtgjson_mana_cost("{C}{S}"),
                 None,
                 CostPermissionContext {
-                    mana_spend_permission: Some(permission),
+                    mana_spend_permission: Some(permission.into()),
                     ..Default::default()
                 }
             ),
@@ -5890,7 +5890,7 @@ fn snow_pool_z_hybrid_context_generic_and_quality_controls() {
             &parse_mtgjson_mana_cost("{Z}{C/U}{C}{S}"),
             None,
             None,
-            Some(permission),
+            Some(permission.into()),
             None,
             LifePaymentColors::EMPTY,
             &[],
