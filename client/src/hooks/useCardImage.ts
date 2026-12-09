@@ -20,7 +20,7 @@ import {
   useCardImage as useLegacyCardImage,
 } from "./useLegacyCardImage.ts";
 
-export { BoundedCache, useCardBackImage, useLocaleArt } from "./useLegacyCardImage.ts";
+export { BoundedCache, useCardBackImage } from "./useLegacyCardImage.ts";
 export type { SourcePrinting, UseCardBackImageResult } from "./useLegacyCardImage.ts";
 
 type LegacyOptions = NonNullable<Parameters<typeof useLegacyCardImage>[1]>;
@@ -232,7 +232,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       const continueRemote = async () => {
         if (remoteStarted || state.remoteDone || !current()) return;
         remoteStarted = true;
-        const src = reader.imageUrl(printing, authority.faceIndex, activeInput.size, activeInput.language);
+        const src = reader.imageUrl(printing, authority.faceIndex, activeInput.size, activeInput.language, oracleId);
         let rungs: ImageRungs | undefined;
         if (src && activeInput.size !== "art_crop" && imageUrlSize(src) !== null) {
           rungs = { small: deriveImageUrl(src, "small"), normal: deriveImageUrl(src, "normal") };
@@ -281,7 +281,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
         })();
       }
       // Locale preparation is isolated too, and starts only after membership.
-      if (current()) void reader.prepareLocale(activeInput.language, activeInput.offline);
+      if (current()) void reader.prepareLocale(activeInput.language, oracleId, activeInput.offline);
     };
 
     const unlistenReadiness = reader.subscribe(reconcile);

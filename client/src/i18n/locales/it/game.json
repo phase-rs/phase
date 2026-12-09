@@ -466,7 +466,8 @@
     "creaturesLeft_one": "{{count}} creatura rimasta",
     "creaturesLeft_few": "{{count}} creature rimaste",
     "creaturesLeft_many": "{{count}} creature rimaste",
-    "creaturesLeft_other": "{{count}} creature rimaste"
+    "creaturesLeft_other": "{{count}} creature rimaste",
+    "surplus": "{{life}} punti vita, {{surplus}} sopra il totale iniziale"
   },
   "phaseStop": {
     "untapLabel": "Passo di STAP",
@@ -3184,7 +3185,6 @@
     "more": "+{{n}} altri"
   },
   "priorityControl": {
-    "info": "Cosa fanno le modalità di priorità",
     "label": "Controllo della priorità",
     "FullControl": "Controllo totale",
     "Standard": "Normale",
@@ -3195,6 +3195,24 @@
       "Standard": "Si ferma quando puoi agire e alle soste che hai impostato.",
       "SkipLowUseWindows": "Salta anche mantenimento, acquisizione e sottofase finale con la pila vuota, in ogni turno, anche con un istantaneo o un'abilità da usare. Le tue soste restano valide.",
       "AutoPass": "Passa in ogni finestra di priorità, comprese le risposte a magie e abilità degli avversari. Si ferma solo per le decisioni che il gioco richiede a te, o finché non lo disattivi."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Dettagli della barra",
+    "moreAria": "Mostra altri dettagli della barra"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Prima del turno 1",
+      "named": "Turno di {{player}}",
+      "noOwner": "Il turno continua (nessun giocatore attivo)",
+      "teamNamed": "Turno di {{team}}",
+      "theirs": "Turno dell'avversario",
+      "yourTeam": "Turno della tua squadra",
+      "yours": "Il tuo turno"
+    },
+    "status": {
+      "openingHands": "Mani iniziali"
     }
   }
 }

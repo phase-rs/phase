@@ -47919,6 +47919,7 @@ mod tests {
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         assert!(ability_with_event_context_targets(&state, &ability)
             .targets
@@ -73327,6 +73328,7 @@ mod tests {
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             });
             assert!(state.players[0].hand.is_empty());
             state
@@ -85593,6 +85595,7 @@ mod saturating_amount_tests {
             player_id: PlayerId(1),
             amount,
             new_total: LifeTotalReading::default(),
+            damage_source: Default::default(),
         }
     }
 
