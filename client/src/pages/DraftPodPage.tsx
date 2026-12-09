@@ -1813,7 +1813,7 @@ function DraftPodPageContent() {
   const { t } = useTranslation("draft");
   const phase = useMultiplayerDraftStore((s) => s.phase);
   const displayedPodGeneration = useMultiplayerDraftStore((s) =>
-    s.phase !== "connecting" && isDraftPodSessionHeld(s) ? s.interactionGeneration : null);
+    s.phase !== "connecting" && isMultiplayerDraftPodLive(s) ? s.interactionGeneration : null);
   const screen = useMultiplayerDraftStore(draftPodScreen);
   const promptKey = useMultiplayerDraftStore(intergamePromptKey);
   const playDrawPending = useMultiplayerDraftStore((s) => s.playDrawPrompt !== null);

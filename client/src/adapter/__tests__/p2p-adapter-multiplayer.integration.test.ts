@@ -1694,6 +1694,7 @@ it.each([
   "keeps the next match after guest pod entry", "keeps the next match after offline guest pod entry",
   "keeps the next match after host pod entry", "keeps the next match after native pod entry",
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
+  "expires after an on-time proof when pod entry shows the host left",
 ] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
     vi.stubGlobal("Worker", class {
@@ -1733,7 +1734,8 @@ it.each([
     let unblockRead: (() => void) | undefined;
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
-    const holdsProof = scenario === "expires after an on-time proof without a pod visit";
+    const hostLeftBeforeEntry = scenario === "expires after an on-time proof when pod entry shows the host left";
+    const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
     const offlineEntry = scenario === "keeps the next match after offline guest pod entry";
     const explicitEntry = offlineEntry || scenario === "keeps the next match after guest pod entry" ? "guest"
       : scenario === "keeps the next match after host pod entry" ? "host"
@@ -1896,6 +1898,21 @@ it.each([
         return;
       }
       if (skipsPodPage) {
+        if (hostLeftBeforeEntry) {
+          page.unmount();
+          await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+            type: "draft_host_left", reason: "The coordinator ended the draft",
+          }));
+          await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
+            role: "guest", seatIndex: 2, phase: "hostLeft",
+          }));
+          page = render(createElement(MemoryRouter, { initialEntries: ["/draft-pod"] },
+            createElement(Routes, {},
+              createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
+            ),
+          ));
+          expect(page.getByText("Host left the draft")).toBeInTheDocument();
+        }
         expect(destroyPod).not.toHaveBeenCalled();
         let pending: ReturnType<typeof connectPair> | undefined;
         if (holdsProof) {
