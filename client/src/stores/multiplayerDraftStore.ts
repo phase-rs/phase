@@ -637,8 +637,8 @@ interface OwnerLifetime {
   readonly generation: number;
   /** Ends the event gate, which delivers only while this owner is installed. */
   readonly unsubscribe: () => void;
-  /** The route signal whose abort ends this owner, and its listener. */
-  readonly route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
+  /** The route abort binding, released when a closed match returns ownership to the pod. */
+  route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
 }
 
 /** The tab's one installed draft owner. Each install is a new object, so identity says whether it is still installed. */
@@ -4040,7 +4040,21 @@ export const useMultiplayerDraftStore = create<
       const { matchPairing, seatIndex } = get();
       return matchPairing && seatIndex !== null && isDraftRoomLaunchForRoute(matchPairing, gameId, seatIndex);
     };
-    if (activeWorkspaceAdapter() && matchesRoute()) return get().startMatchAttempt(signal);
+    const recoverInstalledMatch = async (): Promise<DraftMatchRecoveryOutcome> => {
+      const owner = installedDraftOwner;
+      const result = await get().startMatchAttempt(signal);
+      if (result.status === "closed" && isCurrent() && owner && installedDraftOwner === owner) {
+        const { route } = owner.lifetime;
+        if (route?.signal === signal) {
+          // The game route's redirect ends its signal. The pod now owns the
+          // installed adapter and its close responder until teardown or expiry.
+          route.signal.removeEventListener("abort", route.listener);
+          owner.lifetime.route = null;
+        }
+      }
+      return result;
+    };
+    if (activeWorkspaceAdapter() && matchesRoute()) return recoverInstalledMatch();
     const guest = inspectActiveDraftGuest();
     if (guest.type === "present") {
       const owner = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
@@ -4079,7 +4093,7 @@ export const useMultiplayerDraftStore = create<
           throw error;
         }
       }
-      return isCurrent() && !deadline.aborted ? get().startMatchAttempt(signal) : { status: "unavailable" };
+      return isCurrent() && !deadline.aborted ? recoverInstalledMatch() : { status: "unavailable" };
     }
     const meta = loadActiveDraftPod();
     if (!meta || (meta.kind !== "Premier" && meta.kind !== "Sealed")) return { status: "unavailable" };
@@ -4102,7 +4116,7 @@ export const useMultiplayerDraftStore = create<
         signal,
       },
     });
-    return outcome === "resumed" && isCurrent() && matchesRoute() ? get().startMatchAttempt(signal) : { status: "unavailable" };
+    return outcome === "resumed" && isCurrent() && matchesRoute() ? recoverInstalledMatch() : { status: "unavailable" };
   },
 
   startMatch: async (signal) => {

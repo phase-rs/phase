@@ -1089,7 +1089,10 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
   if (crossed.type !== "HumanGuest" || !crossed.roomAdmission) throw new Error("expected a second room");
   expect(crossed.localDeck).not.toHaveProperty("acceptedRegistration");
   expect(crossed.localDeck.sideboard.length).toBeGreaterThan(0);
-  return { hostLaunch, guestLaunch, crossedCredential: crossed.roomAdmission.credential };
+  return {
+    hostLaunch, guestLaunch, crossedCredential: crossed.roomAdmission.credential,
+    matchHostView: await adapter.getViewForSeat(hostLaunch.localSeat),
+  };
 }
 
 it.each(["Traditional", "Premier"] as const)("retains the saved %s launch policy independently of current deck acceptance", async (kind) => {
@@ -1684,6 +1687,180 @@ it.each([
     await clearP2PSession(gameId);
   }
 }, 45_000);
+
+it.each(["returns to the pod", "unmounts while recovery is pending"] as const)(
+  "cold reserved match recovery as a pod guest %s", async (scenario) => {
+    vi.stubGlobal("Worker", class {
+      constructor() { throw new Error("force the production main-thread fallback"); }
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/card-data.json" ? new Response(cardDatabaseJson) : new Response(null, { status: 404 })));
+    const draftBytes = await readFile(resolve(__dirname, "../../wasm/draft_wasm_bg.wasm"));
+    await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
+    const peer = {
+      id: "cold-recovery-coordinator", on() { return this; }, off() { return this; }, destroy() {},
+    } as unknown as TransportPeer;
+    const { hostLaunch, guestLaunch, matchHostView } = await freezeRatsPairing("Premier", peer);
+    const admission = guestLaunch.roomAdmission!;
+    const roomCode = admission.binding.hostEndpoint!.roomId;
+    const hostPeerId = connection.peerIdForRoom(roomCode);
+    const gameId = draftPersistence.draftMatchGameId(guestLaunch);
+    let accept!: (conn: TransportConnection) => void;
+    const host = new P2PHostAdapter(hostLaunch.deckPayload, peer, (handler) => {
+      accept = handler;
+      return () => {};
+    }, 2, FORMAT_DEFAULTS.Limited, hostLaunch.matchConfig, undefined, undefined, false, undefined,
+    { gameId, roomCode: hostLaunch.matchRoomCode }, undefined, undefined, hostLaunch.roomAdmission);
+    const store = useMultiplayerDraftStore.getState();
+    store.reset();
+    const podLink = new FakeDataConnection();
+    const sendPodFrame = vi.spyOn(podLink, "send").mockImplementation(() => {});
+    const destroyPod = vi.fn(() => podLink.close());
+    const destroyMatch = vi.fn();
+    const subscribeMatch = vi.fn((handler: typeof accept) => {
+      accept = handler;
+      return () => { accept = (conn) => conn.close(); };
+    });
+    let firstGuest: P2PGuestAdapter | undefined;
+    let page: RenderResult | undefined;
+    let tokenKey: string | undefined;
+    let unblockRead: (() => void) | undefined;
+    try {
+      await host.initialize();
+      const first = connectPair(accept, hostPeerId, peer.id);
+      firstGuest = new P2PGuestAdapter({ player: guestLaunch.localDeck }, peer, hostPeerId, first.guest,
+        undefined, undefined, admission.credential, gameId, undefined, false,
+        { playerId: 1, binding: admission.binding });
+      const full = vi.fn();
+      host.onEvent(full);
+      const setup = firstGuest.initializeGame();
+      void setup.catch(() => {});
+      await firstGuest.initialize();
+      await vi.waitFor(() => expect(full).toHaveBeenCalledWith(expect.objectContaining({ type: "roomFull" })));
+      await host.startPregameGame();
+      await setup;
+      const token = await loadP2PSession(gameId);
+      if (!token) throw new Error("Expected the opponent's retained game token");
+      first.host.close();
+      firstGuest.dispose();
+      await host.terminateGame();
+      expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toMatchObject({ draftRoom: { closed: true } });
+
+      const retainSeat = async (launch: typeof hostLaunch | typeof guestLaunch) => {
+        const identity = {
+          hostPeerId: peer.id, roomCode: "ABCDE",
+          displayName: `Seat ${launch.localSeat}`, capabilityId: crypto.randomUUID(),
+        };
+        await draftPersistence.saveDraftGuestSession(identity.hostPeerId, {
+          ...identity, draftCode: launch.binding.podId, draftToken: crypto.randomUUID(), seatIndex: launch.localSeat,
+        });
+        await draftPersistence.saveActiveDraftGuest(identity);
+        const owner = await draftPersistence.loadDraftGuestSession(identity.hostPeerId, identity);
+        if (!owner) throw new Error("Expected the private pod capability");
+        await draftPersistence.saveDraftRoomLaunch(owner, gameId, launch);
+        return owner;
+      };
+      const matchHost = await retainSeat(hostLaunch);
+      expect(matchHost.seatIndex).toBe(2);
+      const dial = vi.spyOn(connection, "joinRoom").mockResolvedValueOnce({
+        conn: Object.assign(podLink, { peer: peer.id }) as unknown as TransportConnection,
+        peer, closeConn: () => podLink.close(), destroyPeer: destroyPod,
+      });
+      const openMatch = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
+        peer, peerId: hostPeerId, roomCode, onGuestConnected: subscribeMatch, destroy: destroyMatch,
+      });
+      const read = gamePersistence.loadDraftRoomHostSessionStrict;
+      const pendingRead = new Promise<void>((resolve) => { unblockRead = resolve; });
+      const readClosure = vi.spyOn(gamePersistence, "loadDraftRoomHostSessionStrict").mockImplementationOnce(async (id) => {
+        const row = await read(id);
+        await pendingRead;
+        return row;
+      });
+      const { GamePage } = await import("../../pages/GamePage");
+      page = render(createElement(MemoryRouter, { initialEntries: [`/game/${gameId}?mode=draft-match`] },
+        createElement(Routes, {},
+          createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
+          createElement(Route, { path: "/draft-pod", element: "Draft pod destination" }),
+          createElement(Route, { path: "/", element: "Home destination" }),
+        ),
+      ));
+      const reconnect = await vi.waitFor(async () => {
+        expect(sendPodFrame).toHaveBeenCalledOnce();
+        const [bytes] = sendPodFrame.mock.calls[0];
+        if (!(bytes instanceof Uint8Array)) throw new Error("Expected a draft wire frame");
+        return draftProtocol.decodeDraftWireMessage(bytes);
+      });
+      expect(reconnect).toMatchObject({ type: "draft_reconnect", draftToken: matchHost.draftToken });
+      await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+        type: "draft_reconnect_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
+        seatIndex: matchHost.seatIndex, draftCode: matchHost.draftCode, view: matchHostView, workspaceState: null,
+      }));
+      await vi.waitFor(() => expect(readClosure).toHaveBeenCalledExactlyOnceWith(gameId));
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", seatIndex: 2 });
+      expect(subscribeMatch).not.toHaveBeenCalled();
+      if (scenario === "unmounts while recovery is pending") {
+        page.unmount();
+        page = undefined;
+        await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
+        unblockRead?.();
+        await vi.waitFor(() => expect(destroyMatch).toHaveBeenCalledOnce());
+        expect(subscribeMatch).not.toHaveBeenCalled();
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, matchAdapter: null });
+        return;
+      }
+
+      unblockRead?.();
+      await vi.waitFor(() => expect(page?.container).toHaveTextContent("Draft pod destination"));
+      expect(subscribeMatch).toHaveBeenCalledOnce();
+      const opponent = await retainSeat(guestLaunch);
+      tokenKey = `${opponent.capabilityId}:${gameId}:${admission.binding.lifetime}`;
+      await p2pSession.saveP2PSessionStrict(tokenKey, token);
+      expect(await loadP2PSession(tokenKey)).toMatchObject({ playerToken: token.playerToken });
+      expect(await draftPersistence.loadDraftRoomLaunch(opponent, gameId)).toEqual(guestLaunch);
+
+      // Give the returning player a separate tab's in-memory pod lifecycle.
+      const opponentStoreModule = "../../stores/multiplayerDraftStore.ts?returningOpponent";
+      const { useMultiplayerDraftStore: opponentStore }: typeof import("../../stores/multiplayerDraftStore") =
+        await import(/* @vite-ignore */ opponentStoreModule);
+      expect(opponentStore).not.toBe(useMultiplayerDraftStore);
+      const returning = connectPair(accept, hostPeerId, peer.id);
+      dial.mockResolvedValueOnce({
+        conn: returning.guest, peer, closeConn: () => returning.guest.close(), destroyPeer: () => {},
+      });
+      try {
+        expect(returning.host.open).toBe(true);
+        expect(await opponentStore.getState().recoverDraftMatch(gameId, new AbortController().signal))
+          .toEqual({ status: "unavailable" });
+        expect(await returning.host.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "reconnect_rejected", roomClosed: true,
+        }));
+        await vi.waitFor(async () => {
+          expect(await draftPersistence.loadDraftRoomLaunch(opponent, gameId)).toBeNull();
+          expect(await loadP2PSession(tokenKey!)).toBeNull();
+        });
+      } finally {
+        returning.host.close();
+        opponentStore.getState().reset();
+      }
+      expect(destroyMatch).not.toHaveBeenCalled();
+      expect(destroyPod).not.toHaveBeenCalled();
+      expect(openMatch).toHaveBeenCalledOnce();
+      expect(dial).toHaveBeenCalledTimes(2);
+    } finally {
+      unblockRead?.();
+      page?.unmount();
+      store.reset();
+      firstGuest?.dispose();
+      host.dispose();
+      await draftPersistence.clearActiveDraftGuest();
+      if (tokenKey) await clearP2PSession(tokenKey);
+      await clearP2PSession(gameId);
+      await gamePersistence.clearP2PHostSession(gameId);
+      await gamePersistence.clearGame(gameId);
+    }
+  },
+  45_000,
+);
 
 it.each([
   "disconnect controls", "setup retry", "failed close", "close takeover", "start takeover",
