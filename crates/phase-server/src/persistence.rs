@@ -287,11 +287,26 @@ impl GameDb {
     /// The returned count includes only deleted session rows, not expired
     /// terminal payloads. Terminal result metadata, credentials, delivery IDs,
     /// and acknowledgement state are retained.
-    pub fn delete_stale(&self, max_age_secs: u64) -> rusqlite::Result<usize> {
-        self.delete_stale_at(now_epoch(), max_age_secs)
+    ///
+    /// A draft row named in `spared_drafts` is kept however old it is: its
+    /// pod's refresh or restore is still being retried, so the row is its
+    /// only durable copy.
+    pub fn delete_stale(
+        &self,
+        max_age_secs: u64,
+        spared_drafts: &[&str],
+    ) -> rusqlite::Result<usize> {
+        self.delete_stale_at(now_epoch(), max_age_secs, spared_drafts)
     }
 
-    fn delete_stale_at(&self, now: u64, max_age_secs: u64) -> rusqlite::Result<usize> {
+    fn delete_stale_at(
+        &self,
+        now: u64,
+        max_age_secs: u64,
+        spared_drafts: &[&str],
+    ) -> rusqlite::Result<usize> {
+        let spared = serde_json::to_string(spared_drafts)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         let cutoff = now.saturating_sub(max_age_secs);
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -302,8 +317,10 @@ impl GameDb {
                 params![cutoff],
             )?;
             deleted += tx.execute(
-                "DELETE FROM draft_sessions WHERE updated_at < ?1",
-                params![cutoff],
+                "DELETE FROM draft_sessions
+                 WHERE updated_at < ?1
+                   AND draft_code NOT IN (SELECT value FROM json_each(?2))",
+                params![cutoff, spared],
             )?;
             deleted += tx.execute(
                 "DELETE FROM p2p_draft_backups WHERE updated_at < ?1",
@@ -380,6 +397,44 @@ impl GameDb {
             game_code: game_code.to_string(),
             generation,
         })
+    }
+
+    /// The durable terminal result of one Full lifetime of `game_code`: the
+    /// lifetime `generation` names, or the code's latest terminal when it
+    /// names none. Reads no recipient credential: the result's display is the
+    /// same for every recipient.
+    pub fn full_terminal_display(
+        &self,
+        game_code: &str,
+        generation: Option<u64>,
+    ) -> rusqlite::Result<Option<(FullSessionKey, TerminalMatchDisplay)>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT generation, display_json FROM terminal_match_results
+                 WHERE game_code = ?1 AND (?2 IS NULL OR generation = ?2)
+                 ORDER BY generation DESC LIMIT 1",
+                params![game_code, generation],
+                |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((generation, display_json)) = row else {
+            return Ok(None);
+        };
+        let display = serde_json::from_str(&display_json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        Ok(Some((
+            FullSessionKey {
+                game_code: game_code.to_string(),
+                generation,
+            },
+            display,
+        )))
     }
 
     /// Returns the exact live key for a game code, never reconstructing a
@@ -2758,7 +2813,11 @@ mod tests {
             }],
         };
         db.prepare_full_terminal(&artifact).unwrap();
-        assert_eq!(db.delete_stale(PERSISTED_SESSION_MAX_AGE_SECS).unwrap(), 0);
+        assert_eq!(
+            db.delete_stale(PERSISTED_SESSION_MAX_AGE_SECS, &[])
+                .unwrap(),
+            0
+        );
         let original = db
             .current_terminal_delivery_for_recipient(&snapshot.key, PlayerId(0), "player-0")
             .unwrap()
@@ -3102,7 +3161,7 @@ mod tests {
             .unwrap();
         db.save_session("NEW001", "new").unwrap();
 
-        let deleted = db.delete_stale(86400).unwrap();
+        let deleted = db.delete_stale(86400, &[]).unwrap();
         assert_eq!(deleted, 1);
 
         let all = db.load_all().unwrap();
@@ -3123,12 +3182,131 @@ mod tests {
             .unwrap();
         db.save_draft_session("NEWDRAFT", "new").unwrap();
 
-        let deleted = db.delete_stale(86400).unwrap();
+        let deleted = db.delete_stale(86400, &[]).unwrap();
         assert_eq!(deleted, 1);
 
         let all = db.load_all_drafts().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].0, "NEWDRAFT");
+    }
+
+    #[test]
+    fn stale_cleanup_spares_retried_draft_rows_and_cleans_everything_else() {
+        let aged = |db: &GameDb| {
+            let conn = db.conn.lock().unwrap();
+            for code in ["A", "B"] {
+                conn.execute(
+                    "INSERT INTO draft_sessions (draft_code, session_json, updated_at) VALUES (?1, 'old', 1000)",
+                    params![code],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO game_sessions (game_code, session_json, updated_at) VALUES ('G', 'old', 1000)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO p2p_draft_backups (draft_code, host_peer_id, snapshot_json, updated_at) \
+                 VALUES ('P', 'peer', 'old', 1000)",
+                [],
+            )
+            .unwrap();
+        };
+        let drafts = |db: &GameDb| -> Vec<String> {
+            let mut codes: Vec<String> = db
+                .load_all_drafts()
+                .unwrap()
+                .into_iter()
+                .map(|(code, _)| code)
+                .collect();
+            codes.sort();
+            codes
+        };
+
+        // Sparing B keeps exactly B; every other aged row goes as before.
+        let db = test_db();
+        aged(&db);
+        assert_eq!(db.delete_stale(86400, &["B"]).unwrap(), 3);
+        assert_eq!(drafts(&db), vec!["B".to_string()]);
+        assert!(db.load_all().unwrap().is_empty());
+        assert!(db.load_p2p_backup("P").unwrap().is_none());
+        // The spared row is still aged: a later cleanup sparing nothing deletes it.
+        assert_eq!(db.delete_stale(86400, &[]).unwrap(), 1);
+        assert!(drafts(&db).is_empty());
+
+        // Sparing nothing deletes both.
+        let db = test_db();
+        aged(&db);
+        assert_eq!(db.delete_stale(86400, &[]).unwrap(), 4);
+        assert!(drafts(&db).is_empty());
+    }
+
+    #[test]
+    fn a_lifetimes_terminal_display_is_read_by_its_own_generation() {
+        let db = test_db();
+        let terminal =
+            |key: &FullSessionKey, winner: Option<PlayerId>, reason: &str| FullTerminalArtifact {
+                key: key.clone(),
+                terminal_revision: 2,
+                display: TerminalMatchDisplay {
+                    winner,
+                    reason: reason.to_string(),
+                    ranked_result: None,
+                },
+                recipients: vec![TerminalRecipient {
+                    player_id: PlayerId(0),
+                    pre_terminal_player_token: "player-0".to_string(),
+                    final_view_json: test_final_view_json(0),
+                }],
+            };
+        let first = db.create_full_session_key("TWOGEN").unwrap();
+        assert_eq!(first.generation, 1);
+        db.save_full_session(&full_snapshot("TWOGEN", 1, 1, None, true))
+            .unwrap();
+        assert!(db
+            .full_terminal_display("TWOGEN", Some(1))
+            .unwrap()
+            .is_none());
+        assert!(db.full_terminal_display("TWOGEN", None).unwrap().is_none());
+        db.prepare_full_terminal(&terminal(&first, Some(PlayerId(1)), "Match conceded"))
+            .unwrap();
+
+        let second = db.create_full_session_key("TWOGEN").unwrap();
+        assert_eq!(second.generation, 2);
+        db.save_full_session(&full_snapshot("TWOGEN", 2, 1, None, true))
+            .unwrap();
+        // The second lifetime is active and has no terminal; the first's is
+        // read by its own generation, and is the code's latest terminal.
+        assert!(db
+            .full_terminal_display("TWOGEN", Some(2))
+            .unwrap()
+            .is_none());
+        let (key, display) = db
+            .full_terminal_display("TWOGEN", Some(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(key, first);
+        assert_eq!(display.winner, Some(PlayerId(1)));
+        assert_eq!(
+            db.full_terminal_display("TWOGEN", None).unwrap().unwrap().0,
+            first
+        );
+
+        db.prepare_full_terminal(&terminal(&second, None, "Game abandoned"))
+            .unwrap();
+        let (key, display) = db.full_terminal_display("TWOGEN", None).unwrap().unwrap();
+        assert_eq!(key, second);
+        assert_eq!(display.winner, None);
+        assert_eq!(
+            db.full_terminal_display("TWOGEN", Some(1))
+                .unwrap()
+                .unwrap()
+                .1
+                .winner,
+            Some(PlayerId(1))
+        );
+        assert!(db.full_terminal_display("OTHER", None).unwrap().is_none());
     }
 
     #[test]
@@ -3145,7 +3323,7 @@ mod tests {
             .unwrap();
         db.save_p2p_backup("NEWBACK", "peer", "new").unwrap();
 
-        let deleted = db.delete_stale(86400).unwrap();
+        let deleted = db.delete_stale(86400, &[]).unwrap();
         assert_eq!(deleted, 1);
 
         assert!(db.load_p2p_backup("OLDBACK").unwrap().is_none());
@@ -3180,7 +3358,7 @@ mod tests {
         db.save_draft_session("DNEW", "new").unwrap();
         db.save_p2p_backup("BNEW", "peer", "new").unwrap();
 
-        let deleted = db.delete_stale(86400).unwrap();
+        let deleted = db.delete_stale(86400, &[]).unwrap();
         assert_eq!(deleted, 3);
 
         assert_eq!(db.load_all().unwrap().len(), 1);
@@ -3253,7 +3431,7 @@ mod tests {
         // With now=100 and max_age=10, 89 is stale, equality at 90 survives,
         // and 91 is fresh. The session's updated_at does not age its separate
         // recent terminal artifact.
-        assert_eq!(db.delete_stale_at(100, 10).unwrap(), 4);
+        assert_eq!(db.delete_stale_at(100, 10, &[]).unwrap(), 4);
         assert!(db.load_p2p_backup("B89").unwrap().is_none());
         assert!(db.load_p2p_backup("B90").unwrap().is_some());
         assert!(db.load_p2p_backup("B91").unwrap().is_some());
@@ -3325,7 +3503,7 @@ mod tests {
 
         // now=5 - max_age=10 saturates to zero; the SQL's strict less-than
         // cutoff keeps a row at the floor.
-        assert_eq!(db.delete_stale_at(5, 10).unwrap(), 0);
+        assert_eq!(db.delete_stale_at(5, 10, &[]).unwrap(), 0);
         assert_eq!(db.load_all().unwrap().len(), 1);
         let payload: Option<String> = db
             .conn
@@ -3383,10 +3561,10 @@ mod tests {
                 0
             };
             assert_eq!(
-                db.delete_stale_at(100_000, 86_400).unwrap(),
+                db.delete_stale_at(100_000, 86_400, &[]).unwrap(),
                 expected_deleted
             );
-            assert_eq!(db.delete_stale_at(100_000, 86_400).unwrap(), 0);
+            assert_eq!(db.delete_stale_at(100_000, 86_400, &[]).unwrap(), 0);
 
             let session_rows: (usize, usize, usize) = {
                 let conn = db.conn.lock().unwrap();
@@ -3459,7 +3637,7 @@ mod tests {
             &[(0, Some("{\"rollback\":true}"), None)],
         );
 
-        assert!(db.delete_stale_at(100_000, 86_400).is_err());
+        assert!(db.delete_stale_at(100_000, 86_400, &[]).is_err());
         assert_eq!(
             db.load_all().unwrap().len(),
             1,
@@ -3485,7 +3663,7 @@ mod tests {
             .unwrap()
             .execute_batch("DROP TRIGGER fail_terminal_expiry;")
             .unwrap();
-        assert_eq!(db.delete_stale_at(100_000, 86_400).unwrap(), 1);
+        assert_eq!(db.delete_stale_at(100_000, 86_400, &[]).unwrap(), 1);
         assert!(db.load_all().unwrap().is_empty());
         let payload_after_retry: Option<String> = db
             .conn
@@ -3569,7 +3747,11 @@ mod tests {
                 params![snapshot.key.game_code, snapshot.key.generation],
             )
             .unwrap();
-        assert_eq!(db.delete_stale(PERSISTED_SESSION_MAX_AGE_SECS).unwrap(), 0);
+        assert_eq!(
+            db.delete_stale(PERSISTED_SESSION_MAX_AGE_SECS, &[])
+                .unwrap(),
+            0
+        );
 
         let expired = db.read_terminal_result(&credential).unwrap().unwrap();
         assert_eq!(expired.delivery_id, delivery_id);

@@ -63,6 +63,113 @@ impl DraftSession {
         }
     }
 
+    /// Whether this session takes a `StartDraft` now: only from its lobby.
+    /// Single authority for `apply_start_draft`, `start_fifo` and every host
+    /// reading that asks whether a start is still possible.
+    pub fn start_draft_admission(&self) -> Result<(), DraftError> {
+        if self.status != DraftStatus::Lobby {
+            return Err(DraftError::InvalidTransition {
+                from: self.status,
+                action: "StartDraft".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether this session takes `ReportMatchResult { match_id, winner_seat }`
+    /// now, answering the index of the pairing it would record. Single
+    /// authority for `apply_report_match_result` and for every host offer of a
+    /// result: the reducer asks this first and keeps only the mutation.
+    pub fn match_result_admission(
+        &self,
+        match_id: &str,
+        winner_seat: Option<u8>,
+    ) -> Result<usize, DraftError> {
+        if !matches!(
+            self.status,
+            DraftStatus::MatchInProgress | DraftStatus::RoundComplete
+        ) {
+            return Err(DraftError::InvalidTransition {
+                from: self.status,
+                action: "ReportMatchResult".to_string(),
+            });
+        }
+        let pairing_idx = self
+            .pairings
+            .iter()
+            .position(|p| p.match_id == match_id)
+            .ok_or_else(|| DraftError::PairingNotFound {
+                match_id: match_id.to_string(),
+            })?;
+        if self.pairings[pairing_idx].round != self.current_round {
+            return Err(DraftError::PairingNotInCurrentRound {
+                match_id: match_id.to_string(),
+                current_round: self.current_round,
+            });
+        }
+        if self.config.tournament_format == TournamentFormat::SingleElimination
+            && winner_seat.is_none()
+        {
+            return Err(DraftError::MatchWinnerRequired {
+                match_id: match_id.to_string(),
+            });
+        }
+        if let Some(winner) = winner_seat {
+            let pod_size = self.seats.len() as u8;
+            if winner >= pod_size {
+                return Err(DraftError::SeatOutOfRange {
+                    seat: winner,
+                    pod_size,
+                });
+            }
+            if !self.pairings[pairing_idx]
+                .players
+                .contains(&seat_player_id(self, winner))
+            {
+                return Err(DraftError::SeatNotInPairing {
+                    seat: winner,
+                    match_id: match_id.to_string(),
+                });
+            }
+        }
+        Ok(pairing_idx)
+    }
+
+    /// Whether this session takes `AdvanceRound` now, answering the round the
+    /// next pairings would open. Single authority for `apply_advance_round` and
+    /// for the host's Advance offer.
+    pub fn advance_round_admission(&self) -> Result<u8, DraftError> {
+        if self.status != DraftStatus::RoundComplete {
+            return Err(DraftError::InvalidTransition {
+                from: self.status,
+                action: "AdvanceRound".to_string(),
+            });
+        }
+        Ok(self.next_pairing_round())
+    }
+
+    /// Whether this session takes `ReplaceSeatWithBot { seat }` now. Single
+    /// authority for `apply_replace_seat_with_bot`; a host server adds its own
+    /// rules after it.
+    pub fn replace_seat_admission(&self, seat: u8) -> Result<(), DraftError> {
+        let pod_size = self.seats.len() as u8;
+        if seat >= pod_size {
+            return Err(DraftError::SeatOutOfRange { seat, pod_size });
+        }
+        Ok(())
+    }
+
+    /// The time a FIFO session's next operation would observe at `now_ms`:
+    /// never before the last time its core observed, through core's own clamp
+    /// (the one `apply_at` applies). A legacy session has no core clock, so it
+    /// has no reading.
+    pub fn clock_reading(&self, now_ms: u64) -> Result<Option<u64>, DraftError> {
+        match self.config.flow {
+            DraftFlow::FifoAsync => crate::clock::clamped_now(self, now_ms).map(Some),
+            DraftFlow::LegacyBarrier => Ok(None),
+        }
+    }
+
     /// The shared-stack state, or the error a session that should have one but
     /// does not deserves.
     ///
@@ -1220,12 +1327,7 @@ fn start_fifo(
     source: Option<&dyn PackSource>,
     now_ms: u64,
 ) -> Result<Vec<DraftDelta>, DraftError> {
-    if session.status != DraftStatus::Lobby {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "StartDraft".into(),
-        });
-    }
+    session.start_draft_admission()?;
     validate_fifo_config(
         &session.config,
         session.seats.len(),
@@ -2257,62 +2359,12 @@ fn apply_report_match_result(
     match_id: String,
     winner_seat: Option<u8>,
 ) -> Result<Vec<DraftDelta>, DraftError> {
-    if !matches!(
-        session.status,
-        DraftStatus::MatchInProgress | DraftStatus::RoundComplete
-    ) {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "ReportMatchResult".to_string(),
-        });
-    }
-
-    // Find and update the pairing
-    let pairing_idx = session
-        .pairings
-        .iter()
-        .position(|p| p.match_id == match_id)
-        .ok_or_else(|| DraftError::PairingNotFound {
-            match_id: match_id.clone(),
-        })?;
-
-    let pairing_round = session.pairings[pairing_idx].round;
-    if pairing_round != session.current_round {
-        return Err(DraftError::PairingNotInCurrentRound {
-            match_id,
-            current_round: session.current_round,
-        });
-    }
-
-    if session.config.tournament_format == TournamentFormat::SingleElimination
-        && winner_seat.is_none()
-    {
-        return Err(DraftError::MatchWinnerRequired { match_id });
-    }
+    let pairing_idx = session.match_result_admission(&match_id, winner_seat)?;
 
     let players = session.pairings[pairing_idx].players;
     let previous_status = session.pairings[pairing_idx].status;
     let previous_winner = session.pairings[pairing_idx].result_winner(&session.match_records);
-    let winner_pid = match winner_seat {
-        Some(winner) => {
-            let pod_size = session.seats.len() as u8;
-            if winner >= pod_size {
-                return Err(DraftError::SeatOutOfRange {
-                    seat: winner,
-                    pod_size,
-                });
-            }
-            let pid = seat_player_id(session, winner);
-            if !players.contains(&pid) {
-                return Err(DraftError::SeatNotInPairing {
-                    seat: winner,
-                    match_id,
-                });
-            }
-            Some(pid)
-        }
-        None => None,
-    };
+    let winner_pid = winner_seat.map(|winner| seat_player_id(session, winner));
 
     if previous_status == PairingStatus::Complete {
         undo_match_record_result(&mut session.match_records, players, previous_winner);
@@ -2367,14 +2419,7 @@ fn apply_report_match_result(
 }
 
 fn apply_advance_round(session: &mut DraftSession) -> Result<Vec<DraftDelta>, DraftError> {
-    if session.status != DraftStatus::RoundComplete {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "AdvanceRound".to_string(),
-        });
-    }
-
-    let new_round = session.next_pairing_round();
+    let new_round = session.advance_round_admission()?;
     session.status = DraftStatus::Pairing;
 
     Ok(vec![DraftDelta::RoundAdvanced { new_round }])
@@ -2385,10 +2430,7 @@ fn apply_replace_seat_with_bot(
     seat: u8,
     name: Option<String>,
 ) -> Result<Vec<DraftDelta>, DraftError> {
-    let pod_size = session.seats.len() as u8;
-    if seat >= pod_size {
-        return Err(DraftError::SeatOutOfRange { seat, pod_size });
-    }
+    session.replace_seat_admission(seat)?;
 
     // NO distribution dispatch here, deliberately. A shared-stack pod admits a
     // bot seat exactly as every other distribution does: the seat is driven by
@@ -2448,12 +2490,7 @@ fn apply_start_draft(
     session: &mut DraftSession,
     pack_source: Option<&dyn PackSource>,
 ) -> Result<Vec<DraftDelta>, DraftError> {
-    if session.status != DraftStatus::Lobby {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "StartDraft".to_string(),
-        });
-    }
+    session.start_draft_admission()?;
 
     let seat_count = session.seats.len() as u8;
     let procedure = session.kind.procedure();
@@ -7099,5 +7136,314 @@ mod tests {
             "the bot-run bound must be read from DraftSession::bot_run_bound, but a copy \
              survives at: unopened {unopened_copies:?}, piles {pile_copies:?}"
         );
+    }
+
+    /// A two-seat FIFO Premier pod drafted to deckbuilding through the real
+    /// reducer, at core time 1000.
+    fn drafted_fifo_pod() -> DraftSession {
+        let config = DraftConfig {
+            flow: crate::types::DraftFlow::FifoAsync,
+            clock_policy: crate::types::DraftClockPolicy {
+                pick: crate::types::PickClockPolicy::Off,
+                review_duration_ms: 0,
+            },
+            pod_size: 2,
+            cards_per_pack: 2,
+            pack_count: 1,
+            ..test_session(2).0.config
+        };
+        let seats = (0..2)
+            .map(|seat| DraftSeat::Human {
+                player_id: PlayerId(seat),
+                display_name: format!("Player {seat}"),
+            })
+            .collect();
+        let mut session = DraftSession::new_fifo(
+            config,
+            seats,
+            "TEST-FIFO".to_string(),
+            crate::types::DraftSessionId("fifo-admission".to_string()),
+        )
+        .unwrap();
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 2,
+        };
+        apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1000).unwrap();
+        while session.status == DraftStatus::Drafting {
+            let selection = (0..2)
+                .find_map(|seat| crate::pick_pass::legal_auto_selection(&session, seat))
+                .expect("a drafting seat owes a selection");
+            apply_at(&mut session, selection, None, 1000).unwrap();
+        }
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        session
+    }
+
+    /// Runs `action` through the reducer `session`'s flow uses, on a copy, and
+    /// keeps only whether it was taken: the legacy reducer below its admission
+    /// wrapper (so a status the wrapper refuses still reaches the reducer), and
+    /// the FIFO reducer through `apply_at`.
+    fn reducer_takes(
+        session: &DraftSession,
+        action: DraftAction,
+        source: Option<&dyn PackSource>,
+    ) -> Result<(), DraftError> {
+        let mut probe = session.clone();
+        match session.config.flow {
+            DraftFlow::LegacyBarrier => apply_existing(&mut probe, action, source).map(|_| ()),
+            DraftFlow::FifoAsync => apply_at(&mut probe, action, source, 1000).map(|_| ()),
+        }
+    }
+
+    /// Each match id a result check can name in `session`: every pairing's,
+    /// and one no pairing holds.
+    fn every_match_id(session: &DraftSession) -> Vec<String> {
+        session
+            .pairings
+            .iter()
+            .map(|pairing| pairing.match_id.clone())
+            .chain(std::iter::once("no-such-match".to_string()))
+            .collect()
+    }
+
+    /// Every winner a result can name in `session`: a draw, every seat, and
+    /// one seat out of range.
+    fn every_winner(session: &DraftSession) -> Vec<Option<u8>> {
+        std::iter::once(None)
+            .chain((0..=session.seats.len() as u8).map(Some))
+            .collect()
+    }
+
+    /// Eight legacy seats with round one reported and round two paired, in
+    /// `format`, so a check can name a current and a past round's pairing.
+    fn legacy_pod_in_round_two(format: TournamentFormat) -> DraftSession {
+        let (mut session, _) = test_session(8);
+        session.config.tournament_format = format;
+        session.status = DraftStatus::Deckbuilding;
+        apply(&mut session, DraftAction::GeneratePairings, None).unwrap();
+        for pairing in session.pairings.clone() {
+            apply(
+                &mut session,
+                DraftAction::ReportMatchResult {
+                    match_id: pairing.match_id,
+                    winner_seat: Some(pairing.players[0].0),
+                },
+                None,
+            )
+            .unwrap();
+        }
+        apply(&mut session, DraftAction::AdvanceRound, None).unwrap();
+        apply(&mut session, DraftAction::GeneratePairings, None).unwrap();
+        assert_eq!(session.current_round, 2);
+        session
+    }
+
+    /// The FIFO pod at each status its own reducer reaches after drafting.
+    fn fifo_pods_by_status() -> Vec<DraftSession> {
+        let mut session = drafted_fifo_pod();
+        let mut pods = vec![session.clone()];
+        for seat in 0..2 {
+            apply_at(
+                &mut session,
+                DraftAction::SubmitDeck {
+                    seat,
+                    main_deck: basic_deck(),
+                    commanders: Vec::new(),
+                    companion: None,
+                    copy_selection: None,
+                    printings: Vec::new(),
+                },
+                None,
+                1000,
+            )
+            .unwrap();
+        }
+        assert_eq!(session.status, DraftStatus::Pairing);
+        pods.push(session.clone());
+        apply_at(&mut session, DraftAction::GeneratePairings, None, 1000).unwrap();
+        assert_eq!(session.status, DraftStatus::MatchInProgress);
+        pods.push(session.clone());
+        let match_id = session.pairings[0].match_id.clone();
+        apply_at(
+            &mut session,
+            DraftAction::ReportMatchResult {
+                match_id,
+                winner_seat: None,
+            },
+            None,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(session.status, DraftStatus::RoundComplete);
+        pods.push(session);
+        pods
+    }
+
+    /// Every legacy pod a check is asked about: both formats, at every status.
+    fn legacy_pods_by_status() -> Vec<DraftSession> {
+        let mut pods = Vec::new();
+        for format in [TournamentFormat::Swiss, TournamentFormat::SingleElimination] {
+            let round_two = legacy_pod_in_round_two(format);
+            for status in DraftStatus::ALL {
+                let mut pod = round_two.clone();
+                pod.status = status;
+                pods.push(pod);
+            }
+        }
+        pods
+    }
+
+    #[test]
+    fn match_result_admission_is_what_the_reducer_takes() {
+        let mut taken = 0;
+        for session in legacy_pods_by_status()
+            .into_iter()
+            .chain(fifo_pods_by_status())
+        {
+            for match_id in every_match_id(&session) {
+                for winner_seat in every_winner(&session) {
+                    let predicate = session
+                        .match_result_admission(&match_id, winner_seat)
+                        .map(|_| ());
+                    let reducer = reducer_takes(
+                        &session,
+                        DraftAction::ReportMatchResult {
+                            match_id: match_id.clone(),
+                            winner_seat,
+                        },
+                        None,
+                    );
+                    assert_eq!(
+                        predicate, reducer,
+                        "{:?} {:?} {match_id} {winner_seat:?}",
+                        session.config.flow, session.status
+                    );
+                    taken += usize::from(predicate.is_ok());
+                }
+            }
+        }
+        // Reach: results are taken on both flows, and a past round's pairing,
+        // a stranger seat and a Single Elimination draw are refused above.
+        assert!(taken > 0);
+    }
+
+    #[test]
+    fn advance_round_admission_is_what_the_reducer_takes() {
+        let mut taken = 0;
+        for session in legacy_pods_by_status()
+            .into_iter()
+            .chain(fifo_pods_by_status())
+        {
+            let predicate = session.advance_round_admission();
+            let reducer = reducer_takes(&session, DraftAction::AdvanceRound, None);
+            assert_eq!(
+                predicate.clone().map(|_| ()),
+                reducer,
+                "{:?} {:?}",
+                session.config.flow,
+                session.status
+            );
+            if let Ok(round) = predicate {
+                assert_eq!(round, session.current_round + 1);
+                taken += 1;
+            }
+        }
+        assert!(taken >= 2, "a legacy and a FIFO pod advance");
+    }
+
+    #[test]
+    fn replace_seat_admission_is_what_the_reducer_takes() {
+        let mut taken = 0;
+        for session in legacy_pods_by_status()
+            .into_iter()
+            .chain(fifo_pods_by_status())
+        {
+            for seat in 0..=session.seats.len() as u8 {
+                let predicate = session.replace_seat_admission(seat);
+                let reducer = reducer_takes(
+                    &session,
+                    DraftAction::ReplaceSeatWithBot { seat, name: None },
+                    None,
+                );
+                assert_eq!(
+                    predicate, reducer,
+                    "{:?} {:?} seat {seat}",
+                    session.config.flow, session.status
+                );
+                taken += usize::from(predicate.is_ok());
+            }
+        }
+        assert!(taken > 0);
+    }
+
+    #[test]
+    fn start_admission_is_what_both_start_reducers_take() {
+        let (lobby, source) = test_session(2);
+        let fifo_lobby = {
+            let drafted = drafted_fifo_pod();
+            DraftSession::new_fifo(
+                drafted.config.clone(),
+                drafted.seats.clone(),
+                "TEST-FIFO".to_string(),
+                crate::types::DraftSessionId("fifo-start".to_string()),
+            )
+            .unwrap()
+        };
+        let fifo_source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 2,
+        };
+        let mut started = 0;
+        // A started pod's statuses: each is refused before anything is dealt.
+        for session in legacy_pods_by_status()
+            .into_iter()
+            .filter(|pod| pod.status != DraftStatus::Lobby)
+        {
+            let predicate = session.start_draft_admission();
+            let reducer = reducer_takes(&session, DraftAction::StartDraft, Some(&source));
+            assert_eq!(predicate, reducer, "legacy {:?}", session.status);
+        }
+        for (session, source) in [(lobby.clone(), &source), (fifo_lobby, &fifo_source)]
+            .into_iter()
+            .chain(
+                fifo_pods_by_status()
+                    .into_iter()
+                    .map(|pod| (pod, &fifo_source)),
+            )
+        {
+            let predicate = session.start_draft_admission();
+            let reducer = reducer_takes(&session, DraftAction::StartDraft, Some(source));
+            assert_eq!(
+                predicate, reducer,
+                "{:?} {:?}",
+                session.config.flow, session.status
+            );
+            started += usize::from(predicate.is_ok());
+        }
+        assert_eq!(started, 2, "a legacy and a FIFO lobby start");
+    }
+
+    #[test]
+    fn a_clock_reading_is_never_before_the_cores_last_observed_time() {
+        let fifo = drafted_fifo_pod();
+        let last = fifo.fifo.as_ref().unwrap().last_now_ms;
+        assert_eq!(last, 1000);
+        assert_eq!(fifo.clock_reading(last - 5), Ok(Some(last)));
+        assert_eq!(
+            fifo.clock_reading(last - 5),
+            crate::clock::clamped_now(&fifo, last - 5).map(Some)
+        );
+        assert_eq!(fifo.clock_reading(last + 5), Ok(Some(last + 5)));
+        assert_eq!(
+            fifo.clock_reading(last + 5),
+            crate::clock::clamped_now(&fifo, last + 5).map(Some)
+        );
+        assert_eq!(
+            fifo.clock_reading(u64::MAX),
+            Err(DraftError::InvalidClockBounds)
+        );
+        let (legacy, _) = test_session(2);
+        assert_eq!(legacy.clock_reading(last), Ok(None));
     }
 }

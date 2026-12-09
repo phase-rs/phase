@@ -206,7 +206,7 @@ fn draft_spectator_bootstrap_precedes_a_concurrent_host_mutation() {
             gate.entered.notified().await;
             replace_bot(&mut host, &code, generation).await;
             let before = loop {
-                if let ServerMessage::DraftSpectatorView { view } =
+                if let ServerMessage::DraftSpectatorView { view, .. } =
                     recv_server_message(&mut spectator).await
                 {
                     break view;
@@ -217,7 +217,7 @@ fn draft_spectator_bootstrap_precedes_a_concurrent_host_mutation() {
                 "a newer spectator view overtook the captured bootstrap"
             );
             loop {
-                if let ServerMessage::DraftSpectatorView { view } =
+                if let ServerMessage::DraftSpectatorView { view, .. } =
                     recv_server_message(&mut spectator).await
                 {
                     assert_eq!(view.seats[7].display_name, "after-bootstrap");

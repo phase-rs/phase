@@ -334,7 +334,13 @@ mod tests {
                 .get_mut(&draft_code)
                 .expect("draft")
                 .active_matches
-                .insert("m1".to_string(), match_code.clone());
+                .insert(
+                    "m1".to_string(),
+                    server_core::persist::MatchBinding::Lifetime(server_core::FullSessionKey {
+                        game_code: match_code.clone(),
+                        generation: 1,
+                    }),
+                );
             draft_code
         };
 
@@ -598,7 +604,7 @@ mod tests {
         {
             let scheduler = scheduler(&state);
             let mut drafts = state.draft_sessions.lock().await;
-            crate::fifo_scheduler::answer_seat_command_locked(
+            let _ = crate::fifo_scheduler::answer_seat_command_locked(
                 &mut drafts,
                 &scheduler,
                 &deleted,

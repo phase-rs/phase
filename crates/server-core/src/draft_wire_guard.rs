@@ -123,13 +123,28 @@ mod tests {
 
     #[test]
     fn a_fifo_policy_intent_is_admitted_only_for_pick_and_pass() {
+        use crate::draft_session::{
+            FIFO_POLICY_NOT_PICK_AND_PASS, NATIVE_BURNS_UNSUBMITTABLE, NATIVE_LAUNCH_UNSERVED,
+        };
+        // A procedure the native server cannot launch is refused before
+        // anything else; every other kind is admitted with no intent.
         for kind in DraftKind::ALL {
+            let expected = match kind.procedure().launch_capability() {
+                draft_core::types::DraftLaunchCapability::None => Ok(()),
+                draft_core::types::DraftLaunchCapability::CommanderMultiplayer => {
+                    Err(NATIVE_LAUNCH_UNSERVED.to_string())
+                }
+            };
             assert_eq!(
                 guard_native_fifo_policy(kind, None, None),
-                Ok(()),
+                expected,
                 "{kind:?}"
             );
         }
+        assert_eq!(
+            guard_native_fifo_policy(DraftKind::CommanderDraft, None, None),
+            Err(NATIVE_LAUNCH_UNSERVED.to_string())
+        );
         let explicit_default = NativeFifoPolicyIntent {
             selection: draft_core::types::DraftSelectionPolicy::default(),
             review_seconds: 0,
@@ -141,16 +156,21 @@ mod tests {
             },
             review_seconds: 30,
         };
+        assert_eq!(
+            guard_native_fifo_policy(DraftKind::Premier, None, Some(&explicit_default)),
+            Ok(())
+        );
+        // A native seat submits no burns, so an intent that burns with each
+        // pick is refused on the pick-and-pass arm.
+        assert_eq!(
+            guard_native_fifo_policy(DraftKind::Premier, None, Some(&burning)),
+            Err(NATIVE_BURNS_UNSUBMITTABLE.to_string())
+        );
         for intent in [explicit_default, burning] {
-            assert_eq!(
-                guard_native_fifo_policy(DraftKind::Premier, None, Some(&intent)),
-                Ok(()),
-                "{intent:?}"
-            );
             for kind in [DraftKind::Winston, DraftKind::Sealed] {
                 assert_eq!(
                     guard_native_fifo_policy(kind, None, Some(&intent)),
-                    Err(crate::draft_session::FIFO_POLICY_NOT_PICK_AND_PASS.to_string()),
+                    Err(FIFO_POLICY_NOT_PICK_AND_PASS.to_string()),
                     "{kind:?} {intent:?}"
                 );
             }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use engine::types::game_state::{PersistedGameState, PlayerDeckPool};
+use engine::types::player::PlayerId;
 use engine::types::resolution::PersistedEntryOnsetRecord;
 use phase_ai::config::AiDifficulty;
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,7 @@ use crate::protocol::{
     answered_draft_prompt, DraftCommandKey, DraftLobbyMetadata, DraftStreamGeneration,
     NativeDraftReadings,
 };
-use crate::session::AiDriverFault;
+use crate::session::{AiDriverFault, FullSessionKey};
 
 /// Serializable snapshot of a game session for disk persistence.
 ///
@@ -145,7 +146,7 @@ pub struct PersistedDraftSession {
     pub player_tokens: Vec<String>,
     pub display_names: Vec<String>,
     pub config: DraftConfig,
-    pub active_matches: HashMap<String, String>,
+    pub active_matches: HashMap<String, MatchBinding>,
     pub lobby_meta: Option<PersistedLobbyMeta>,
     pub timer_remaining_ms: Option<u32>,
     /// One command stream per seat, written by the same save as the core
@@ -153,6 +154,64 @@ pub struct PersistedDraftSession {
     /// restores with every seat ungranted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_streams: Option<Vec<SeatCommandStream>>,
+    /// Each pairing's lapsed match seats, by match id: saved before the Full
+    /// terminal of the lapsed lifetime, so a restart settles the pairing as
+    /// the process that saw the lapse would have. Absent on a row an earlier
+    /// build wrote, which loads with none.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub full_lapses: HashMap<String, FullSeatLapse>,
+}
+
+/// A pairing's game binding: the Full lifetime it was made for, or, in a row
+/// an earlier build wrote, only its game code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MatchBinding {
+    Lifetime(FullSessionKey),
+    GameCode(String),
+}
+
+impl MatchBinding {
+    /// The bound game's code, on either provenance.
+    pub fn game_code(&self) -> &str {
+        match self {
+            MatchBinding::Lifetime(key) => &key.game_code,
+            MatchBinding::GameCode(code) => code,
+        }
+    }
+
+    /// The bound lifetime, when the binding names one.
+    pub fn lifetime(&self) -> Option<&FullSessionKey> {
+        match self {
+            MatchBinding::Lifetime(key) => Some(key),
+            MatchBinding::GameCode(_) => None,
+        }
+    }
+
+    /// Whether this binding is for `key`'s lifetime: exactly that key, or,
+    /// for a binding that names only a game code, that key's game code.
+    pub fn names(&self, key: &FullSessionKey) -> bool {
+        match self {
+            MatchBinding::Lifetime(bound) => bound == key,
+            MatchBinding::GameCode(code) => *code == key.game_code,
+        }
+    }
+}
+
+/// How a draft match game's seats stood when its Full reconnect grace lapsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FullLapseOutcome {
+    /// One seat lapsed while `present` had not: a no-show forfeit.
+    Forfeit { present: PlayerId },
+    /// Both seats lapsed in the same observation.
+    BothAbsent,
+}
+
+/// One draft match lifetime's lapse, noted before its Full terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FullSeatLapse {
+    pub lifetime: FullSessionKey,
+    pub outcome: FullLapseOutcome,
 }
 
 /// How many committed commands' results each seat keeps. A correct client

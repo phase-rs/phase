@@ -14,7 +14,7 @@ use crate::socket_test_hooks::{room_request, run_async_test};
 use engine::types::actions::{GameAction, MulliganChoice};
 use engine::types::player::PlayerId;
 use server_core::protocol::{
-    ClientMessage, DeckChoice, DeckData, DraftCommandRefusal, DraftCommandResult, ServerMessage,
+    ClientMessage, DeckChoice, DeckData, DraftCommandResult, ServerMessage,
 };
 
 #[derive(Clone, Copy)]
@@ -113,6 +113,11 @@ fn assert_draft_handoff(scenario: HandoffScenario) {
                 player_token: draft_token.clone(),
                 request_id: draft_request_id(id),
                 pending_command: None,
+            };
+            // The seat's saved grant: the generation its committed stream holds.
+            let saved_grant = || async {
+                let drafts = app.draft_sessions.lock().await;
+                drafts.sessions[&draft_code].command_streams()[0].generation()
             };
             let mut moving = connect_and_hello(url.clone()).await;
             send_test_message(&mut moving, &reconnect(301), false).await;
@@ -232,7 +237,10 @@ fn assert_draft_handoff(scenario: HandoffScenario) {
                 .get_mut(&draft_code)
                 .unwrap()
                 .active_matches
-                .insert(match_id, target_key.game_code.clone());
+                .insert(
+                    match_id,
+                    server_core::persist::MatchBinding::Lifetime(target_key.clone()),
+                );
             let prior_lease = crate::lock_session(&app.sessions, &prior_code)
                 .await
                 .unwrap();
@@ -366,19 +374,27 @@ fn assert_draft_handoff(scenario: HandoffScenario) {
                 gate.release.notify_one();
                 drop(prior_lease);
                 let refusal = async {
-                    let mut refused = false;
+                    let mut granted = None;
                     loop {
                         match recv_server_message(&mut moving).await {
-                            ServerMessage::DraftCommandRefused {
+                            ServerMessage::DraftCommandAccepted {
                                 request_id,
-                                refusal: DraftCommandRefusal::Rejected { .. },
-                            } if request_id == draft_request_id(302) => refused = true,
+                                result:
+                                    DraftCommandResult::Reconnected {
+                                        stream_generation, ..
+                                    },
+                            } if request_id == draft_request_id(302) && granted.is_none() => {
+                                granted = Some(stream_generation);
+                            }
                             reply @ (ServerMessage::DraftCommandAccepted { .. }
                             | ServerMessage::DraftCommandRefused { .. }) => {
                                 panic!("terminal handoff answered {reply:?}")
                             }
-                            ServerMessage::DraftStateUpdate { .. } => {
-                                assert!(refused, "terminal handoff must report its refusal");
+                            ServerMessage::RequestRejected { .. } => {
+                                let granted =
+                                    granted.expect("the reattach is answered before the refusal");
+                                assert!(granted.is_some(), "the answer carries the grant");
+                                assert_eq!(granted, saved_grant().await);
                                 break;
                             }
                             ServerMessage::DraftMatchStart { .. }
@@ -463,12 +479,24 @@ fn assert_draft_handoff(scenario: HandoffScenario) {
                     | HandoffScenario::ValidationFails
                     | HandoffScenario::ValidationFailsWithOwner
             ) {
+                let mut granted = None;
                 loop {
                     match recv_server_message(&mut moving).await {
-                        ServerMessage::DraftCommandRefused { request_id, .. }
-                            if request_id == draft_request_id(302) =>
-                        {
-                            break
+                        ServerMessage::DraftCommandAccepted {
+                            request_id,
+                            result:
+                                DraftCommandResult::Reconnected {
+                                    stream_generation, ..
+                                },
+                        } if request_id == draft_request_id(302) && granted.is_none() => {
+                            granted = Some(stream_generation);
+                        }
+                        ServerMessage::RequestRejected { .. } => {
+                            let granted =
+                                granted.expect("the reattach is answered before the refusal");
+                            assert!(granted.is_some(), "the answer carries the grant");
+                            assert_eq!(granted, saved_grant().await);
+                            break;
                         }
                         reply @ (ServerMessage::DraftCommandAccepted { .. }
                         | ServerMessage::DraftCommandRefused { .. }) => {
