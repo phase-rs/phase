@@ -8,8 +8,11 @@
 
 use std::sync::Arc;
 
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::effects::paradigm::{arm_paradigm, enqueue_offer_if_any};
+use engine::game::engine::{apply, EngineError};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{create_object, move_to_zone};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, EffectKind, TargetFilter, TargetRef, TypedFilter,
@@ -22,19 +25,13 @@ use engine::types::game_state::{
     PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use serde_json::{json, Value};
 
-const HEX: &str = "Destroy six target creatures.";
-const TWINCAST: &str =
-    "Copy target instant or sorcery spell. You may choose new targets for the copy.";
-
-fn free_spell(s: &mut GameScenario, name: &str, text: &str, instant: bool) -> ObjectId {
-    s.add_spell_to_hand_from_oracle(P0, name, instant, text)
-        .with_mana_cost(ManaCost::zero())
-        .id()
-}
+use crate::support::shared_card_db;
 
 fn try_restore(value: serde_json::Value) -> Result<GameState, PersistedRestoreError> {
     serde_json::from_value::<PersistedGameState>(value)
@@ -109,10 +106,25 @@ fn hex_board() -> HexBoard {
         .collect();
     let g = s.add_creature(P1, "G", 2, 2).id();
     let h = s.add_creature(P1, "H", 2, 2).id();
-    let hex = free_spell(&mut s, "Hex", HEX, false);
-    let twincast = free_spell(&mut s, "Twincast", TWINCAST, true);
+    let db = shared_card_db().expect("the integration card fixture");
+    let hex = s.add_real_card(P0, "Hex", Zone::Hand, db);
+    let twincast = s.add_real_card(P0, "Twincast", Zone::Hand, db);
+    s.with_mana_pool(
+        P0,
+        [ManaType::Black; 2]
+            .into_iter()
+            .chain([ManaType::Colorless; 4])
+            .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .collect(),
+    );
     let mut runner = s.build();
     runner.cast(hex).target_objects(&xs).commit();
+    for _ in 0..2 {
+        runner.state_mut().add_mana_to_pool(
+            P0,
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        );
+    }
     runner.cast(twincast).target_object(hex).commit();
     for _ in 0..16 {
         match runner.state().waiting_for {
@@ -122,9 +134,10 @@ fn hex_board() -> HexBoard {
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept");
             }
-            _ => {
+            WaitingFor::Priority { .. } => {
                 runner.act(GameAction::PassPriority).expect("pass");
             }
+            ref other => panic!("unexpected prompt on the way to retargeting: {other:?}"),
         }
     }
     let WaitingFor::CopyRetarget {
@@ -161,6 +174,190 @@ fn copy_targets(state: &GameState, copy_id: ObjectId) -> Vec<TargetRef> {
         .expect("the copy on the stack")
         .targets
         .clone()
+}
+
+fn keep_controls(state: &GameState, viewer: Option<PlayerId>) -> Option<Value> {
+    serde_json::to_value(ClientGameStateRef::wrap(state, viewer)).expect("client view serializes")
+        ["derived"]
+        .get("copy_retarget_keep_controls")
+        .cloned()
+}
+
+fn keep_both_rows() -> Value {
+    json!([
+        {"label": "Remaining", "action": {"type": "KeepAllCopyTargets"}},
+        {"label": "CurrentAndContinue", "action": {"type": "ChooseTarget", "data": {"target": null}}}
+    ])
+}
+
+fn keep_action(row: &Value) -> GameAction {
+    serde_json::from_value(row["action"].clone()).expect("the wire row is a game action")
+}
+
+fn assert_copy_slot(state: &GameState, copy_id: ObjectId, slot: usize, target: &TargetRef) {
+    let WaitingFor::CopyRetarget {
+        copy_id: pending_copy,
+        current_slot,
+        target_slots,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("expected the parked copy, got {:?}", state.waiting_for);
+    };
+    assert_eq!((*pending_copy, *current_slot), (copy_id, slot));
+    assert_eq!(target_slots[slot].current.as_ref(), Some(target));
+}
+
+/// CR 707.10c + CR 115.3: each offered keep completes with distinct targets.
+#[test]
+fn copy_retarget_keep_controls_follow_the_hex_walk() {
+    let HexBoard {
+        mut runner,
+        copy_id,
+        announced,
+        g,
+        ..
+    } = hex_board();
+    assert_copy_slot(runner.state(), copy_id, 0, &announced[0]);
+    assert_eq!(
+        keep_controls(runner.state(), Some(P0)),
+        Some(keep_both_rows())
+    );
+    assert_eq!(keep_controls(runner.state(), Some(P1)), None);
+    assert_eq!(keep_controls(runner.state(), None), None);
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(announced[2].clone()),
+        })
+        .expect("choose X3 instead of X1");
+    assert_copy_slot(runner.state(), copy_id, 1, &announced[1]);
+    let controls = keep_controls(runner.state(), Some(P0)).expect("can keep X2");
+    assert_eq!(
+        controls,
+        json!([
+            {"label": "CurrentAndContinue", "action": {"type": "ChooseTarget", "data": {"target": null}}}
+        ])
+    );
+    runner.act(keep_action(&controls[0])).expect("keep X2");
+
+    assert_copy_slot(runner.state(), copy_id, 2, &announced[2]);
+    assert_eq!(keep_controls(runner.state(), Some(P0)), None);
+    let g = TargetRef::Object(g);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(g.clone()),
+        })
+        .expect("choose G instead of X3 again");
+
+    for (slot, target) in announced.iter().enumerate().take(5).skip(3) {
+        assert_copy_slot(runner.state(), copy_id, slot, target);
+        let controls = keep_controls(runner.state(), Some(P0)).expect("can keep either way");
+        assert_eq!(controls, keep_both_rows());
+        runner
+            .act(keep_action(&controls[1]))
+            .expect("keep this slot");
+    }
+
+    assert_copy_slot(runner.state(), copy_id, 5, &announced[5]);
+    let controls = keep_controls(runner.state(), Some(P0)).expect("can keep X6");
+    assert_eq!(
+        controls,
+        json!([
+            {"label": "Current", "action": {"type": "ChooseTarget", "data": {"target": null}}}
+        ])
+    );
+    runner
+        .act(keep_action(&controls[0]))
+        .expect("keep X6 and finish");
+    let mut expected = announced.clone();
+    expected[0] = announced[2].clone();
+    expected[2] = g;
+    assert_eq!(copy_targets(runner.state(), copy_id), expected);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(keep_controls(runner.state(), Some(P0)), None);
+}
+
+/// CR 707.10c: keeping the remaining positions preserves the earlier replacement.
+#[test]
+fn copy_retarget_keep_controls_restore_the_bulk_choice_after_a_replacement() {
+    let HexBoard {
+        mut runner,
+        copy_id,
+        mut announced,
+        g,
+        ..
+    } = hex_board();
+    let g = TargetRef::Object(g);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(g.clone()),
+        })
+        .expect("replace X1 with G");
+    assert_copy_slot(runner.state(), copy_id, 1, &announced[1]);
+    let expected_rows = keep_both_rows();
+    assert_eq!(
+        keep_controls(runner.state(), Some(P0)),
+        Some(expected_rows.clone())
+    );
+
+    let mut saved = save(runner.state());
+    assert!(walk_wire(&mut saved)
+        .get("copy_retarget_keep_controls")
+        .is_none());
+    let restored = try_restore(saved).expect("checked restore of the parked copy");
+    assert_copy_slot(&restored, copy_id, 1, &announced[1]);
+    let controls = keep_controls(&restored, Some(P0)).expect("the restored player can keep");
+    assert_eq!(controls, expected_rows);
+    let mut resumed = GameRunner::from_state(restored);
+    resumed
+        .act(keep_action(&controls[0]))
+        .expect("keep X2 through X6");
+    announced[0] = g;
+    assert_eq!(copy_targets(resumed.state(), copy_id), announced);
+    assert!(matches!(
+        resumed.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+/// CR 723.5: turn control changes who can answer, while the copy belongs to P0.
+#[test]
+fn copy_retarget_keep_controls_follow_the_authorized_submitter() {
+    let board = hex_board();
+    let mut state = board.runner.state().clone();
+    state.turn_decision_controller = Some(P1);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::CopyRetarget {
+            player: P0,
+            controller: None,
+            ..
+        }
+    ));
+    assert_eq!(keep_controls(&state, Some(P0)), None);
+    assert_eq!(keep_controls(&state, None), None);
+    let controls = keep_controls(&state, Some(P1)).expect("turn controller receives the rows");
+    assert_eq!(controls, keep_both_rows());
+
+    let action = keep_action(&controls[0]);
+    assert!(matches!(
+        apply(&mut state, P0, action.clone()),
+        Err(EngineError::WrongPlayer)
+    ));
+    assert_copy_slot(&state, board.copy_id, 0, &board.announced[0]);
+    apply(&mut state, P1, action).expect("the turn controller can keep the targets");
+    let copy = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == board.copy_id)
+        .expect("copy on the stack");
+    assert_eq!(copy.controller, P0);
+    assert_eq!(copy_targets(&state, board.copy_id), board.announced);
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
 /// The legacy Hex + Twincast save the old handler admitted: G chosen at
