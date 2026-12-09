@@ -8087,6 +8087,9 @@ pub(super) fn parse_local_choice(
     ))
     .parse(body);
     let mut repetition = repetition;
+    // CR 608.2d + CR 701.20a: "from among them" after a reveal makes each
+    // opponent's choice during resolution from the cards revealed by the
+    // preceding instruction, which remain revealed while the effect needs them.
     let (zone_owner, zone, filter) = if let Ok((_, qualifier)) = revealed {
         if scope != PerPlayerScope::Opponents || up_to || repetition != ChoiceRepetition::Distinct {
             return Err(LocalChoiceError::Unsupported);

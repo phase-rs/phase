@@ -8839,6 +8839,8 @@ fn filter_inner_for_object(
                     .get(&object_id)
                     .is_some_and(|object| ObjectIncarnationRef::from_object(object) == *pin))
         }),
+        // CR 400.7: An object that moves from one zone to another becomes a new
+        // object, so a recorded choice matches only the exact incarnation chosen.
         TargetFilter::ChoiceResult => matches!(held, HeldObject::Live) && ability
             .and_then(|ability| crate::game::effects::read_choice_result(state, ability).ok())
             .is_some_and(|members| members.contains(&ObjectIncarnationRef::of(object_id, obj.incarnation))),
