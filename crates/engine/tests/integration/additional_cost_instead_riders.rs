@@ -1,18 +1,13 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{
-    AbilityCost, AdditionalCost, AdditionalCostOrigin, ContinuousModification, StaticDefinition,
-    TargetFilter, TargetRef,
-};
+use engine::types::ability::{AbilityCost, AdditionalCost, AdditionalCostOrigin, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 use engine::types::GameEvent;
 
@@ -71,39 +66,58 @@ fn sacrifice_riders_read_the_paid_objects_historical_supertype() {
             for _ in 0..land_count {
                 scenario.add_basic_land(P0, mana);
             }
-            let mut payment = |name, is_legendary| {
-                let mut permanent = scenario.add_creature(P0, name, 2, 2);
-                if core_type == CoreType::Artifact {
-                    permanent.as_artifact_creature();
-                }
-                if is_legendary {
-                    permanent.as_legendary();
-                }
-                permanent.id()
-            };
-            // The battlefield-only effect makes the paid permanent's supertype
-            // differ from its printed supertype in the graveyard.
-            let paid = payment("Paid permanent", !legendary);
-            let decoy = payment("Other legendary permanent", true);
-            let modification = if legendary {
-                ContinuousModification::AddSupertype {
-                    supertype: Supertype::Legendary,
-                }
+            let (ordinary, printed_legend) = if core_type == CoreType::Artifact {
+                ("Memnite", "Traxos, Scourge of Kroog")
             } else {
-                ContinuousModification::RemoveSupertype {
-                    supertype: Supertype::Legendary,
-                }
+                ("Grizzly Bears", "Isamaru, Hound of Konda")
             };
-            scenario
-                .add_creature(P0, "Supertype modifier", 2, 2)
-                .with_static_definition(
-                    StaticDefinition::continuous()
-                        .affected(TargetFilter::SpecificObject { id: paid })
-                        .affected_zone(Zone::Battlefield)
-                        .modifications(vec![modification]),
+            let copy_source = card(&mut scenario, P0, ordinary, Zone::Battlefield);
+            let decoy = card(&mut scenario, P0, "Hope of Ghirapur", Zone::Battlefield);
+            let (paid, alteration, leyline) = if legendary {
+                let leyline = card(
+                    &mut scenario,
+                    P0,
+                    "Leyline of Singularity",
+                    Zone::Battlefield,
                 );
+                (copy_source, None, Some(leyline))
+            } else {
+                let paid = card(&mut scenario, P0, printed_legend, Zone::Battlefield);
+                for _ in 0..3 {
+                    scenario.add_basic_land(P0, ManaColor::Blue);
+                }
+                let aura = card(&mut scenario, P0, "Metamorphic Alteration", Zone::Hand);
+                (paid, Some(aura), None)
+            };
+            let remove_leyline =
+                leyline
+                    .filter(|_| core_type == CoreType::Artifact)
+                    .map(|leyline| {
+                        scenario.add_basic_land(P1, ManaColor::White);
+                        scenario.add_basic_land(P1, ManaColor::White);
+                        let disenchant = card(&mut scenario, P1, "Disenchant", Zone::Hand);
+                        (disenchant, leyline)
+                    });
             let mut runner = scenario.build();
+            if let Some(aura) = alteration {
+                runner
+                    .cast(aura)
+                    .target_object(paid)
+                    .copy_target(copy_source)
+                    .resolve();
+                assert_priority(&runner);
+                assert!(runner.state().stack.is_empty());
+                assert_eq!(runner.state().objects[&aura].zone, Zone::Battlefield);
+                assert_eq!(runner.state().objects[&paid].name, ordinary);
+            }
             cast(&mut runner, spell, vec![]);
+            assert_eq!(
+                runner.state().objects[&paid]
+                    .card_types
+                    .supertypes
+                    .contains(&Supertype::Legendary),
+                legendary
+            );
             let WaitingFor::PayCost {
                 player: P0,
                 kind: PayCostKind::Sacrifice,
@@ -129,6 +143,17 @@ fn sacrifice_riders_read_the_paid_objects_historical_supertype() {
                 !legendary
             );
             assert_eq!(runner.state().stack.len(), 1);
+            if let Some((disenchant, leyline)) = remove_leyline {
+                // CR 704.5j: Without this response, Leyline would also make
+                // both Powerstones legendary and force a legend-rule choice.
+                runner.act(GameAction::PassPriority).unwrap();
+                let _ = runner.cast(disenchant).target_object(leyline).commit();
+                assert_eq!(runner.state().stack.len(), 2);
+                runner.resolve_top();
+                assert_priority(&runner);
+                assert_eq!(runner.state().objects[&leyline].zone, Zone::Graveyard);
+                assert_eq!(runner.state().stack.len(), 1);
+            }
             runner.resolve_top();
             assert_priority(&runner);
             assert!(runner.state().stack.is_empty());
@@ -138,6 +163,22 @@ fn sacrifice_riders_read_the_paid_objects_historical_supertype() {
                 "{name}"
             );
             assert_eq!(runner.state().objects[&decoy].zone, Zone::Battlefield);
+            if core_type == CoreType::Artifact {
+                let powerstones: Vec<_> = runner
+                    .state()
+                    .objects
+                    .values()
+                    .filter(|object| {
+                        object.zone == Zone::Battlefield
+                            && object.is_token
+                            && object.name == "Powerstone"
+                    })
+                    .collect();
+                assert_eq!(powerstones.len(), 2);
+                assert!(powerstones
+                    .iter()
+                    .all(|token| token.controller == P0 && token.tapped));
+            }
         }
     }
 }
@@ -444,29 +485,146 @@ fn behold_damage_reads_the_selected_occurrence() {
 }
 
 #[test]
-fn paying_bargain_does_not_enable_the_declined_behold_rider() {
+fn retrace_keeps_the_chosen_or_revealed_cost_object() {
+    let db = crate::support::shared_card_db().expect("integration fixture");
+    let oracle = db
+        .get_face_by_name("Wrenn and Six")
+        .unwrap()
+        .oracle_text
+        .as_deref()
+        .unwrap();
+    for (name, optional, mana) in [
+        ("Dragon's Fire", true, ManaColor::Red),
+        ("Monstrous Emergence", false, ManaColor::Green),
+    ] {
+        for choice_zone in [Zone::Battlefield, Zone::Hand] {
+            let mut scenario = setup();
+            let wrenn = scenario
+                .add_planeswalker_from_oracle(P0, "Wrenn and Six", "Wrenn", 7, oracle)
+                .id();
+            let spell = card(&mut scenario, P0, name, Zone::Graveyard);
+            let dragon = card(&mut scenario, P0, "Shivan Dragon", choice_zone);
+            let target = card(&mut scenario, P1, "Hill Giant", Zone::Battlefield);
+            let forest = card(&mut scenario, P0, "Forest", Zone::Hand);
+            let other_land = card(&mut scenario, P0, "Forest", Zone::Hand);
+            scenario.add_basic_land(P0, mana);
+            scenario.add_basic_land(P0, mana);
+
+            let mut runner = scenario.build();
+            let ultimate = runner.state().objects[&wrenn]
+                .abilities
+                .iter()
+                .position(|ability| {
+                    matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -7 }))
+                })
+                .expect("Wrenn and Six's emblem ability");
+            runner.activate(wrenn, ultimate).resolve();
+            assert_priority(&runner);
+            assert!(runner.state().stack.is_empty());
+            assert!(runner.state().command_zone.iter().any(|id| {
+                let object = &runner.state().objects[id];
+                object.is_emblem && object.controller == P0
+            }));
+
+            cast(&mut runner, spell, vec![target]);
+            let mut elected = false;
+            let mut selected = false;
+            let mut discarded = false;
+            for _ in 0..6 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::Priority { .. } => break,
+                    WaitingFor::OptionalCostChoice {
+                        player: P0,
+                        origin: AdditionalCostOrigin::Printed,
+                        ..
+                    } => {
+                        assert!(optional && !elected);
+                        elected = true;
+                        GameAction::DecideOptionalCost { index: 0 }
+                    }
+                    WaitingFor::PayCost {
+                        player: P0,
+                        kind: PayCostKind::Behold { .. },
+                        choices,
+                        count: 1,
+                        ..
+                    } => {
+                        assert!(!selected);
+                        assert!(choices.contains(&dragon));
+                        selected = true;
+                        GameAction::SelectCards {
+                            cards: vec![dragon],
+                        }
+                    }
+                    WaitingFor::TargetSelection { player: P0, .. } => GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(target)],
+                    },
+                    WaitingFor::PayCost {
+                        player: P0,
+                        kind: PayCostKind::Discard,
+                        choices,
+                        count: 1,
+                        ..
+                    } => {
+                        assert!(!discarded);
+                        assert!(choices.contains(&forest) && choices.contains(&other_land));
+                        assert!(!choices.contains(&dragon));
+                        discarded = true;
+                        GameAction::SelectCards {
+                            cards: vec![forest],
+                        }
+                    }
+                    other => panic!("{name}: unexpected casting prompt {other:?}"),
+                };
+                runner.act(action).unwrap();
+            }
+            assert_priority(&runner);
+            assert_eq!(elected, optional);
+            assert!(selected && discarded);
+            assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&other_land].zone, Zone::Hand);
+            assert_eq!(runner.state().objects[&dragon].zone, choice_zone);
+            assert_eq!(runner.state().stack.len(), 1);
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+            let mut hits = Vec::new();
+            for _ in 0..2 {
+                let result = runner.act(GameAction::PassPriority).unwrap();
+                hits.extend(result.events.into_iter().filter_map(|event| match event {
+                    GameEvent::DamageDealt {
+                        source_id,
+                        target,
+                        amount,
+                        ..
+                    } if source_id == spell => Some((target, amount)),
+                    _ => None,
+                }));
+            }
+            assert_eq!(
+                hits,
+                [(TargetRef::Object(target), 5)],
+                "{name} {choice_zone:?}"
+            );
+            assert_eq!(runner.state().objects[&target].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+            assert_priority(&runner);
+            assert!(runner.state().stack.is_empty());
+        }
+    }
+}
+
+#[test]
+fn paying_casualty_does_not_enable_the_declined_behold_rider() {
     let mut scenario = setup();
     let fire = card(&mut scenario, P0, "Dragon's Fire", Zone::Hand);
-    // Grant an unrelated optional cost to the fixture spell during casting.
-    scenario
-        .add_creature(P0, "Bargain source", 2, 2)
-        .with_static(StaticMode::CastWithKeyword {
-            keyword: Keyword::Bargain,
-        });
-    let artifact = scenario
-        .add_creature(P0, "Bargain payment", 2, 2)
-        .as_artifact()
-        .id();
-    let dragon = scenario
-        .add_creature(P0, "Unchosen Dragon", 5, 5)
-        .with_subtypes(vec!["Dragon"])
-        .id();
+    card(&mut scenario, P0, "Anhelo, the Painter", Zone::Battlefield);
+    let fodder = card(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    let dragon = card(&mut scenario, P0, "Shivan Dragon", Zone::Battlefield);
     let target = scenario.add_creature(P1, "Target", 1, 12).id();
     scenario.add_basic_land(P0, ManaColor::Red);
     scenario.add_basic_land(P0, ManaColor::Red);
     let mut runner = scenario.build();
     cast(&mut runner, fire, vec![target]);
-    let mut paid_bargain = false;
+    let mut paid_casualty = false;
     let mut declined_behold = false;
     for _ in 0..6 {
         let action = match &runner.state().waiting_for {
@@ -476,11 +634,11 @@ fn paying_bargain_does_not_enable_the_declined_behold_rider() {
             },
             WaitingFor::OptionalCostChoice {
                 player: P0,
-                origin: AdditionalCostOrigin::Bargain,
+                origin: AdditionalCostOrigin::Casualty,
                 ..
             } => {
-                assert!(!paid_bargain);
-                paid_bargain = true;
+                assert!(!paid_casualty);
+                paid_casualty = true;
                 GameAction::DecideOptionalCost { index: 0 }
             }
             WaitingFor::OptionalCostChoice {
@@ -498,9 +656,9 @@ fn paying_bargain_does_not_enable_the_declined_behold_rider() {
                 choices,
                 ..
             } => {
-                assert!(choices.contains(&artifact));
+                assert!(choices.contains(&fodder));
                 GameAction::SelectCards {
-                    cards: vec![artifact],
+                    cards: vec![fodder],
                 }
             }
             other => panic!("unexpected casting prompt: {other:?}"),
@@ -508,14 +666,23 @@ fn paying_bargain_does_not_enable_the_declined_behold_rider() {
         runner.act(action).unwrap();
     }
     assert_priority(&runner);
-    assert!(paid_bargain && declined_behold);
-    assert_eq!(runner.state().objects[&artifact].zone, Zone::Graveyard);
-    assert_eq!(runner.state().stack.len(), 1);
+    assert!(paid_casualty && declined_behold);
+    assert_eq!(runner.state().objects[&fodder].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 2);
     runner.resolve_top();
-    assert_priority(&runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, .. }
+    ));
+    runner.act(GameAction::KeepAllCopyTargets).unwrap();
+    assert_eq!(runner.state().stack.len(), 2);
+    for damage in [3, 6] {
+        runner.resolve_top();
+        assert_priority(&runner);
+        assert_eq!(runner.state().objects[&target].damage_marked, damage);
+    }
     assert!(runner.state().stack.is_empty());
     assert_eq!(runner.state().objects[&dragon].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&target].damage_marked, 3);
 }
 
 #[test]

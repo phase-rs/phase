@@ -1035,8 +1035,9 @@ pub struct CostPaidObjectSnapshot {
     /// stale (fail-closed) rather than silently naming a new object.
     #[serde(default = "legacy_incarnation")]
     pub incarnation: u64,
-    /// CR 608.2h: A permanent chosen without moving it is read in this zone
-    /// at resolution, or from the departure LKI of the bound incarnation.
+    /// CR 608.2h + CR 608.2k: The zone where a choose-or-reveal payment bound this
+    /// object without moving it. A battlefield choice reads the bound
+    /// incarnation at resolution; a hand reveal uses the captured information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_read_zone: Option<crate::types::zones::Zone>,
 }
@@ -6729,7 +6730,16 @@ impl ResolvedAbility {
     /// the object leaves its zone) and read by cost-paid-object refs during
     /// resolution.
     pub fn set_cost_paid_object_recursive(&mut self, snapshot: CostPaidObjectSnapshot) {
-        self.cost_paid_object = Some(snapshot.clone());
+        // CR 608.2k: A choose-or-reveal payment binds the object named by
+        // the spell. A later cost moving an object cannot replace that choice.
+        if snapshot.resolution_read_zone.is_some()
+            || self
+                .cost_paid_object
+                .as_ref()
+                .is_none_or(|bound| bound.resolution_read_zone.is_none())
+        {
+            self.cost_paid_object = Some(snapshot.clone());
+        }
         for (_, child) in self.child_links_mut() {
             child.set_cost_paid_object_recursive(snapshot.clone());
         }
@@ -6778,10 +6788,10 @@ impl ResolvedAbility {
     /// publication time; that is belt-and-braces (it prevents even a transient
     /// `Captured` for a hidden card) and agrees with this rule by construction.
     ///
-    /// The SINGULAR `cost_paid_object` referent keeps a plain, UNCONDITIONAL
-    /// re-pin here: unscoped by `moved` and unaffected by `outcome`. That is
-    /// this traversal's whole singular job and it is deliberately narrow — a
-    /// re-pin moves the INCARNATION epoch, never the characteristics. Refreshing
+    /// A singular referent from a cost move keeps a plain re-pin here,
+    /// unscoped by `moved` and unaffected by `outcome`. A choice or reveal
+    /// keeps the incarnation bound by its own payment. A re-pin updates the
+    /// incarnation epoch without changing the captured characteristics. Refreshing
     /// the singular's CHARACTERISTICS across a deferred payment belongs to the
     /// pre-move counterpart [`Self::refresh_cost_paid_capture_recursive`],
     /// which now covers both carriers under one scoping rule; settling is not
@@ -6805,7 +6815,11 @@ impl ResolvedAbility {
         moved: &[ObjectId],
         outcome: CostMoveOutcome,
     ) {
-        if let Some(snapshot) = self.cost_paid_object.as_mut() {
+        if let Some(snapshot) = self
+            .cost_paid_object
+            .as_mut()
+            .filter(|snapshot| snapshot.resolution_read_zone.is_none())
+        {
             snapshot.repin_to_current_incarnation(state);
         }
         for record in self.cost_paid_objects.iter_mut() {
@@ -6872,7 +6886,7 @@ impl ResolvedAbility {
             return;
         }
         if let Some(snapshot) = self.cost_paid_object.as_mut() {
-            if object_ids.contains(&snapshot.object_id) {
+            if snapshot.resolution_read_zone.is_none() && object_ids.contains(&snapshot.object_id) {
                 snapshot.refresh_capture_from_live(state);
             }
         }

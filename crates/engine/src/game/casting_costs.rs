@@ -5121,7 +5121,9 @@ fn settled_public_discard_referent(
         .ability
         .cost_paid_object
         .as_ref()
-        .filter(|snapshot| chosen.contains(&snapshot.object_id))
+        .filter(|snapshot| {
+            snapshot.resolution_read_zone.is_none() && chosen.contains(&snapshot.object_id)
+        })
         .filter(|snapshot| {
             state
                 .objects
@@ -9534,10 +9536,10 @@ pub(crate) fn handle_behold_for_cost(
         }
         if snapshot.is_none() {
             let mut captured = CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent());
-            if action == BeholdCostAction::ChooseOrReveal && from_battlefield {
-                // CR 608.2h: At resolution, use current information in the expected
-                // public zone and last known information if the object has left it.
-                captured.resolution_read_zone = Some(Zone::Battlefield);
+            if action == BeholdCostAction::ChooseOrReveal {
+                // CR 608.2h: Read a battlefield choice in its expected public
+                // zone or from its departure LKI. A hand reveal reads the snapshot.
+                captured.resolution_read_zone = Some(obj.zone);
             }
             snapshot = Some(captured);
         }

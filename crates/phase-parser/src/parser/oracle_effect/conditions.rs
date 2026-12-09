@@ -11959,6 +11959,8 @@ mod tests {
     /// CR 205.4a: a cost-paid supertype predicate consumes the whole property.
     #[test]
     fn additional_cost_instead_supertype_predicate_consumes_the_whole_property() {
+        // Splitting the Powerstone checks legendary. Snow and snowy exercise
+        // the same predicate boundary with a supertype that prefixes a non-supertype.
         let Some(AbilityCondition::CostPaidObjectMatchesFilter {
             filter: TargetFilter::Typed(filter),
         }) = parse_cost_paid_object_matches_filter_condition("the sacrificed land was snow")
