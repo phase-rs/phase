@@ -1840,7 +1840,6 @@ export class P2PHostAdapter implements EngineAdapter {
   /** A closed reservation can answer first contact without claiming the engine. */
   private draftCloseHandoff: {
     guestTokens: ReadonlySet<string>;
-    recoverUntil: number;
     acceptUntil: number;
     admissions: Map<PeerSession, ReturnType<typeof setTimeout>>;
     finished: Promise<void>;
@@ -2747,6 +2746,9 @@ export class P2PHostAdapter implements EngineAdapter {
   private async initializeInner(): Promise<void> {
     if (this.draftRoom) {
       if (!this.gameId || !this.roomCode) throw new Error("Draft room has no persistence binding");
+      // Anchor the persisted deadline before the read that buffers guest arrivals.
+      const readStartedAt = performance.now();
+      const readStartedAtWallClock = Date.now();
       const start = await loadDraftRoomHostStartStrict(
         this.gameId, this.draftRoom, this.roomCode, () => this.ownsAuthority() && !this.disposed,
       );
@@ -2768,9 +2770,8 @@ export class P2PHostAdapter implements EngineAdapter {
         for (const [seat, token] of Object.entries(start.session?.playerTokens ?? {})) {
           if (seat !== "0") guestTokens.add(token);
         }
-        // Convert the persisted wall-clock deadline into a local elapsed-time budget.
-        const acceptUntil = performance.now() + (recoverUntil - Date.now());
-        this.draftCloseHandoff = { guestTokens, recoverUntil, acceptUntil, admissions: new Map(), finished, finish };
+        const acceptUntil = readStartedAt + (recoverUntil - readStartedAtWallClock);
+        this.draftCloseHandoff = { guestTokens, acceptUntil, admissions: new Map(), finished, finish };
       } else if (start.type === "resume") {
         const { session, state } = start;
         this.isResume = true;
@@ -2995,14 +2996,9 @@ export class P2PHostAdapter implements EngineAdapter {
       return;
     }
     const handoff = this.draftCloseHandoff;
-    if (handoff) {
-      const expired = firstFrame
-        ? firstFrame.receivedAt >= handoff.recoverUntil
-        : performance.now() >= handoff.acceptUntil;
-      if (expired) {
-        conn.close();
-        return;
-      }
+    if (handoff && (firstFrame?.receivedAtMonotonic ?? performance.now()) >= handoff.acceptUntil) {
+      conn.close();
+      return;
     }
     traceAdapter("Host", "handle-new-connection", { connOpen: conn.open });
     // Reconnect path: the first message determines whether this is a fresh

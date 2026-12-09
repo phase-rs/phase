@@ -126,8 +126,10 @@ it.each([
   "credential arrives after the first close write fails",
   "challenge arrives during storage read",
   "challenge arrives before expiry and storage returns after expiry",
+  "challenge arrives on time after a forward wall-clock jump during storage read",
+  "challenge arrives late after a backward wall-clock jump during storage read",
 ] as const)(
-  "answers when %s before the first admission", async (scenario) => {
+  "handles %s before the first admission", async (scenario) => {
     // Keep the storage/transport ordering independent of the printing lookup budget.
     vi.spyOn(deckSubmission, "submitDeckList").mockImplementation(async (deck) => deck);
     vi.stubGlobal("Worker", class {
@@ -195,10 +197,13 @@ it.each([
       expect(await loadP2PSession(tokenKey)).toBeNull();
 
       const crossesExpiry = scenario === "challenge arrives before expiry and storage returns after expiry";
-      const pendingRead = crossesExpiry || scenario === "challenge arrives during storage read";
+      const jumpsForward = scenario === "challenge arrives on time after a forward wall-clock jump during storage read";
+      const jumpsBackward = scenario === "challenge arrives late after a backward wall-clock jump during storage read";
+      const pendingRead = crossesExpiry || jumpsForward || jumpsBackward
+        || scenario === "challenge arrives during storage read";
       if (pendingRead) vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const recoverUntil = closed?.draftRoom?.recoverUntil;
-      if (crossesExpiry) {
+      if (crossesExpiry || jumpsForward || jumpsBackward) {
         if (recoverUntil === undefined) throw new Error("Expected a retained deadline");
         vi.setSystemTime(recoverUntil - 500);
       }
@@ -234,16 +239,23 @@ it.each([
       let delivery: Promise<void> | undefined;
       if (pendingRead) {
         await vi.waitFor(() => expect(readReached).toHaveBeenCalledExactlyOnceWith("closed"));
+        if (jumpsBackward) await vi.advanceTimersByTimeAsync(501);
+        if (jumpsForward || jumpsBackward) {
+          const elapsed = performance.now();
+          vi.setSystemTime(recoverUntil! + (jumpsForward ? 1_000 : -1_000));
+          expect(performance.now()).toBe(elapsed);
+        }
       } else {
         await initializing;
         delivery = host.waitForDraftRoomCloseDelivery().then(dispose);
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         expect(dispose).not.toHaveBeenCalled();
       }
-      const pair = connectPair((conn) => {
+      const accept = (conn: TransportConnection) => {
         signaling.emit("connection", conn);
         (conn as unknown as LinkedConnection).signalOpen();
-      }, peerId, coordinator.id);
+      };
+      const pair = connectPair(accept, peerId, coordinator.id);
       const guestWire = pair.guest as unknown as LinkedConnection;
       if (pendingRead) {
         guest = new P2PGuestAdapter(
@@ -263,6 +275,15 @@ it.each([
         }
         resumeRead?.();
         await initializing;
+        if (jumpsBackward) {
+          expect(pair.host.open).toBe(false);
+          expect(await pair.host.getSentMessages()).toEqual([]);
+          expect(await guestWire.getSentMessages()).toEqual(firstFrames);
+          const live = connectPair(accept, peerId, coordinator.id);
+          expect(live.host.open).toBe(false);
+          expect(await live.host.getSentMessages()).toEqual([]);
+          return;
+        }
         await vi.waitFor(() => expect(pair.host.sent).toContainEqual(expect.objectContaining({
           type: "kick", roomClosed: true,
         })));
