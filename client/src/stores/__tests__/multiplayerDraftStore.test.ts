@@ -104,6 +104,7 @@ vi.mock("../../adapter/p2p-adapter", () => ({
       onEvent: (next: (event: unknown) => void) => { listener = next; return () => {}; },
       initialize: vi.fn(async () => { if (hostRoomFull()) listener?.({ type: "roomFull" }); }),
       startPregameGame: vi.fn(async () => ({ log_entries: [] })),
+      isDraftRoomUnavailable: vi.fn(() => false),
       resumeRestoredGameState: vi.fn(async () => true),
       getSnapshot: wasmMatchAdapterMock.adapter.getSnapshot,
       terminateGame: vi.fn(async () => {}),
@@ -4089,6 +4090,7 @@ describe("multiplayerDraftStore", () => {
         expect((await loadP2PHostSessionStrict(firstHost.gameId))?.draftRoom?.closed).toBe(true);
         expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
           gameId: secondHost.gameId, roomCode: second.matchRoomCode,
+          prepareDraftHostDeck: expect.any(Function),
         });
 
         const checkpoint = (await wasmMatchAdapterMock.adapter.getSnapshot()).state as unknown as GameState;
@@ -4098,7 +4100,7 @@ describe("multiplayerDraftStore", () => {
         expect(await recover()).toBe(secondHost.gameId);
         expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
           gameId: secondHost.gameId, roomCode: second.matchRoomCode,
-          resumeData: { session: secondHost },
+          prepareDraftHostDeck: expect.any(Function),
         });
       } finally {
         await clearGame(firstHost.gameId);

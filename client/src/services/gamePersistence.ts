@@ -21,7 +21,7 @@ import { sameFullSessionKey } from "./fullSessionKey";
 import { ACTIVE_GAME_CHANGED_EVENT, notifyActiveGameChange } from "./activeGameChange";
 import type { P2PSessionKey } from "./p2pSession";
 import type { DraftRoomHostAdmission } from "../network/draftProtocol";
-import { isValidP2PTerminalResult, type P2PTerminalResult } from "./p2pTerminalResult";
+import { isValidP2PTerminalResult, loadP2PTerminalResult, type P2PTerminalResult } from "./p2pTerminalResult";
 import { ACTIVE_GAME_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../constants/storage";
 
 /** Snapshot of an AI seat's configuration at game-start time. `deckId` is read
@@ -575,16 +575,49 @@ export function loadDraftRoomHostSessionStrict(gameId: string): Promise<Persiste
   return withGameWriteLock(gameId, () => loadP2PHostSessionStrict(gameId));
 }
 
-export async function loadDraftRoomHostResumeStrict(gameId: string, sessionKey: string, lifetime: string) {
+export function assertDraftRoomHostBinding(
+  saved: PersistedP2PHostSession,
+  room: DraftRoomHostAdmission,
+  roomCode: string,
+): void {
+  if (saved.draftRoom?.admission.guestVerifier !== room.guestVerifier
+    || saved.draftRoom?.admission.binding.lifetime !== room.binding.lifetime
+    || saved.draftRoom?.admission.binding.hostEndpoint?.roomId !== room.binding.hostEndpoint?.roomId
+    || saved.draftRoom?.admission.binding.hostEndpoint?.proofKey !== room.binding.hostEndpoint?.proofKey
+    || saved.roomCode !== roomCode) {
+    throw new Error("Retained game host does not match the draft room");
+  }
+}
+
+type DraftRoomHostStart =
+  | { type: "fresh" }
+  | { type: "unavailable" }
+  | { type: "resume"; session: PersistedP2PHostSession; state: PersistedGameState | null };
+
+export function loadDraftRoomHostStartStrict(
+  gameId: string,
+  room: DraftRoomHostAdmission,
+  roomCode: string,
+  ownsLease: () => boolean,
+): Promise<DraftRoomHostStart> {
   return withGameWriteLock(gameId, async () => {
+    const assertLease = () => {
+      if (!ownsLease()) throw new Error("Draft room authority is no longer current");
+    };
+    assertLease();
     const session = await loadP2PHostSessionStrict(gameId);
-    if (!session?.draftRoom || session.sessionKey !== sessionKey
-      || session.draftRoom.admission.binding.lifetime !== lifetime) {
-      throw new Error("Draft room admission is no longer available");
-    }
+    if (session) assertDraftRoomHostBinding(session, room, roomCode);
+    const closed = () => session?.draftRoom?.closed || hasRetainedDraftRoomClosure(gameId, room.binding.lifetime);
+    assertLease();
+    if (closed()) return { type: "unavailable" };
+    if (!session) return { type: "fresh" };
+
     const state = session.gameStarted ? await loadGameStrict(gameId) : null;
+    const terminal = await loadP2PTerminalResult(session.sessionKey);
+    assertLease();
+    if (terminal || closed()) return { type: "unavailable" };
     if (session.gameStarted && !state) throw new Error("Draft room is missing its game checkpoint");
-    return { session, state };
+    return { type: "resume", session, state };
   });
 }
 

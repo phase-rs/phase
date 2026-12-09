@@ -61,7 +61,7 @@ import { processRemoteUpdate } from "../game/dispatch";
 import type { P2PGuestAdapter, P2PHostAdapter } from "../adapter/p2p-adapter";
 import type { SeatKind, SeatMutation } from "../multiplayer/seatTypes";
 import type { HostResult, JoinResult } from "../network/connection";
-import { loadDraftRoomHostSessionStrict } from "../services/gamePersistence";
+import { assertDraftRoomHostBinding, loadDraftRoomHostSessionStrict } from "../services/gamePersistence";
 import { clearP2PSession, loadP2PSessionStrict } from "../services/p2pSession";
 import { loadP2PTerminalResult } from "../services/p2pTerminalResult";
 import { debugLog } from "../game/debugLog";
@@ -1811,13 +1811,7 @@ async function loadDraftGameHost(launch: Extract<DraftMatchLaunch, { type: "Huma
   const room = launch.roomAdmission;
   if (!room) return null;
   const saved = await loadDraftRoomHostSessionStrict(draftMatchGameId(launch));
-  if (saved && (saved.draftRoom?.admission.guestVerifier !== room.guestVerifier
-    || saved.draftRoom?.admission.binding.lifetime !== room.binding.lifetime
-    || saved.draftRoom?.admission.binding.hostEndpoint?.roomId !== room.binding.hostEndpoint?.roomId
-    || saved.draftRoom?.admission.binding.hostEndpoint?.proofKey !== room.binding.hostEndpoint?.proofKey
-    || saved.roomCode !== launch.matchRoomCode)) {
-    throw new Error("Retained game host does not match the draft room");
-  }
+  if (saved) assertDraftRoomHostBinding(saved, room, launch.matchRoomCode);
   return saved;
 }
 
@@ -4176,19 +4170,17 @@ export const useMultiplayerDraftStore = create<
         });
         unowned = host;
         assertCurrent();
-        // The predecessor can commit Start while this tab waits for the
-        // endpoint. Decide whether to create or resume only after handoff.
-        const saved = await loadDraftGameHost(matchPairing);
-        assertCurrent();
-        if (saved && (saved.draftRoom?.closed || await loadP2PTerminalResult(saved.sessionKey))) {
-          host.destroy();
-          return null;
-        }
-        assertCurrent();
-        const hostDeckData = saved?.hostDeckData ?? {
+        const prepareHostDeck = async () => ({
           ...matchPairing.deckPayload,
           player: await submitDeckList({ ...matchPairing.deckPayload.player, ...presentation }, artSnapshot),
-        };
+        });
+        // Speculatively prepare a new deck on a miss. The adapter decides
+        // whether it needs that deck after claiming the reserved room.
+        const hint = draftRoom && await loadDraftRoomHostSessionStrict(gameId).catch(() => null);
+        assertCurrent();
+        const prepared = hint ? undefined : prepareHostDeck();
+        void prepared?.catch(() => {});
+        const hostDeckData = draftRoom ? matchPairing.deckPayload : await prepared;
         assertCurrent();
 
         const matchAdapter = new P2PHostAdapter(
@@ -4204,7 +4196,7 @@ export const useMultiplayerDraftStore = create<
           undefined,
           draftRoom ? {
             gameId, roomCode: matchPairing.matchRoomCode,
-            ...(saved ? { resumeData: { session: saved } } : {}),
+            prepareDraftHostDeck: () => prepared ?? prepareHostDeck(),
           } : undefined,
           undefined,
           {
@@ -4301,7 +4293,11 @@ export const useMultiplayerDraftStore = create<
         });
 
         await matchAdapter.initialize();
-        const resumed = saved ? await matchAdapter.resumeRestoredGameState() : null;
+        if (draftRoom && matchAdapter.isDraftRoomUnavailable()) {
+          built.release();
+          return null;
+        }
+        const resumed = draftRoom ? await matchAdapter.resumeRestoredGameState() : null;
         if (!resumed) await roomFull;
         runtime = {
           adapter: matchAdapter,

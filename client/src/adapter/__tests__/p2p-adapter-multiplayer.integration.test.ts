@@ -22,6 +22,7 @@ import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { p2pFinalStateCommitment } from "../../services/p2pTerminalResult";
+import * as terminalPersistence from "../../services/p2pTerminalResult";
 import { libraryBack, objectBack, resolveBack, sleeveAsset, type SleeveRef } from "../../services/sleeves";
 import { FORMAT_DEFAULTS } from "../../stores/multiplayerStore";
 import { P2PGuestAdapter, P2PHostAdapter } from "../p2p-adapter";
@@ -1258,7 +1259,11 @@ it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both froz
   }
 }, 45_000);
 
-it.each(["disconnect controls", "setup retry", "failed close", "close takeover", "start takeover", "empty-row takeover", "slow restore", "unverified reservation", "unverified token"] as const)(
+it.each([
+  "disconnect controls", "setup retry", "failed close", "close takeover", "start takeover",
+  "empty-row takeover", "start after empty read", "close after empty read", "start after lease",
+  "terminal after lease", "slow restore", "unverified reservation", "unverified token",
+] as const)(
   "handles reserved room %s", async (scenario) => {
   vi.stubGlobal("Worker", class {
     constructor() { throw new Error("force the production main-thread fallback"); }
@@ -1290,31 +1295,53 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
   const store = useMultiplayerDraftStore.getState();
   const takeoverAbort = new AbortController();
   let takeover: Promise<string | null> | undefined;
-  let releaseEndpoint: (() => void) | undefined;
+  const afterRead = scenario === "start after empty read" || scenario === "close after empty read";
+  const afterLease = scenario === "start after lease" || scenario === "terminal after lease";
+  const storeTakeover = scenario === "empty-row takeover" || afterRead || afterLease;
+  let releaseSuccessor: (() => void) | undefined;
+  let releasePredecessor: (() => void) | undefined;
+  let predecessorWork: Promise<unknown> | undefined;
+  let terminalKey: string | undefined;
+  const subscribeSuccessor = vi.fn((handler: typeof accept) => { accept = handler; return () => {}; });
+  const destroySuccessor = vi.fn(() => {});
   try {
-    if (scenario === "empty-row takeover") {
+    if (storeTakeover) {
       const endpoint = {
-        peer, peerId: hostPeerId, roomCode: admission.binding.hostEndpoint!.roomId,
-        onGuestConnected: (handler: typeof accept) => { accept = handler; return () => {}; },
-        destroy() {},
+        peer: { ...peer, destroy: destroySuccessor },
+        peerId: hostPeerId, roomCode: admission.binding.hostEndpoint!.roomId,
+        onGuestConnected: subscribeSuccessor,
+        destroy: destroySuccessor,
       };
       const openEndpoint = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
-        ...endpoint, peerId: peer.id, roomCode: "ABCDE", onGuestConnected: () => () => {},
+        ...endpoint, peer, peerId: peer.id, roomCode: "ABCDE", onGuestConnected: () => () => {},
       });
       expect(await store.hostDraft({
         poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
         tournamentFormat: "Swiss", podPolicy: "Competitive",
       })).toEqual({ status: "opened" });
       useMultiplayerDraftStore.setState({ matchPairing: hostLaunch, seatIndex: hostLaunch.localSeat });
-      const handoff = new Promise<void>((resolve) => { releaseEndpoint = resolve; });
+      const handoff = new Promise<void>((resolve) => { releaseSuccessor = resolve; });
+      const observedRead = vi.fn();
+      if (afterRead) {
+        const read = gamePersistence.loadDraftRoomHostSessionStrict;
+        vi.spyOn(gamePersistence, "loadDraftRoomHostSessionStrict").mockImplementationOnce(async (id) => {
+          const row = await read(id);
+          observedRead(row);
+          await handoff;
+          return row;
+        });
+      }
       openEndpoint.mockImplementationOnce(async () => {
-        await handoff;
+        if (scenario === "empty-row takeover") await handoff;
         return endpoint;
       });
       expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
-      takeover = store.startMatch(takeoverAbort.signal);
-      await vi.waitFor(() => expect(openEndpoint).toHaveBeenCalledTimes(2));
-      expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
+      if (!afterLease) {
+        takeover = store.startMatch(takeoverAbort.signal);
+        await vi.waitFor(() => expect(openEndpoint).toHaveBeenCalledTimes(2));
+        if (afterRead) await vi.waitFor(() => expect(observedRead).toHaveBeenCalledExactlyOnceWith(null));
+        expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
+      }
     }
     await host.initialize();
     if (scenario === "unverified reservation" || scenario === "unverified token") {
@@ -1354,7 +1381,74 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
     const dial = vi.spyOn(connection, "dialPeer").mockImplementation(() => connectPair(accept, hostPeerId, peer.id).guest);
     await guest.initialize();
     await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "roomFull" })));
-    if (scenario === "empty-row takeover") {
+    if (scenario === "close after empty read") {
+      await host.terminateGame();
+      expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toMatchObject({ draftRoom: { closed: true } });
+      releaseSuccessor?.();
+      await expect(takeover).resolves.toBeNull();
+      expect(subscribeSuccessor).not.toHaveBeenCalled();
+      expect(destroySuccessor).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().error).toBeNull();
+      return;
+    }
+    if (afterLease) {
+      const retained = await gamePersistence.loadP2PHostSessionStrict(gameId);
+      if (!retained) throw new Error("Expected the admitted predecessor");
+      if (scenario === "start after lease") {
+        const save = gamePersistence.saveDraftRoomHostStrict;
+        const startGate = new Promise<void>((resolve) => { releasePredecessor = resolve; });
+        const commitStart = vi.spyOn(gamePersistence, "saveDraftRoomHostStrict").mockImplementationOnce(async (...args) => {
+          await startGate;
+          return save(...args);
+        });
+        predecessorWork = host.startPregameGame();
+        void predecessorWork.catch(() => {});
+        await vi.waitFor(() => expect(commitStart).toHaveBeenCalledWith(
+          expect.objectContaining({ gameStarted: true }), expect.any(Function), expect.anything(),
+        ));
+      } else {
+        await host.startPregameGame();
+        await setup;
+        terminalKey = retained.sessionKey;
+        const persist = terminalPersistence.commitP2PTerminalResult;
+        const terminalGate = new Promise<void>((resolve) => { releasePredecessor = resolve; });
+        const commitTerminal = vi.spyOn(terminalPersistence, "commitP2PTerminalResult").mockImplementationOnce(async (result) => {
+          await terminalGate;
+          return persist(result);
+        });
+        predecessorWork = host.submitAction({ type: "Concede", data: { player_id: 0 } }, 0);
+        void predecessorWork.catch(() => {});
+        await vi.waitFor(() => expect(commitTerminal).toHaveBeenCalledOnce());
+      }
+      const decide = gamePersistence.loadDraftRoomHostStartStrict;
+      const decision = vi.spyOn(gamePersistence, "loadDraftRoomHostStartStrict").mockImplementationOnce(async (...args) => {
+        await handoffForDecision;
+        return decide(...args);
+      });
+      const handoffForDecision = new Promise<void>((resolve) => { releaseSuccessor = resolve; });
+      takeover = store.startMatch(takeoverAbort.signal);
+      await vi.waitFor(() => expect(decision).toHaveBeenCalledOnce());
+      expect(decision.mock.calls[0][3]()).toBe(true);
+
+      if (scenario === "start after lease") {
+        releasePredecessor?.();
+        await expect(predecessorWork).rejects.toThrow("Draft room authority is no longer current");
+        expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toMatchObject({
+          sessionKey: retained.sessionKey, gameStarted: false,
+        });
+        expect(await loadP2PSession(gameId)).toBeNull();
+        takeoverAbort.abort();
+        return;
+      }
+      releasePredecessor?.();
+      await vi.waitFor(async () => expect(await terminalPersistence.loadP2PTerminalResult(retained.sessionKey)).not.toBeNull());
+      releaseSuccessor?.();
+      await expect(takeover).resolves.toBeNull();
+      expect(subscribeSuccessor).not.toHaveBeenCalled();
+      expect(destroySuccessor).toHaveBeenCalledOnce();
+      return;
+    }
+    if (scenario === "empty-row takeover" || scenario === "start after empty read") {
       await host.startPregameGame();
       await setup;
       const committed = await gamePersistence.loadP2PHostSessionStrict(gameId);
@@ -1365,7 +1459,7 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
       guest.dispose();
       host.dispose();
       const restore = vi.spyOn(WasmAdapter.prototype, "resumeMultiplayerHostState");
-      releaseEndpoint?.();
+      releaseSuccessor?.();
       await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce());
       await expect(takeover).resolves.toBe(gameId);
       const returning = connectPair(accept, hostPeerId, peer.id);
@@ -1493,6 +1587,7 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
           await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
           successor = openHost({ session: stale });
           await successor.initialize();
+          expect(successor.isDraftRoomUnavailable()).toBe(true);
           expect.soft((await gamePersistence.loadP2PHostSessionStrict(gameId))?.draftRoom?.closed).toBe(true);
         } finally {
           resumeWrite();
@@ -1510,16 +1605,8 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
       if (scenario === "failed close") {
         host = openHost({ session: stale });
         await host.initialize();
+        expect(host.isDraftRoomUnavailable()).toBe(true);
       }
-      const attempted = connectPair(accept, hostPeerId, peer.id);
-      guest = new P2PGuestAdapter(
-        { player: guestLaunch.localDeck }, peer, hostPeerId, attempted.guest, undefined, undefined,
-        admission.credential, gameId, undefined, false, { playerId: 1, binding: admission.binding },
-      );
-      const refused = expect(guest.initializeGame()).rejects.toThrow("Invalid draft room credential");
-      await guest.initialize();
-      await refused;
-
       return;
     }
     if (scenario === "setup retry") {
@@ -1549,11 +1636,14 @@ it.each(["disconnect controls", "setup retry", "failed close", "close takeover",
     }
 
   } finally {
-    if (scenario === "empty-row takeover") {
+    if (storeTakeover) {
       takeoverAbort.abort();
-      releaseEndpoint?.();
+      releaseSuccessor?.();
+      releasePredecessor?.();
       await takeover;
+      await predecessorWork?.catch(() => {});
       store.reset();
+      if (terminalKey) await terminalPersistence.clearP2PTerminalResult(terminalKey);
     }
     guest?.dispose();
     host.dispose();

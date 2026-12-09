@@ -93,7 +93,7 @@ import {
   type PersistedP2PHostSession,
   saveGame,
   saveDraftRoomHostStrict,
-  loadDraftRoomHostResumeStrict,
+  loadDraftRoomHostStartStrict,
   retainDraftRoomClosure,
   hasRetainedDraftRoomClosure,
   saveResumableGameStrict,
@@ -1831,19 +1831,19 @@ export class P2PHostAdapter implements EngineAdapter {
   /** Bare 5-char room code without PEER_ID_PREFIX — persisted in the session record. */
   private readonly roomCode: string | null;
   /** Stable identity is retained on resume; the incarnation fences old hosts. */
-  private readonly sessionKey: P2PSessionKey;
-  private readonly authority: P2PAuthorityStamp;
-  /** True when the adapter was constructed from a persisted session (resume flow). */
-  private readonly isResume: boolean;
+  private sessionKey: P2PSessionKey;
+  private authority: P2PAuthorityStamp;
+  private readonly draftGameLease: P2PAuthorityStamp | null;
+  private readonly prepareDraftHostDeck?: () => Promise<unknown>;
+  private isResume: boolean;
+  private draftRoomUnavailable = false;
   /**
    * Pending GameState snapshot to hand to `wasm.resumeMultiplayerHostState`
-   * during `initialize()`. Set in the constructor from `resumeData.state`;
-   * nulled after the WASM call consumes it. Held on the adapter rather
-   * than threaded through `initialize()` so the EngineAdapter interface
-   * stays uniform across fresh/resume flows.
+   * during `initialize()`. Reserved rooms load it under their game lease;
+   * other hosts receive it from their caller. Cleared after WASM consumes it.
    */
   private resumeGameState: PersistedGameState | null = null;
-  private readonly draftRoomDeadline: number;
+  private draftRoomDeadline: number;
   private draftRoomTokenAuthenticated = false;
   private draftRoomClosed = false;
   private draftRoomClosing = false;
@@ -1896,6 +1896,7 @@ export class P2PHostAdapter implements EngineAdapter {
       gameId: string;
       roomCode: string;
       hostDisplayName?: string;
+      prepareDraftHostDeck?: () => Promise<unknown>;
       resumeData?: {
         state?: PersistedGameState;
         session: PersistedP2PHostSession;
@@ -1928,25 +1929,27 @@ export class P2PHostAdapter implements EngineAdapter {
     if (persistence?.resumeData?.session.draftRoom && !this.draftRoom) {
       throw new AdapterError("P2P_ERROR", "Reserved draft rooms require their private launch", false);
     }
-    this.sessionKey = persistence?.resumeData?.session.sessionKey ?? createP2PSessionKey();
-    this.authority = claimP2PHostLease(this.sessionKey);
+    const resumeData = this.draftRoom ? undefined : persistence?.resumeData;
+    this.sessionKey = resumeData?.session.sessionKey ?? createP2PSessionKey();
+    // A reserved room can have no session row yet. Its lease must be keyed
+    // by the durable game ID, which is known before reading persistence.
+    this.draftGameLease = this.draftRoom && this.gameId
+      ? claimP2PHostLease(`draft-game:${this.gameId}`)
+      : null;
+    this.authority = this.draftGameLease ?? claimP2PHostLease(this.sessionKey);
+    this.prepareDraftHostDeck = persistence?.prepareDraftHostDeck;
     this.hostDisplayName = persistence?.hostDisplayName ?? null;
-    this.isResume = persistence?.resumeData !== undefined;
-    const savedDraftRoom = persistence?.resumeData?.session.draftRoom;
-    this.draftRoomDeadline = savedDraftRoom?.recoverUntil ?? Date.now() + P2P_SESSION_TTL_MS;
-    this.draftRoomTokenAuthenticated = savedDraftRoom?.tokenAuthenticated === true;
-    this.draftRoomClosed = savedDraftRoom?.closed === true;
+    this.isResume = resumeData !== undefined;
+    this.draftRoomDeadline = Date.now() + P2P_SESSION_TTL_MS;
 
-    if (persistence?.resumeData) {
-      this.resumeTerminalResult = persistence.resumeData.terminalResult ?? null;
-      if (!this.draftRoom) {
-        this.resumeGameState = persistence.resumeData.state ?? null;
-        this.rehydrateFromPersistedSession(persistence.resumeData.session);
-        this.pregameSeatView = seatStateToView(this.pregameSeatState);
-      }
+    if (resumeData) {
+      this.resumeTerminalResult = resumeData.terminalResult ?? null;
+      this.resumeGameState = resumeData.state ?? null;
+      this.rehydrateFromPersistedSession(resumeData.session);
+      this.pregameSeatView = seatStateToView(this.pregameSeatState);
     }
     const nativeOptions = this.draftRoom ? undefined : native;
-    const nativeResume = persistence?.resumeData?.session.nativeSession;
+    const nativeResume = resumeData?.session.nativeSession;
     if (this.resumeTerminalResult && !nativeResume) {
       throw new AdapterError(
         "P2P_ERROR",
@@ -2284,7 +2287,7 @@ export class P2PHostAdapter implements EngineAdapter {
     }
     if (sharedEngineHost === this.engineClaim) sharedEngineHost = null;
     if (owner) await this.wasm.releaseHostSession(true, owner);
-    releaseP2PHostLease(this.authority);
+    this.releaseHostLeases();
     try {
       this.hostPeer.destroy();
     } catch {
@@ -2298,9 +2301,18 @@ export class P2PHostAdapter implements EngineAdapter {
    * has already superseded this adapter and its delayed work must become inert.
    */
   private ownsAuthority(): boolean {
-    const owns = ownsP2PHostLease(this.authority);
+    const owns = !this.draftRoomUnavailable
+      && (!this.draftGameLease || ownsP2PHostLease(this.draftGameLease))
+      && ownsP2PHostLease(this.authority);
     if (!owns) traceAdapter("Host", "lease-fenced", { sessionKey: this.sessionKey });
     return owns;
+  }
+
+  private releaseHostLeases(): void {
+    if (this.draftGameLease && this.draftGameLease !== this.authority) {
+      releaseP2PHostLease(this.draftGameLease);
+    }
+    releaseP2PHostLease(this.authority);
   }
 
   /** Engine entry-point guard — see `hostDisposedError`. */
@@ -2715,13 +2727,41 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   private async initializeInner(): Promise<void> {
+    if (this.draftRoom) {
+      if (!this.gameId || !this.roomCode) throw new Error("Draft room has no persistence binding");
+      const start = await loadDraftRoomHostStartStrict(
+        this.gameId, this.draftRoom, this.roomCode, () => this.ownsAuthority() && !this.disposed,
+      );
+      this.assertNotDisposed();
+      if (!this.ownsAuthority()) throw new Error("Draft room authority is no longer current");
+      if (start.type === "unavailable") {
+        this.draftRoomUnavailable = true;
+        this.resolvePregameReady();
+        this.initialized = true;
+        return;
+      }
+      if (start.type === "resume") {
+        const { session, state } = start;
+        this.isResume = true;
+        this.sessionKey = session.sessionKey;
+        this.hostDeckData = session.hostDeckData;
+        this.draftRoomDeadline = session.draftRoom?.recoverUntil ?? this.draftRoomDeadline;
+        this.draftRoomTokenAuthenticated = session.draftRoom?.tokenAuthenticated === true;
+        this.resumeGameState = state;
+        this.rehydrateFromPersistedSession(session);
+        this.pregameSeatView = seatStateToView(this.pregameSeatState);
+      } else if (this.prepareDraftHostDeck) {
+        this.hostDeckData = await this.prepareDraftHostDeck();
+        this.assertNotDisposed();
+        if (!this.ownsAuthority()) throw new Error("Draft room authority is no longer current");
+      }
+      // Keep fencing hosts that used the session-key lease before reserved
+      // rooms also had a game-ID lease. The wire authority remains session-bound.
+      this.authority = claimP2PHostLease(this.sessionKey);
+    }
     traceAdapter("Host", "initialize-start", { isResume: this.isResume });
-    // Subscribe SYNCHRONOUSLY before any `await`. `hostRoom()` buffers
-    // inbound guest connections that arrived between peer-open and the
-    // first `onGuestConnected` subscribe, and flushes them into this
-    // handler on subscribe — so no guest is dropped, even if the broker
-    // registration + adapter construction held this call off for hundreds
-    // of ms while `wasm.initialize()` was cold-loading.
+    // The endpoint buffers inbound connections until the host subscribes.
+    // Reserved rooms subscribe after installing the durable admission.
     this.hostConnectionUnsub = this.onGuestConnected((conn) => {
       if (!this.ownsAuthority()) {
         const session = createPeerSession(conn, {});
@@ -2733,18 +2773,6 @@ export class P2PHostAdapter implements EngineAdapter {
     });
 
     try {
-      if (this.draftRoom && this.isResume && this.gameId) {
-        // The predecessor can commit Start after the caller's first read.
-        // Read the session and checkpoint together after claiming the lease.
-        const { session, state } = await loadDraftRoomHostResumeStrict(
-          this.gameId, this.sessionKey, this.draftRoom.binding.lifetime,
-        );
-        this.draftRoomTokenAuthenticated ||= session.draftRoom?.tokenAuthenticated === true;
-        this.draftRoomClosed ||= session.draftRoom?.closed === true;
-        this.resumeGameState = state;
-        this.rehydrateFromPersistedSession(session);
-        this.pregameSeatView = seatStateToView(this.pregameSeatState);
-      }
       await this.wasm.initialize();
       if (this.nativeBridge) {
         try {
@@ -4994,6 +5022,10 @@ export class P2PHostAdapter implements EngineAdapter {
     return this.wasm.getSnapshot();
   }
 
+  isDraftRoomUnavailable(): boolean {
+    return this.draftRoomUnavailable;
+  }
+
   /**
    * Returns the already-completed host-resume transition once. The transition
    * itself happens inside `initialize()` before this adapter exposes a state
@@ -5353,7 +5385,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // intentionally not an abandonment: a remount/reload reconnects with the
     // stored local tokens. Explicit termination below sends AbandonGame.
     this.nativeBridge?.dispose();
-    releaseP2PHostLease(this.authority);
+    this.releaseHostLeases();
     // Close the broker only when the adapter owns it. When the multiplayer
     // store owns the broker (externally managed), it survives adapter disposal
     // so the lobby entry stays alive across page navigations.
