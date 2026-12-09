@@ -672,7 +672,53 @@ describe("TargetingOverlay", () => {
     expect(screen.getByText("up to one nonland permanent")).toBeInTheDocument();
   });
 
-  it("shows Keep Current Targets button for CopyRetarget and dispatches KeepAllCopyTargets", () => {
+  it.each([
+    { targetCount: 1, canKeepSlot: true, canKeepRest: true },
+    { targetCount: 2, canKeepSlot: true, canKeepRest: true },
+    { targetCount: 1, canKeepSlot: true, canKeepRest: false },
+    { targetCount: 1, canKeepSlot: false, canKeepRest: true },
+  ])("offers one keep button at the final slot ($targetCount total, slot=$canKeepSlot, rest=$canKeepRest)", ({
+    targetCount,
+    canKeepSlot,
+    canKeepRest,
+  }) => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const currentSlot = targetCount - 1;
+    const gameState = createGameState({
+      waiting_for: {
+        type: "CopyRetarget",
+        data: {
+          player: 0,
+          copy_id: 233,
+          target_slots: Array.from({ length: targetCount }, (_, index) => ({
+            current: { Object: 61 + index },
+            legal_alternatives: [{ Object: 91 }],
+            can_keep: index === currentSlot && canKeepSlot,
+          })),
+          current_slot: currentSlot,
+          can_keep_rest: canKeepRest,
+        },
+      },
+    });
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+      });
+    });
+
+    render(<TargetingOverlay />);
+
+    expect(screen.getAllByRole("button", { name: /^Keep / })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Keep This Target" }));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      canKeepSlot ? { type: "ChooseTarget", data: { target: null } } : { type: "KeepAllCopyTargets" },
+    );
+  });
+
+  it("distinguishes keeping one target from keeping the rest after the first slot was decided", () => {
     const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({
       waiting_for: {
@@ -681,9 +727,11 @@ describe("TargetingOverlay", () => {
           player: 0,
           copy_id: 233,
           target_slots: [
-            { current: { Player: 0 }, legal_alternatives: [{ Player: 1 }], can_keep: true },
+            { current: { Object: 61 }, legal_alternatives: [{ Object: 91 }] },
+            { current: { Object: 62 }, legal_alternatives: [{ Object: 92 }], can_keep: true },
+            { current: { Object: 63 }, legal_alternatives: [{ Object: 93 }] },
           ],
-          current_slot: 0,
+          current_slot: 1,
           can_keep_rest: true,
         },
       },
@@ -699,19 +747,12 @@ describe("TargetingOverlay", () => {
 
     render(<TargetingOverlay />);
 
-    const btn = screen.getByRole("button", { name: "Keep Current Targets" });
-    expect(btn).toBeInTheDocument();
-    fireEvent.click(btn);
-
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "KeepAllCopyTargets",
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Keep This Target" }));
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "ChooseTarget",
-      data: { target: null },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Keep This Target and Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep All Remaining Targets" }));
+    expect(dispatch.mock.calls).toEqual([
+      [{ type: "ChooseTarget", data: { target: null } }],
+      [{ type: "KeepAllCopyTargets" }],
+    ]);
   });
 
   it("hides both keep buttons when the engine does not offer keeping", () => {
@@ -747,8 +788,7 @@ describe("TargetingOverlay", () => {
     // Positive reach guard: the copy prompt itself rendered, so the absences
     // below are the engine's permissions, not an overlay that never mounted.
     expect(screen.getByText("Choose new target for copy")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Keep Current Targets" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Keep This Target" })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: /^Keep / })).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
   });
 
@@ -783,7 +823,7 @@ describe("TargetingOverlay", () => {
 
     render(<TargetingOverlay />);
 
-    expect(screen.queryByRole("button", { name: "Keep This Target" })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: /^Keep / })).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Skip" }));
     expect(dispatch).toHaveBeenCalledWith({
       type: "ChooseTarget",
@@ -791,7 +831,7 @@ describe("TargetingOverlay", () => {
     });
   });
 
-  it("hides Keep Current Targets button when the copy has no current target", () => {
+  it("hides keep actions when the copy has no current target", () => {
     const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({
       waiting_for: {
@@ -819,7 +859,8 @@ describe("TargetingOverlay", () => {
 
     render(<TargetingOverlay />);
 
-    expect(screen.queryByRole("button", { name: "Keep Current Targets" })).toBeNull();
+    expect(screen.getByText("Choose target for copy")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: /^Keep / })).toHaveLength(0);
   });
 
   it("renders mana symbols in trigger descriptions", () => {
