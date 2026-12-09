@@ -7853,17 +7853,14 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         // never answer this for a source that is already gone.
         attachments: lki.attachments.clone(),
         linked_exile_snapshot: vec![],
-        is_token: crate::types::game_state::terminal_battlefield_departure_row(
-            state,
-            object_id,
-        )
-        .map(|record| record.is_token)
-        .unwrap_or_else(|| {
-            state
-                .objects
-                .get(&object_id)
-                .is_some_and(|object| object.is_token)
-        }),
+        is_token: crate::types::game_state::terminal_battlefield_departure_row(state, object_id)
+            .map(|record| record.is_token)
+            .unwrap_or_else(|| {
+                state
+                    .objects
+                    .get(&object_id)
+                    .is_some_and(|object| object.is_token)
+            }),
         combat_status: Default::default(),
         // The LKI snapshot carries no block pairings; the record-side
         // current-pairing arms fail closed regardless.
