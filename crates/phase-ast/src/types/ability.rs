@@ -36115,11 +36115,13 @@ impl Effect {
             //    CR 701.6a puts the countered spell into the graveyard during this
             //    resolution, and the rider redirects that same event.
             //  - `FreeCastFromZones` and the `ExileWithAltCost` and `PlayFromExile`
-            //    cast grants carry redirects for the CAST SPELL'S OWN LATER RESOLUTION at
-            //    its CR 608.2n graveyard step ("as the final part of an instant or
-            //    sorcery spell's resolution"). The cast itself is not later — what
-            //    is later is the cast spell's own resolution, which belongs to a
-            //    different object. So the rider is not this ability's own effect,
+            //    cast grants carry redirects for the CAST SPELL'S OWN LATER MOVE from
+            //    the stack to a graveyard: its CR 608.2n graveyard step ("as the final
+            //    part of an instant or sorcery spell's resolution") or a CR 701.6a
+            //    counter ("A countered spell is put into its owner's graveyard"). The
+            //    cast itself is not later — what is later is that move of the cast
+            //    spell, which belongs to a different object. So the rider is not this
+            //    ability's own effect,
             //    hence not a self-replacement effect under CR 614.15, hence
             //    excluded by CR 605.1a's closing sentence.
             //
@@ -36362,8 +36364,9 @@ impl Effect {
             //  (A) RULES, covering the `graveyard_replacement` fields on
             //      `CastingPermission::PlayFromExile`, `CastingPermission::ExileWithAltCost` and
             //      `ResolutionCastSuccessAction::FreeCastOfferRemaining`. Each is a
-            //      rider on the CAST SPELL'S OWN LATER RESOLUTION at its CR 608.2n
-            //      graveyard step, so per CR 614.15 it is not a self-replacement
+            //      rider on the CAST SPELL'S OWN LATER MOVE from the stack to a
+            //      graveyard (its CR 608.2n graveyard step, or a CR 701.6a counter),
+            //      so per CR 614.15 it is not a self-replacement
             //      effect of this ability and CR 605.1a's closing sentence excludes
             //      it. THIS LIMB DOES NOT REACH THE OTHER TWO VARIANTS.
             //
