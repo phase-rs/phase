@@ -2006,6 +2006,7 @@ function DraftPodPageContent() {
 
         if (outcome === "absent" || outcome === "terminal" || outcome === "invalid") {
           const guestOutcome: GuestDraftResumeOutcome = await resumeDraft({
+            entry: "pod",
             routeToken,
             signal: controller.signal,
           });
@@ -2017,6 +2018,7 @@ function DraftPodPageContent() {
         // cover this route or lend its retry CTA to a different locator.
         retireHostedPodRecoveryFailure();
         const guestOutcome: GuestDraftResumeOutcome = await resumeDraft({
+          entry: "pod",
           routeToken,
           signal: controller.signal,
         });
@@ -2040,7 +2042,7 @@ function DraftPodPageContent() {
     // The explicit retry supersedes a pending automatic entry recovery, the
     // pod store's own steps included, and clears the failure it would leave.
     retireHostedPodRecoveryFailure();
-    void resumeDraft({ routeToken, signal: controller.signal }).finally(() => {
+    void resumeDraft({ entry: "pod", routeToken, signal: controller.signal }).finally(() => {
       if (retryController.current === controller) retryController.current = null;
     });
   }, [resumeDraft, retireHostedPodRecoveryFailure]);

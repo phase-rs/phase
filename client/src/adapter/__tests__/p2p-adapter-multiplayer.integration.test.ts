@@ -1690,6 +1690,7 @@ it.each([
 
 it.each([
   "returns to the pod", "unmounts while recovery is pending", "resets after pod entry",
+  "keeps the next match after guest pod entry",
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
 ] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
@@ -1731,7 +1732,8 @@ it.each([
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
     const holdsProof = scenario === "expires after an on-time proof without a pod visit";
-    const skipsPodPage = scenario === "expires without a pod visit" || holdsProof;
+    const entersAsGuest = scenario === "keeps the next match after guest pod entry";
+    const skipsPodPage = entersAsGuest || scenario === "expires without a pod visit" || holdsProof;
     try {
       await host.initialize();
       const first = connectPair(accept, hostPeerId, peer.id);
@@ -1831,6 +1833,50 @@ it.each([
       unblockRead?.();
       await vi.waitFor(() => expect(page?.getByTestId("pod-route")).toBeInTheDocument());
       expect(subscribeMatch).toHaveBeenCalledOnce();
+      if (entersAsGuest) {
+        // The first redirect unmounted GamePage before the automatic pod
+        // destination mounted. Open the explicit guest entry on that tab.
+        page.unmount();
+        page = render(createElement(MemoryRouter, { initialEntries: ["/draft-pod?entry=guest"] },
+          createElement(Routes, {},
+            createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
+          ),
+        ));
+        expect(page.getByText("You are hosting")).toBeInTheDocument();
+        expect(dial).toHaveBeenCalledOnce();
+        expect(destroyPod).not.toHaveBeenCalled();
+
+        const nextMatchId = "next-rats";
+        const [playerRegistration, opponentRegistration] = hostLaunch.roomAdmission!.registrations;
+        if (!playerRegistration || !opponentRegistration) throw new Error("Expected both accepted decks");
+        const nextLaunch: DraftMatchLaunch = {
+          type: "Bot", matchId: nextMatchId, round: hostLaunch.round + 1,
+          localSeat: hostLaunch.localSeat, botSeat: hostLaunch.opponentSeat, botName: "Next opponent",
+          deckPayload: {
+            ...hostLaunch.deckPayload,
+            player: { ...hostLaunch.deckPayload.player, acceptedRegistration: playerRegistration },
+            opponent: { ...guestLaunch.localDeck, acceptedRegistration: opponentRegistration },
+            ai_decks: [],
+          },
+          matchConfig: hostLaunch.matchConfig,
+          binding: { ...hostLaunch.binding, matchId: nextMatchId, round: hostLaunch.round + 1, nonce: crypto.randomUUID() },
+        };
+        await act(async () => {
+          await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({ type: "draft_match_start", launch: nextLaunch }));
+          expect(await store.startMatch()).toBe(draftPersistence.draftMatchGameId(nextLaunch));
+        });
+        const nextAdapter = useMultiplayerDraftStore.getState().matchAdapter;
+        if (!(nextAdapter instanceof WasmAdapter)) throw new Error("Expected the next match to own a WASM adapter");
+        await act(async () => { await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1); });
+        expect(destroyMatch).toHaveBeenCalledOnce();
+        expect(destroyPod).not.toHaveBeenCalled();
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({
+          role: "guest", seatIndex: 2, matchPairing: { matchId: nextMatchId }, matchAdapter: nextAdapter,
+        });
+        expect(useGameStore.getState().adapter).toBe(nextAdapter);
+        expect(await nextAdapter.getState()).toMatchObject({ players: expect.any(Array) });
+        return;
+      }
       if (scenario === "resets after pod entry") {
         expect(page.getByText("You are hosting")).toBeInTheDocument();
         await act(async () => { store.reset(); });
