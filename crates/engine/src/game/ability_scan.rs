@@ -5127,6 +5127,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             that_player: false,
         },
         TargetFilter::ChosenCard => Axes::NONE,
+        TargetFilter::ChoiceResult => Axes::CONSERVATIVE,
         TargetFilter::TrackedSet { id: _ } | TargetFilter::ChoiceAssignment { side: _ } => {
             Axes::NONE
         }
@@ -9615,14 +9616,18 @@ fn replacement_definition_axes<'a>(
 /// The prior object's predicate and its recipient are the read; the read itself
 /// stays fail-closed on every other axis.
 fn return_result_read_axes(
-    spec: &crate::types::ability::ReturnResultReadSpec,
+    spec: &crate::types::ability::InstructionResultRead,
     mode: ScanMode,
 ) -> Axes<'_> {
-    let crate::types::ability::ReturnResultReadSpec {
+    use crate::types::ability::{InstructionResultRead, ReturnResultReadSpec};
+    let ReturnResultReadSpec {
         noun,
         destination: _,
         recipient,
-    } = spec;
+    } = match spec {
+        InstructionResultRead::ZoneChanges(spec) => spec,
+        InstructionResultRead::Choice { side: _ } => return Axes::CONSERVATIVE,
+    };
     Axes::CONSERVATIVE
         .or(scan_target_filter(
             noun,

@@ -928,6 +928,7 @@ fn fmt_target(filter: &TargetFilter) -> String {
         TargetFilter::TrackedSetFiltered { id, filter, .. } => {
             format!("tracked set #{} matching {}", id.0, fmt_target(filter))
         }
+        TargetFilter::ChoiceResult => "choice result objects".into(),
         TargetFilter::ChoiceAssignment { side } => match side {
             ChoiceAssignmentSide::Objects => "the objects chosen for players".into(),
             ChoiceAssignmentSide::PlayerForObject => "the player chosen for each object".into(),
@@ -14154,6 +14155,7 @@ fn pt_cost_qualifier_covered(
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }

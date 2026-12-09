@@ -3895,12 +3895,12 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_chosen_group: Option<ChosenGroupId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub declares_return_result: Option<ReturnResultId>,
+    pub declares_return_result: Option<InstructionResultDeclaration>,
     /// CR 607.2a: the printed role of this particular instruction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_role: Option<LinkedExileRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reads_return_result: Option<(ReturnResultId, ReturnResultReadSpec)>,
+    pub reads_return_result: Option<(ReturnResultId, InstructionResultRead)>,
     /// Attribution only. Triggered abilities additionally carry the exact
     /// context below; callers must never use this raw id to rebind a departed
     /// source to a newer incarnation.

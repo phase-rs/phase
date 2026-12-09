@@ -1550,11 +1550,19 @@ fn prepare_commandeered_cast(
     let db = crate::support::shared_card_db().expect("printed card fixture");
     scene.at_phase(Phase::PreCombatMain);
     let spell = scene.add_real_card(P0, spell_name, Zone::Hand, db);
+    let (runner, commandeer) = prepare_commandeer(scene, thief, ManaType::Black, spell_mana);
+    (runner, spell, commandeer)
+}
+
+fn prepare_commandeer(
+    mut scene: GameScenario,
+    thief: PlayerId,
+    spell_color: ManaType,
+    spell_mana: usize,
+) -> (GameRunner, ObjectId) {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
     let commandeer = scene.add_real_card(thief, "Commandeer", Zone::Hand, db);
-    for (player, mana, count) in [
-        (P0, ManaType::Black, spell_mana),
-        (thief, ManaType::Blue, 7),
-    ] {
+    for (player, mana, count) in [(P0, spell_color, spell_mana), (thief, ManaType::Blue, 7)] {
         scene.with_mana_pool(
             player,
             (0..count)
@@ -1562,7 +1570,7 @@ fn prepare_commandeered_cast(
                 .collect(),
         );
     }
-    (scene.build(), spell, commandeer)
+    (scene.build(), commandeer)
 }
 
 fn cast_prepared_commandeered_spell(
@@ -2021,6 +2029,790 @@ fn sadistic_keeps_a_living_nominee_and_refreshes_the_pool_after_control_returns(
     assert_commandeered_resolution_drained(state, spell);
     assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
     assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+}
+
+const MANIFOLD_ORACLE: &str = "Reveal the top ten cards of your library. Starting with the next opponent in turn order, each opponent chooses a different nonland card from among them. Put the chosen cards into your hand and the rest on the bottom of your library in a random order.";
+
+fn cast_manifold(
+    scene: GameScenario,
+    direction: TurnDirection,
+    public_decoy: Option<ObjectId>,
+) -> (GameRunner, ObjectId) {
+    let (runner, spell, _) = cast_manifold_with_prefix(scene, direction, public_decoy, None);
+    (runner, spell)
+}
+
+fn cast_manifold_with_prefix(
+    mut scene: GameScenario,
+    direction: TurnDirection,
+    public_decoy: Option<ObjectId>,
+    prefix: Option<Effect>,
+) -> (GameRunner, ObjectId, Vec<GameEvent>) {
+    use engine::database::card_db::CardDatabase;
+    use engine::parser::oracle::parse_oracle_text;
+    use engine::types::card::CardFace;
+    use engine::types::card_type::{CardType, CoreType};
+    use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+
+    let printed = crate::support::shared_card_db().expect("printed card fixture");
+    let quicken = scene.add_real_card(P2, "Quicken", Zone::Hand, printed);
+    let parsed = parse_oracle_text(
+        MANIFOLD_ORACLE,
+        "Manifold Insights",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    let mut abilities = parsed.abilities;
+    if let Some(prefix) = prefix {
+        let mut manifold = abilities.pop().expect("Manifold has a spell ability");
+        assert!(abilities.is_empty());
+        manifold.sub_link = SubAbilityLink::SequentialSibling;
+        let mut root = AbilityDefinition::new(AbilityKind::Spell, prefix);
+        root.sub_ability = Some(Box::new(manifold));
+        abilities.push(root);
+    }
+    let face = CardFace {
+        name: "Manifold Insights".into(),
+        mana_cost: parse_mtgjson_mana_cost("{2}{U}"),
+        card_type: CardType {
+            core_types: vec![CoreType::Sorcery],
+            ..Default::default()
+        },
+        oracle_text: Some(MANIFOLD_ORACLE.into()),
+        scryfall_oracle_id: Some("9c793037-6ba8-400a-b24d-6032141e8dae".into()),
+        abilities,
+        ..Default::default()
+    };
+    let db =
+        CardDatabase::from_json_str(&json!({ "manifold insights": face }).to_string()).unwrap();
+    let manifold = scene.add_real_card(P2, "Manifold Insights", Zone::Hand, &db);
+    scene.with_mana_pool(
+        P2,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scene.build();
+    let state = runner.state_mut();
+    state.turn_direction = direction;
+    state.priority_player = P2;
+    state.waiting_for = WaitingFor::Priority { player: P2 };
+
+    runner.cast(quicken).commit();
+    assert_eq!(runner.state().objects[&quicken].zone, Zone::Stack);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&quicken].zone, Zone::Graveyard);
+    for _ in 0..4 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P2 }
+        ) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(runner.state().active_player, P0);
+    if let Some(decoy) = public_decoy {
+        use engine::types::resolved_commands::{
+            ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
+        };
+        runner
+            .state_mut()
+            .resolve_and_apply_information(
+                &[decoy],
+                ResolvedInformationAudience::Public,
+                ResolvedInformationLifetime::UntilZoneChange,
+                ResolvedInformationEdit::Reveal,
+            )
+            .unwrap();
+    }
+    runner.cast(manifold).commit();
+    assert_eq!(runner.state().objects[&manifold].zone, Zone::Stack);
+    assert_eq!(runner.state().stack.len(), 1);
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        if runner.state().stack.is_empty()
+            || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    (runner, manifold, events)
+}
+
+#[test]
+fn manifold_insights_keeps_the_revealed_cohort_when_commandeer_ends() {
+    use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::types::identifiers::ObjectIncarnationRef;
+
+    let mut scene = scenario();
+    scene.add_creature_to_library_top(P0, "Owner's lower card", 1, 1);
+    scene.add_creature_to_library_top(P0, "Owner's top card", 1, 1);
+    let land = scene.add_land_to_library_top(P1, "Thief's land").id();
+    let unchosen = scene
+        .add_creature_to_library_top(P1, "Thief's unchosen card", 1, 1)
+        .id();
+    let chosen = scene
+        .add_creature_to_library_top(P1, "Thief's chosen card", 1, 1)
+        .id();
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let spell = scene.add_real_card(P0, "Manifold Insights", Zone::Hand, db);
+    let (mut runner, commandeer) = prepare_commandeer(scene, P1, ManaType::Blue, 3);
+    cast_prepared_commandeered_spell(&mut runner, P1, spell, commandeer);
+    let state = runner.state_mut();
+    assert_eq!(state.objects[&spell].owner, P0);
+    assert_eq!(state.objects[&spell].controller, P1);
+    assert_eq!(state.resolving_stack_entry.as_ref().unwrap().id, spell);
+    assert_eq!(state.objects[&spell].zone, Zone::Stack);
+    assert_eq!(state.players[P1.0 as usize].mana_pool.total(), 0);
+    prompt(state, P2, vec![chosen, unchosen]);
+    assert!([chosen, unchosen, land]
+        .iter()
+        .all(|id| state.revealed_cards.contains(id)));
+    pick(state, P2, &[chosen]);
+    prompt(state, P3, vec![unchosen]);
+
+    let owner_library = state.library_of(P0).clone();
+    let owner_cards: Vec<_> = owner_library
+        .iter()
+        .map(|id| ObjectIncarnationRef::from_object(&state.objects[id]))
+        .collect();
+    assert!(owner_library
+        .iter()
+        .all(|id| !state.revealed_cards.contains(id)));
+    let rng_position = state.rng.get_word_pos();
+
+    // CR 800.4a + CR 109.5: Commandeer's control effect ends and the spell
+    // returns to its owner, so "your" now refers to P0. The earlier reveal
+    // fixed the cohort in P1's library, and those cards leave with P1.
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.lki_cache[&spell].controller, P0);
+    assert!(state.graveyard_of(P0).contains(&spell));
+    for id in [chosen, unchosen, land] {
+        assert_eq!(state.objects[&id].zone, Zone::Exile);
+    }
+    assert_eq!(state.library_of(P0), &owner_library);
+    assert!(owner_cards.iter().all(|pin| pin.is_current(state)));
+    assert_eq!(state.rng.get_word_pos(), rng_position);
+}
+
+#[test]
+fn manifold_insights_anchors_exact_distinct_cohort_and_retires_reveal() {
+    use engine::types::game_state::RandomDraw;
+    use rand::seq::SliceRandom;
+
+    for (direction, first, second) in [
+        (TurnDirection::Normal, P3, P0),
+        (TurnDirection::Reversed, P1, P0),
+    ] {
+        let mut scene = scenario();
+        let outsider = scene
+            .add_creature_to_library_top(P2, "Below reveal", 1, 1)
+            .id();
+        let lands: Vec<_> = (0..8)
+            .map(|_| scene.add_land_to_library_top(P2, "Island").id())
+            .collect();
+        let other = scene.add_creature_to_library_top(P2, "Second", 1, 1).id();
+        let chosen = scene.add_creature_to_library_top(P2, "First", 1, 1).id();
+        let draw = scene
+            .add_creature_to_library_top(P2, "Quicken draw", 1, 1)
+            .id();
+        let foreign = scene
+            .add_creature_to_library_top(P1, "Other library", 1, 1)
+            .id();
+
+        let (runner, manifold) = cast_manifold(scene, direction, Some(foreign));
+        prompt(runner.state(), first, vec![chosen, other]);
+        let mut state = restored(runner.state());
+        assert!(apply(&mut state, first, GameAction::PassPriority).is_err());
+        for invalid in [outsider, foreign, lands[0]] {
+            assert!(apply(
+                &mut state,
+                first,
+                GameAction::SelectCards {
+                    cards: vec![invalid]
+                }
+            )
+            .is_err());
+        }
+        pick(&mut state, first, &[chosen]);
+        prompt(&state, second, vec![other]);
+        let mut state = restored(&state);
+        let revealed_lands: Vec<_> = lands
+            .iter()
+            .map(|id| {
+                assert!(
+                    state.revealed_cards.contains(id),
+                    "reveals survive between picks"
+                );
+                (*id, state.objects[id].incarnation)
+            })
+            .collect();
+        let reveal_order: Vec<_> = lands.iter().rev().copied().collect();
+        let mut randomized = reveal_order.clone();
+        randomized.shuffle(state.rng.clone().draw(RandomDraw::Placement));
+        assert_ne!(randomized, reveal_order);
+        pick(&mut state, second, &[other]);
+
+        assert!(state.active_per_player_zone_choice().is_none());
+        assert!(state.return_result_frames.is_empty());
+        assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+        let mut hand = state.players[P2.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        hand.sort_unstable();
+        let mut expected = vec![draw, chosen, other];
+        expected.sort_unstable();
+        assert_eq!(hand, expected);
+        let library: Vec<_> = state.library_of(P2).iter().copied().collect();
+        assert_eq!(library[0], outsider);
+        let mut bottom = library[1..].to_vec();
+        bottom.sort_unstable();
+        let mut lands_sorted = lands.clone();
+        lands_sorted.sort_unstable();
+        assert_eq!(bottom, lands_sorted);
+        assert_eq!(&library[1..], randomized.as_slice());
+        assert!(lands.iter().all(|id| !state.revealed_cards.contains(id)));
+        for (id, incarnation) in revealed_lands {
+            assert_ne!(state.objects[&id].incarnation, incarnation);
+        }
+        assert!(state.public_revealed_cards.contains(&foreign));
+    }
+}
+
+#[test]
+fn manifold_insights_disposes_zero_pick_and_empty_cohorts_without_a_prompt() {
+    for count in [0, 10] {
+        let mut scene = scenario();
+        let outsider = (count == 10).then(|| {
+            scene
+                .add_creature_to_library_top(P2, "Below reveal", 1, 1)
+                .id()
+        });
+        let lands: Vec<_> = (0..count)
+            .map(|_| scene.add_land_to_library_top(P2, "Island").id())
+            .collect();
+        let draw = scene
+            .add_creature_to_library_top(P2, "Quicken draw", 1, 1)
+            .id();
+        let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+        let state = runner.state();
+        assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(state.active_per_player_zone_choice().is_none());
+        assert_eq!(
+            state.players[P2.0 as usize]
+                .hand
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [draw]
+        );
+        assert_eq!(state.library_of(P2).front().copied(), outsider);
+        assert_eq!(
+            state.library_of(P2).len(),
+            lands.len() + usize::from(outsider.is_some())
+        );
+        assert!(lands.iter().all(|id| !state.revealed_cards.contains(id)));
+    }
+}
+
+#[test]
+fn manifold_insights_rejects_incoherent_collector_stamps_and_ignores_stale_occurrences() {
+    use engine::types::game_state::ReturnResultOccurrenceId;
+
+    let mut scene = scenario();
+    let remainder = scene.add_land_to_library_top(P2, "Remainder").id();
+    let stale = scene
+        .add_creature_to_library_top(P2, "Stale occurrence", 1, 1)
+        .id();
+    let chosen = scene.add_creature_to_library_top(P2, "Chosen", 1, 1).id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, _) = cast_manifold(scene, TurnDirection::Normal, None);
+    prompt(runner.state(), P3, vec![stale, chosen]);
+
+    for (remove_declaration, remove_stamp) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let mut broken = runner.state().clone();
+        let other = ReturnResultOccurrenceId(broken.next_return_result_occurrence_id);
+        broken.next_return_result_occurrence_id += 1;
+        broken.active_return_result_occurrence = Some(other);
+        broken
+            .return_result_frames
+            .insert(other, Default::default());
+        drop(restored(&broken));
+
+        let mut frame = broken
+            .take_active_per_player_zone_choice()
+            .unwrap()
+            .unwrap();
+        if remove_declaration {
+            frame.ability.declares_return_result = None;
+        }
+        if remove_stamp {
+            frame.choice_result = None;
+        } else if !remove_declaration {
+            frame.choice_result.as_mut().unwrap().producer.0 = other;
+        }
+        broken.push_per_player_zone_choice(frame);
+        let result = serde_json::from_value::<GameState>(json!(broken));
+        let error = result
+            .expect_err("invalid producer stamp accepted")
+            .to_string();
+        let expected = if remove_declaration || remove_stamp {
+            "invalid per-player choice-result producer stamp"
+        } else {
+            "choice-result publisher disagrees with its disposition continuation"
+        };
+        assert!(error.contains(expected), "{error}");
+    }
+
+    let mut state = restored(runner.state());
+    state.objects.get_mut(&stale).unwrap().incarnation += 1;
+    assert!(apply(
+        &mut state,
+        P3,
+        GameAction::SelectCards { cards: vec![stale] }
+    )
+    .is_err());
+    pick(&mut state, P3, &[chosen]);
+    assert!(state.active_per_player_zone_choice().is_none());
+    assert_eq!(state.objects[&chosen].zone, Zone::Hand);
+    assert_eq!(
+        state.library_of(P2).iter().copied().collect::<Vec<_>>(),
+        [stale, remainder]
+    );
+}
+
+#[test]
+fn choice_result_disposition_checks_kind_even_with_an_empty_library() {
+    use engine::game::effects::change_zone::resolve_all;
+    use engine::types::ability::{
+        ChoiceResultSide, InstructionResultRead, LibraryInstructionActor, ResolvedAbility,
+        ReturnResultId,
+    };
+    use engine::types::game_state::{
+        ChoiceResultBinding, InstructionResult, ReturnResultOccurrenceId,
+    };
+
+    let mut state = GameState::new_two_player(1);
+    let mut ability = ResolvedAbility::new(
+        Effect::ChangeZoneAll {
+            actor: LibraryInstructionActor::Controller,
+            origin: Some(Zone::Library),
+            destination: Zone::Hand,
+            target: TargetFilter::ChoiceResult,
+            enters_under: None,
+            enter_tapped: Default::default(),
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            library_position: None,
+            library_shuffle: Default::default(),
+            random_order: false,
+            host_restriction: None,
+        },
+        vec![],
+        ObjectId(100),
+        P0,
+    );
+    let mut events = vec![];
+    assert!(matches!(
+        resolve_all(&mut state, &ability, &mut events),
+        Err(EffectError::MissingParam(_))
+    ));
+    let id = ReturnResultId(1);
+    let occurrence = ReturnResultOccurrenceId(1);
+    ability.reads_return_result = Some((
+        id,
+        InstructionResultRead::Choice {
+            side: ChoiceResultSide::Chosen,
+        },
+    ));
+    state.active_return_result_occurrence = Some(occurrence);
+    state
+        .return_result_frames
+        .insert(occurrence, Default::default());
+    assert!(matches!(
+        resolve_all(&mut state, &ability, &mut events),
+        Err(EffectError::MissingParam(_))
+    ));
+
+    state
+        .return_result_frames
+        .get_mut(&occurrence)
+        .unwrap()
+        .insert(id, InstructionResult::ZoneChanges(vec![]));
+    assert!(matches!(
+        resolve_all(&mut state, &ability, &mut events),
+        Err(EffectError::InvalidParam(_))
+    ));
+    assert!(events.is_empty());
+
+    state
+        .return_result_frames
+        .get_mut(&occurrence)
+        .unwrap()
+        .insert(
+            id,
+            InstructionResult::Choice(ChoiceResultBinding::default()),
+        );
+    resolve_all(&mut state, &ability, &mut events).expect("a published empty choice is valid");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::EffectResolved {
+            kind: EffectKind::ChangeZoneAll,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn manifold_insights_departure_finishes_when_the_outstanding_pool_empties() {
+    let mut scene = scenario();
+    let land = scene.add_land_to_library_top(P2, "Remainder").id();
+    let stale = scene
+        .add_creature_to_library_top(P2, "Outstanding choice", 1, 1)
+        .id();
+    let chosen = scene.add_creature_to_library_top(P2, "Chosen", 1, 1).id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = restored(runner.state());
+    prompt(&state, P3, vec![stale, chosen]);
+    pick(&mut state, P3, &[chosen]);
+    prompt(&state, P0, vec![stale]);
+
+    let mut state = restored(&state);
+    state.objects.get_mut(&stale).unwrap().incarnation += 1;
+    let result = apply(&mut state, P0, GameAction::Concede { player_id: P0 }).unwrap();
+    assert!(state.active_per_player_zone_choice().is_none());
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    assert!(result.events.iter().any(|event| matches!(event,
+        GameEvent::EffectResolved { kind: EffectKind::ChooseFromZone, source_id, .. } if *source_id == manifold)));
+    let state = restored(&state);
+    assert_eq!(state.objects[&chosen].zone, Zone::Hand);
+    assert_eq!(
+        state.library_of(P2).iter().copied().collect::<Vec<_>>(),
+        [stale, land]
+    );
+}
+
+fn redirect_manifold_pick(
+    destination: Zone,
+    description: &str,
+    after: Option<AbilityDefinition>,
+) -> engine::types::ability::ReplacementDefinition {
+    use engine::types::{
+        ability::{LibraryInstructionActor, ReplacementDefinition},
+        replacements::ReplacementEvent,
+    };
+    let mut redirect = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::ChangeZone {
+            actor: LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
+            destination,
+            origin: None,
+            target: TargetFilter::SelfRef,
+            owner_library: false,
+            enter_transformed: false,
+            enters_under: None,
+            enter_tapped: Default::default(),
+            enters_attacking: false,
+            up_to: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            enters_modified_if: None,
+        },
+    );
+    redirect.sub_ability = after.map(Box::new);
+    ReplacementDefinition::new(ReplacementEvent::Moved)
+        .active_zones(vec![Zone::Library])
+        .destination_zone(Zone::Hand)
+        .valid_card(TargetFilter::SelfRef)
+        .description(description.to_string())
+        .execute(redirect)
+}
+
+#[test]
+fn manifold_insights_restores_at_a_hand_replacement_and_does_not_bottom_the_pick() {
+    for remainder_count in [0, 4] {
+        assert_manifold_hand_replacement(remainder_count);
+    }
+}
+
+fn assert_manifold_hand_replacement(remainder_count: usize) {
+    use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::types::game_state::{ChoiceResultBinding, InstructionResult};
+    use engine::types::identifiers::ObjectIncarnationRef;
+
+    let mut scene = scenario();
+    let remainder: Vec<_> = (0..remainder_count)
+        .map(|_| {
+            scene
+                .add_land_to_library_top(P2, "Selected for bottom")
+                .id()
+        })
+        .collect();
+    let redirected = scene
+        .add_creature_to_library_top(P2, "Protected pick", 1, 1)
+        .with_replacement_definition(redirect_manifold_pick(
+            Zone::Library,
+            "Leave in library",
+            None,
+        ))
+        .with_replacement_definition(redirect_manifold_pick(Zone::Exile, "Exile instead", None))
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, _) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = runner.state().clone();
+    prompt(&state, P3, vec![redirected]);
+    let (occurrence, id) = state
+        .active_per_player_zone_choice()
+        .unwrap()
+        .choice_result
+        .as_ref()
+        .unwrap()
+        .producer;
+    let pin = |card| ObjectIncarnationRef::from_object(&state.objects[&card]);
+    let expected_partition = ChoiceResultBinding {
+        chosen: vec![pin(redirected)],
+        unchosen: remainder.iter().rev().copied().map(pin).collect(),
+    };
+    pick(&mut state, P3, &[redirected]);
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected competing hand-move replacements, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "Leave in library")
+        .expect("keeping the chosen card is offered");
+    let assert_partition = |state: &GameState| {
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        let InstructionResult::Choice(actual) = &state.return_result_frames[&occurrence][&id]
+        else {
+            panic!("expected the collector's published choice partition");
+        };
+        assert_eq!(actual, &expected_partition);
+        assert!(actual
+            .chosen
+            .iter()
+            .chain(&actual.unchosen)
+            .all(|pin| pin.is_current(state)));
+    };
+    assert_partition(&state);
+    let mut state = restored(&state);
+    assert_partition(&state);
+    assert!(state
+        .library_of(P2)
+        .iter()
+        .all(|id| state.revealed_cards.contains(id)));
+    let mut expected = state.clone();
+    let result = apply(&mut state, P2, GameAction::ChooseReplacement { index }).unwrap();
+    assert!(result.events.iter().any(|event| matches!(event,
+        GameEvent::ReplacementApplied { source_id, .. } if *source_id == redirected)));
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+
+    // Reproduce only the positionless library redirect on the saved state.
+    // Its shuffle makes the revealed remainder stale, and the chosen card
+    // must not enter the bottom batch even though it never reached the hand.
+    use engine::types::events::PlayerActionKind;
+    let shuffles = result
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P2,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(shuffles, 1);
+    let mut expected_events = Vec::new();
+    engine::game::zones::move_to_zone(
+        &mut expected,
+        redirected,
+        Zone::Library,
+        &mut expected_events,
+    );
+    engine::game::effects::change_zone::shuffle_library(&mut expected, P2, &mut expected_events);
+    assert_eq!(state.library_of(P2), expected.library_of(P2));
+    assert_eq!(state.rng.get_word_pos(), expected.rng.get_word_pos());
+    for id in state.library_of(P2) {
+        assert_eq!(
+            state.objects[id].incarnation, expected.objects[id].incarnation,
+            "{id:?}, {remainder_count} unchosen cards"
+        );
+    }
+}
+
+#[test]
+fn manifold_insights_keeps_its_result_across_a_nested_replacement_root_with_the_same_id() {
+    use engine::types::ability::InstructionResultDeclaration;
+    let parsed =
+        engine::parser::oracle_effect::parse_effect_chain(MANIFOLD_ORACLE, AbilityKind::Spell);
+    let outer = parsed
+        .sub_ability
+        .as_deref()
+        .expect("reveal is followed by collector");
+    let Some(InstructionResultDeclaration::Choice { id }) = outer.declares_return_result else {
+        panic!("collector did not declare its result");
+    };
+
+    let mut scene = scenario();
+    let nested_target = scene.add_creature(P2, "Nested target", 1, 1).id();
+    let mut nested = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::BounceAll {
+            target: TargetFilter::SpecificObject { id: nested_target },
+            destination: None,
+            count: None,
+        },
+    );
+    nested.declares_return_result = Some(InstructionResultDeclaration::ZoneChanges(id));
+    let outside = scene
+        .add_creature_to_library_top(P2, "Outside the batch", 1, 1)
+        .id();
+    let bottom: Vec<_> = (0..9)
+        .map(|_| scene.add_land_to_library_top(P2, "Unchosen").id())
+        .collect();
+    let redirected = scene
+        .add_creature_to_library_top(P2, "Redirected pick", 1, 1)
+        .with_replacement_definition(redirect_manifold_pick(
+            Zone::Exile,
+            "Exile and return creature",
+            Some(nested),
+        ))
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = runner.state().clone();
+    prompt(&state, P3, vec![redirected]);
+    let frame = state.active_per_player_zone_choice().unwrap();
+    assert_eq!(frame.choice_result.as_ref().unwrap().producer.1, id);
+    let next_root = state.next_return_result_occurrence_id;
+    pick(&mut state, P3, &[redirected]);
+    assert!(state.next_return_result_occurrence_id > next_root);
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.objects[&nested_target].zone, Zone::Hand);
+    assert_eq!(state.objects[&redirected].zone, Zone::Exile);
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    let mut final_library = state.library_of(P2).iter().copied();
+    assert_eq!(final_library.next(), Some(outside));
+    let mut actual = final_library.collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(actual, bottom);
+    assert!(bottom
+        .iter()
+        .all(|card| !state.revealed_cards.contains(card)));
+    assert!(state.return_result_frames.is_empty());
+}
+
+#[test]
+fn instruction_result_zone_change_wire_payloads_round_trip_unchanged() {
+    use engine::types::ability::{InstructionResultDeclaration, InstructionResultRead};
+    use engine::types::game_state::InstructionResult;
+
+    let declaration = json!(42);
+    let decoded: InstructionResultDeclaration =
+        serde_json::from_value(declaration.clone()).unwrap();
+    assert_eq!(json!(decoded), declaration);
+
+    let read = json!({
+        "noun": { "type": "Any" },
+        "destination": "Hand",
+        "recipient": "You"
+    });
+    let decoded: InstructionResultRead = serde_json::from_value(read.clone()).unwrap();
+    assert_eq!(json!(decoded), read);
+
+    let records = json!([]);
+    let decoded: InstructionResult = serde_json::from_value(records.clone()).unwrap();
+    assert_eq!(json!(decoded), records);
+}
+
+#[test]
+fn manifold_insights_replaces_a_departed_chooser_before_disposing_its_cohort() {
+    let mut scene = scenario();
+    let land = scene.add_land_to_library_top(P2, "Remainder").id();
+    let chosen = scene
+        .add_creature_to_library_top(P2, "Chosen by substitute", 1, 1)
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = restored(runner.state());
+    prompt(&state, P3, vec![chosen]);
+    apply(&mut state, P3, GameAction::Concede { player_id: P3 }).unwrap();
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P2, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, candidates, ..
+    } if candidates.contains(&P1))
+    );
+    apply(
+        &mut state,
+        P2,
+        GameAction::ChooseZoneOpponentChooser { opponent: P1 },
+    )
+    .unwrap();
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneChoice { player: P1, cards, .. } if cards == &[chosen])
+    );
+    pick(&mut state, P1, &[chosen]);
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&chosen].zone, Zone::Hand);
+    assert_eq!(
+        state.library_of(P2).iter().copied().collect::<Vec<_>>(),
+        [land]
+    );
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
+fn empty_manifold_reveal_does_not_read_a_prior_instruction_set() {
+    let mut scene = scenario();
+    let unrelated = scene
+        .add_creature_to_library_top(P1, "Other reveal", 1, 1)
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let prefix = Effect::RevealTop {
+        player: TargetFilter::SpecificPlayer { id: P1 },
+        count: 1,
+    };
+    let (runner, source, events) =
+        cast_manifold_with_prefix(scene, TurnDirection::Normal, None, Some(prefix));
+    let state = runner.state();
+    assert_eq!(state.objects[&source].zone, Zone::Graveyard);
+    assert!(state
+        .tracked_object_sets
+        .values()
+        .any(|set| set == &[unrelated]));
+    assert_eq!(state.library_of(P1).front().copied(), Some(unrelated));
+    assert!(state.library_of(P2).is_empty());
+    assert_eq!(events.iter().filter(|event| matches!(event,
+        GameEvent::EffectResolved { kind: EffectKind::ChangeZoneAll, source_id, .. } if *source_id == source)).count(), 2);
 }
 
 #[test]

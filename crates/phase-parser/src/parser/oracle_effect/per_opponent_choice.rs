@@ -23,8 +23,9 @@ use crate::parser::oracle_ir::context::ParseContext;
 use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClausePlacement, EffectChainIr};
 use crate::parser::oracle_nom::error::OracleError;
 use crate::types::ability::{
-    ContinuousModification, ControllerRef, CopyChooseScope, Effect, PerPlayerScope, PlayerFilter,
-    RelativeTurnOrderAnchor, TargetFilter, TurnOrderAnchor, TypeFilter, ZoneChoiceChooser,
+    ChoiceRepetition, ChoiceResultSide, ContinuousModification, ControllerRef, CopyChooseScope,
+    Effect, InstructionResultRead, PerPlayerScope, PlayerFilter, RelativeTurnOrderAnchor,
+    TargetFilter, TurnOrderAnchor, TypeFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser,
     ZoneOwner,
 };
 use crate::types::identifiers::TrackedSetId;
@@ -435,6 +436,236 @@ pub(super) fn push_local_pair(
     true
 }
 
+/// CR 608.2c: The distributed collector owns both legs of its disposition.
+#[inline(never)]
+pub(super) fn push_revealed_choice_pair(
+    builder: &mut super::ClauseIrBuilder,
+    [head, tail]: [&super::ClauseChunk; 2],
+    normalized_head: &str,
+    starting_with: Option<&TurnOrderAnchor>,
+    ctx: &ParseContext,
+) -> bool {
+    if starting_with != Some(&TurnOrderAnchor::NEXT_OPPONENT)
+        || head.boundary_after != Some(super::ClauseBoundary::Sentence)
+        || head.leading_duration.is_some()
+        || tail.leading_duration.is_some()
+    {
+        return false;
+    }
+    let Ok(choice) =
+        super::imperative::parse_local_choice(&normalized_head.to_ascii_lowercase(), ctx)
+    else {
+        return false;
+    };
+    if !is_revealed_collector(&choice) {
+        return false;
+    }
+    let lower = tail.text.to_ascii_lowercase();
+    let disposition = all_consuming((
+        tag::<_, _, E>("put "),
+        tag("the chosen cards "),
+        tag("into your hand"),
+        tag(" and the rest "),
+        alt((tag("on the bottom"), tag("on top"))),
+        tag(" of your library"),
+        opt(tag(" in a random order")),
+        opt(tag(".")),
+    ))
+    .parse(lower.trim());
+    let Ok((_, (_, _, _, _, _, _, random, _))) = disposition else {
+        if (tag::<_, _, E>("put "), tag("the chosen "))
+            .parse(lower.trim())
+            .is_ok()
+        {
+            for part in [head, tail] {
+                super::unimplemented_clause(
+                    builder,
+                    LOCAL_PAIR_GAP,
+                    &part.text,
+                    part.boundary_after,
+                );
+                builder
+                    .clauses_mut()
+                    .last_mut()
+                    .expect("just pushed")
+                    .replace_with_gap(LOCAL_PAIR_GAP);
+            }
+            return true;
+        }
+        return false;
+    };
+    let Some(position) = super::parse_put_rest_library_position(&lower) else {
+        return false;
+    };
+    let random = random.is_some();
+
+    let move_cards = |destination, position, random_order| Effect::ChangeZoneAll {
+        actor: crate::types::ability::LibraryInstructionActor::Controller,
+        origin: Some(Zone::Library),
+        destination,
+        target: TargetFilter::ChoiceResult,
+        enters_under: None,
+        enter_tapped: Default::default(),
+        enters_attacking: false,
+        enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
+        face_down_profile: None,
+        library_position: position,
+        library_shuffle: Default::default(),
+        random_order,
+        host_restriction: None,
+    };
+    for (text, boundary, anchor, effect) in [
+        (
+            head.text.as_str(),
+            head.boundary_after,
+            starting_with.cloned(),
+            choice,
+        ),
+        (
+            tail.text.as_str(),
+            None,
+            None,
+            move_cards(Zone::Hand, None, false),
+        ),
+        (
+            tail.text.as_str(),
+            tail.boundary_after,
+            None,
+            move_cards(Zone::Library, Some(position), random),
+        ),
+    ] {
+        builder
+            .clause(
+                text,
+                super::parsed_clause(effect),
+                boundary,
+                ClauseDisposition::Emit {
+                    followup: None,
+                    intrinsic: None,
+                },
+            )
+            .starting_with(anchor)
+            .push();
+    }
+    true
+}
+
+fn is_revealed_collector(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(choice),
+            candidate_source: ZoneChoiceCandidateSource::Tracked,
+            zone: Zone::Library,
+            zone_owner: ZoneOwner::Controller,
+            count: 1,
+            up_to: false,
+            filter: Some(TargetFilter::Typed(_)),
+            ..
+        } if choice.scope() == PerPlayerScope::Opponents
+            && choice.repetition() == ChoiceRepetition::Distinct
+    )
+}
+
+fn is_choice_result_reader(effect: &Effect, destination: Zone) -> bool {
+    matches!(effect, Effect::ChangeZoneAll {
+        origin: Some(Zone::Library),
+        target: TargetFilter::ChoiceResult,
+        destination: actual,
+        library_position,
+        ..
+    } if *actual == destination && library_position.is_some() == (destination == Zone::Library))
+}
+
+/// CR 701.20a: A plain fixed-count reveal initially lowers to a provisional
+/// Dig. Assembly turns it into RevealTop after this final IR admission pass.
+fn is_controller_library_reveal(effect: &Effect) -> bool {
+    use crate::types::ability::{DigRestOrder, DigSource, QuantityExpr};
+
+    match effect {
+        Effect::RevealTop {
+            player: TargetFilter::Controller,
+            ..
+        } => true,
+        Effect::Dig {
+            player: TargetFilter::Controller,
+            count: QuantityExpr::Fixed { value },
+            destination: None,
+            keep_count: None,
+            keep_count_expr: None,
+            up_to: false,
+            filter: TargetFilter::Any,
+            rest_destination: None,
+            rest_remainder: _,
+            rest_split_top_count: None,
+            rest_order: DigRestOrder::Preserve,
+            reveal: true,
+            enter_tapped: false,
+            enters_attacking: false,
+            source: DigSource::Library,
+            enter_with_counters,
+            second_keep: None,
+        } => *value >= 0 && enter_with_counters.is_empty(),
+        _ => false,
+    }
+}
+
+/// CR 608.2c: Validate producer and consumers after nested IR has been absorbed.
+/// Mint references here so they use the enclosing chain's clause identifiers.
+fn enforce_revealed_choice_pair(ir: &mut EffectChainIr) {
+    let mut bound = None;
+    if let [prefix @ .., reveal, choice, hand, rest] = &ir.clauses[..] {
+        let is_plain = |c: &super::ClauseIr| {
+            super::is_plain_effect_clause(c)
+                && c.placement == ClausePlacement::Sibling
+                && matches!(
+                    c.disposition,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None
+                    }
+                )
+        };
+        if [reveal, choice, hand, rest].into_iter().all(is_plain)
+            && [reveal, hand, rest]
+                .into_iter()
+                .all(|c| c.starting_with.is_none())
+            && is_controller_library_reveal(&reveal.parsed.effect)
+            && choice.starting_with == Some(TurnOrderAnchor::NEXT_OPPONENT)
+            && is_revealed_collector(&choice.parsed.effect)
+            && is_choice_result_reader(&hand.parsed.effect, Zone::Hand)
+            && is_choice_result_reader(&rest.parsed.effect, Zone::Library)
+        {
+            bound = Some((prefix.len() + 1, choice.id));
+        }
+    }
+    for (index, clause) in ir.clauses.iter_mut().enumerate() {
+        let is_reader = matches!(
+            clause.parsed.effect,
+            Effect::ChangeZoneAll {
+                target: TargetFilter::ChoiceResult,
+                ..
+            }
+        );
+        match bound {
+            Some((choice, _)) if index == choice => {}
+            Some((choice, id)) if index == choice + 1 || index == choice + 2 => {
+                let side = if index == choice + 1 {
+                    ChoiceResultSide::Chosen
+                } else {
+                    ChoiceResultSide::Unchosen
+                };
+                clause.reads_return_result = Some((id, InstructionResultRead::Choice { side }));
+            }
+            _ if is_reader || is_revealed_collector(&clause.parsed.effect) => {
+                clause.replace_with_gap(LOCAL_PAIR_GAP)
+            }
+            _ => {}
+        }
+    }
+}
+
 fn admits_choice_anchor(effect: &Effect, anchor: Option<&TurnOrderAnchor>) -> bool {
     let Effect::ChooseFromZone {
         chooser: ZoneChoiceChooser::Each(choice),
@@ -491,6 +722,7 @@ pub(super) const LOCAL_PAIR_GAP: &str = "unbound_local_choice";
 /// A nested body's instructions may acquire gates or followers when absorbed
 /// into their parent. Revalidate the pair in its final chain (CR 608.2c).
 pub(super) fn enforce_local_pairs(ir: &mut EffectChainIr) {
+    enforce_revealed_choice_pair(ir);
     for i in 0..ir.clauses.len() {
         if !matches!(
             ir.clauses[i].parsed.effect,
@@ -1040,5 +1272,88 @@ mod tests {
             "for each opponent, choose an artifact or land that player controls",
         );
         assert_eq!(chunks.len(), 1, "{chunks:?}");
+    }
+}
+
+#[cfg(test)]
+mod revealed_choice_tests {
+    use super::*;
+    use crate::types::ability::{AbilityKind, InstructionResultDeclaration, LibraryPosition};
+
+    const REVEAL: &str = "Reveal the top five cards of your library.";
+    const CHOICE: &str = "Starting with the next opponent in turn order, each opponent chooses a different nonland card from among them.";
+    const DISPOSITION: &str = "Put the chosen cards into your hand and the rest on the bottom of your library in a random order.";
+
+    #[test]
+    fn per_opponent_choice_binds_both_disposition_legs_to_the_reveal_collector() {
+        let chain = super::super::parse_effect_chain(
+            &format!("{REVEAL} {CHOICE} {DISPOSITION}"),
+            AbilityKind::Spell,
+        );
+        assert!(matches!(*chain.effect, Effect::RevealTop { count: 5, .. }));
+        let collector = chain.sub_ability.as_deref().expect("collector");
+        assert_eq!(
+            collector.starting_with,
+            Some(TurnOrderAnchor::NEXT_OPPONENT)
+        );
+        assert!(is_revealed_collector(&collector.effect));
+        let Some(InstructionResultDeclaration::Choice { id }) = collector.declares_return_result
+        else {
+            panic!("expected a choice declaration, got {collector:#?}");
+        };
+        let hand = collector.sub_ability.as_deref().expect("chosen cards leg");
+        let remainder = hand.sub_ability.as_deref().expect("remainder leg");
+        assert!(is_choice_result_reader(&hand.effect, Zone::Hand));
+        assert!(matches!(
+            &*remainder.effect,
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Library),
+                destination: Zone::Library,
+                target: TargetFilter::ChoiceResult,
+                library_position: Some(LibraryPosition::Bottom),
+                random_order: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            hand.reads_return_result,
+            Some((
+                id,
+                InstructionResultRead::Choice {
+                    side: ChoiceResultSide::Chosen
+                }
+            ))
+        );
+        assert_eq!(
+            remainder.reads_return_result,
+            Some((
+                id,
+                InstructionResultRead::Choice {
+                    side: ChoiceResultSide::Unchosen
+                }
+            ))
+        );
+        assert!(remainder.sub_ability.is_none());
+    }
+
+    #[test]
+    fn per_opponent_choice_rejects_unbound_reveal_dispositions() {
+        for text in [
+            format!("{REVEAL} Draw a card. {CHOICE} {DISPOSITION}"),
+            format!("Look at the top five cards of your library. {CHOICE} {DISPOSITION}"),
+            format!("{REVEAL} {CHOICE}"),
+            format!("{REVEAL} {CHOICE} Put the chosen cards into your hand."),
+            format!("{REVEAL} {CHOICE} {DISPOSITION} Draw a card."),
+        ] {
+            let chain = super::super::parse_effect_chain(&text, AbilityKind::Spell);
+            let nodes: Vec<_> =
+                std::iter::successors(Some(&chain), |node| node.sub_ability.as_deref()).collect();
+            assert!(nodes.iter().any(|node| matches!(&*node.effect, Effect::Unimplemented { name, .. } if name == LOCAL_PAIR_GAP)), "{text}");
+            assert!(
+                nodes.iter().all(|node| !is_revealed_collector(&node.effect)
+                    && node.reads_return_result.is_none()),
+                "{text}"
+            );
+        }
     }
 }
