@@ -11148,14 +11148,15 @@ fn build_oracle_face_inner(
         })
     });
 
-    // CR 702.1: A card has a bare evergreen/deciduous keyword only when its own
-    // rules text grants it as a standalone keyword line. MTGJSON's upstream
-    // keyword extractor sometimes emits bare evergreen keywords that appear only
-    // in prose (e.g. token creation on Blink / Hungry for More / Rite of Belzenlok,
-    // Aura/lord grants on Asha's Favor / Commander Mustard / Zur, Eternal Schemer,
-    // or ability-list scans on Odric, Blood-Cursed / Mwonvuli Beast Tracker).
-    // When Oracle text is present, require every bare evergreen MTGJSON keyword
-    // to be corroborated by a standalone Oracle keyword line.
+    // CR 702.1: a keyword ability is listed by its name on the object. This
+    // validates MTGJSON's intrinsic keyword entries: its upstream extractor
+    // sometimes emits bare evergreen keywords that appear only in prose (e.g.
+    // token creation on Blink / Hungry for More / Rite of Belzenlok, Aura/lord
+    // grants on Asha's Favor / Commander Mustard / Zur, Eternal Schemer, or
+    // ability-list scans on Odric, Blood-Cursed / Mwonvuli Beast Tracker). Those
+    // grants stay with the abilities that make them. When Oracle text is
+    // present, keep a bare evergreen MTGJSON keyword only when a standalone
+    // Oracle keyword line corroborates it.
     if !raw_oracle_text.trim().is_empty() {
         keywords.retain(|kw| {
             !is_bare_evergreen_keyword(kw) || oracle_corroborated.iter().any(|entry| entry == kw)
