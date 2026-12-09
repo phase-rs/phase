@@ -35401,11 +35401,11 @@ impl Effect {
             // "up to two" sources slot is driven by the ability's `multi_target`
             // spec, the recipient is one mandatory slot), not by `target_filter()`.
             | Effect::EachDealsDamageEqualToPower { .. }
-            // CR 109.4 + CR 120.3a: `EachController` and `Itself` resolve
-            // per-source at the resolver; `OtherBatchSource` reuses the preceding
-            // declared object slots. None surfaces another selectable slot.
-            // Exhaustive match ensures future recipient variants are explicitly
-            // decided here.
+            // CR 109.4 + CR 120.3a: `EachController` resolves per-source at the
+            // resolver. CR 115.10a: `Itself` affects each source without
+            // targeting it. `OtherBatchSource` reuses the preceding declared
+            // object slots. None surfaces another selectable slot. Exhaustive
+            // match ensures future recipient variants are explicitly decided here.
             | Effect::EachSourceDealsDamage {
                 recipient:
                     EachDamageRecipient::EachController
