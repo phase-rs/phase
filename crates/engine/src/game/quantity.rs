@@ -5458,7 +5458,18 @@ fn filtered_tracked_set_size(
                 && state
                     .objects
                     .get(&oid)
-                    .is_some_and(|obj| obj.split_from_merge_survivor.is_some())
+                    .and_then(|obj| obj.split_from_merge_survivor)
+                    .is_some_and(|pin| {
+                        state
+                            .tracked_object_sets
+                            .get(&set_id)
+                            .is_some_and(|members| members.contains(&pin.object_id))
+                            && crate::game::merge::member_departure_successor(
+                                state,
+                                set_id,
+                                pin.object_id,
+                            ) == Some(pin)
+                    })
             {
                 return false;
             }
