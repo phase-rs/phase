@@ -1440,7 +1440,6 @@ fn unauthorized_play_face_down_rejection_is_indistinguishable() {
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
-            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P1,
@@ -2522,7 +2521,6 @@ fn gonti_manual_mana_payment_cancel_and_restore_preserves_face_down_exile() {
         .expect("control Culvert Ambusher exists")
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
-            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,
