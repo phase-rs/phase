@@ -6308,6 +6308,13 @@ export interface SubmitResult {
    * or a later frame that also acknowledged it), not the board this command produced.
    */
   delivery?: "withheld" | "no-op" | "advanced";
+  /**
+   * The reply is a stale correlated completion: its events belong to a board
+   * older than the one this client already shows, so presenting them (dice, a
+   * scry notice) would play an old effect over the newer board. Distinct from
+   * `advanced`, which a valid host result followed by an AI follow-up also carries.
+   */
+  stale?: true;
 }
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */

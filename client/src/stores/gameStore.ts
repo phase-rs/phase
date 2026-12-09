@@ -2365,7 +2365,7 @@ export const useGameStore = create<GameStore>()(
       // modal answers through here without `runAction`. Show the batch's rolls
       // and scry once its board is committed; `result.events` is also what
       // `runAction` presents, so the board's own dispatch still shows it once.
-      if (accepted) presentBatchOnce(result.events, result.events);
+      if (accepted && !result.stale) presentBatchOnce(result.events, result.events);
 
       if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
 

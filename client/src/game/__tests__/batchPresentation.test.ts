@@ -154,6 +154,41 @@ describe("an engine batch's rolls and scry show once for a game the engine does 
     expect(scry).toHaveBeenCalledExactlyOnceWith(SCRY);
   });
 
+  it("shows nothing for a stale correlated reply, which carries an older board's events", async () => {
+    const adapter = await remoteGameThatRolls();
+    adapter.submitAction.mockResolvedValue({ events: [...ROLLS], delivery: "advanced", stale: true });
+    const { dice, scry } = watchPresentation();
+
+    await useGameStore.getState().dispatch(ORDER);
+
+    expect(adapter.submitAction).toHaveBeenCalledOnce();
+    expect(dice).not.toHaveBeenCalled();
+    expect(scry).not.toHaveBeenCalled();
+  });
+
+  it("shows a host result an AI follow-up advanced past, which is not stale", async () => {
+    const adapter = await remoteGameThatRolls();
+    adapter.submitAction.mockResolvedValue({ events: [...ROLLS], delivery: "advanced" });
+    const { dice, scry } = watchPresentation();
+
+    await useGameStore.getState().dispatch(ORDER);
+
+    expect(dice).toHaveBeenCalledExactlyOnceWith(DICE);
+    expect(scry).toHaveBeenCalledExactlyOnceWith(SCRY);
+  });
+
+  it("shows nothing for a stale interaction reply", async () => {
+    const adapter = await remoteGameThatRolls();
+    adapter.submitInteraction = vi.fn<NonNullable<typeof adapter.submitInteraction>>()
+      .mockResolvedValue({ events: [...ROLLS], delivery: "advanced", stale: true });
+    const { dice, scry } = watchPresentation();
+
+    await dispatchInteraction({} as never, 0);
+
+    expect(dice).not.toHaveBeenCalled();
+    expect(scry).not.toHaveBeenCalled();
+  });
+
   it("shows them for the board's dispatch", async () => {
     const adapter = await remoteGameThatRolls();
     const { dice, scry } = watchPresentation();
