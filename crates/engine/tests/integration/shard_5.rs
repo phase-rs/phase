@@ -365,6 +365,7 @@ mod tibalt_fiend_blooded_6856;
 mod tidebinder_source_type_gate;
 mod tidehollow_sculler_exile_return;
 mod tifa_additional_combat;
+mod time_spiral_regression;
 mod timely_ward_regression;
 mod timesifter_extra_turn_contest;
 mod tinybones_bauble_burglar;

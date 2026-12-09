@@ -11042,12 +11042,32 @@ pub(super) fn strip_leading_quantifier(after_verb: &str) -> (&str, Option<MultiT
 pub(super) fn strip_any_number_quantifier(text: &str) -> (String, Option<MultiTargetSpec>) {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
-    let verb = lower.split_whitespace().next().unwrap_or("");
+    // CR 115.1d + CR 608.2d: the controller-subject spelling of a tap/untap
+    // choice ("You untap up to six lands." — Time Spiral) names the same
+    // non-targeted "up to N" pick as the bare imperative ("Untap up to three
+    // lands." — Frantic Search). Skip only that leading "you " so the verb
+    // check and quantifier strip see the imperative; other verbs keep their
+    // existing subject-prefixed lowering.
+    let subject_len = if tag::<_, _, OracleError<'_>>("you untap ")
+        .parse(lower.as_str())
+        .is_ok()
+        || tag::<_, _, OracleError<'_>>("you tap ")
+            .parse(lower.as_str())
+            .is_ok()
+    {
+        "you ".len()
+    } else {
+        0
+    };
+    let verb = lower[subject_len..].split_whitespace().next().unwrap_or("");
     if !MULTI_TARGET_VERBS.contains(&verb) {
         return (text.to_string(), None);
     }
 
-    let verb_end = lower.find(' ').map(|i| i + 1).unwrap_or(0);
+    let verb_end = lower[subject_len..]
+        .find(' ')
+        .map(|i| subject_len + i + 1)
+        .unwrap_or(0);
     let (verb_tp, after_verb_tp) = tp.split_at(verb_end);
 
     let (rest, spec) = strip_leading_quantifier(after_verb_tp.original);

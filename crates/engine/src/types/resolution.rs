@@ -2273,6 +2273,43 @@ impl ResolutionStack {
         }
     }
 
+    /// CR 608.2c + CR 400.7j: the ONE continuation that already sits between a
+    /// batch-awaiting `ChangeZone` marker and the staged `BatchDelivery` on top,
+    /// i.e. the exact `[marker, continuation, batch]` shape. A later instruction
+    /// of the same resolving chain belongs at the END of that continuation: the
+    /// marker's retirement authority tolerates exactly one continuation here
+    /// (see the structural validation in `validate`), so a second one would
+    /// strand the marker. Returns `None` for every other shape.
+    pub fn ability_continuation_between_marker_and_top_batch_mut(
+        &mut self,
+    ) -> Option<&mut AbilityContinuationFrame> {
+        let batch = self.frames.top()?;
+        if !matches!(
+            self.frames.get(batch),
+            Some(ResolutionFrame::BatchDelivery(_))
+        ) {
+            return None;
+        }
+        let continuation = self.frames.below(batch)?;
+        if !matches!(
+            self.frames.get(continuation),
+            Some(ResolutionFrame::AbilityContinuation(_))
+        ) {
+            return None;
+        }
+        let marker = self.frames.below(continuation)?;
+        if !matches!(
+            self.frames.get(marker),
+            Some(ResolutionFrame::ChangeZone(frame)) if frame.awaiting_batch.is_some()
+        ) {
+            return None;
+        }
+        match self.frames.get_mut(continuation) {
+            Some(ResolutionFrame::AbilityContinuation(frame)) => Some(frame),
+            _ => None,
+        }
+    }
+
     /// Mutable top-only access to the complete ChangeZone owner.
     pub fn active_change_zone_mut(&mut self) -> Option<&mut ChangeZoneFrame> {
         match self.frames.last_mut() {
