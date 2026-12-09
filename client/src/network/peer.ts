@@ -1,3 +1,4 @@
+import type { BufferedGuestFrame } from "./connection";
 import { trackEvent } from "../services/telemetry";
 import { boundedDiagnosticProbe, diagnosticIdFor, projectCandidateStats, recordDiagnostic, registerPeerDiagnostics } from "../services/troubleshooting";
 import type { CandidateDiagnosticSnapshot, ConnectionDiagnosticError, DisconnectCause, TransportDiagnosticSnapshot } from "../services/troubleshooting";
@@ -62,6 +63,7 @@ export interface PeerSessionOptions {
 export function createPeerSession(
   conn: TransportConnection,
   options: PeerSessionOptions = {},
+  firstFrame?: BufferedGuestFrame,
 ): PeerSession {
   tracePeerSession("create-session", { connOpen: conn.open });
   const { onSessionEnd } = options;
@@ -431,6 +433,7 @@ export function createPeerSession(
   };
 
   conn.on("data", onData);
+  if (firstFrame) void onData(firstFrame.data);
   conn.on("close", () => disconnectAfterReceived("Connection closed", "connection-close"));
   conn.on("error", (err) => {
     connectionError = safeConnectionError(err);

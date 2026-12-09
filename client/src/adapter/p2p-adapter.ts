@@ -55,7 +55,7 @@ import {
   type NativeAiSeat,
   type NativeSessionAttachment,
 } from "./ws-adapter";
-import { dialPeer, peerIdForRoom, RECONNECT_DIAL_TIMEOUT_MS } from "../network/connection";
+import { dialPeer, peerIdForRoom, RECONNECT_DIAL_TIMEOUT_MS, type BufferedGuestFrame, type GuestConnectionHandler } from "../network/connection";
 import { ContestClickBuffer, isContestSequence } from "../network/contestClickBuffer";
 import { createPeerSession, type PeerSession } from "../network/peer";
 import type { TransportConnection, TransportPeer } from "../network/transport";
@@ -1839,7 +1839,8 @@ export class P2PHostAdapter implements EngineAdapter {
   private draftRoomUnavailable = false;
   /** A closed reservation can answer first contact without claiming the engine. */
   private draftCloseHandoff: {
-    tokenDelivered: Map<string, boolean>;
+    guestTokens: ReadonlySet<string>;
+    acceptUntil: number;
     admissions: Map<PeerSession, ReturnType<typeof setTimeout>>;
     finished: Promise<void>;
     finish: () => void;
@@ -1868,7 +1869,7 @@ export class P2PHostAdapter implements EngineAdapter {
      * adapter was still under construction.
      */
     private readonly onGuestConnected: (
-      handler: (conn: TransportConnection) => void,
+      handler: GuestConnectionHandler,
     ) => () => void,
     private readonly playerCount: number,
     private readonly formatConfig?: FormatConfig,
@@ -2759,14 +2760,16 @@ export class P2PHostAdapter implements EngineAdapter {
       if (start.type === "closed") {
         this.draftRoomUnavailable = true;
         if (start.session) this.sessionKey = start.session.sessionKey;
-        this.draftRoomDeadline = start.session?.draftRoom?.recoverUntil ?? Date.now();
+        const remaining = (start.session?.draftRoom?.recoverUntil ?? Date.now()) - Date.now();
         let finish!: () => void;
         const finished = new Promise<void>((resolve) => { finish = resolve; });
-        const tokenDelivered = new Map<string, boolean>();
+        const guestTokens = new Set<string>();
         for (const [seat, token] of Object.entries(start.session?.playerTokens ?? {})) {
-          if (seat !== "0") tokenDelivered.set(token, false);
+          if (seat !== "0") guestTokens.add(token);
         }
-        this.draftCloseHandoff = { tokenDelivered, admissions: new Map(), finished, finish };
+        // Convert the persisted wall-clock deadline into a local elapsed-time budget.
+        const acceptUntil = performance.now() + remaining;
+        this.draftCloseHandoff = { guestTokens, acceptUntil, admissions: new Map(), finished, finish };
       } else if (start.type === "resume") {
         const { session, state } = start;
         this.isResume = true;
@@ -2789,14 +2792,14 @@ export class P2PHostAdapter implements EngineAdapter {
     traceAdapter("Host", "initialize-start", { isResume: this.isResume });
     // The endpoint buffers inbound connections until the host subscribes.
     // Reserved rooms subscribe after installing the durable admission.
-    this.hostConnectionUnsub = this.onGuestConnected((conn) => {
+    this.hostConnectionUnsub = this.onGuestConnected((conn, firstFrame) => {
       if (!this.ownsConnectionAuthority()) {
         const session = createPeerSession(conn, {});
         this.rejectSuperseded(session);
         return;
       }
       traceAdapter("Host", "handle-connection-event", { connOpen: conn.open });
-      this.handleNewConnection(conn);
+      this.handleNewConnection(conn, firstFrame);
     });
 
     if (this.draftCloseHandoff) {
@@ -2984,14 +2987,14 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
-  private handleNewConnection(conn: TransportConnection): void {
+  private handleNewConnection(conn: TransportConnection, firstFrame?: BufferedGuestFrame): void {
     if (!this.ownsConnectionAuthority()) {
       const session = createPeerSession(conn, {});
       this.rejectSuperseded(session);
       return;
     }
     const handoff = this.draftCloseHandoff;
-    if (handoff && Date.now() >= this.draftRoomDeadline) {
+    if (handoff && performance.now() >= handoff.acceptUntil) {
       conn.close();
       return;
     }
@@ -3045,7 +3048,7 @@ export class P2PHostAdapter implements EngineAdapter {
         });
         session.close("Undecodable first message");
       },
-    });
+    }, firstFrame);
 
     const armAdmissionTimeout = () => {
       if (!handoff) return;
@@ -3139,27 +3142,32 @@ export class P2PHostAdapter implements EngineAdapter {
 
       if (handoff && this.draftRoom) {
         if (msg.type === "reconnect") {
-          const authenticated = handoff.tokenDelivered.has(msg.playerToken)
+          const authenticated = handoff.guestTokens.has(msg.playerToken)
             && (msg.sessionKey === undefined || msg.sessionKey === this.sessionKey)
             && (msg.authority === undefined || (isP2PAuthorityStamp(msg.authority)
               && msg.authority.sessionKey === this.sessionKey));
           const reason = authenticated ? "Draft room is closed" : "Unknown token";
-          const delivered = await session.send({
+          // A locally accepted write can still be buffered by the transport.
+          // Give the guest time to consume the close before ending the channel.
+          if (authenticated) armAdmissionTimeout();
+          await session.send({
             type: "reconnect_rejected", reason, authority: this.authority,
             ...(authenticated ? { roomClosed: true } : {}),
           });
-          if (authenticated && delivered) handoff.tokenDelivered.set(msg.playerToken, true);
-          session.close(reason);
+          if (!authenticated) session.close(reason);
         } else {
           const verifier = msg.reservationToken?.length === 36
             ? await draftRoomCredentialVerifier(this.draftRoom.binding, msg.reservationToken)
             : undefined;
           if (!this.ownsConnectionAuthority() || this.closedPregameSessions.has(session)) return;
+          const authenticated = verifier === this.draftRoom.guestVerifier;
+          const reason = authenticated ? "Draft room is closed" : "Invalid draft room credential";
+          if (authenticated) armAdmissionTimeout();
           await session.send({
-            type: "kick", reason: "Invalid draft room credential", authority: this.authority,
-            ...(verifier === this.draftRoom.guestVerifier ? { roomClosed: true } : {}),
+            type: "kick", reason, authority: this.authority,
+            ...(authenticated ? { roomClosed: true } : {}),
           });
-          session.close("Invalid draft room credential");
+          if (!authenticated) session.close(reason);
         }
         return;
       }
@@ -5112,12 +5120,14 @@ export class P2PHostAdapter implements EngineAdapter {
   async waitForDraftRoomCloseDelivery(): Promise<void> {
     const handoff = this.draftCloseHandoff;
     if (!handoff) return;
-    const timer = setTimeout(
-      () => this.maybeFinishDraftRoomCloseDelivery(),
-      Math.max(0, this.draftRoomDeadline - Date.now()),
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const checkDeadline = () => {
+      const remaining = handoff.acceptUntil - performance.now();
+      if (remaining > 0) timer = setTimeout(checkDeadline, Math.ceil(remaining));
+      else this.maybeFinishDraftRoomCloseDelivery();
+    };
     try {
-      this.maybeFinishDraftRoomCloseDelivery();
+      checkDeadline();
       await handoff.finished;
     } finally {
       clearTimeout(timer);
@@ -5127,9 +5137,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private maybeFinishDraftRoomCloseDelivery(): void {
     const handoff = this.draftCloseHandoff;
     if (!handoff || handoff.admissions.size > 0) return;
-    if (Date.now() >= this.draftRoomDeadline || !Array.from(handoff.tokenDelivered.values()).includes(false)) {
-      handoff.finish();
-    }
+    if (performance.now() >= handoff.acceptUntil) handoff.finish();
   }
 
   /**

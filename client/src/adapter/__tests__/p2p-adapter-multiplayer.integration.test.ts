@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -16,11 +17,12 @@ import { clearP2PSession, loadP2PSession } from "../../services/p2pSession";
 import * as p2pSession from "../../services/p2pSession";
 import * as connection from "../../network/connection";
 import * as scryfall from "../../services/scryfall";
+import * as deckSubmission from "../../services/deckSubmission";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
-import { WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
+import { decodeWireMessage, WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { p2pFinalStateCommitment } from "../../services/p2pTerminalResult";
 import * as terminalPersistence from "../../services/p2pTerminalResult";
@@ -51,10 +53,29 @@ class LinkedConnection extends FakeDataConnection {
     super();
   }
   other?: LinkedConnection;
+  dropFrame?: (message: P2PMessage) => boolean;
+  private readonly openEvents = new EventEmitter();
+
+  override on(event: string, handler: (...args: unknown[]) => void): this {
+    if (event === "open") this.openEvents.on(event, handler);
+    else super.on(event, handler);
+    return this;
+  }
+
+  signalOpen() {
+    this.openEvents.emit("open");
+  }
 
   override send(bytes: unknown) {
     super.send(bytes);
-    void this.other?.simulateData(bytes);
+    const dropFrame = this.dropFrame;
+    if (dropFrame && bytes instanceof Uint8Array) {
+      void decodeWireMessage(bytes).then((message) => {
+        if (!dropFrame(message)) return this.other?.simulateData(bytes);
+      });
+    } else {
+      void this.other?.simulateData(bytes);
+    }
   }
 
   protected override onDecodedSend(_message: P2PMessage) {
@@ -99,6 +120,168 @@ afterEach(() => {
   vi.unstubAllGlobals();
   engine.clear_game_state();
 });
+
+it.each(["credential arrives after close", "challenge arrives during storage read"] as const)(
+  "answers when %s before the first admission", async (scenario) => {
+    // Keep the storage/transport ordering independent of the printing lookup budget.
+    vi.spyOn(deckSubmission, "submitDeckList").mockImplementation(async (deck) => deck);
+    vi.stubGlobal("Worker", class {
+      constructor() { throw new Error("force the production main-thread fallback"); }
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/card-data.json" ? new Response(cardDatabaseJson) : new Response(null, { status: 404 })));
+    const draftBytes = await readFile(resolve(__dirname, "../../wasm/draft_wasm_bg.wasm"));
+    await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
+    const coordinator = { id: "pre-admission-coordinator", on() { return this; }, off() { return this; }, destroy() {} };
+    const { hostLaunch, guestLaunch } = await freezeRatsPairing("Premier", coordinator as unknown as TransportPeer);
+    const gameId = draftPersistence.draftMatchGameId(guestLaunch);
+    const admission = guestLaunch.roomAdmission!;
+    const roomCode = admission.binding.hostEndpoint!.roomId;
+    const peerId = connection.peerIdForRoom(roomCode);
+    const openHost = (peer: TransportPeer, subscribe: connection.HostResult["onGuestConnected"]) =>
+      new P2PHostAdapter(hostLaunch.deckPayload, peer, subscribe, 2, FORMAT_DEFAULTS.Limited,
+        hostLaunch.matchConfig, undefined, undefined, false, undefined,
+        { gameId, roomCode: hostLaunch.matchRoomCode }, undefined, undefined, hostLaunch.roomAdmission);
+    const predecessor = openHost(coordinator as unknown as TransportPeer, () => () => {});
+    const store = useMultiplayerDraftStore.getState();
+    store.reset();
+    const recoveryAbort = new AbortController();
+    let host: P2PHostAdapter | undefined;
+    let endpoint: connection.HostResult | undefined;
+    let resumeRead: (() => void) | undefined;
+    let initializing: Promise<void> | undefined;
+    let recovery: Promise<string | null> | undefined;
+    let guest: P2PGuestAdapter | undefined;
+    try {
+      await predecessor.initialize();
+      await predecessor.terminateGame();
+      const closed = await gamePersistence.loadP2PHostSessionStrict(gameId);
+      expect(closed).toMatchObject({ draftRoom: { closed: true }, gameStarted: false });
+      expect(closed?.playerTokens[1]).toBeUndefined();
+      if (!closed?.draftRoom) throw new Error("Expected a retained closure");
+
+      const identity = {
+        hostPeerId: coordinator.id, roomCode: "ABCDE",
+        displayName: "Returning seat", capabilityId: crypto.randomUUID(),
+      };
+      await draftPersistence.saveDraftGuestSession(identity.hostPeerId, {
+        ...identity, draftCode: guestLaunch.binding.podId, draftToken: crypto.randomUUID(), seatIndex: guestLaunch.localSeat,
+      });
+      await draftPersistence.saveActiveDraftGuest(identity);
+      const owner = await draftPersistence.loadDraftGuestSession(identity.hostPeerId, identity);
+      if (!owner) throw new Error("Expected the private draft capability");
+      await draftPersistence.saveDraftRoomLaunch(owner, gameId, guestLaunch);
+      const tokenKey = `${owner.capabilityId}:${gameId}:${admission.binding.lifetime}`;
+      expect(await loadP2PSession(tokenKey)).toBeNull();
+
+      const pendingRead = scenario === "challenge arrives during storage read";
+      if (pendingRead) vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      const signaling = Object.assign(new EventEmitter(), {
+        id: peerId, destroyed: false, disconnected: false,
+        destroy: vi.fn(() => { signaling.destroyed = true; signaling.emit("close"); }),
+      });
+      endpoint = await connection.hostRoom(undefined, {
+        preferredRoomCode: roomCode,
+        bufferGuestFirstFrame: true,
+        transportFactory: {
+          create() {
+            queueMicrotask(() => signaling.emit("open"));
+            return signaling as unknown as TransportPeer;
+          },
+        },
+      });
+      host = openHost(endpoint.peer, endpoint.onGuestConnected);
+      const readReached = vi.fn();
+      if (pendingRead) {
+        const read = gamePersistence.loadDraftRoomHostStartStrict;
+        const gate = new Promise<void>((resolve) => { resumeRead = resolve; });
+        vi.spyOn(gamePersistence, "loadDraftRoomHostStartStrict").mockImplementationOnce(async (...args) => {
+          const decision = await read(...args);
+          readReached(decision.type);
+          await gate;
+          return decision;
+        });
+      }
+      initializing = host.initialize();
+      const successor = host;
+      const dispose = vi.fn(() => successor.dispose());
+      let delivery: Promise<void> | undefined;
+      if (pendingRead) {
+        await vi.waitFor(() => expect(readReached).toHaveBeenCalledExactlyOnceWith("closed"));
+      } else {
+        await initializing;
+        delivery = host.waitForDraftRoomCloseDelivery().then(dispose);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        expect(dispose).not.toHaveBeenCalled();
+      }
+      const pair = connectPair((conn) => {
+        signaling.emit("connection", conn);
+        (conn as unknown as LinkedConnection).signalOpen();
+      }, peerId, coordinator.id);
+      const guestWire = pair.guest as unknown as LinkedConnection;
+      if (pendingRead) {
+        guest = new P2PGuestAdapter(
+          { player: guestLaunch.localDeck }, coordinator as unknown as TransportPeer, peerId, pair.guest,
+          undefined, undefined, admission.credential, gameId, undefined, false, { playerId: 1, binding: admission.binding },
+        );
+        const setup = guest.initializeGame().catch((error: unknown) => error);
+        await guest.initialize();
+        await vi.waitFor(() => expect(guestWire.sentRaw).toHaveLength(1));
+        const firstFrames = await guestWire.getSentMessages();
+        expect(firstFrames).toEqual([{ type: "draft_room_challenge", challenge: expect.any(String) }]);
+        expect(await pair.host.getSentMessages()).toEqual([]);
+        resumeRead?.();
+        await initializing;
+        await vi.waitFor(() => expect(pair.host.sent).toContainEqual(expect.objectContaining({
+          type: "kick", roomClosed: true,
+        })));
+        expect(await setup).toMatchObject({ message: "Draft room is closed" });
+      } else {
+        const dial = vi.spyOn(connection, "joinRoom").mockResolvedValue({
+          conn: pair.guest, peer: coordinator as unknown as TransportPeer,
+          closeConn: () => pair.guest.close(), destroyPeer: () => {},
+        });
+        expect(draftPersistence.inspectActiveDraftGuest()).toMatchObject({ type: "present" });
+        expect(await draftPersistence.loadDraftRoomLaunch(owner, gameId)).toEqual(guestLaunch);
+        recovery = store.recoverDraftMatch(gameId, recoveryAbort.signal);
+        await vi.waitFor(() => expect(dial).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(pair.host.sent).toContainEqual(expect.objectContaining({
+          type: "kick", roomClosed: true,
+        })), { timeout: 8_000 });
+        expect(await recovery).toBeNull();
+        await vi.waitFor(async () => {
+          expect(await draftPersistence.loadDraftRoomLaunch(owner, gameId)).toBeNull();
+          expect(await loadP2PSession(tokenKey)).toBeNull();
+        });
+      }
+      const admissionFrames = (await guestWire.getSentMessages() as P2PMessage[])
+        .filter((message) => message.type !== "disconnect");
+      expect(admissionFrames).toEqual([
+        { type: "draft_room_challenge", challenge: expect.any(String) },
+        expect.objectContaining({ type: "guest_deck", reservationToken: admission.credential }),
+      ]);
+      pair.host.close();
+      if (delivery) {
+        host.dispose();
+        await delivery;
+      }
+    } finally {
+      recoveryAbort.abort();
+      resumeRead?.();
+      await initializing?.catch(() => {});
+      await recovery?.catch(() => {});
+      guest?.dispose();
+      host?.dispose();
+      endpoint?.destroy();
+      predecessor.dispose();
+      store.reset();
+      vi.useRealTimers();
+      await draftPersistence.clearActiveDraftGuest();
+      await gamePersistence.clearP2PHostSession(gameId);
+      await gamePersistence.clearGame(gameId);
+    }
+  }, 45_000,
+);
 
 it("delivers assigned art through fresh setup, live updates and reconnect", async () => {
   vi.stubGlobal("Worker", class {
@@ -976,6 +1159,7 @@ it.each([
   ["Sealed", "prompt"],
   ["Sealed", "proof across old cutoff"],
   ["Sealed", "late reconnect"],
+  ["Sealed", "lost accepted close"],
   ["Sealed", "proof across recovery expiry"],
 ] as const)("binds a nonzero %s pairing to both frozen foil registrations (%s)", async (kind, timing) => {
   vi.stubGlobal("Worker", class {
@@ -1144,7 +1328,7 @@ it.each([
     try {
       await vi.waitFor(() => expect(tokenWrite).toHaveBeenCalledWith(tokenKey, expect.objectContaining({
         playerId: 1, playerToken: admitted?.playerTokens[1],
-      })));
+      })), { timeout: 8_000 });
       expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
       expect(await loadP2PSession(tokenKey)).toBeNull();
     } finally {
@@ -1265,7 +1449,7 @@ it.each([
       if (!saved?.draftRoom) throw new Error("Expected the closed room's recovery deadline");
       const { recoverUntil } = saved.draftRoom;
       const proofMargin = connection.RECONNECT_DIAL_TIMEOUT_MS / 3;
-      if (timing !== "prompt") vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       if (timing === "proof across recovery expiry") {
         // Keep the guest token live: its recovery clock starts after the
         // host first set the room deadline.
@@ -1288,10 +1472,33 @@ it.each([
       } else if (timing === "proof across recovery expiry") {
         await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() - proofMargin);
       }
-      const returning = connectPair(accept, hostPeerId, peer.id);
-      dial.mockResolvedValue({
-        conn: returning.guest, peer, closeConn: () => returning.guest.close(), destroyPeer: () => {},
-      });
+      const arrangeDial = () => {
+        const pair = connectPair(accept, hostPeerId, peer.id);
+        dial.mockResolvedValue({
+          conn: pair.guest, peer, closeConn: () => pair.guest.close(), destroyPeer: () => {},
+        });
+        return pair;
+      };
+      if (timing === "lost accepted close") {
+        const lost = arrangeDial();
+        const drop = vi.fn((msg: P2PMessage) => msg.type === "reconnect_rejected" && msg.roomClosed === true);
+        lost.host.dropFrame = drop;
+        const abortLostAttempt = new AbortController();
+        const lostAttempt = store.recoverDraftMatch(gameId, abortLostAttempt.signal);
+        try {
+          await vi.waitFor(() => expect(drop).toHaveBeenCalledWith(expect.objectContaining({
+            type: "reconnect_rejected", roomClosed: true,
+          })));
+          lost.host.close();
+        } finally {
+          abortLostAttempt.abort();
+          await lostAttempt;
+        }
+        expect(await draftPersistence.loadDraftRoomLaunch(owner, gameId)).toEqual(guestLaunch);
+        expect(await loadP2PSession(tokenKey)).toMatchObject({ playerToken: expect.any(String) });
+        expect(release).not.toHaveBeenCalled();
+      }
+      const returning = arrangeDial();
       let resumeProof: (() => void) | undefined;
       const pausesProof = timing === "proof across old cutoff" || timing === "proof across recovery expiry";
       const createProof = draftProtocol.draftRoomHostProof;
@@ -1328,6 +1535,8 @@ it.each([
         expect(await loadP2PSession(tokenKey)).toBeNull();
       });
       expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
+      returning.host.close();
+      await vi.advanceTimersByTimeAsync(Math.max(0, recoverUntil - Date.now()) + 1);
       await delivery;
       expect(release).toHaveBeenCalledOnce();
     }
@@ -1348,6 +1557,7 @@ it.each([
   "disconnect controls", "setup retry", "failed close", "close takeover", "start takeover",
   "empty-row takeover", "start after empty read", "close after empty read", "start after lease",
   "terminal after lease", "close expires without reconnect", "close expires with stalled proof",
+  "close expires after wall-clock rollback",
   "slow restore", "unverified reservation", "unverified token",
 ] as const)(
   "handles reserved room %s", async (scenario) => {
@@ -1381,7 +1591,8 @@ it.each([
   const store = useMultiplayerDraftStore.getState();
   const takeoverAbort = new AbortController();
   let takeover: Promise<string | null> | undefined;
-  const expires = scenario === "close expires without reconnect" || scenario === "close expires with stalled proof";
+  const expires = scenario === "close expires without reconnect" || scenario === "close expires with stalled proof"
+    || scenario === "close expires after wall-clock rollback";
   const closing = scenario === "close after empty read" || expires;
   const afterRead = scenario === "start after empty read" || closing;
   const afterLease = scenario === "start after lease" || scenario === "terminal after lease";
@@ -1483,10 +1694,8 @@ it.each([
       expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toMatchObject({ draftRoom: { closed: true } });
       const closed = await gamePersistence.loadP2PHostSessionStrict(gameId);
       if (!closed?.draftRoom) throw new Error("Expected the closed room's recovery deadline");
-      if (expires) {
-        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-        vi.setSystemTime(closed.draftRoom.recoverUntil - 2 * connection.RECONNECT_DIAL_TIMEOUT_MS);
-      }
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(closed.draftRoom.recoverUntil - 2 * connection.RECONNECT_DIAL_TIMEOUT_MS);
       releaseSuccessor?.();
       await vi.waitFor(() => expect(subscribeSuccessor).toHaveBeenCalledOnce());
       if (expires) {
@@ -1503,15 +1712,19 @@ it.each([
             type: "draft_room_proof", challenge,
           }));
         }
-        await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() - 1);
+        const untilDeadline = recoverUntil - Date.now();
+        if (scenario === "close expires after wall-clock rollback") {
+          vi.setSystemTime(Date.now() - 60_000);
+        }
+        await vi.advanceTimersByTimeAsync(untilDeadline - 1);
         expect(destroySuccessor).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         if (stalled) {
           expect(destroySuccessor).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(proofWindow - proofMargin);
         }
-        await expect(takeover).resolves.toBeNull();
         expect(destroySuccessor).toHaveBeenCalledOnce();
+        await expect(takeover).resolves.toBeNull();
         expect(restore).not.toHaveBeenCalled();
         return;
       }
@@ -1539,6 +1752,8 @@ it.each([
       expect(await returning.host.getSentMessages()).toContainEqual(expect.objectContaining({
         type: "reconnect_rejected", roomClosed: true,
       }));
+      returning.host.close();
+      await vi.advanceTimersByTimeAsync(closed.draftRoom.recoverUntil - Date.now() + 1);
       await expect(takeover).resolves.toBeNull();
       expect(destroySuccessor).toHaveBeenCalledOnce();
       expect(restore).not.toHaveBeenCalled();
@@ -1766,7 +1981,7 @@ it.each([
         { player: guestLaunch.localDeck }, peer, hostPeerId, attempted.guest, undefined, undefined,
         admission.credential, gameId, undefined, false, { playerId: 1, binding: admission.binding },
       );
-      const refused = expect(guest.initializeGame()).rejects.toThrow("Invalid draft room credential");
+      const refused = expect(guest.initializeGame()).rejects.toThrow("Draft room is closed");
       await guest.initialize();
       await refused;
       expect(await attempted.host.getSentMessages()).toContainEqual(expect.objectContaining({
@@ -1810,7 +2025,7 @@ it.each([
       store.reset();
       if (terminalKey) await terminalPersistence.clearP2PTerminalResult(terminalKey);
     }
-    if (expires) vi.useRealTimers();
+    if (closing) vi.useRealTimers();
     guest?.dispose();
     host.dispose();
     await gamePersistence.clearP2PHostSession(gameId);

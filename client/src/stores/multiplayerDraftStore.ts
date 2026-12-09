@@ -4167,6 +4167,7 @@ export const useMultiplayerDraftStore = create<
         assertCurrent();
         const host = await hostRoom(abort.signal, {
           preferredRoomCode: endpoint?.roomId ?? matchPairing.matchRoomCode,
+          bufferGuestFirstFrame: Boolean(draftRoom),
         });
         unowned = host;
         assertCurrent();
