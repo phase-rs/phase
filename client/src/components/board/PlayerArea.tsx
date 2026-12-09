@@ -402,10 +402,14 @@ export function PlayerArea({
 
   // Many seats on a small screen: a split pane (or the viewer's area beside them) that does not fit is zoomed until it does.
   const seatContentRef = useRef<HTMLDivElement>(null);
-  // Each permanent with its card types: a type change moves it to another row (a land becoming a creature), which can free room as
-  // well as take it, so the seat fit counts it as one permanent leaving and another arriving.
+  // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
+  // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
+  // permanent leaving and another arriving.
   const seatIds = gameState?.battlefield.filter((id) => gameState.objects[id]?.controller === playerId)
-    .map((id) => `${id}:${gameState.objects[id].card_types.core_types.join("+")}`).join(",") ?? "";
+    .map((id) => {
+      const { card_types, attached_to } = gameState.objects[id];
+      return `${id}:${card_types.core_types.join("+")}:${attached_to ? `${attached_to.type}${attached_to.data}` : ""}`;
+    }).join(",") ?? "";
   // The seat's element exists only once there is a game and the area is not the compact strip.
   useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds);
 

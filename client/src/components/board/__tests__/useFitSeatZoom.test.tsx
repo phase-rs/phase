@@ -125,6 +125,31 @@ describe("useFitSeatZoom", () => {
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
   });
 
+  it("ends the measurement when Tab is pressed from outside the seat, and when a press captured by the live control is released", async () => {
+    const { container } = render(<Seat strayLand />);
+    await pass(5000);
+    const hold = () => container.querySelector("[data-seat-hold]");
+    const open = async () => {
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", String(Math.random()));
+      await pass(910);
+      expect(hold()).not.toBeNull();
+    };
+    await open();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(hold()).toBeNull();
+    await pass(5000);
+    await open();
+    // The copy lets input through wherever the seat's own box would not take it.
+    expect((hold() as HTMLElement).style.pointerEvents).toBe("none");
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(container.querySelector("button"));
+    hold()!.querySelector("button")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    await pass(60);
+    // The live control holds the pointer, so the release never reaches the copy.
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    await pass(110);
+    expect(hold()).toBeNull();
+  });
+
   it("lets go of the picture when the gesture is cancelled where nothing is hit", async () => {
     const { container, getByTestId } = render(<Seat strayLand />);
     await pass(5000);

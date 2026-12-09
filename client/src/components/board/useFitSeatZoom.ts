@@ -138,14 +138,26 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       busy = false;
       schedule("relax");
     };
-    // An activation key goes to the focused control, which must be the one on screen when it acts.
+    // A press that lands on the live control (it takes pointer capture) ends past the copy: the window sees its release.
+    let gestureLive = false;
+    const onWindowEnd = () => {
+      if (!gestureLive) return;
+      gestureLive = false;
+      window.clearTimeout(endTimer);
+      endTimer = window.setTimeout(abandon, 100);
+    };
+    // Tab moves focus to a control that must be the one on screen; an activation key goes to the focused control, likewise.
     const onKey = (event: KeyboardEvent) => {
-      if (!cover || !(event.target instanceof Node) || !content.contains(event.target) || !["Enter", " ", "Tab"].includes(event.key)) return;
+      if (!cover || !["Enter", " ", "Tab"].includes(event.key)) return;
+      if (event.key !== "Tab" && !(event.target instanceof Node && content.contains(event.target))) return;
       restore(cover.dataset.zoom ?? "");
       abandon();
     };
     const release = () => {
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerup", onWindowEnd);
+      window.removeEventListener("pointercancel", onWindowEnd);
+      gestureLive = false;
       window.clearTimeout(endTimer);
       cover?.remove();
       cover = null;
@@ -171,8 +183,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       cover.dataset.seatHold = "";
       cover.setAttribute("aria-hidden", "true");
       cover.dataset.zoom = content.style.zoom;
-      cover.style.cssText = `position:absolute;display:flex;left:${box.left - outer.left - seat.clientLeft}px;`
+      // The copy takes input only where the seat does: a box that passes it through (the viewer's seat over the hand) still does.
+      cover.style.cssText = `position:absolute;display:flex;pointer-events:none;left:${box.left - outer.left - seat.clientLeft}px;`
         + `top:${box.top - outer.top - seat.clientTop}px;width:${box.width}px;height:${box.height}px`;
+      if (!copy.hasAttribute("data-tap-through")) copy.style.pointerEvents = "auto";
       cover.append(copy);
       seat.append(cover);
       // A clone starts at the top of every scroller.
@@ -215,6 +229,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         event.stopPropagation();
         if (event.type !== "pointermove" && event.type !== "pointerup" && event.type !== "pointercancel") event.preventDefault();
         if (event.type === "pointerdown") {
+          gestureLive = true;
           restore(held.dataset.zoom ?? "");
           window.clearTimeout(endTimer);
           // The rows may have begun to solve for the trial size: give them a moment to settle back.
@@ -229,6 +244,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (settled) replay(mouse);
         else queue.push(mouse);
       };
+      window.addEventListener("pointerup", onWindowEnd);
+      window.addEventListener("pointercancel", onWindowEnd);
       for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "contextmenu", "mousedown"]) {
         // The compatibility mouse events are dropped; the pointer events carry the gesture.
         held.addEventListener(type, type === "mousedown" ? (event) => event.preventDefault() : route);
