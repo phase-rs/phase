@@ -466,13 +466,13 @@ pub(super) fn push_revealed_choice_pair(
         tag("the chosen cards "),
         tag("into your hand"),
         tag(" and the rest "),
-        alt((tag("on the bottom"), tag("on top"))),
+        super::parse_rest_library_position,
         tag(" of your library"),
         opt(tag(" in a random order")),
         opt(tag(".")),
     ))
     .parse(lower.trim());
-    let Ok((_, (_, _, _, _, _, _, random, _))) = disposition else {
+    let Ok((_, (_, _, _, _, position, _, random, _))) = disposition else {
         if (tag::<_, _, E>("put "), tag("the chosen "))
             .parse(lower.trim())
             .is_ok()
@@ -492,9 +492,6 @@ pub(super) fn push_revealed_choice_pair(
             }
             return true;
         }
-        return false;
-    };
-    let Some(position) = super::parse_put_rest_library_position(&lower) else {
         return false;
     };
     let random = random.is_some();
@@ -1280,7 +1277,7 @@ mod revealed_choice_tests {
     use super::*;
     use crate::types::ability::{AbilityKind, InstructionResultDeclaration, LibraryPosition};
 
-    const REVEAL: &str = "Reveal the top five cards of your library.";
+    const REVEAL: &str = "Reveal the top ten cards of your library.";
     const CHOICE: &str = "Starting with the next opponent in turn order, each opponent chooses a different nonland card from among them.";
     const DISPOSITION: &str = "Put the chosen cards into your hand and the rest on the bottom of your library in a random order.";
 
@@ -1290,7 +1287,7 @@ mod revealed_choice_tests {
             &format!("{REVEAL} {CHOICE} {DISPOSITION}"),
             AbilityKind::Spell,
         );
-        assert!(matches!(*chain.effect, Effect::RevealTop { count: 5, .. }));
+        assert!(matches!(*chain.effect, Effect::RevealTop { count: 10, .. }));
         let collector = chain.sub_ability.as_deref().expect("collector");
         assert_eq!(
             collector.starting_with,
@@ -1340,7 +1337,7 @@ mod revealed_choice_tests {
     fn per_opponent_choice_rejects_unbound_reveal_dispositions() {
         for text in [
             format!("{REVEAL} Draw a card. {CHOICE} {DISPOSITION}"),
-            format!("Look at the top five cards of your library. {CHOICE} {DISPOSITION}"),
+            format!("Look at the top ten cards of your library. {CHOICE} {DISPOSITION}"),
             format!("{REVEAL} {CHOICE}"),
             format!("{REVEAL} {CHOICE} Put the chosen cards into your hand."),
             format!("{REVEAL} {CHOICE} {DISPOSITION} Draw a card."),

@@ -2287,6 +2287,53 @@ fn manifold_insights_anchors_exact_distinct_cohort_and_retires_reveal() {
 }
 
 #[test]
+fn manifold_insights_bottoms_the_unchosen_nonland_after_all_opponents_pick() {
+    use engine::types::game_state::RandomDraw;
+    use rand::seq::SliceRandom;
+
+    let mut scene = scenario();
+    let outsider = scene.add_land_to_library_top(P2, "Below reveal").id();
+    let lands: Vec<_> = (0..6)
+        .map(|_| scene.add_land_to_library_top(P2, "Island").id())
+        .collect();
+    let unchosen = scene.add_creature_to_library_top(P2, "Unchosen", 1, 1).id();
+    let third = scene.add_creature_to_library_top(P2, "Third", 1, 1).id();
+    let second = scene.add_creature_to_library_top(P2, "Second", 1, 1).id();
+    let first = scene.add_creature_to_library_top(P2, "First", 1, 1).id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = runner.state().clone();
+
+    prompt(&state, P3, vec![first, second, third, unchosen]);
+    pick(&mut state, P3, &[first]);
+    prompt(&state, P0, vec![second, third, unchosen]);
+    pick(&mut state, P0, &[second]);
+    prompt(&state, P1, vec![third, unchosen]);
+
+    // CR 608.2c: the fourth nonland is part of the same random placement as
+    // the lands. Compute its exact position from the seed and reveal order.
+    let reveal_remainder: Vec<_> = std::iter::once(unchosen)
+        .chain(lands.iter().rev().copied())
+        .collect();
+    let mut bottom = reveal_remainder.clone();
+    bottom.shuffle(state.rng.clone().draw(RandomDraw::Placement));
+    assert_ne!(bottom, reveal_remainder);
+    pick(&mut state, P1, &[third]);
+
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    for card in [first, second, third] {
+        assert!(state.players[P2.0 as usize].hand.contains(&card));
+    }
+    let expected_library: Vec<_> = std::iter::once(outsider).chain(bottom).collect();
+    assert_eq!(
+        state.library_of(P2).iter().copied().collect::<Vec<_>>(),
+        expected_library
+    );
+}
+
+#[test]
 fn manifold_insights_disposes_zero_pick_and_empty_cohorts_without_a_prompt() {
     for count in [0, 10] {
         let mut scene = scenario();
@@ -2505,6 +2552,9 @@ fn manifold_insights_departure_finishes_when_the_outstanding_pool_empties() {
     );
 }
 
+// The Grand Calcutron is the closest printed hand replacement. Its program
+// placement is unsupported, so these fixtures substitute a typed zone redirect
+// to exercise Manifold's disposition after a chosen-to-hand event is replaced.
 fn redirect_manifold_pick(
     destination: Zone,
     description: &str,
@@ -2633,8 +2683,8 @@ fn assert_manifold_hand_replacement(remainder_count: usize) {
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 
     // Reproduce only the positionless library redirect on the saved state.
-    // Its shuffle makes the revealed remainder stale, and the chosen card
-    // must not enter the bottom batch even though it never reached the hand.
+    // Its shuffle makes all reveal pins stale. This fixture verifies the saved
+    // partition and the stale remainder path after replacement choice resumes.
     use engine::types::events::PlayerActionKind;
     let shuffles = result
         .events
@@ -2670,6 +2720,66 @@ fn assert_manifold_hand_replacement(remainder_count: usize) {
 }
 
 #[test]
+fn manifold_insights_excludes_a_current_chosen_pin_from_the_bottom_batch() {
+    use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::types::events::PlayerActionKind;
+    use engine::types::identifiers::ObjectIncarnationRef;
+
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = scenario();
+    scene.add_real_card(P2, "Grafdigger's Cage", Zone::Battlefield, db);
+    let outsider = scene.add_land_to_library_top(P2, "Below reveal").id();
+    let lands: Vec<_> = (0..9)
+        .map(|_| scene.add_land_to_library_top(P2, "Island").id())
+        .collect();
+    // CR 614.6 + CR 614.17d: redirect the hand move into a battlefield entry
+    // that Grafdigger's Cage forbids. The chosen creature stays at the top of
+    // the library with its original pin, even while the remainder is bottomed.
+    let chosen = scene
+        .add_creature_to_library_top(P2, "Redirected pick", 1, 1)
+        .with_replacement_definition(redirect_manifold_pick(
+            Zone::Battlefield,
+            "Enter the battlefield instead",
+            None,
+        ))
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = runner.state().clone();
+    prompt(&state, P3, vec![chosen]);
+    let pin = ObjectIncarnationRef::from_object(&state.objects[&chosen]);
+
+    let result = apply(
+        &mut state,
+        P3,
+        GameAction::SelectCards {
+            cards: vec![chosen],
+        },
+    )
+    .unwrap();
+    assert!(result.events.iter().any(|event| matches!(event,
+        GameEvent::ReplacementApplied { source_id, .. } if *source_id == chosen)));
+    assert!(!result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::PlayerPerformedAction {
+            action: PlayerActionKind::ShuffledLibrary,
+            ..
+        }
+    )));
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&chosen].zone, Zone::Library);
+    let mut library = state.library_of(P2).iter().copied();
+    assert_eq!(library.next(), Some(chosen));
+    assert_eq!(library.next(), Some(outsider));
+    let mut bottom: Vec<_> = library.collect();
+    bottom.sort_unstable();
+    assert_eq!(bottom, lands);
+    assert!(pin.is_current(&state));
+}
+
+#[test]
 fn manifold_insights_keeps_its_result_across_a_nested_replacement_root_with_the_same_id() {
     use engine::types::ability::InstructionResultDeclaration;
     let parsed =
@@ -2684,6 +2794,9 @@ fn manifold_insights_keeps_its_result_across_a_nested_replacement_root_with_the_
 
     let mut scene = scenario();
     let nested_target = scene.add_creature(P2, "Nested target", 1, 1).id();
+    // Evacuation is the printed bounce shape. This synthetic hand replacement
+    // attaches a bounce that writes the same local result id to prove that a
+    // nested occurrence cannot overwrite Manifold's choice partition.
     let mut nested = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::BounceAll {
@@ -2797,6 +2910,9 @@ fn empty_manifold_reveal_does_not_read_a_prior_instruction_set() {
         .add_creature_to_library_top(P1, "Other reveal", 1, 1)
         .id();
     scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    // Psychotic Episode reveals another player's top card before a choice.
+    // Inject a separate reveal to prove an empty Manifold reveal cannot read
+    // the previous instruction's tracked set.
     let prefix = Effect::RevealTop {
         player: TargetFilter::SpecificPlayer { id: P1 },
         count: 1,
