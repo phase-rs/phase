@@ -40766,7 +40766,7 @@ fn conditional_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
     );
 }
 
-/// CR 104.2b + CR 104.3e + CR 611.3a: a leading intervening-if gate may use
+/// CR 104.2b + CR 104.3e + CR 611.3a: a conditional static's leading condition may use
 /// an Oxford-comma list of control predicates (Platinum Angel Avatar). The
 /// compound outcome lock must retain that gate on both emitted statics.
 #[test]

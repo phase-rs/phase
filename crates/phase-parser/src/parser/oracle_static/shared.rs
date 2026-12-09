@@ -3648,7 +3648,7 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
-    // CR 104.2b + CR 104.3e + CR 611.3a: A leading intervening-if gate on a
+    // CR 104.2b + CR 104.3e + CR 611.3a: A conditional static's leading condition on a
     // compound game-outcome lock must be attached to every emitted conjunct.
     // If the gate is present and the outcome markers are recognized but the
     // condition grammar cannot type it, fail closed rather than exporting an
