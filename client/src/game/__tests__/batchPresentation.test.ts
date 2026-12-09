@@ -113,3 +113,43 @@ describe("an engine batch's rolls and scry show once, whichever route submitted 
     expect(scry).toHaveBeenCalledExactlyOnceWith(SCRY);
   });
 });
+
+// A reply that settles the submitting client's own pending action (a P2P
+// host's own roll, a WebSocket reply to a pending action) never reaches the
+// remote-update listener, so the commit of the non-local `dispatch` shows it.
+describe("an engine batch's rolls and scry show once for a game the engine does not own", () => {
+  async function remoteGameThatRolls() {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    useGameStore.getState().reset();
+    const initial = buildGameState({ turn_number: 1 });
+    const adapter = buildEngineAdapterMock(initial);
+    await useGameStore.getState().initGame("present-remote-route", adapter);
+    useGameStore.setState({ gameMode: "online" });
+    adapter.submitAction.mockResolvedValue({ events: [...ROLLS] });
+    adapter.getState.mockResolvedValue(buildGameState({ turn_number: 2 }));
+    return adapter;
+  }
+
+  it("shows them for an answer a modal submits through the store's dispatch", async () => {
+    const adapter = await remoteGameThatRolls();
+    const { dice, scry } = watchPresentation();
+
+    await useGameStore.getState().dispatch(ORDER);
+
+    expect(adapter.submitAction).toHaveBeenCalledOnce();
+    expect(dice).toHaveBeenCalledExactlyOnceWith(DICE);
+    expect(scry).toHaveBeenCalledExactlyOnceWith(SCRY);
+  });
+
+  it("shows them once for the board's dispatch, which the store also delivers", async () => {
+    const adapter = await remoteGameThatRolls();
+    const { dice, scry } = watchPresentation();
+
+    await expect(dispatchActionWithOutcome(ORDER, 0)).resolves.toEqual({ status: "applied" });
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+
+    expect(adapter.submitAction).toHaveBeenCalledOnce();
+    expect(dice).toHaveBeenCalledExactlyOnceWith(DICE);
+    expect(scry).toHaveBeenCalledExactlyOnceWith(SCRY);
+  });
+});

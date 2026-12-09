@@ -2354,12 +2354,18 @@ export const useGameStore = create<GameStore>()(
       // that finishes while it runs would publish a board and history the
       // recovery then resets, or leaves behind if it is refused.
       if (!sessionCurrent() || isEngineRecovering(get())) return [];
-      get().commitEngineSnapshot(snapshot, {
+      const accepted = get().commitEngineSnapshot(snapshot, {
         events: result.events,
         logEntries: result.log_entries ?? [],
         undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },
       });
+      // A reply that settles this dispatch reaches no remote-update listener
+      // (a P2P host's own roll, a WebSocket reply to a pending action), and a
+      // modal answers through here without `runAction`. Show the batch's rolls
+      // and scry once its board is committed; `result.events` is also what
+      // `runAction` presents, so the board's own dispatch still shows it once.
+      if (accepted) presentBatchOnce(result.events, result.events);
 
       if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
 
