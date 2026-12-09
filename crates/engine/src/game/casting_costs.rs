@@ -19608,8 +19608,15 @@ pub(crate) fn restore_legacy_spell_graveyard_replacements(state: &mut GameState)
             .replacement_definitions
             .iter_all()
             .find(|replacement| {
+                // The released writer installed the untyped redirect without
+                // active zones or a source. The labeled self-move shape below
+                // distinguishes it from printed replacements on the spell.
+                let unscoped_legacy_rider = replacement.active_zones.is_empty()
+                    && replacement.purpose.is_none()
+                    && replacement.source_object.is_none();
                 !replacement.is_resolution_installed()
-                    && replacement.active_zones.as_slice() == [Zone::Stack]
+                    && (unscoped_legacy_rider
+                        || replacement.active_zones.as_slice() == [Zone::Stack])
                     && replacement.source_object.is_none_or(|host| host == obj.id)
                     && is_spell_graveyard_replacement(replacement)
             })
@@ -19619,6 +19626,7 @@ pub(crate) fn restore_legacy_spell_graveyard_replacements(state: &mut GameState)
         };
         obj.replacement_definitions
             .retain(|replacement| replacement != &rider);
+        rider.active_zones = vec![Zone::Stack];
         rider.purpose = Some(ReplacementPurpose::CastGrantedGraveyardRedirect);
         rider.source_object = Some(obj.id);
         obj.install_resolution_replacement(rider);

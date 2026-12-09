@@ -9,7 +9,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization, WaitingFor};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -18,6 +18,27 @@ use engine::types::ObjectId;
 
 fn fixture() -> &'static CardDatabase {
     crate::support::shared_card_db().expect("load printed cards")
+}
+
+fn restore_with_printed_cards(save: &[u8]) -> GameRunner {
+    use engine::game::printed_cards::{
+        rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+    };
+
+    let saved: PersistedGameState = serde_json::from_slice(save).expect("decode the save");
+    let restored = saved
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("admit the save")
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                fixture(),
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+        .expect("restore the game with the printed card database");
+    GameRunner::from_state(restored)
 }
 
 fn seed_mana(scenario: &mut GameScenario, player: PlayerId, colors: &[ManaType]) {
@@ -640,7 +661,7 @@ fn only_the_elected_object_grant_supplies_its_rider() {
 
 #[test]
 fn elected_rider_survives_saving_during_mana_payment() {
-    use engine::types::game_state::{CastPaymentMode, PersistedGameState};
+    use engine::types::game_state::CastPaymentMode;
 
     let mut game = mission_briefing_grant(false);
     elect_flame_jab(&mut game, JabRoute::Briefing, true);
@@ -672,11 +693,6 @@ fn elected_rider_survives_saving_during_mana_payment() {
 
 #[test]
 fn committed_graveyard_redirect_survives_card_database_restore() {
-    use engine::game::printed_cards::{
-        rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
-    };
-    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
-
     let mut game = mission_briefing_grant(false);
     elect_flame_jab(&mut game, JabRoute::Briefing, false);
     assert_eq!(game.runner.state().objects[&game.jab].zone, Zone::Stack);
@@ -687,21 +703,7 @@ fn committed_graveyard_redirect_survives_card_database_restore() {
 
     let save = serde_json::to_vec(&PersistedGameState::capture(game.runner.state().clone()))
         .expect("save the committed Flame Jab");
-    let saved: PersistedGameState = serde_json::from_slice(&save).expect("decode the save");
-    let restored = saved
-        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-        .expect("admit the save")
-        .finalize_after_rehydration(|state| {
-            rehydrate_game_from_card_db_with_finalization(
-                state,
-                fixture(),
-                CardDbRehydrationFinalization::Defer,
-            );
-            Ok(())
-        })
-        .expect("restore the game with the printed card database");
-
-    let mut runner = GameRunner::from_state(restored);
+    let mut runner = restore_with_printed_cards(&save);
     assert_eq!(runner.state().objects[&game.jab].zone, Zone::Stack);
     runner.advance_until_stack_empty();
     assert!(runner.state().stack.is_empty());
@@ -898,8 +900,6 @@ fn gearhulk_rider_is_retired_after_remand_and_does_not_follow_a_recast() {
 
 #[test]
 fn loads_and_retires_a_legacy_committed_gearhulk_rider() {
-    use engine::types::game_state::PersistedGameState;
-
     let (mut runner, bolt, remand) = gearhulk_bolt_on_stack();
     runner
         .state_mut()
@@ -929,6 +929,32 @@ fn loads_and_retires_a_legacy_committed_gearhulk_rider() {
     );
     assert!(card.replacement_definitions[0].is_resolution_installed());
     remand_gearhulk_bolt_and_recast(&mut runner, bolt, remand);
+}
+
+#[test]
+fn released_gearhulk_rider_survives_card_database_restore() {
+    let (mut runner, bolt, _) = gearhulk_bolt_on_stack();
+    let rider = &mut runner
+        .state_mut()
+        .objects
+        .get_mut(&bolt)
+        .unwrap()
+        .replacement_definitions[0];
+    // v0.142.0 pushed this definition directly onto the spell's live list.
+    rider.active_zones.clear();
+    rider.purpose = None;
+    rider.source_object = None;
+    rider.origin = engine::types::ability::DefinitionOrigin::Characteristic;
+    let save = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone()))
+        .expect("save the committed cast");
+
+    let mut restored = restore_with_printed_cards(&save);
+    assert_eq!(restored.state().objects[&bolt].zone, Zone::Stack);
+    resolve_top_spell(&mut restored, bolt);
+    assert!(restored.state().stack.is_empty());
+    assert_eq!(restored.life(P1), 17);
+    // CR 400.7h + CR 608.2n: Gearhulk redirects the resolving Bolt to exile.
+    assert_eq!(restored.state().objects[&bolt].zone, Zone::Exile);
 }
 
 fn remand_gearhulk_bolt_and_recast(runner: &mut GameRunner, bolt: ObjectId, remand: ObjectId) {
@@ -1334,6 +1360,91 @@ fn emry_graveyard_grant_offers_morph_cards_face_up_and_face_down() {
             let permanent = &elected.state().objects[&card];
             assert_eq!(permanent.zone, Zone::Battlefield);
             assert_eq!(permanent.face_down, face_down);
+        }
+    }
+}
+
+#[test]
+fn released_emry_and_escape_menu_is_answerable_after_restore() {
+    use engine::types::game_state::{CastPaymentMode, CastingVariant, PayCostKind};
+    use engine::types::zones::ExileCostSourceZone;
+
+    let db = fixture();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let emry = scenario.add_real_card(P0, "Emry, Lurker of the Loch", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let thopter = scenario.add_real_card(P0, "Ornithopter", Zone::Graveyard, db);
+    let fodder = ["Island", "Forest", "Mountain"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db));
+    let mut runner = scenario.build();
+    runner.activate(emry, 0).target_object(thopter).resolve();
+    announce_spell(&mut runner, thopter, CastPaymentMode::Auto)
+        .expect("announce Ornithopter from the graveyard");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CastingVariantChoice { object_id, .. } if object_id == thopter
+    ));
+    let mut save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("save the casting menu");
+    let options = save["state"]["waiting_for"]["data"]["options"]
+        .as_array_mut()
+        .expect("saved options");
+    assert_eq!(options.len(), 2);
+    let normal = options
+        .iter_mut()
+        .find(|option| option["variant"] == "Normal")
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("saved Normal option");
+    // v0.142.0 wrote the Normal option without an object grant binding.
+    assert!(normal.remove("casting_permission_index").is_some());
+    for field in [
+        "casting_permission_source",
+        "casting_permission_source_name",
+    ] {
+        normal.remove(field);
+    }
+    let save = serde_json::to_vec(&save).expect("encode the released casting menu");
+
+    for (variant, fodder_zone) in [
+        (CastingVariant::Normal, Zone::Graveyard),
+        (CastingVariant::Escape, Zone::Exile),
+    ] {
+        let mut restored = restore_with_printed_cards(&save);
+        let WaitingFor::CastingVariantChoice { options, .. } = &restored.state().waiting_for else {
+            panic!("expected the restored Normal and Escape menu");
+        };
+        assert_eq!(options.len(), 2);
+        let index = options
+            .iter()
+            .position(|option| option.variant == variant)
+            .expect("the restored menu offers the casting method");
+        restored
+            .act(GameAction::ChooseCastingVariant { index })
+            .unwrap_or_else(|error| panic!("restored {variant:?} choice failed: {error}"));
+        // CR 702.138a: Underworld Breach's alternative cost exiles three other
+        // cards. Emry's Normal option pays only Ornithopter's printed cost.
+        if variant == CastingVariant::Escape {
+            assert!(matches!(
+                restored.state().waiting_for,
+                WaitingFor::PayCost {
+                    kind: PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard
+                    },
+                    count: 3,
+                    ..
+                }
+            ));
+            restored
+                .act(GameAction::SelectCards {
+                    cards: fodder.to_vec(),
+                })
+                .expect("pay Escape's exile cost");
+        }
+        resolve_top_spell(&mut restored, thopter);
+        assert_eq!(restored.state().objects[&thopter].zone, Zone::Battlefield);
+        for id in fodder {
+            assert_eq!(restored.state().objects[&id].zone, fodder_zone);
         }
     }
 }
