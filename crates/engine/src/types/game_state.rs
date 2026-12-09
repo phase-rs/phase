@@ -17780,6 +17780,34 @@ pub(crate) struct ManaColorChoiceResume {
     pub context: ManaChoiceContext,
 }
 
+/// The paid activation and the recipient options captured before trigger settlement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ManaRecipientChoiceResume {
+    pub pending: PendingManaAbility,
+    pub options: Vec<String>,
+    pub source_context: TriggerSourceContext,
+}
+
+impl ManaRecipientChoiceResume {
+    pub(crate) fn into_prompt(self) -> WaitingFor {
+        let mut source = NamedChoiceSource::from_trigger_source(
+            self.source_context,
+            NamedChoiceSourceBinding::ResolutionContext,
+        );
+        let player = self.pending.player;
+        source.pending_mana_ability = Some(Box::new(self.pending));
+        WaitingFor::NamedChoice {
+            decision_subject_id: None,
+            player,
+            choice_type: ChoiceType::player(),
+            options: self.options,
+            source: Some(source),
+            persist_player: None,
+            free_entry: None,
+        }
+    }
+}
+
 /// CR 605.4a: What resumes once every accepted triggered-mana occurrence in one
 /// completed mana frame has reached a terminal disposition.
 ///
@@ -17803,7 +17831,7 @@ pub(crate) enum ManaTriggerFixedPointResume {
     /// The root frame's already-built `ChooseManaColor` wait.
     ColorChoice(Box<ManaColorChoiceResume>),
     /// The root frame's already-built choice of mana recipient.
-    RecipientChoice(Box<WaitingFor>),
+    RecipientChoice(Box<ManaRecipientChoiceResume>),
 }
 
 /// CR 605.4a: Which existing interaction the current accepted triggered-mana
@@ -37768,7 +37796,9 @@ fn visit_mana_trigger_fixed_point_resume_chains<'a>(
         ManaTriggerFixedPointResume::ColorChoice(choice) => {
             visit_mana_choice_context_chains(&choice.context, f)
         }
-        ManaTriggerFixedPointResume::RecipientChoice(prompt) => visit_waiting_for_chains(prompt, f),
+        ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+            visit_pending_mana_ability_chains(&choice.pending, f)
+        }
     }
 }
 
@@ -50941,8 +50971,8 @@ impl GameState {
                     }
                     ManaChoiceContext::ResolvingEffect(..) => {}
                 },
-                ManaTriggerFixedPointResume::RecipientChoice(prompt) => {
-                    prompt.for_each_prompt_trigger_event_mut(f);
+                ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+                    visit_pending_mana_ability_events(&mut choice.pending, f);
                 }
             }
         }

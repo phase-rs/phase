@@ -3647,14 +3647,10 @@ fn optional_offer_activation_root(
                 )),
                 ManaChoiceContext::ResolvingEffect(_) => None,
             },
-            ManaTriggerFixedPointResume::RecipientChoice(prompt) => {
-                prompt.continued_mana_ability().map(|pending| {
-                    (
-                        OfferActivationCarrier::TriggeredMana,
-                        outermost_suspended_root(pending),
-                    )
-                })
-            }
+            ManaTriggerFixedPointResume::RecipientChoice(choice) => Some((
+                OfferActivationCarrier::TriggeredMana,
+                outermost_suspended_root(&choice.pending),
+            )),
             ManaTriggerFixedPointResume::Parent => parked_cost_move_mana_root(state)
                 .map(|root| (OfferActivationCarrier::TriggeredManaOverCostMove, root)),
         };
