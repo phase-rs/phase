@@ -14965,9 +14965,13 @@ mod tests {
     /// the graveyard names its owner, not its controller (CR 108.3).
     ///
     /// Printed: Daretti, Ingenious Iconoclast; Taskmaster, Mercenary Mimic;
-    /// Kami of Mourning; Savior of Ollenbock. The owner/controller split is
-    /// synthetic building-block coverage of `lower_zone_qual`'s `Owner` arm,
-    /// which no printed member of the class reaches.
+    /// Kami of Mourning; Savior of Ollenbock. The owner/controller split
+    /// ("creature card in an opponent's graveyard or creature an opponent
+    /// controls") is synthetic: no printed card has that phrase (MTGJSON
+    /// 5.3.0+20261208). The nearest printed card is Kami of Mourning ("target
+    /// creature you control or creature card in your graveyard"); the row is
+    /// building-block coverage of `lower_zone_qual`'s `Owner` arm, which the
+    /// printed class reaches only through `Plain`/`You`.
     #[test]
     fn cross_zone_target_disjunction_folds_into_zone_scoped_legs() {
         let graveyard = FilterProp::InZone {
@@ -15049,6 +15053,14 @@ mod tests {
     /// the CR 109.2 cross-zone class, and the declined fold keeps no zone it read
     /// for leg 1. An adjective-list disjunction sharing one "card in your
     /// graveyard" head is folded by the type reader before the fold sees it.
+    ///
+    /// The two declined phrases are synthetic hostile pins: no printed card has
+    /// either (MTGJSON 5.3.0+20261208). The nearest printed cards are Angelic
+    /// Intervention ("Target creature or planeswalker you control gains
+    /// protection ...") for the same-zone "or" leg, and Taskmaster, Mercenary
+    /// Mimic ("up to one target creature on the battlefield or creature card in
+    /// a graveyard") for the explicit-battlefield first leg. The adjective-list
+    /// phrase is printed on Jolted Awake.
     #[test]
     fn cross_zone_target_fold_declines_same_zone_disjunctions() {
         for (text, expected, remainder) in [
