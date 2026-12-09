@@ -57,9 +57,10 @@ pub(crate) fn redact_waiting_for_iteration_members(waiting_for: &mut WaitingFor)
     }
 }
 
-/// CR 400.2 + CR 605.4a: A recipient prompt can be parked behind trigger
-/// ordering. Its paid activation and source snapshot are server authority,
-/// even while that prompt is hidden behind another interaction.
+/// CR 400.2 + CR 603.3b: A recipient prompt is either live or parked behind
+/// trigger ordering (the `OrderTriggers` resume). Its paid activation and
+/// source snapshot are server authority in both places, even while that prompt
+/// is hidden behind another interaction.
 pub(crate) fn redact_mana_recipient_prompt_authority(state: &mut GameState) {
     let redact = |waiting_for: &mut WaitingFor| {
         if let WaitingFor::NamedChoice {
