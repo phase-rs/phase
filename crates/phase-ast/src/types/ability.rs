@@ -40195,9 +40195,9 @@ pub fn inline_mana_preamble(ability_def: &AbilityDefinition) -> Option<&AbilityD
     }
 }
 
-/// CR 605.1a + CR 608.2d: A player choice followed by fixed production
-/// for that player (Victory Chimes, Valleymaker) is a mana ability with
-/// an inline answer, not an announcement target or a choice-free preamble.
+/// CR 115.10a + CR 605.1a + CR 608.2d: Choosing the recipient of fixed mana
+/// production (Victory Chimes, Valleymaker) creates no target requirement.
+/// The recipient is chosen as the mana ability resolves.
 pub fn chosen_player_mana_production(ability: &AbilityDefinition) -> Option<&AbilityDefinition> {
     if !matches!(
         &*ability.effect,
@@ -40305,6 +40305,7 @@ pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
         effect if effect.adds_mana_on_resolution() => {
             extract_target_filter_from_effect(effect).is_some()
         }
+        // CR 115.10a + CR 605.1a: The chosen recipient creates no target requirement.
         Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => false,
         // CR 605.1a + CR 608.2c: a chain of non-targeting, choice-free instructions
         // that ends in mana production (Empowered Autogenerator); the leading

@@ -57,56 +57,57 @@ fn choose_mana_recipient(runner: &mut GameRunner, recipient: PlayerId) {
 }
 
 #[test]
-fn victory_chimes_gift_cannot_undo_an_earlier_self_deposit() {
+fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let chimes = add_chimes(&mut scenario);
-    let key = scenario
-        .add_artifact_from_oracle(P0, "Voltaic Key", "{1}, {T}: Untap target artifact.")
+    // The untap cost lets the same land tap again without leaving the mana
+    // activation window. Paying life prevents the untap ability from recording
+    // an undo of its own.
+    let land = scenario
+        .add_land_from_oracle(
+            P0,
+            "Recipient Mana Land",
+            "{T}: Add {G}.\n{Q}, Pay 1 life: Add {U}.\n{T}: A player of your choice adds {C}.",
+        )
         .id();
-    let forest = scenario.add_basic_land(P0, ManaColor::Green);
     let mut runner = scenario.build();
 
-    activate_chimes(&mut runner, chimes, P0);
     runner
         .act(GameAction::ActivateAbility {
-            source_id: key,
+            source_id: land,
             ability_index: 0,
-            payment_mode: CastPaymentMode::Manual,
+            payment_mode: CastPaymentMode::Auto,
         })
         .unwrap();
+    assert!(runner.state().objects[&land].tapped);
+    let mut undo_witness = GameRunner::from_state(runner.state().clone());
+    undo_witness
+        .act(GameAction::UntapLandForMana { object_id: land })
+        .expect("the first tap has a live undo");
+    assert!(!undo_witness.state().objects[&land].tapped);
+    assert!(undo_witness.state().players[0].mana_pool.is_empty());
+
     runner
-        .act(GameAction::SelectTargets {
-            targets: vec![TargetRef::Object(chimes)],
+        .act(GameAction::ActivateAbility {
+            source_id: land,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
         })
         .unwrap();
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::ManaPayment { player: P0, .. }
-    ));
-    let selection = activatable_mana_source_selections(runner.state(), P0)
-        .into_iter()
-        .find(|selection| selection.source.object_id == forest)
-        .expect("the Forest can pay for Voltaic Key");
-    runner
-        .act(GameAction::TapLandForMana { selection })
-        .unwrap();
-    let pip_id = runner.state().players[0]
-        .mana_pool
-        .units()
-        .find(|unit| unit.source_id == forest)
-        .expect("the Forest produced mana")
-        .pip_id;
-    runner.act(GameAction::SpendPoolMana { pip_id }).unwrap();
-    runner.act(GameAction::PassPriority).unwrap();
-    runner.advance_until_stack_empty();
-    assert!(!runner.state().objects[&chimes].tapped);
+    assert!(!runner.state().objects[&land].tapped);
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
 
-    activate_chimes(&mut runner, chimes, P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: land,
+            ability_index: 2,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    choose_mana_recipient(&mut runner, P1);
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -126,15 +127,26 @@ fn victory_chimes_gift_cannot_undo_an_earlier_self_deposit() {
             .collect::<Vec<_>>()
     };
     let before = pools(&runner);
-    for pool in &before {
-        assert_eq!(pool.len(), 1);
-        assert_eq!(pool[0].1.source_id, chimes);
-        assert_eq!(pool[0].1.color, ManaType::Colorless);
-    }
-    assert!(runner
-        .act(GameAction::UntapLandForMana { object_id: chimes })
-        .is_err());
-    assert!(runner.state().objects[&chimes].tapped);
+    assert_eq!(
+        before
+            .iter()
+            .map(|pool| pool
+                .iter()
+                .map(|(_, unit)| (unit.source_id, unit.color))
+                .collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        [
+            vec![(land, ManaType::Green), (land, ManaType::Blue)],
+            vec![(land, ManaType::Colorless)]
+        ]
+    );
+    assert!(
+        runner
+            .act(GameAction::UntapLandForMana { object_id: land })
+            .is_err(),
+        "the recipient activation must revoke the earlier tap undo"
+    );
+    assert!(runner.state().objects[&land].tapped);
     assert_eq!(pools(&runner), before);
 }
 
