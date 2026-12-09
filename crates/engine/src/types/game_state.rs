@@ -74923,6 +74923,49 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     }
 
     #[test]
+    fn play_grant_attribution_and_graveyard_replacement_survive_save_serde() {
+        use crate::types::ability::{CastingPermission, SpellStackToGraveyardReplacement};
+
+        let mut state = GameState::new_two_player(42);
+        let card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Flame Jab".to_string(),
+            Zone::Graveyard,
+        );
+        let mut grant: CastingPermission = serde_json::from_value(serde_json::json!({
+            "type": "PlayFromExile",
+            "duration": "UntilEndOfTurn",
+            "granted_to": 0
+        }))
+        .expect("decode a play grant with default metadata");
+        let CastingPermission::PlayFromExile {
+            graveyard_replacement,
+            source_name,
+            ..
+        } = &mut grant
+        else {
+            panic!("expected a PlayFromExile grant");
+        };
+        *graveyard_replacement = Some(SpellStackToGraveyardReplacement::Exile);
+        *source_name = Some("Mission Briefing".to_string());
+        state
+            .objects
+            .get_mut(&card)
+            .unwrap()
+            .casting_permissions
+            .push(grant.clone());
+
+        let save = serde_json::to_vec(&PersistedGameState::capture(state)).expect("serialize save");
+        let restored: PersistedGameState = serde_json::from_slice(&save).expect("deserialize save");
+        assert_eq!(
+            restored.into_game_state_unchecked().objects[&card].casting_permissions,
+            [grant]
+        );
+    }
+
+    #[test]
     fn pending_cast_ref_is_single_source_of_truth_for_inline_variants() {
         // CR 601.2f: Every WaitingFor variant that carries `pending_cast: Box<PendingCast>`
         // inline must expose it via `pending_cast_ref`, which in turn drives

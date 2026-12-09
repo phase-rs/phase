@@ -10253,14 +10253,11 @@ fn casting_variant_choice_option(
         )
         | None => None,
     };
-    let casting_permission_source_name = casting_permission_source
-        .and_then(|id| candidate.transformed_state.objects.get(&id))
-        .filter(|source| source.zone.is_public() && !source.face_down)
-        .map(|source| source.name.clone())
-        .or_else(|| match object_permission {
-            Some(CastingPermission::PlayFromExile { source_name, .. }) => source_name.clone(),
-            _ => None,
-        });
+    // CR 400.7: a bare source ID may now identify a different incarnation.
+    let casting_permission_source_name = match object_permission {
+        Some(CastingPermission::PlayFromExile { source_name, .. }) => source_name.clone(),
+        _ => None,
+    };
     let residual = residual.or_else(|| {
         casting_permission_index.and_then(|index| {
             casting_costs::elected_cast_alternative_ability_cost(
@@ -11903,7 +11900,8 @@ fn prepare_spell_cast_announced_inner(
     // CR 601.2a + CR 601.2b: an inferred play grant cannot lend its rider or
     // payment terms to a method that uses its own graveyard authority.
     let casting_permission_index = casting_permission_index.filter(|index| {
-        obj.zone != Zone::Graveyard
+        casting_permission_index_override.is_some()
+            || obj.zone != Zone::Graveyard
             || casting_variant == CastingVariant::Normal
             || !matches!(
                 obj.casting_permissions.get(index.0),

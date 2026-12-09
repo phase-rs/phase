@@ -1313,6 +1313,149 @@ fn a_gearhulk_granted_split_face_resolves_into_exile() {
 }
 
 #[test]
+fn ark_grant_casts_proteus_machine_face_down() {
+    use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind};
+
+    let db = fixture();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    seed_mana(&mut scenario, P0, &[ManaType::Colorless; 3]);
+    let ark = scenario.add_real_card(P0, "Ark of Hunger", Zone::Battlefield, db);
+    let card = scenario.add_real_card(P0, "Proteus Machine", Zone::Library, db);
+    let mut runner = scenario.build();
+    assert_eq!(runner.state().library_of(P0).front(), Some(&card));
+    runner
+        .activate(ark, 0)
+        .resolve()
+        .assert_zone(&[card], Zone::Graveyard);
+
+    announce_spell(&mut runner, card, CastPaymentMode::Auto)
+        .expect("announce the milled card from the graveyard");
+    let WaitingFor::CastingVariantChoice {
+        player,
+        object_id,
+        options,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Ark's face-up and face-down options");
+    };
+    assert_eq!((*player, *object_id), (P0, card));
+    let (index, option) = options
+        .iter()
+        .enumerate()
+        .find(|(_, option)| option.variant == CastingVariant::FaceDown)
+        .expect("Ark grants the face-down cast");
+    assert!(option.casting_permission_index.is_some());
+    assert_eq!(option.casting_permission_source, Some(ark));
+    // CR 702.37c: Morph can use Ark's zone permission and pays {3}.
+    assert_eq!(option.mana_cost.mana_value(), 3);
+    runner
+        .act(GameAction::ChooseCastingVariant { index })
+        .expect("cast face down using Ark's grant");
+    assert_eq!(runner.state().objects[&card].zone, Zone::Stack);
+    assert!(runner.state().objects[&card].face_down);
+    assert!(matches!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.id == card)
+            .map(|entry| &entry.kind),
+        Some(StackEntryKind::Spell {
+            casting_variant: CastingVariant::FaceDown,
+            actual_mana_spent: 3,
+            ..
+        })
+    ));
+
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
+    assert!(runner.state().objects[&card].face_down);
+}
+
+#[test]
+fn ark_grant_menu_does_not_name_the_departed_copy_as_mirage_mirror() {
+    use engine::types::game_state::{CastPaymentMode, CastingVariant};
+
+    let db = fixture();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    seed_mana(
+        &mut scenario,
+        P0,
+        &[ManaType::Colorless, ManaType::Colorless, ManaType::Red],
+    );
+    seed_mana(&mut scenario, P1, &[ManaType::Colorless, ManaType::White]);
+    let ark = scenario.add_real_card(P0, "Ark of Hunger", Zone::Battlefield, db);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db);
+    let jab = scenario.add_real_card(P0, "Flame Jab", Zone::Library, db);
+    scenario.add_real_card(P0, "Mountain", Zone::Hand, db);
+    let disenchant = scenario.add_real_card(P1, "Disenchant", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.activate(mirror, 0).target_object(ark).resolve();
+    assert_eq!(runner.state().objects[&mirror].name, "Ark of Hunger");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: mirror,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the copy's mill ability");
+    runner
+        .pass_holding_team()
+        .expect("pass priority to the opponent");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    runner.cast(disenchant).target_object(mirror).commit();
+    resolve_top_spell(&mut runner, disenchant);
+    // CR 400.7: the graveyard object is a new incarnation of the source.
+    let departed = &runner.state().objects[&mirror];
+    assert_eq!(departed.zone, Zone::Graveyard);
+    assert_eq!(departed.name, "Mirage Mirror");
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&jab].zone, Zone::Graveyard);
+
+    announce_spell(&mut runner, jab, CastPaymentMode::Auto)
+        .expect("announce Flame Jab from the graveyard");
+    let WaitingFor::CastingVariantChoice {
+        player,
+        object_id,
+        options,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the grant and Retrace options");
+    };
+    assert_eq!((*player, *object_id), (P0, jab));
+    assert!(options
+        .iter()
+        .any(|option| option.variant == CastingVariant::Retrace));
+    let grant = options
+        .iter()
+        .find(|option| option.variant == CastingVariant::Normal)
+        .expect("the copy's grant survives its departure");
+    assert!(grant.casting_permission_index.is_some());
+    assert_eq!(grant.casting_permission_source, Some(mirror));
+    assert!(
+        matches!(
+            grant.casting_permission_source_name.as_deref(),
+            Some("Ark of Hunger") | None
+        ),
+        "attributed the grant to {:?}",
+        grant.casting_permission_source_name
+    );
+}
+
+#[test]
 fn emry_graveyard_grant_offers_morph_cards_face_up_and_face_down() {
     use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind};
 
