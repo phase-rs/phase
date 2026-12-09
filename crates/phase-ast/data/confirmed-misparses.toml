@@ -2442,7 +2442,6 @@ face = [
   { key = "wake to slaughter", class = "wrong_zone", clauses = ["An opponent chooses one of them.", "Return the other to the battlefield under your control.", "It gains haste."] },
   { key = "waker of the wilds", class = "wrong_object", clauses = ["It's still a land."] },
   { key = "walking dream", class = "condition_wrong", clauses = ["This creature doesn't untap during your untap step if an opponent controls two or more creatures."] },
-  { key = "walking sponge", class = "missing_effect", clauses = ["{T}: Target creature loses your choice of flying, first strike, or trample until end of turn."] },
   { key = "wall of corpses", class = "target_wrong", clauses = ["{B}, Sacrifice this creature: Destroy target creature this creature is blocking."] },
   { key = "wall of fortune", class = "missing_effect", clauses = ["You may tap an untapped Wall you control to have any player reroll a die that player rolled."] },
   { key = "wall of shards", class = "cost_wrong", clauses = ["Cumulative upkeep—An opponent gains 1 life."] },
