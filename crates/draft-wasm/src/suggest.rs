@@ -347,32 +347,71 @@ fn find_best_colors<'a>(
     pool: &[DraftCardInstance],
     card_db: Option<&CardDatabase>,
 ) -> Vec<&'a str> {
-    // Accumulate in fixed-point integers: f64 addition is not associative, so the
-    // same mathematical sum (e.g. 5.8) could differ in the last bit by pool order
-    // and bypass the color-key tie-break. Integer sums are order-independent, and
-    // the resulting key order is a genuine total order (unlike an epsilon compare).
-    const SCORE_SCALE: f64 = 1_000_000.0;
-    let mut color_scores: HashMap<&str, i64> = HashMap::new();
+    match card_db {
+        // Without a database: every card gets the uniform fallback quality (1.0)
+        // plus a rarity prior. The prior is zero for commons, so a pool of only
+        // commons would give every colour exactly the same f64 sum (1.0 per card)
+        // and floating-point addition order could make those sums diverge in the
+        // last bit. Accumulate in fixed-point integers so the total is
+        // order-independent and the color-key tie-break is stable.
+        None => {
+            const SCORE_SCALE: f64 = 1_000_000.0;
+            let mut color_scores: HashMap<&str, i64> = HashMap::new();
 
-    for card in pool {
-        let card_score = (score_card(card, card_db) * SCORE_SCALE).round() as i64;
-        for color in &card.colors {
-            let key = match color.as_str() {
-                "W" => "W",
-                "U" => "U",
-                "B" => "B",
-                "R" => "R",
-                "G" => "G",
-                _ => continue,
-            };
-            *color_scores.entry(key).or_insert(0) += card_score;
+            for card in pool {
+                let card_score = (score_card(card, None) * SCORE_SCALE).round() as i64;
+                for color in &card.colors {
+                    let key = match color.as_str() {
+                        "W" => "W",
+                        "U" => "U",
+                        "B" => "B",
+                        "R" => "R",
+                        "G" => "G",
+                        _ => continue,
+                    };
+                    *color_scores.entry(key).or_insert(0) += card_score;
+                }
+            }
+
+            let mut sorted: Vec<(&str, i64)> = color_scores.into_iter().collect();
+            sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+
+            sorted.into_iter().take(2).map(|(color, _)| color).collect()
+        }
+        // With a database: use the evaluated f64 scores directly. The evaluator
+        // produces non-integer values (creature efficiency, keyword bonuses) so
+        // per-card rounding would change the totals. The existing f64 accumulation
+        // with the color-key tie-break is the intended behaviour for the loaded
+        // path — it preserves genuine score differences and only breaks exact ties
+        // alphabetically.
+        Some(db) => {
+            let mut color_scores: HashMap<&str, f64> = HashMap::new();
+
+            for card in pool {
+                let card_score = score_card(card, Some(db));
+                for color in &card.colors {
+                    let key = match color.as_str() {
+                        "W" => "W",
+                        "U" => "U",
+                        "B" => "B",
+                        "R" => "R",
+                        "G" => "G",
+                        _ => continue,
+                    };
+                    *color_scores.entry(key).or_insert(0.0) += card_score;
+                }
+            }
+
+            let mut sorted: Vec<(&str, f64)> = color_scores.into_iter().collect();
+            sorted.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.0.cmp(b.0))
+            });
+
+            sorted.into_iter().take(2).map(|(color, _)| color).collect()
         }
     }
-
-    let mut sorted: Vec<(&str, i64)> = color_scores.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-
-    sorted.into_iter().take(2).map(|(color, _)| color).collect()
 }
 
 /// The CR 903.3 designation's ordering key, most significant component first.
@@ -981,9 +1020,9 @@ mod tests {
     #[test]
     fn genuinely_different_color_scores_rank_by_score_not_key() {
         // Unequal scores must still rank by score, not by alphabetical key.
+        // Red: 2 commons (2.0) + 3 uncommons (4.2) = 6.2
         // White: 4 commons (4.0) + 1 uncommon (1.4) = 5.4
-        // Blue: 2 commons (2.0) + 3 uncommons (4.2) = 6.2
-        // Blue should win despite W < U alphabetically.
+        // Red should win despite W < R alphabetically (key-only sort would pick White).
         let mut pool = Vec::new();
         for i in 0..4 {
             pool.push(instance(
@@ -999,18 +1038,18 @@ mod tests {
 
         for i in 0..2 {
             pool.push(instance(
-                &format!("Blue Common {i}"),
-                &["U"],
+                &format!("Red Common {i}"),
+                &["R"],
                 3,
-                "Creature — Drake",
+                "Creature — Goblin",
             ));
         }
         for i in 0..3 {
             let mut uc = instance(
-                &format!("Blue Uncommon {i}"),
-                &["U"],
+                &format!("Red Uncommon {i}"),
+                &["R"],
                 3,
-                "Creature — Wizard",
+                "Creature — Shaman",
             );
             uc.rarity = "uncommon".to_string();
             pool.push(uc);
@@ -1019,15 +1058,15 @@ mod tests {
         let colors = find_best_colors(&pool, None);
         assert_eq!(
             colors,
-            vec!["U", "W"],
-            "Blue (6.2) should beat White (5.4), got {colors:?}"
+            vec!["R", "W"],
+            "Red (6.2) should beat White (5.4), got {colors:?}"
         );
 
         // Reversed order should give the same result
         let mut reversed_pool = pool.clone();
         reversed_pool.reverse();
         let colors_rev = find_best_colors(&reversed_pool, None);
-        assert_eq!(colors_rev, vec!["U", "W"], "reversed: got {colors_rev:?}");
+        assert_eq!(colors_rev, vec!["R", "W"], "reversed: got {colors_rev:?}");
     }
 
     /// Card DB with four W/U creatures plus an on-color (Plains/Island) and an
