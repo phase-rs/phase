@@ -177,9 +177,10 @@ pub(crate) fn priority_mana_route(
     selection: &ManaSourceSelection,
 ) -> Option<PriorityManaRoute> {
     let object = state.objects.get(&selection.source.object_id)?;
-    // CR 305.7: A permanent can gain land types while retaining its
-    // printed abilities. Recipient choices and deferred colors require the
-    // explicit activation path. Land taps validate against concrete rows.
+    // CR 205.1b + CR 305.7 + CR 305.6: An additive type change can retain
+    // the permanent's types and printed abilities while granting the intrinsic
+    // mana ability of a gained basic land type. Recipient choices and deferred
+    // colors require explicit activation. Land taps validate concrete rows.
     let chooses_recipient = selection
         .ability_index
         .and_then(|index| object.abilities.get(index))

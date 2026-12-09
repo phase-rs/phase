@@ -4502,11 +4502,32 @@ fn finish_mana_ability_cost_payment(
         }
         // CR 608.2d + CR 605.3b: Keep the choice on the paid activation, even
         // when that activation interrupted payment for another spell or ability.
-        let object = state
+        // CR 400.7 + CR 608.2h: If paying the cost moved the announced source,
+        // use that incarnation's exit snapshot for the prompt.
+        let source_context = state
             .objects
             .get(&pending.source_id)
+            .filter(|object| {
+                pending
+                    .announced_source_incarnation
+                    .is_none_or(|incarnation| object.incarnation == incarnation)
+            })
+            .map(|object| super::triggers::trigger_source_context_for_latch(state, object))
+            .or_else(|| {
+                let incarnation = pending.announced_source_incarnation?;
+                state
+                    .zone_changes_this_turn
+                    .iter()
+                    .rev()
+                    .filter_map(|record| record.trigger_source_context())
+                    .find(|context| {
+                        let reference = context.identity.reference;
+                        reference.object_id == pending.source_id
+                            && reference.incarnation == incarnation
+                    })
+                    .cloned()
+            })
             .ok_or_else(|| EngineError::InvalidAction("Missing mana ability source".into()))?;
-        let source_context = super::triggers::trigger_source_context_for_latch(state, object);
         let options = super::effects::choose::compute_options(
             state,
             &ChoiceType::player(),
@@ -7444,7 +7465,13 @@ mod tests {
             event,
             GameEvent::AbilityActivated { source_id, .. } if *source_id == chimes
         )));
-        assert!(runner.state().stack.is_empty());
+        // CR 605.3a: the mana ability never used the stack; only the spell
+        // being paid for sits there provisionally (CR 601.2a).
+        assert!(runner
+            .state()
+            .stack
+            .iter()
+            .all(|entry| entry.source_id != chimes));
 
         let cast = runner.act(GameAction::PassPriority).unwrap();
         assert_eq!(

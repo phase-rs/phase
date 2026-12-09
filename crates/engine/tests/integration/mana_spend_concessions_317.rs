@@ -411,6 +411,15 @@ fn victory_chimes_funds_shimmering_grotto_to_cast_lightning_bolt() {
 
 #[test]
 fn ashaya_land_valleymaker_offers_its_printed_recipient_choice() {
+    assert_ashaya_valleymaker_recipient_choice(false);
+}
+
+#[test]
+fn ashaya_valleymaker_recipient_choice_keeps_its_sacrificed_source_identity() {
+    assert_ashaya_valleymaker_recipient_choice(true);
+}
+
+fn assert_ashaya_valleymaker_recipient_choice(sacrifice_source: bool) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     add_ashaya(&mut scenario);
@@ -426,6 +435,8 @@ fn ashaya_land_valleymaker_offers_its_printed_recipient_choice() {
     let tap_rows = activatable_land_mana_options(runner.state(), valleymaker, P0);
     assert!(tap_rows.iter().any(|row| row.mana_type == ManaType::Green));
     assert!(tap_rows.iter().all(|row| row.ability_index != Some(1)));
+    let source_incarnation = runner.state().objects[&valleymaker].incarnation;
+    let sacrificed = if sacrifice_source { valleymaker } else { bears };
     let selection = activatable_mana_source_selections(runner.state(), P0)
         .into_iter()
         .find(|selection| {
@@ -436,13 +447,35 @@ fn ashaya_land_valleymaker_offers_its_printed_recipient_choice() {
         .act(GameAction::ActivateManaSource { selection })
         .unwrap();
     assert!(
-        matches!(&runner.state().waiting_for, WaitingFor::PayCost { player: P0, choices, .. } if choices.contains(&bears))
+        matches!(&runner.state().waiting_for, WaitingFor::PayCost { player: P0, choices, .. } if choices.contains(&sacrificed))
     );
     runner
-        .act(GameAction::SelectCards { cards: vec![bears] })
+        .act(GameAction::SelectCards {
+            cards: vec![sacrificed],
+        })
         .unwrap();
-    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
-    assert!(runner.state().objects[&valleymaker].tapped);
+    assert_eq!(runner.state().objects[&sacrificed].zone, Zone::Graveyard);
+    if sacrifice_source {
+        assert_ne!(
+            runner.state().objects[&valleymaker].incarnation,
+            source_incarnation
+        );
+    } else {
+        assert!(runner.state().objects[&valleymaker].tapped);
+    }
+    let WaitingFor::NamedChoice {
+        source: Some(source),
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a source-bound mana recipient prompt");
+    };
+    assert_eq!(source.prompt.identity.reference.object_id, valleymaker);
+    assert_eq!(
+        source.prompt.identity.reference.incarnation,
+        source_incarnation
+    );
+    assert_eq!(source.prompt.identity.expected_zone, Zone::Battlefield);
     // CR 605.3b + CR 603.3b: Finish choosing and adding mana before ordering
     // the triggered abilities from paying the activation cost.
     assert!(runner.state().stack.is_empty());
