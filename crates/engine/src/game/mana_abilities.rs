@@ -1143,9 +1143,7 @@ fn produce_mana_from_bound_ability(
                     };
                     let concrete = resolve_restrictions(restrictions, state, source_id);
                     let source_could_produce_two_or_more_colors =
-                        mana_sources::source_could_produce_two_or_more_colors(
-                            state, source_id, player,
-                        );
+                        mana_sources::source_could_produce_two_or_more_colors(state, source_id);
                     (
                         mana,
                         concrete,

@@ -699,7 +699,7 @@ fn current_mana_source_options(
 
         let penalty = object_mana_ability_penalty(state, object_id, ability);
         let source_could_produce_two_or_more_colors =
-            source_could_produce_two_or_more_colors(state, object_id, player);
+            source_could_produce_two_or_more_colors(state, object_id);
         let mut rows = emit_source_rows(
             state,
             player,
@@ -993,7 +993,7 @@ fn live_base_mana_output(
     // CR 106.3 + CR 106.7: the activated ability's source is the object,
     // not a canonical row widened with another producer's Aura output.
     let source_could_produce_two_or_more_colors =
-        source_could_produce_two_or_more_colors(state, option.object_id, player);
+        source_could_produce_two_or_more_colors(state, option.object_id);
     let Some(ability_index) = option.ability_index else {
         return vec![LiveManaOutputUnit {
             mana_type: option.mana_type,
@@ -4491,7 +4491,7 @@ fn land_mana_options(
                     ability_index: None,
                     mana_type,
                     source_could_produce_two_or_more_colors:
-                        source_could_produce_two_or_more_colors(state, object_id, controller),
+                        source_could_produce_two_or_more_colors(state, object_id),
                     penalty: ManaSourcePenalty::None,
                     atomic_combination: None,
                     restrictions: Vec::new(),
@@ -4845,7 +4845,7 @@ fn scan_mana_abilities(
 
         let penalty = object_mana_ability_penalty(state, object_id, ability);
         let source_could_produce_two_or_more_colors =
-            source_could_produce_two_or_more_colors(state, object_id, controller);
+            source_could_produce_two_or_more_colors(state, object_id);
         for row in emit_source_rows(
             state,
             controller,
@@ -5205,46 +5205,17 @@ pub(crate) fn source_is_snow(state: &GameState, source_id: ObjectId) -> bool {
         .is_some_and(|obj| obj.card_types.supertypes.contains(&Supertype::Snow))
 }
 
+/// CR 106.7: Count distinct colors after applicable replacements, even if
+/// the source's abilities cannot currently be activated.
 pub(crate) fn source_could_produce_two_or_more_colors(
     state: &GameState,
     object_id: ObjectId,
-    controller: PlayerId,
 ) -> bool {
-    let Some(obj) = state.objects.get(&object_id) else {
-        return false;
-    };
-
-    let mut colors = Vec::new();
-    for ability in obj.abilities.iter() {
-        if ability.kind != AbilityKind::Activated
-            || !super::mana_abilities::is_mana_ability(ability)
-        {
-            continue;
-        }
-        // CR 106.7: Include mana the ability could produce after choosing its recipient.
-        let production =
-            crate::types::ability::chosen_player_mana_production(ability).unwrap_or(ability);
-        let Effect::Mana { produced, .. } = &*production.effect else {
-            continue;
-        };
-        collect_production_colors(state, controller, object_id, produced, &mut colors);
-        if colors.len() >= 2 {
-            return true;
-        }
-    }
-
-    for subtype in &obj.card_types.subtypes {
-        if let Some(mana_type) = mana_payment::land_subtype_to_mana_type(subtype) {
-            if mana_type != ManaType::Colorless && !colors.contains(&mana_type) {
-                colors.push(mana_type);
-            }
-            if colors.len() >= 2 {
-                return true;
-            }
-        }
-    }
-
-    false
+    super::could_produce::could_produce(state, object_id)
+        .into_iter()
+        .filter(|&mana_type| mana_type != ManaType::Colorless)
+        .nth(1)
+        .is_some()
 }
 
 pub(crate) fn mana_production_could_produce_two_or_more_colors(
@@ -6111,11 +6082,7 @@ mod tests {
             chosen_color_mana_type_options(&state, gate, Some(ManaColor::Black)),
             vec![ManaType::Black, ManaType::Red]
         );
-        assert!(source_could_produce_two_or_more_colors(
-            &state,
-            gate,
-            PlayerId(0)
-        ));
+        assert!(source_could_produce_two_or_more_colors(&state, gate));
     }
 
     #[test]

@@ -28058,9 +28058,8 @@ fn exact_mana_ability_successors(
     settle_exact_mana_ability_prompts(state, player, 3)
 }
 
-/// Continue a bounded mana-ability reducer walk. Any prompt outside this exact
-/// payment and mana-choice subset fails closed: its choice could affect resources
-/// or legality in a way this castability witness does not model.
+/// Continue a bounded mana-ability reducer walk through payments, single-
+/// permanent sacrifices, and mana choices. Other prompts fail closed.
 fn settle_exact_mana_ability_prompts(
     state: GameState,
     player: PlayerId,
@@ -28086,6 +28085,19 @@ fn settle_exact_mana_ability_prompts(
             .iter()
             .cloned()
             .map(|payment| GameAction::PayManaAbilityMana { payment })
+            .collect(),
+        // CR 601.2g + CR 605.3b: A mana ability can finish resolving in the
+        // spell's payment window once the reducer pays its sacrifice cost.
+        WaitingFor::PayCost {
+            player: waiting_player,
+            kind: PayCostKind::Sacrifice,
+            choices,
+            count: 1,
+            resume: CostResume::ManaAbility { .. },
+            ..
+        } if *waiting_player == player => choices
+            .iter()
+            .map(|&card| GameAction::SelectCards { cards: vec![card] })
             .collect(),
         WaitingFor::ChooseManaColor {
             player: waiting_player,

@@ -6,7 +6,7 @@ use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, ManaChoice, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -54,6 +54,114 @@ fn choose_mana_recipient(runner: &mut GameRunner, recipient: PlayerId) {
             choice: recipient.0.to_string(),
         })
         .unwrap();
+}
+
+#[test]
+fn valleymaker_sacrifices_a_tapped_forest_to_fund_shimmering_grotto_and_cast_bolt() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let valleymaker = add_valleymaker(&mut scenario);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let grotto = scenario
+        .add_land_from_oracle(
+            P0,
+            "Shimmering Grotto",
+            "{T}: Add {C}.\n{1}, {T}: Add one mana of any color.",
+        )
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&forest).unwrap().tapped = true;
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    let cast = legal_actions(runner.state())
+        .into_iter()
+        .find(|action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bolt))
+        .expect("sacrificing the tapped Forest funds Grotto's red mana");
+    runner.act(cast).unwrap();
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == valleymaker)
+        .expect("Valleymaker has a mana source selection");
+    runner
+        .act(GameAction::ActivateManaSource { selection })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::PayCost {
+            player: P0,
+            kind: PayCostKind::Sacrifice,
+            choices,
+            count: 1,
+            ..
+        } if choices == &[forest]
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+    choose_mana_recipient(&mut runner, P0);
+
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| {
+            selection.source.object_id == grotto && selection.ability_index == Some(1)
+        })
+        .expect("Valleymaker's green funds Grotto's filter ability");
+    runner
+        .act(GameAction::ActivateManaSource { selection })
+        .unwrap();
+    if let WaitingFor::PayManaAbilityMana { options, .. } = &runner.state().waiting_for {
+        let payment = vec![ManaType::Green];
+        assert!(options.contains(&payment));
+        runner
+            .act(GameAction::PayManaAbilityMana { payment })
+            .unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseManaColor { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let life = runner.state().players[1].life;
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Stack);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[1].life, life - 3);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }
 
 fn add_ashaya(scenario: &mut GameScenario) {
@@ -225,6 +333,88 @@ fn chosen_player_mana_from_a_two_color_source_pays_experiment_five() {
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
+}
+
+#[test]
+fn contamination_prevents_shimmering_grotto_from_paying_z() {
+    for contaminated in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        if contaminated {
+            scenario.add_enchantment_from_oracle(
+                P0,
+                "Contamination",
+                "At the beginning of your upkeep, sacrifice this enchantment unless you sacrifice a creature.\nIf a land is tapped for mana, it produces {B} instead of any other type and amount.",
+            );
+        }
+        let grottos: [ObjectId; 2] = std::array::from_fn(|_| {
+            scenario
+                .add_land_from_oracle(
+                    P0,
+                    "Shimmering Grotto",
+                    "{T}: Add {C}.\n{1}, {T}: Add one mana of any color.",
+                )
+                .id()
+        });
+        let experiment = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Experiment Five",
+                1,
+                1,
+                "{1}{Z}: Put a +1/+2 counter on Experiment Five. ({Z} is paid with one mana from any source that could produce two or more colors of mana.)",
+            )
+            .id();
+        let mut runner = scenario.build();
+
+        for grotto in grottos {
+            let selection = activatable_mana_source_selections(runner.state(), P0)
+                .into_iter()
+                .find(|selection| {
+                    selection.source.object_id == grotto && selection.ability_index == Some(0)
+                })
+                .expect("Grotto's free tap ability is offered");
+            runner
+                .act(GameAction::TapLandForMana { selection })
+                .unwrap();
+        }
+        let mana_type = if contaminated {
+            ManaType::Black
+        } else {
+            ManaType::Colorless
+        };
+        let pool = runner.state().players[0].mana_pool.clone();
+        assert_eq!(
+            pool.units()
+                .map(|unit| (unit.source_id, unit.color))
+                .collect::<Vec<_>>(),
+            grottos.map(|source| (source, mana_type))
+        );
+        assert_eq!(
+            legal_actions(runner.state()).iter().any(|action| matches!(
+                action,
+                GameAction::ActivateAbility { source_id, ability_index: 0, .. }
+                    if *source_id == experiment
+            )),
+            !contaminated
+        );
+        if contaminated {
+            assert!(runner
+                .act(GameAction::ActivateAbility {
+                    source_id: experiment,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .is_err());
+            assert_eq!(runner.state().players[0].mana_pool, pool);
+            assert!(runner.state().stack.is_empty());
+        } else {
+            runner
+                .activate(experiment, 0)
+                .resolve()
+                .assert_power_toughness(experiment, 2, 3);
+        }
+    }
 }
 
 #[test]
