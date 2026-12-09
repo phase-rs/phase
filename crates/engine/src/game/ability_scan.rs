@@ -9677,6 +9677,7 @@ pub(crate) fn transient_effect_history(
         bound_actor: _,
         timestamp: _,
         affected_recipient: _,
+        fixed_affected_set: _,
         duration_subject: _,
         duration_event_source: _,
         end_permission: _,

@@ -3946,6 +3946,7 @@ fn graveyard_rider_spell_projection(
             None,
             None,
             &state.all_creature_types,
+            false, // rider projection: not a CDA
         );
     }
     Some(projected)

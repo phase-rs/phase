@@ -18,6 +18,8 @@ use engine::database::CardDatabase;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -138,7 +140,7 @@ fn resolving_type_grant_joins_an_earlier_lords_set() {
     let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
     scenario.with_mana_pool(
         P0,
-        mana(&[ManaType::Red, ManaType::Red, ManaType::Red], false),
+        mana(&[ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Green], false),
     );
     let mut runner = build(scenario);
     assert_eq!(pt(&runner, merfolk), (Some(1), Some(1)), "premise");
@@ -956,6 +958,34 @@ fn every_creature_type_grant_waits_for_effects_that_change_its_set_or_existence(
     );
 }
 
+/// Drive the game until a trigger is on the stack at a priority window,
+/// handling target selection and ordering. Returns the trigger's target slot
+/// if one was chosen.
+fn pump_until_trigger_on_stack(runner: &mut GameRunner) {
+    for _ in 0..64 {
+        let wf = runner.state().waiting_for.clone();
+        match wf {
+            engine::types::game_state::WaitingFor::TriggerTargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => {
+                // Choose the first legal target for the current slot
+                let slot = &target_slots[selection.current_slot];
+                let choice = slot.legal_targets.first().cloned();
+                runner
+                    .act(GameAction::ChooseTarget { target: choice })
+                    .expect("choose trigger target must be accepted");
+            }
+            engine::types::game_state::WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            engine::types::game_state::WaitingFor::Priority { .. } => break,
+            _ => break,
+        }
+    }
+}
+
 /// CR 613.8b + CR 205.3d + CR 611.2c: Volatile Claws ("creatures you control
 /// gain all creature types") + Life and Limb ("All Forests and all Saprolings
 /// are 1/1 green Saproling creatures") form a dependency loop. When Flickerwisp
@@ -997,12 +1027,15 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     assert_eq!(pt(&runner, forest), (Some(1), Some(1)));
 
     // Cast Flickerwisp targeting Life and Limb
-    runner.cast(flickerwisp).target_object(life_and_limb).resolve();
-    // Flickerwisp ETB trigger goes on stack targeting Life and Limb
-    runner.advance_until_stack_empty();
+    let mut commit = runner.cast(flickerwisp).target_object(life_and_limb).commit();
+    // Resolve Flickerwisp spell: it enters battlefield, ETB trigger goes on stack
+    commit.resolve();
+    // Drive until the ETB trigger is on the stack at a priority window
+    pump_until_trigger_on_stack(&mut runner);
 
-    // In response, cast Volatile Claws
+    // In response to the ETB trigger, cast Volatile Claws
     runner.cast(claws).resolve();
+    // Resolve Claws, then the ETB trigger (which exiles Life and Limb)
     runner.advance_until_stack_empty();
 
     // Flickerwisp is on battlefield, Forest is a creature (Life and Limb still there)
@@ -1012,17 +1045,7 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     // Flickerwisp should have many creature types from Claws
     assert!(flickerwisp_obj.card_types.subtypes.len() > 5);
 
-    // Let Flickerwisp's ETB trigger resolve, exiling Life and Limb
-    // (This happens when we advance to the next phase/step)
-    runner.advance_to_phase(Phase::End);
-    runner.advance_until_stack_empty();
-
-    // Life and Limb is exiled, Forest is no longer a creature
-    // (Life and Limb's effect is gone)
-    // But Volatile Claws' affected set was fixed at resolution (CR 611.2c)
-    // so it still applies to Forest and Flickerwisp
-
-    // Now advance to end step where Life and Limb returns
+    // Advance to end step where Life and Limb returns
     // (Flickerwisp's delayed return trigger fires at beginning of end step)
     runner.advance_to_phase(Phase::End);
     runner.advance_until_stack_empty();
@@ -1043,7 +1066,7 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
         .iter()
         .filter(|s| {
             // Filter to creature types (simplified check)
-            matches!(s.as_str(), "Saproling" | "Merfolk" | "Goblin" | "Elf" | "Human" | "Zombie" | "Spirit" | "Wizard" | "Soldier" | "Knight" | "Rogue" | "Cleric" | "Shaman" | "Warrior" | "Berserker" | "Assassin" | "Advisor" | "Archer" | "Barbarian" | "Citizen" | "Druid" | "Monk" | "Ninja" | "Pirate" | "Samurai" | "Scout" | "Warlock" | "Werewolf" | "Vampire" | "Dragon" | "Angel" | "Demon" | "Hydra" | "Sphinx" | "Beast" | "Horror" | "Construct" | "Plant" | "Fungus" | "Insect" | "Spider" | "Snake" | "Lizard" | "Dinosaur" | "Cat" | "Dog" | "Wolf" | "Bear" | "Boar" | "Ox" | "Elephant" | "Rhino" | "Hippo" | "Whale" | "Fish" | "Crab" | "Jellyfish" | "Leviathan" | "Octopus" | "Serpent" | "Kraken" | "Eldrazi" | "Mutant" | "Ooze" | "Sliver" | "Thopter" | "Myr" | "Golem" | "Scarecrow" | "Squirrel" | "Rat" | "Mouse" | "Bat" | "Bird" | "Eagle" | "Hawk" | "Owl" | "Raven" | "Phoenix" | "Djinn" | "Efreet" | "Elemental" | "Weird" | "Avatar" | "God" | "Demigod" | "Champion" | "Hero" | "Villain" | "Minion" | "Peasant" | "Noble" | "King" | "Queen" | "Prince" | "Princess" | "Wizard" | "Warlock" | "Shaman" | "Druid" | "Cleric" | "Monk" | "Advisor" | "Noble" | "Peasant" | "Citizen" | "Rogue" | "Assassin" | "Pirate" | "Mercenary" | "Soldier" | "Warrior" | "Knight" | "Samurai" | "Barbarian" | "Berserker" | "Archer" | "Scout" | "Wizard" | "Shaman" | "Druid" | "Cleric" | "Monk")
+            matches!(s.as_str(), "Saproling" | "Merfolk" | "Goblin" | "Elf" | "Human" | "Zombie" | "Spirit" | "Wizard" | "Soldier" | "Knight" | "Rogue" | "Cleric" | "Shaman" | "Warrior" | "Berserker" | "Assassin" | "Advisor" | "Archer" | "Barbarian" | "Citizen" | "Druid" | "Monk" | "Ninja" | "Pirate" | "Samurai" | "Scout" | "Warlock" | "Werewolf" | "Vampire" | "Dragon" | "Angel" | "Demon" | "Hydra" | "Sphinx" | "Beast" | "Horror" | "Construct" | "Plant" | "Fungus" | "Insect" | "Spider" | "Snake" | "Lizard" | "Dinosaur" | "Cat" | "Dog" | "Wolf" | "Bear" | "Boar" | "Ox" | "Elephant" | "Rhino" | "Hippo" | "Whale" | "Fish" | "Crab" | "Jellyfish" | "Leviathan" | "Octopus" | "Serpent" | "Kraken" | "Eldrazi" | "Mutant" | "Ooze" | "Sliver" | "Thopter" | "Myr" | "Golem" | "Scarecrow" | "Squirrel" | "Rat" | "Mouse" | "Bat" | "Bird" | "Eagle" | "Hawk" | "Owl" | "Raven" | "Phoenix" | "Djinn" | "Efreet" | "Elemental" | "Weird" | "Avatar" | "God" | "Demigod" | "Champion" | "Hero" | "Villain" | "Minion" | "Peasant" | "Noble" | "King" | "Queen" | "Prince" | "Princess" | "Wizard" | "Warlock" | "Shaman" | "Druid" | "Cleric" | "Monk" | "Advisor" | "Noble" | "Peasant" | "Citizen" | "Rogue" | "Assassin" | "Pirate" | "Mercenary" | "Soldier" | "Warrior" | "Knight" | "Samurai" | "Barbarian" | "Berserker" | "Archer" | "Scout" | "Wizard" | "Warlock" | "Shaman" | "Druid" | "Cleric" | "Monk")
         })
         .cloned()
         .collect();
@@ -1053,4 +1076,46 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     // Flickerwisp should have every creature type (from Volatile Claws)
     let flickerwisp_obj = &runner.state().objects[&flickerwisp];
     assert!(flickerwisp_obj.card_types.subtypes.len() > 20, "Flickerwisp should have many creature types: {:?}", flickerwisp_obj.card_types.subtypes);
+}
+
+/// CR 611.2c: Volatile Claws ("creatures you control get +2/+0 and gain all
+/// creature types") fixes its affected set at resolution. A creature that
+/// enters the battlefield after Claws resolves should NOT be affected.
+#[test]
+fn volatile_claws_does_not_affect_later_entrants() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // No creatures initially
+    let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
+    let grizzly_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Green], false),
+    );
+    let mut runner = build(scenario);
+
+    // Cast Volatile Claws with no creatures on battlefield
+    runner.cast(claws).resolve();
+    runner.advance_until_stack_empty();
+
+    // No creatures were affected (empty affected set fixed at resolution)
+    // Now cast Grizzly Bears - it should NOT get the Claws bonus
+    runner.cast(grizzly_bears).resolve();
+    runner.advance_until_stack_empty();
+
+    let bears_obj = &runner.state().objects[&grizzly_bears];
+    // Should be a vanilla 2/2 Bear, not 4/2 with all creature types
+    assert_eq!(pt(&runner, grizzly_bears), (Some(2), Some(2)));
+    assert!(has_subtype(&runner, grizzly_bears, "Bear"));
+    // Should not have all creature types (only Bear)
+    let creature_subtype_count = bears_obj
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| {
+            matches!(s.as_str(), "Saproling" | "Merfolk" | "Goblin" | "Elf" | "Human" | "Zombie" | "Spirit" | "Wizard" | "Soldier" | "Knight" | "Rogue" | "Cleric" | "Shaman" | "Warrior" | "Berserker" | "Assassin" | "Advisor" | "Archer" | "Barbarian" | "Citizen" | "Druid" | "Monk" | "Ninja" | "Pirate" | "Samurai" | "Scout" | "Warlock" | "Werewolf" | "Vampire" | "Dragon" | "Angel" | "Demon" | "Hydra" | "Sphinx" | "Beast" | "Horror" | "Construct" | "Plant" | "Fungus" | "Insect" | "Spider" | "Snake" | "Lizard" | "Dinosaur" | "Cat" | "Dog" | "Wolf" | "Bear" | "Boar" | "Ox" | "Elephant" | "Rhino" | "Hippo" | "Whale" | "Fish" | "Crab" | "Jellyfish" | "Leviathan" | "Octopus" | "Serpent" | "Kraken" | "Eldrazi" | "Mutant" | "Ooze" | "Sliver" | "Thopter" | "Myr" | "Golem" | "Scarecrow" | "Squirrel" | "Rat" | "Mouse" | "Bat" | "Bird" | "Eagle" | "Hawk" | "Owl" | "Raven" | "Phoenix" | "Djinn" | "Efreet" | "Elemental" | "Weird" | "Avatar" | "God" | "Demigod" | "Champion" | "Hero" | "Villain" | "Minion" | "Peasant" | "Noble" | "King" | "Queen" | "Prince" | "Princess")
+        })
+        .count();
+    assert_eq!(creature_subtype_count, 1, "Grizzly Bears should only have Bear subtype, got: {:?}", bears_obj.card_types.subtypes);
+    assert!(!has_keyword(&runner, grizzly_bears, &Keyword::Changeling));
 }

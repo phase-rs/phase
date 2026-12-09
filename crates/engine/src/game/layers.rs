@@ -8533,6 +8533,7 @@ fn gather_ring_emblem_continuous_effects(
             granter: None,
             bound_actor: None,
             protection_rider: None,
+            fixed_affected_set: None,
         });
     }
 }
@@ -8989,6 +8990,7 @@ fn active_continuous_effects_from_static_definitions(
                         mod_index,
                         does_not_remove,
                     }),
+                fixed_affected_set: None,
             };
             // CR 113.3d + CR 604.1 + CR 611.2c: A `GrantStaticAbility` modification
             // installs the inner static onto every recipient in the host's live
@@ -9175,6 +9177,7 @@ fn expand_granted_static_effects(
                         does_not_remove: does_not_remove.clone(),
                     }
                 }),
+                fixed_affected_set: None,
             });
         }
     }
@@ -9866,6 +9869,7 @@ fn expand_granted_activated_abilities(
                     granter: None,
                     bound_actor: None,
                     protection_rider: None,
+                    fixed_affected_set: None,
                 });
                 next_mod_index += 1;
             }
@@ -9982,6 +9986,7 @@ fn expand_granted_triggered_abilities(
                     granter: None,
                     bound_actor: None,
                     protection_rider: None,
+                    fixed_affected_set: None,
                 });
                 next_mod_index += 1;
             }
@@ -10152,6 +10157,7 @@ fn gather_transient_continuous_effects_with(
                 granter: tce.granting_object,
                 bound_actor: tce.bound_actor,
                 protection_rider: None,
+                fixed_affected_set: tce.fixed_affected_set.clone(),
             };
             // CR 113.3d + CR 604.1 + CR 611.2c: Mirror the printed-static gather
             // path — a transient `GrantStaticAbility` must expand its inner
@@ -10360,6 +10366,7 @@ fn transient_duration_holds(state: &GameState, tce: &TransientContinuousEffect) 
             affected_recipient: tce.affected_recipient,
             duration_subject: tce.duration_subject,
             granting_object: tce.granting_object,
+            fixed_affected_set: None,
         },
         &tce.affected,
     );
@@ -11392,6 +11399,7 @@ fn owns_creature_types_after<'m>(
             None,
             None,
             all_creature_types,
+            false, // preview for dependency analysis: not a CDA
         );
     }
     core_types_own_subtype_set(&preview.card_types.core_types, SubtypeSet::Creature)
@@ -11428,6 +11436,7 @@ fn read_with_type_effect_applied<R>(
                 chosen_subtype.as_deref(),
                 None,
                 &state.all_creature_types,
+                entry.characteristic_defining,
             );
         }
     }
@@ -13619,6 +13628,32 @@ fn apply_continuous_effect_filtered(
     let newly_affected_ids;
     let affected_ids: &[ObjectId] = if let Some(retained) = retained_affected_ids {
         retained
+    } else if let Some(ref fixed_set) = effect.fixed_affected_set {
+        // CR 611.2c: For broadcast transient effects, use the affected set
+        // captured at resolution time. Resolve incarnation refs to current IDs,
+        // filtering out objects that no longer exist or have changed incarnation
+        // (CR 400.7). This fixed set is used for the entire duration of the
+        // effect and is not re-scanned each layer pass.
+        newly_affected_ids = fixed_set
+            .iter()
+            .filter_map(|incarnation_ref| {
+                state.objects.get(&incarnation_ref.object_id).and_then(|obj| {
+                    if obj.incarnation == incarnation_ref.incarnation {
+                        Some(obj.id)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        if let Some(key) = group_key {
+            started_effect_sets
+                .entry(key)
+                .or_insert(newly_affected_ids)
+                .as_slice()
+        } else {
+            newly_affected_ids.as_slice()
+        }
     } else {
         newly_affected_ids = scan_affected_ids(state, effect, restrict_to, zone_cache);
         if let Some(key) = group_key {
@@ -14379,6 +14414,7 @@ fn apply_continuous_effect_filtered(
                     chosen_subtype.as_deref(),
                     chosen_color,
                     &all_creature_types,
+                    effect.characteristic_defining,
                 );
                 debug_assert_eq!(applied, TypeColorModification::Applied);
             }
@@ -14764,12 +14800,16 @@ pub(crate) enum TypeColorModification {
 /// these modifications, shared by the layer pass and the CR 614.12 entry
 /// projection (`filter::EntryProjection`). `chosen_subtype` / `chosen_color`
 /// are the modification source's chosen values (CR 607.2d).
+/// `characteristic_defining`: whether this modification comes from a CDA.
+/// For CDAs (e.g., Changeling), the CR 205.3d guard does not apply — the CDA
+/// defines the characteristic regardless of current card types (CR 604.3).
 pub(crate) fn apply_type_or_color_modification(
     obj: &mut crate::game::game_object::GameObject,
     modification: &ContinuousModification,
     chosen_subtype: Option<&str>,
     chosen_color: Option<crate::types::mana::ManaColor>,
     all_creature_types: &[String],
+    characteristic_defining: bool,
 ) -> TypeColorModification {
     match modification {
         ContinuousModification::AddType { core_type } => {
@@ -14832,12 +14872,17 @@ pub(crate) fn apply_type_or_color_modification(
         // This respects dependency ordering (CR 613.8b): in a loop with Life and
         // Limb, Volatile Claws applies first when the Forest is not yet a
         // creature, so it must not grant creature types then.
+        // CR 604.3 + CR 702.73a: For characteristic-defining abilities (Changeling
+        // CDA), the type grant applies regardless of current card types — the CDA
+        // defines the characteristic in all zones. The guard only applies to
+        // non-CDA grants (e.g., Volatile Claws, Mutavault animation).
         ContinuousModification::AddAllCreatureTypes => {
-            if obj
-                .card_types
-                .core_types
-                .iter()
-                .any(|ct| core_type_subtype_set(*ct) == Some(SubtypeSet::Creature))
+            if characteristic_defining
+                || obj
+                    .card_types
+                    .core_types
+                    .iter()
+                    .any(|ct| core_type_subtype_set(*ct) == Some(SubtypeSet::Creature))
             {
                 for subtype in all_creature_types {
                     if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
@@ -27200,6 +27245,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Flying,
                 }],
@@ -27237,6 +27283,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Flying,
                 }],
@@ -27286,6 +27333,7 @@ mod tests {
                     duration,
                     affected: TargetFilter::SelfRef,
                     affected_recipient: None,
+                    fixed_affected_set: None,
                     modifications: vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Flying,
                     }],
@@ -31049,6 +31097,7 @@ mod tests {
             mode: StaticMode::Continuous,
             characteristic_defining: false,
             bound_actor: None,
+            fixed_affected_set: None,
         }
     }
 
@@ -37516,6 +37565,7 @@ mod state_duration_retirement_recording_tests {
                         affected_recipient: Some(affected),
                         duration_subject: Some(subject),
                         granting_object: None,
+                        fixed_affected_set: None,
                     },
                 )
                 .expect("the fixture's duration begins");
@@ -37917,6 +37967,7 @@ mod controller_change_combat_removal_tests {
                     affected_recipient: Some(affected),
                     duration_subject: Some(subject),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the loan begins while the anchor is tapped");

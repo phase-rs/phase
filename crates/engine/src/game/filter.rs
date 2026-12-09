@@ -6946,6 +6946,7 @@ fn apply_entrant_own_statics(
                     chosen_subtype.as_deref(),
                     chosen_color,
                     &state.all_creature_types,
+                    false, // entry projection: not a CDA
                 );
             }
         }
@@ -32614,6 +32615,7 @@ mod entry_projection_tests {
                     None,
                     None,
                     &state.all_creature_types,
+                    false, // test: not a CDA
                 ),
                 TypeColorModification::Applied
             );
@@ -32656,6 +32658,7 @@ mod entry_projection_tests {
                 Some("Angel"),
                 None,
                 &types,
+                false, // test: not a CDA
             ),
             TypeColorModification::Applied
         );
@@ -32669,6 +32672,7 @@ mod entry_projection_tests {
                 None,
                 Some(ManaColor::Blue),
                 &types,
+                false, // test: not a CDA
             ),
             TypeColorModification::Applied
         );
@@ -32680,6 +32684,7 @@ mod entry_projection_tests {
                 Some("Island"),
                 None,
                 &types,
+                false, // test: not a CDA
             ),
             TypeColorModification::Unsupported
         );
@@ -32690,6 +32695,7 @@ mod entry_projection_tests {
                 None,
                 None,
                 &types,
+                false, // test: not a CDA
             ),
             TypeColorModification::OtherLayer
         );

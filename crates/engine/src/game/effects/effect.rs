@@ -11,7 +11,7 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{EndEffectPermission, GameState, TransientContinuousEffectBindings};
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 
@@ -359,6 +359,75 @@ fn install_transient(
         TransientContinuousEffectBindings {
             granting_object: ability.context.granting_object,
             affected_recipient,
+            ..TransientContinuousEffectBindings::default()
+        },
+        bound_actor,
+        // CR 113.7a: an event deadline is bound to the creating ability's own
+        // source (or its last known information), not to whatever now holds the id.
+        Some(ability),
+    )
+}
+
+/// Variant of `install_transient` that includes a pre-captured fixed affected set
+/// for broadcast effects (CR 611.2c). The fixed set is stored on the TCE and used
+/// by the layer system instead of re-evaluating the filter each pass.
+fn install_transient_with_fixed_set(
+    state: &mut GameState,
+    end_permission: Option<&EndEffectPermission>,
+    ability: &ResolvedAbility,
+    duration: Duration,
+    affected: TargetFilter,
+    modifications: Vec<ContinuousModification>,
+    condition: Option<StaticCondition>,
+    bound_actor: Option<PlayerId>,
+    fixed_affected_set: Vec<ObjectIncarnationRef>,
+) -> Option<u64> {
+    let mut modifications = modifications;
+    // CR 201.5a + CR 400.7 + CR 113.7: a grant names the object whose ability resolved, as
+    // it was then; a resolving spell is still on the stack (CR 608.2n).
+    if let Some(granter) = ability.source_ref(state) {
+        crate::game::layers::latch_grants(
+            &mut modifications,
+            granter,
+            // CR 601.2i + CR 707.10: the caster is fixed when the spell became cast; a copy
+            // that was not cast has none.
+            ability
+                .cast_occurrence
+                .as_ref()
+                .map(|occurrence| occurrence.caster),
+        );
+    }
+    // CR 400.7 + CR 611.2c: a rule effect on a specific object applies to
+    // the recipient as it was when the effect resolved; a blinked or otherwise
+    // re-created object is a new object it no longer reaches.
+    let affected_recipient = match &affected {
+        TargetFilter::SpecificObject { id }
+            if modifications.iter().any(|modification| {
+                is_live_object_rule_effect(modification)
+                    || crate::game::layers::transient_relative_blocker_filter(modification)
+                        .is_some()
+            }) =>
+        {
+            state
+                .objects
+                .get(id)
+                .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+        }
+        _ => None,
+    };
+    state.add_transient_continuous_effect_inner(
+        ability.source_id,
+        ability.controller,
+        duration,
+        affected,
+        modifications,
+        condition,
+        end_permission.cloned(),
+        // CR 201.5a: a granted ability's effect names the object that granted it.
+        TransientContinuousEffectBindings {
+            granting_object: ability.context.granting_object,
+            affected_recipient,
+            fixed_affected_set: Some(fixed_affected_set),
             ..TransientContinuousEffectBindings::default()
         },
         bound_actor,
@@ -1287,17 +1356,22 @@ fn bind_transient_effect(
             let filter = crate::game::effects::resolved_object_filter(state, ability, filter);
             let filter = crate::game::targeting::resolve_tracked_set_sentinel(state, filter);
             // CR 611.2c + CR 613.6: For simple broadcast effects (Typed filter with a
-            // controller that doesn't require resolution-time context), keep the filter
-            // intact on a single TCE. The layer system evaluates the filter at first
-            // application to determine the affected set (CR 611.2c), then retains that
-            // set for the effect's duration (CR 613.6). Splitting into per-object
-            // SpecificObject filters gave each recipient its own continuous_effect_id,
-            // breaking dependency ordering for effects like Volatile Claws + Life and Limb.
+            // controller that doesn't require resolution-time context), capture the
+            // affected set at resolution time (CR 611.2c) and store it on the TCE.
+            // The layer system will use this fixed set for the effect's duration,
+            // preventing later entrants from being affected. This also preserves a
+            // single continuous_effect_id for dependency ordering (CR 613.8b).
             // For complex filters (Or, And, Not, or Typed with TargetPlayer/etc.) or
             // targeted effects (ability has targets), fall back to resolution-time binding
             // to SpecificObject filters.
             if ability.targets.is_empty() && is_simple_broadcast_filter(&filter) {
-                install_transient(
+                let ctx = filter::FilterContext::from_ability(ability);
+                let affected_ids = affected_object_ids(state, &filter, &ctx);
+                let fixed_affected_set: Vec<ObjectIncarnationRef> = affected_ids
+                    .iter()
+                    .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+                    .collect();
+                install_transient_with_fixed_set(
                     state,
                     end_permission,
                     ability,
@@ -1306,6 +1380,7 @@ fn bind_transient_effect(
                     modifications.clone(),
                     static_def.condition.clone(),
                     bound_actor,
+                    fixed_affected_set,
                 );
             } else {
                 let ctx = filter::FilterContext::from_ability(ability);

@@ -265,6 +265,11 @@ pub struct ActiveContinuousEffect {
     pub bound_actor: Option<PlayerId>,
     /// CR 702.16n: the rider of the definition that produced this effect.
     pub protection_rider: Option<ProtectionRiderGrant>,
+    /// CR 611.2c: For broadcast transient effects, the affected set fixed at
+    /// resolution time. When `Some`, this set is used instead of evaluating
+    /// `affected_filter` each layer pass. Stored as `ObjectIncarnationRef` to
+    /// respect CR 400.7 (incarnation identity).
+    pub fixed_affected_set: Option<Vec<ObjectIncarnationRef>>,
 }
 
 /// CR 702.16n + CR 702.16p: the "this effect doesn't remove …" rider of the
