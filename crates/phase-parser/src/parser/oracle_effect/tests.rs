@@ -36672,7 +36672,8 @@ fn graveyard_arrival_return_binds_unique_destroy_all_at_resolution() {
     assert!(matches!(*chain.effect, Effect::DestroyAll { .. }));
     let result = chain
         .declares_return_result
-        .expect("destruction declares its result");
+        .expect("destruction declares its result")
+        .id();
     let reader = chain
         .sub_ability
         .as_deref()
@@ -80358,6 +80359,7 @@ fn filter_has_chosen_color(f: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }

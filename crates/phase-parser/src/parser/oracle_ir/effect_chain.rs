@@ -19,10 +19,10 @@ use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     ActivationManaPaymentRestriction, ActivationRestriction, ChoiceType, ChosenGroupId,
     ControllerRef, CostReduction, DelayedTriggerCondition, Duration, Effect, InstructionJoin,
-    ManaSpendPermission, MultiTargetSpec, OpponentMayScope, PlayerFilter, QuantityExpr,
-    QuantityRef, RepeatForTiming, ReturnResultReadSpec, RoundingMode, SiblingCondition,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode,
-    TurnOrderAnchor, UnlessPayModifier,
+    InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope, PlayerFilter,
+    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode, TurnOrderAnchor,
+    UnlessPayModifier,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaExpiry;
@@ -936,7 +936,7 @@ pub(crate) struct ClauseIr {
     pub(crate) instruction_join: InstructionJoin,
     /// The prior return instruction whose actual results a delayed clause names.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) reads_return_result: Option<(ClauseId, ReturnResultReadSpec)>,
+    pub(crate) reads_return_result: Option<(ClauseId, InstructionResultRead)>,
     /// The creation instruction named by a standalone result guard, with its
     /// payment decision when creation is conditional on that decision.
     #[serde(skip)]
@@ -2007,7 +2007,8 @@ impl ClauseDraft<'_> {
                         && !delayed_result_reader
                         && self.unless_pay.is_none()
                 }) {
-                    reads_return_result = Some((producer.id, spec));
+                    reads_return_result =
+                        Some((producer.id, InstructionResultRead::ZoneChanges(spec)));
                     self.declared_target_choice_timing = Some(TargetChoiceTiming::Resolution);
                 } else {
                     self.parsed.effect = Effect::unimplemented("return", &self.source_text);
@@ -2090,7 +2091,7 @@ impl ClauseDraft<'_> {
             });
             if body_valid {
                 if let (Some(spec), Some(id)) = (parsed_reader, antecedent) {
-                    reads_return_result = Some((id, spec));
+                    reads_return_result = Some((id, InstructionResultRead::ZoneChanges(spec)));
                 } else {
                     self.parsed.effect = Effect::unimplemented("create", &self.source_text);
                 }
