@@ -11,6 +11,7 @@ import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import { getCardNames } from "../../services/cardNames.ts";
+import { searchNames } from "../../services/cardNameSearch.ts";
 import {
   getPlayerDisplayName,
   useMultiplayerStore,
@@ -188,19 +189,7 @@ function CardNameSearch({ title, subtitle, onConfirm }: CardNameSearchProps) {
 
   const matches = useMemo(() => {
     if (query.length < 2) return [];
-    const lower = query.toLowerCase();
-    const prefix: string[] = [];
-    const substring: string[] = [];
-    for (const name of allNames) {
-      const nameLower = name.toLowerCase();
-      if (nameLower.startsWith(lower)) {
-        prefix.push(name);
-      } else if (nameLower.includes(lower)) {
-        substring.push(name);
-      }
-      if (prefix.length + substring.length >= MAX_RESULTS) break;
-    }
-    return [...prefix, ...substring].slice(0, MAX_RESULTS);
+    return searchNames(allNames, query, MAX_RESULTS);
   }, [query, allNames]);
 
   // Reset highlight when matches change
