@@ -3602,6 +3602,7 @@ pub(crate) fn return_all_to_zone_effect(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::TriggeringSpellController
@@ -8053,8 +8054,49 @@ pub(super) fn parse_local_choice(
         opt(tag(".")),
     ))
     .parse(body);
+    let revealed = all_consuming(terminated(
+        alt((
+            value(None, tag("card ")),
+            map(
+                terminated(
+                    (
+                        opt(nom_target::parse_non_prefix),
+                        nom_target::parse_type_filter_word,
+                    ),
+                    tag(" card "),
+                ),
+                Some,
+            ),
+        )),
+        (tag("from among them"), opt(tag("."))),
+    ))
+    .parse(body);
     let mut repetition = repetition;
-    let (zone_owner, zone, filter) = if let Ok((_, (owner, not_chosen))) = graveyard {
+    // CR 608.2d + CR 701.20a: "from among them" after a reveal makes each
+    // opponent's choice during resolution from the cards revealed by the
+    // preceding instruction, which remain revealed while the effect needs them.
+    let (zone_owner, zone, filter) = if let Ok((_, qualifier)) = revealed {
+        if scope != PerPlayerScope::Opponents || up_to || repetition != ChoiceRepetition::Distinct {
+            return Err(LocalChoiceError::Unsupported);
+        }
+        let mut types = vec![TypeFilter::Card];
+        if let Some((negated, kind)) = qualifier {
+            types.push(if negated.is_some() {
+                TypeFilter::Non(Box::new(kind))
+            } else {
+                kind
+            });
+        }
+        (
+            ZoneOwner::Controller,
+            Zone::Library,
+            TypedFilter {
+                type_filters: types,
+                ..TypedFilter::default()
+            }
+            .into(),
+        )
+    } else if let Ok((_, (owner, not_chosen))) = graveyard {
         if not_chosen.is_some() {
             repetition = ChoiceRepetition::Distinct;
         }
@@ -8109,7 +8151,11 @@ pub(super) fn parse_local_choice(
         chooser: crate::types::ability::ZoneChoiceChooser::Each(DistributedZoneChoice::new(
             scope, repetition,
         )),
-        candidate_source: ZoneChoiceCandidateSource::Direct,
+        candidate_source: if zone == Zone::Library {
+            ZoneChoiceCandidateSource::Tracked
+        } else {
+            ZoneChoiceCandidateSource::Direct
+        },
         reciprocal_role: None,
         gather_role: None,
         up_to,

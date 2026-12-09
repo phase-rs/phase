@@ -802,6 +802,9 @@ fn resolution_zone_candidates(
         .reads_return_result
         .as_ref()
         .map(|(result_id, spec)| {
+            let crate::types::ability::InstructionResultRead::ZoneChanges(spec) = spec else {
+                return &[][..];
+            };
             if spec.destination != Zone::Graveyard || spec.recipient != ControllerRef::You {
                 return &[][..];
             }
@@ -809,7 +812,8 @@ fn resolution_zone_candidates(
                 .active_return_result_occurrence
                 .and_then(|id| state.return_result_frames.get(&id))
                 .and_then(|frame| frame.get(result_id))
-                .map_or(&[][..], Vec::as_slice)
+                .and_then(crate::types::game_state::InstructionResult::zone_changes)
+                .unwrap_or_default()
         });
     state
         .objects
@@ -1751,6 +1755,20 @@ pub(super) fn resolve_with_arrivals(
     arrivals: &mut Option<Vec<crate::types::ability::BattlefieldArrival>>,
     parked_group: &mut Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
+    if let Some((result_id, spec)) = &ability.reads_return_result {
+        use crate::types::{ability::InstructionResultRead, game_state::InstructionResult};
+        let result = state
+            .active_return_result_occurrence
+            .and_then(|id| state.return_result_frames.get(&id))
+            .and_then(|frame| frame.get(result_id));
+        if !matches!(spec, InstructionResultRead::ZoneChanges(_))
+            || matches!(result, Some(InstructionResult::Choice(_)))
+        {
+            return Err(EffectError::InvalidParam(
+                "expected a zone-change instruction result".into(),
+            ));
+        }
+    }
     let events_before = events.len();
     let (
         origin,
@@ -4621,6 +4639,29 @@ pub(super) fn resolve_all_with_arrivals(
         crate::game::effects::resolved_object_filter(state, ability, &target_filter)
     };
 
+    // CR 608.2c + CR 400.7: validate even with an empty origin and preserve
+    // the producer's order as the input to random placement.
+    let choice_members = if effective_filter == TargetFilter::ChoiceResult {
+        Some(
+            super::read_choice_result(state, ability)?
+                .iter()
+                .filter_map(|reference| {
+                    state
+                        .objects
+                        .get(&reference.object_id)
+                        .filter(|object| {
+                            object.incarnation == reference.incarnation
+                                && origin_zones.contains(&object.zone)
+                                && object.is_card_population_member()
+                        })
+                        .map(|_| reference.object_id)
+                })
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+
     // CR 608.2c: Resolve the `TrackedSetId(0)` sentinel emitted by the parser for
     // inline "the exiled card[s]" continuations (e.g., Sword of Hearth and Home's
     // chain: exile creature → search land → return the exiled card). The
@@ -4697,7 +4738,7 @@ pub(super) fn resolve_all_with_arrivals(
     // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, &effective_filter, &ctx);
     let ctx = ctx.scoped_to(&pile);
-    let mut matching: Vec<_> = if let Some(objects) = selected_objects {
+    let mut matching: Vec<_> = if let Some(objects) = choice_members.or(selected_objects) {
         objects
     } else if let Some(player) = player_scope {
         // Player-scoped mass move: select every card in any of the origin zones
@@ -11662,11 +11703,11 @@ mod tests {
         let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), P0);
         ability.reads_return_result = Some((
             result,
-            ReturnResultReadSpec {
+            crate::types::ability::InstructionResultRead::ZoneChanges(ReturnResultReadSpec {
                 noun: TargetFilter::Any,
                 destination: Zone::Graveyard,
                 recipient: ControllerRef::You,
-            },
+            }),
         ));
         // CR 117.2e: Starfall offers the return during uninterrupted
         // resolution, so model the stale-result edge at the candidate reader.

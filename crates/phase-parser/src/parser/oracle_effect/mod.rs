@@ -13962,6 +13962,7 @@ fn rebind_controller_scope(filter: &mut TargetFilter, from: ControllerRef, to: C
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -40178,6 +40179,11 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
                 let effective_ctrl =
                     sacrifice_subject_controller(ctrl, subject.target.is_some());
                 force_controller(target, effective_ctrl.clone());
+                // CR 608.2c + CR 701.21a: Once the subject binds the parent target's
+                // controller, "another" can exclude that target from their sacrifice pool.
+                crate::parser::oracle_target::exclude_parent_target_from_its_controllers_others(
+                    target,
+                );
                 if let Some(count) = count.count_expr_mut().filter(|_| subject.target.is_some()) {
                     rewrite_quantity_controller(count, ControllerRef::ScopedPlayer, effective_ctrl);
                 }
@@ -54978,6 +54984,16 @@ fn parse_effect_chain_ir_body(
         };
 
         if let Some(next) = chunks.get(chunk_idx + 1) {
+            if per_opponent_choice::push_revealed_choice_pair(
+                &mut builder,
+                [chunk, next],
+                normalized_text,
+                starting_with.as_ref(),
+                ctx,
+            ) {
+                swallowed_chunk_indices.push(chunk_idx + 1);
+                continue;
+            }
             if per_opponent_choice::push_local_pair(
                 &mut builder,
                 [chunk, next],
@@ -63948,23 +63964,39 @@ fn parse_put_rest_library_position(lower: &str) -> Option<LibraryPosition> {
 /// clause and the same-clause Dig remainder ("… and the rest on top of your
 /// library").
 pub(super) fn rest_tail_library_position(after_rest: &str) -> Option<LibraryPosition> {
-    if scan_contains_phrase(after_rest, "on the bottom") {
-        Some(LibraryPosition::Bottom)
-    } else if scan_contains_phrase(after_rest, "on top") {
-        Some(LibraryPosition::Top)
-    } else if preceded(
-        multispace0::<_, OracleError<'_>>,
-        terminated(tag("back"), not(alphanumeric1)),
-    )
-    .parse(after_rest)
-    .is_ok()
-    {
+    // Preserve the permissive tail scan's precedence when both phrases occur.
+    nom_primitives::scan_at_word_boundaries(after_rest, |input| {
+        verify(parse_rest_library_position, |position| {
+            *position == LibraryPosition::Bottom
+        })
+        .parse(input)
+    })
+    .or_else(|| nom_primitives::scan_at_word_boundaries(after_rest, parse_rest_library_position))
+    .or_else(|| {
         // CR 608.2c: read with the rules of English, "put the rest back" names
         // the position the looked-at cards came from — the top of that library.
-        Some(LibraryPosition::Top)
-    } else {
-        None
-    }
+        preceded(
+            multispace0::<_, OracleError<'_>>,
+            value(
+                LibraryPosition::Top,
+                terminated(tag("back"), not(alphanumeric1)),
+            ),
+        )
+        .parse(after_rest)
+        .ok()
+        .map(|(_, position)| position)
+    })
+}
+
+fn parse_rest_library_position(input: &str) -> OracleResult<'_, LibraryPosition> {
+    preceded(
+        tag("on "),
+        alt((
+            value(LibraryPosition::Bottom, tag("the bottom")),
+            value(LibraryPosition::Top, tag("top")),
+        )),
+    )
+    .parse(input)
 }
 
 /// CR 400.7 (issue #6505): produce the lowercase text `infer_origin_zone` should
