@@ -9662,9 +9662,12 @@ fn zone_change_filter_inner(
         // CR 201.5a: record matching does not bind the granter, so it fails closed.
         | TargetFilter::GrantingObject { .. }
         | TargetFilter::Owner
+        // CR 608.2c + CR 400.7: a recorded instruction result binds exact live
+        // incarnations through `read_choice_result`; a zone-change snapshot
+        // record is not one of them, so it declines.
+        | TargetFilter::ChoiceResult
         // CR 608.2c: resolved only by its effect handler; never matched against
         // the board.
-        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::AffectedObjectOwner => false,
     }
