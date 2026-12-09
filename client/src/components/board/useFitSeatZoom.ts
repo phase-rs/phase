@@ -140,8 +140,9 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
     // A press that lands on the live control (it takes pointer capture) ends past the copy: the window sees its release.
     let gestureLive = false;
-    const onWindowEnd = () => {
-      if (!gestureLive) return;
+    let pressId: number | undefined;
+    const onWindowEnd = (event: PointerEvent) => {
+      if (!gestureLive || event.pointerId !== pressId) return;
       gestureLive = false;
       window.clearTimeout(endTimer);
       endTimer = window.setTimeout(abandon, 100);
@@ -186,7 +187,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       // The copy takes input only where the seat does: a box that passes it through (the viewer's seat over the hand) still does.
       cover.style.cssText = `position:absolute;display:flex;pointer-events:none;left:${box.left - outer.left - seat.clientLeft}px;`
         + `top:${box.top - outer.top - seat.clientTop}px;width:${box.width}px;height:${box.height}px`;
-      if (!copy.hasAttribute("data-tap-through")) copy.style.pointerEvents = "auto";
+      if (!copy.hasAttribute("data-tap-through")) copy.style.pointerEvents = "var(--tap-through-events, auto)";
       cover.append(copy);
       seat.append(cover);
       // A clone starts at the top of every scroller.
@@ -229,13 +230,14 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         event.stopPropagation();
         if (event.type !== "pointermove" && event.type !== "pointerup" && event.type !== "pointercancel") event.preventDefault();
         if (event.type === "pointerdown") {
-          gestureLive = true;
+          pressId = (event as PointerEvent).pointerId;
           restore(held.dataset.zoom ?? "");
           window.clearTimeout(endTimer);
           // The rows may have begun to solve for the trial size: give them a moment to settle back.
           endTimer = window.setTimeout(() => {
             settled = true;
             for (const queued of queue.splice(0)) replay(queued);
+            gestureLive = !ended;
             // A gesture that never ends (a lost release) is let go.
             if (cover === held && !ended) endTimer = window.setTimeout(abandon, SETTLE_MS * 4);
           }, 50);
