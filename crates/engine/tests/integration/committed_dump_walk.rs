@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use engine::types::ability::{ControllerRef, Effect, ManaProduction, TargetFilter, TypedFilter};
 use engine::types::game_state::{GameState, LoopDetectionMode, PersistedGameState, WaitingFor};
+use engine::types::mana::CouldProduceMeasure;
 
 use crate::loop_shortcut_drain_boards::{
     collect_gz, committed_document, committed_document_as_recorded, drive_one_beat,
@@ -131,6 +133,51 @@ fn recorded_legacy_spells_cast_total(document: &serde_json::Value) -> Option<u64
         .unwrap_or(document);
     root.get("spells_cast_last_turn")
         .and_then(serde_json::Value::as_u64)
+}
+
+/// CR 106.7 + CR 105.1 (LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4): a committed dump written before
+/// #11883 carries Exotic Orchard's and Fellwar Stone's clause under the retired
+/// `OpponentLandColors` tag; the production decoder restores each as the colors measure over "a
+/// land an opponent controls".
+#[test]
+fn legacy_could_produce_tags_restore_as_any_produceable_by() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codie_turn14.json.gz");
+    let state = restore_committed(&path).expect("the dump restores");
+    let lands_an_opponent_controls =
+        TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent));
+    let mut found = Vec::new();
+    for object in state.objects.values() {
+        if !matches!(object.name.as_str(), "Exotic Orchard" | "Fellwar Stone") {
+            continue;
+        }
+        let clauses: Vec<&ManaProduction> = object
+            .abilities
+            .iter()
+            .filter_map(|ability| match &*ability.effect {
+                Effect::Mana { produced, .. } => Some(produced),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !clauses.is_empty()
+                && clauses.iter().all(|produced| matches!(
+                    produced,
+                    ManaProduction::AnyProduceableBy {
+                        measure: CouldProduceMeasure::Colors,
+                        land_filter,
+                        ..
+                    } if *land_filter == lands_an_opponent_controls
+                )),
+            "{}: {clauses:?}",
+            object.name
+        );
+        found.push(object.name.clone());
+    }
+    assert!(
+        found.iter().any(|name| name == "Exotic Orchard")
+            && found.iter().any(|name| name == "Fellwar Stone"),
+        "reach-guard: the dump holds an Exotic Orchard and a Fellwar Stone, found {found:?}"
+    );
 }
 
 /// CR 603.4 + CR 601.2i: a committed dump written before the per-player `spells_cast_last_turn`

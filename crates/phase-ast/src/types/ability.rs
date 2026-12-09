@@ -25,8 +25,8 @@ use super::identifiers::{
 };
 use super::keywords::{Keyword, KeywordKind};
 use super::mana::{
-    AbilityActivationScope, ManaColor, ManaCost, ManaType, SpellCostCriterion, SpellProperty,
-    ZoneSpend,
+    AbilityActivationScope, CouldProduceMeasure, ManaColor, ManaCost, ManaType, SpellCostCriterion,
+    SpellProperty, ZoneSpend,
 };
 use super::phase::{Phase, PhaseGroup, TurnSegment};
 use super::player::{PlayerCounterKind, PlayerId};
@@ -4009,12 +4009,6 @@ pub enum ManaProduction {
         #[serde(default = "default_quantity_one")]
         count: QuantityExpr,
     },
-    /// CR 106.7: Produce mana of any color that a land an opponent controls could produce.
-    /// Colors are computed dynamically at resolution time by inspecting opponent lands.
-    OpponentLandColors {
-        #[serde(default = "default_quantity_one")]
-        count: QuantityExpr,
-    },
     /// CR 106.1 + CR 106.5 + CR 202.2c: Produce `count` mana, each freely chosen
     /// among the colors of an object identified by `scope` (Omnath, Locus of All:
     /// "add three mana in any combination of its colors"). Unlike the static
@@ -4029,23 +4023,31 @@ pub enum ManaProduction {
         count: QuantityExpr,
         scope: ObjectScope,
     },
-    /// CR 106.7 + CR 106.1b: Produce N mana of any **type** (W/U/B/R/G/C) that a
-    /// land matching `land_filter` could produce. Differs from
-    /// `OpponentLandColors` in that the choice axis is the full type set
-    /// including colorless (Reflecting Pool, Naga Vitalist, Incubation Druid,
-    /// Cactus Preserve, Horizon of Progress). The `land_filter` controls which
-    /// lands contribute (typically `ControllerRef::You`, but parameterized so
-    /// future opponent-/player-scoped printings slot in without a new variant).
-    /// Per CR 106.7 the union ignores cost-payability of the surveyed lands'
-    /// mana abilities — only the resulting *type set* matters. CR 106.5 applies
-    /// when the union is empty (e.g. no matching lands → no mana).
+    /// CR 106.7: Produce N mana of any type or color (`measure`) that a land
+    /// matching `land_filter` could produce.
+    ///
+    /// - `measure: Types` (CR 106.1b) offers the full type set, colorless
+    ///   included: Reflecting Pool, Naga Vitalist, Incubation Druid, Cactus
+    ///   Preserve, Horizon of Progress ("a land you control"), Plaza of Harmony
+    ///   ("a Gate you control").
+    /// - `measure: Colors` (CR 105.1) never offers colorless: Exotic Orchard,
+    ///   Fellwar Stone, Quirion Explorer, Sylvok Explorer ("a land an opponent
+    ///   controls"), Harvester Druid ("a land you control"), Star Compass ("a
+    ///   basic land you control"), Gond Gate ("a Gate you control").
+    ///
+    /// The census population is the battlefield lands matching `land_filter`,
+    /// anchored to the clause's controller (CR 109.5). Per CR 106.7 the union
+    /// ignores cost-payability of the surveyed lands' mana abilities — only the
+    /// resulting set matters. CR 106.5 applies when the union is empty (e.g. no
+    /// matching lands → no mana).
     /// `land_filter` may also be the cost referent `TargetFilter::CostPaidObject`
     /// ("the sacrificed land could produce" — Squandered Resources, CR 608.2k),
     /// read from the referent's LKI (`LKISnapshot::produceable_mana_types`,
     /// CR 608.2h) rather than a battlefield census.
-    AnyTypeProduceableBy {
+    AnyProduceableBy {
         #[serde(default = "default_quantity_one")]
         count: QuantityExpr,
+        measure: CouldProduceMeasure,
         land_filter: TargetFilter,
     },
     /// CR 605.1a + CR 406.1: Produce one mana of any of the colors among the cards
@@ -4146,9 +4148,8 @@ macro_rules! define_mana_production_quantity_walk {
             | ManaProduction::AnyCombination { count, .. }
             | ManaProduction::ChosenColor { count, .. }
             | ManaProduction::NotedType { count }
-            | ManaProduction::OpponentLandColors { count }
             | ManaProduction::AnyCombinationOfObjectColors { count, .. }
-            | ManaProduction::AnyTypeProduceableBy { count, .. }
+            | ManaProduction::AnyProduceableBy { count, .. }
             | ManaProduction::AnyInCommandersColorIdentity { count, .. }
             | ManaProduction::AnyOneColorAmongPermanents { count, .. } => f(count),
             // --- Quantity-free productions: fixed color lists, fixed `u32`
@@ -4239,15 +4240,24 @@ impl<'de> serde::Deserialize<'de> for ManaProduction {
                         #[serde(default = "default_quantity_one")]
                         count: QuantityExpr,
                     },
-                    OpponentLandColors {
-                        #[serde(default = "default_quantity_one")]
-                        count: QuantityExpr,
-                    },
                     AnyCombinationOfObjectColors {
                         #[serde(default = "default_quantity_one")]
                         count: QuantityExpr,
                         scope: ObjectScope,
                     },
+                    AnyProduceableBy {
+                        #[serde(default = "default_quantity_one")]
+                        count: QuantityExpr,
+                        measure: CouldProduceMeasure,
+                        land_filter: TargetFilter,
+                    },
+                    // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: pre-#11883 tags,
+                    // merged into `AnyProduceableBy`.
+                    OpponentLandColors {
+                        #[serde(default = "default_quantity_one")]
+                        count: QuantityExpr,
+                    },
+                    // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4
                     AnyTypeProduceableBy {
                         #[serde(default = "default_quantity_one")]
                         count: QuantityExpr,
@@ -4324,14 +4334,36 @@ impl<'de> serde::Deserialize<'de> for ManaProduction {
                     ManaProductionHelper::NotedType { count } => {
                         ManaProduction::NotedType { count }
                     }
-                    ManaProductionHelper::OpponentLandColors { count } => {
-                        ManaProduction::OpponentLandColors { count }
-                    }
                     ManaProductionHelper::AnyCombinationOfObjectColors { count, scope } => {
                         ManaProduction::AnyCombinationOfObjectColors { count, scope }
                     }
+                    ManaProductionHelper::AnyProduceableBy {
+                        count,
+                        measure,
+                        land_filter,
+                    } => ManaProduction::AnyProduceableBy {
+                        count,
+                        measure,
+                        land_filter,
+                    },
+                    // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: "a land an
+                    // opponent controls could produce", colors measure.
+                    ManaProductionHelper::OpponentLandColors { count } => {
+                        ManaProduction::AnyProduceableBy {
+                            count,
+                            measure: CouldProduceMeasure::Colors,
+                            land_filter: TargetFilter::Typed(
+                                TypedFilter::land().controller(ControllerRef::Opponent),
+                            ),
+                        }
+                    }
+                    // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: types measure.
                     ManaProductionHelper::AnyTypeProduceableBy { count, land_filter } => {
-                        ManaProduction::AnyTypeProduceableBy { count, land_filter }
+                        ManaProduction::AnyProduceableBy {
+                            count,
+                            measure: CouldProduceMeasure::Types,
+                            land_filter,
+                        }
                     }
                     ManaProductionHelper::ChoiceAmongExiledColors { source } => {
                         ManaProduction::ChoiceAmongExiledColors { source }
@@ -22997,6 +23029,18 @@ const _LEGACY_TAP_COUNT_X_2026Q4: () = {
     assert!(
         major == 0 && minor <= 149,
         "LEGACY_TAP_COUNT_X_2026Q4: remove contextual tap-count decoding; see docs/LEGACY-COMPAT.md"
+    );
+};
+
+// LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: OpponentLandColors / AnyTypeProduceableBy
+// were merged into AnyProduceableBy { measure, land_filter } (#11883).
+#[allow(dead_code)]
+const _LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: () = {
+    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 156,
+        "LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: remove the legacy ManaProduction tags; see docs/LEGACY-COMPAT.md"
     );
 };
 
@@ -55137,6 +55181,58 @@ mod tests {
             ManaProduction::AnyCombinationOfObjectColors {
                 count: default_quantity_one(),
                 scope: ObjectScope::Target,
+            }
+        );
+    }
+
+    /// CR 106.7: the merged could-produce production round-trips, and the two
+    /// pre-#11883 tags it replaced still decode into it
+    /// (LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4).
+    #[test]
+    fn could_produce_production_decodes_its_legacy_tags() {
+        let gond_gate = ManaProduction::AnyProduceableBy {
+            count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Colors,
+            land_filter: TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Subtype("Gate".to_string()))
+                    .controller(ControllerRef::You),
+            ),
+        };
+        let json = serde_json::to_value(&gond_gate).unwrap();
+        assert_eq!(json["type"], "AnyProduceableBy");
+        assert_eq!(
+            serde_json::from_value::<ManaProduction>(json).unwrap(),
+            gond_gate
+        );
+
+        let orchard: ManaProduction = serde_json::from_value(serde_json::json!({
+            "type": "OpponentLandColors",
+            "count": {"type": "Fixed", "value": 1}
+        }))
+        .unwrap();
+        assert_eq!(
+            orchard,
+            ManaProduction::AnyProduceableBy {
+                count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Colors,
+                land_filter: TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::Opponent)
+                ),
+            }
+        );
+
+        let squandered: ManaProduction = serde_json::from_value(serde_json::json!({
+            "type": "AnyTypeProduceableBy",
+            "count": {"type": "Fixed", "value": 1},
+            "land_filter": {"type": "CostPaidObject"}
+        }))
+        .unwrap();
+        assert_eq!(
+            squandered,
+            ManaProduction::AnyProduceableBy {
+                count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Types,
+                land_filter: TargetFilter::CostPaidObject,
             }
         );
     }

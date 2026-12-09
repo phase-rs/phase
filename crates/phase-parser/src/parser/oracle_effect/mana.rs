@@ -10,6 +10,7 @@ use nom::Parser;
 
 use crate::parser::oracle_nom::error::OracleResult;
 use crate::parser::oracle_nom::primitives as nom_primitives;
+use crate::parser::oracle_nom::target::parse_type_phrase;
 use crate::types::ability::{
     AbilityKind, AbilityTag, Comparator, Duration, Effect, FilterProp, LinkedExileScope,
     ManaContribution, ManaProduction, ManaSpendRestriction, ManaTargetRole, ObjectScope,
@@ -17,8 +18,8 @@ use crate::types::ability::{
 };
 use crate::types::keywords::KeywordKind;
 use crate::types::mana::{
-    AbilityActivationScope, ManaColor, ManaRestriction, ManaSpellGrant, SpellCostCriterion,
-    SpellProperty, ZoneSpend, ZoneSpendPolarity,
+    AbilityActivationScope, CouldProduceMeasure, ManaColor, ManaRestriction, ManaSpellGrant,
+    SpellCostCriterion, SpellProperty, ZoneSpend, ZoneSpendPolarity,
 };
 use crate::types::zones::Zone;
 
@@ -49,6 +50,33 @@ where
 pub(super) fn try_parse_for_each_color_mana_public(text: &str) -> Option<Effect> {
     let lower = text.to_lowercase();
     try_parse_for_each_color_mana(text, &lower)
+}
+
+/// CR 106.7 + CR 106.1b / CR 105.1: the head of a "could produce" clause,
+/// "mana of any [one] (type|color) [that] ", selecting what the clause
+/// measures: mana *types* (colorless included) or mana *colors* (colorless
+/// excluded). Input is lowercase.
+fn parse_could_produce_head(input: &str) -> OracleResult<'_, CouldProduceMeasure> {
+    terminated(
+        preceded(
+            (tag("mana of any "), opt(tag("one "))),
+            alt((
+                value(CouldProduceMeasure::Types, tag("type")),
+                value(CouldProduceMeasure::Colors, tag("color")),
+            )),
+        ),
+        (tag(" "), opt(tag("that "))),
+    )
+    .parse(input)
+}
+
+/// CR 106.7: the census subject of a "could produce" clause, "a/an <type
+/// phrase>" — "a land you control", "a basic land you control", "a Gate you
+/// control", "a land an opponent controls". The type phrase carries the
+/// controller scope, so one filter covers every census population. Input is
+/// lowercase.
+fn parse_could_produce_census_subject(input: &str) -> OracleResult<'_, TargetFilter> {
+    preceded(nom_primitives::parse_article, parse_type_phrase).parse(input)
 }
 
 /// CR 106.1 + CR 109.1: Parse the permanent filter tail of
@@ -460,59 +488,62 @@ pub(super) fn try_parse_add_mana_effect_with_context(
             });
         }
 
-        // CR 106.7 + CR 106.1b: "mana of any type [that] <subject> could
-        // produce". The subject is one of two forms:
-        // - a census, "a land you control / an opponent controls" — Reflecting
-        //   Pool, Naga Vitalist, Incubation Druid, Cactus Preserve, Horizon of
-        //   Progress. The resulting `TargetFilter` carries `ControllerRef` so a
-        //   single primitive covers every scoping variant;
+        // CR 106.7 + CR 106.1b / CR 105.1: "mana of any [one] (type|color)
+        // [that] <subject> could produce". The head selects the measure: mana
+        // *types*, colorless included (Reflecting Pool, Plaza of Harmony), or
+        // mana *colors*, colorless excluded (Exotic Orchard, Gond Gate). The
+        // subject is one of two forms:
+        // - a census, "a/an <type phrase>" — "a land you control", "a basic
+        //   land you control", "a Gate you control", "a land an opponent
+        //   controls". The type phrase carries the controller scope, so one
+        //   `TargetFilter` covers every population;
         // - CR 608.2k + CR 400.7j: the cost referent, "the sacrificed land" —
         //   Squandered Resources. `parse_cost_paid_object_reference` is the
         //   shared authority for that phrase, so the noun and participle axes
         //   (and the exile-cost gate) stay in one place.
-        // Each axis is one `alt()`, so a future printing slots in by adding a
-        // tag without touching the runtime.
         let cost_context: &ParseContext = ctx;
-        if let Some((land_filter, _)) = nom_on_lower(rest, &rest_lower, |i| {
-            preceded(
-                (tag("mana of any type "), opt(tag("that "))),
+        if let Some(((measure, land_filter), _)) = nom_on_lower(rest, &rest_lower, |i| {
+            (
+                parse_could_produce_head,
                 terminated(
-                    alt((
-                        map(
-                            preceded(
-                                tag("a land "),
-                                alt((
-                                    value(
-                                        crate::types::ability::ControllerRef::You,
-                                        tag("you control"),
-                                    ),
-                                    value(
-                                        crate::types::ability::ControllerRef::Opponent,
-                                        tag("an opponent controls"),
-                                    ),
-                                )),
-                            ),
-                            |controller_ref| {
-                                TargetFilter::Typed(
-                                    crate::types::ability::TypedFilter::land()
-                                        .controller(controller_ref),
-                                )
-                            },
-                        ),
-                        |input| parse_cost_paid_object_reference(input, cost_context),
-                    )),
+                    alt((parse_could_produce_census_subject, |input| {
+                        parse_cost_paid_object_reference(input, cost_context)
+                    })),
                     tag(" could produce"),
                 ),
             )
-            .parse(i)
+                .parse(i)
         }) {
             return Some(Effect::Mana {
-                produced: ManaProduction::AnyTypeProduceableBy { count, land_filter },
+                produced: ManaProduction::AnyProduceableBy {
+                    count,
+                    measure,
+                    land_filter,
+                },
                 restrictions: vec![],
                 grants: vec![],
                 expiry: None,
                 target: where_x_target,
             });
+        }
+        // CR 106.7: a could-produce clause whose subject neither form names
+        // (Benthic Explorers' "that land", bound by a cost the parser does not
+        // carry) stays unparsed. Falling through would reach the any-color
+        // branch below and offer every color the clause restricts.
+        if nom_on_lower(rest, &rest_lower, |i| {
+            value(
+                (),
+                (
+                    parse_could_produce_head,
+                    take_until(" could produce"),
+                    tag(" could produce"),
+                ),
+            )
+            .parse(i)
+        })
+        .is_some()
+        {
+            return None;
         }
 
         if let Some((_, after_color)) = nom_on_lower(rest, &rest_lower, |i| {
@@ -523,7 +554,6 @@ pub(super) fn try_parse_add_mana_effect_with_context(
             .parse(i)
         }) {
             let after_lower = after_color.trim().to_lowercase();
-            // CR 106.7: "that a land an opponent controls could produce"
             // CR 115.1 + CR 115.7: When the for-each branch resolves a player
             // target filter (e.g., "for each card in target opponent's hand"),
             // surface it on the returned `Effect::Mana::target` so the caller
@@ -531,12 +561,6 @@ pub(super) fn try_parse_add_mana_effect_with_context(
             // no player target — `mana_target` defaults to `None`.
             let mut mana_target: Option<ManaTargetRole> = None;
             let produced = if nom_on_lower(after_color.trim(), &after_lower, |i| {
-                value((), tag("that a land an opponent controls could produce")).parse(i)
-            })
-            .is_some()
-            {
-                ManaProduction::OpponentLandColors { count }
-            } else if nom_on_lower(after_color.trim(), &after_lower, |i| {
                 // CR 605.1a + CR 406.1 + CR 610.3: "mana of any color among the
                 // exiled cards" — read colors dynamically from `state.exile_links`.
                 value((), tag("among the exiled cards")).parse(i)
@@ -1493,18 +1517,20 @@ fn scan_mana_production_type(
     use crate::parser::oracle_nom::error::OracleError;
     crate::parser::oracle_nom::primitives::scan_at_word_boundaries(text, |input| {
         alt((
-            // CR 106.7: "mana of any color that a land an opponent controls could produce"
-            // must be checked before the shorter "mana of any color" to avoid partial match.
-            value(
-                ManaProduction::OpponentLandColors {
+            // CR 106.7 + CR 106.1b / CR 105.1: "mana of any [one] (type|color)
+            // [that] <census subject> could produce" must be checked before the
+            // shorter "mana of any color" to avoid a partial match that drops
+            // the restriction.
+            map(
+                (
+                    parse_could_produce_head,
+                    terminated(parse_could_produce_census_subject, tag(" could produce")),
+                ),
+                |(measure, land_filter)| ManaProduction::AnyProduceableBy {
                     count: count.clone(),
+                    measure,
+                    land_filter,
                 },
-                alt((
-                    tag::<_, _, OracleError<'_>>(
-                        "mana of any one color that a land an opponent controls could produce",
-                    ),
-                    tag("mana of any color that a land an opponent controls could produce"),
-                )),
             ),
             // CR 605.1a + CR 406.1 + CR 610.3: "one mana of any of the exiled
             // cards' colors" / "mana of any color among the exiled cards"
@@ -3588,7 +3614,7 @@ mod tests {
     }
 
     /// CR 106.7 + CR 106.1b: Reflecting Pool — "any type that a land you
-    /// control could produce" must parse to `AnyTypeProduceableBy` with a
+    /// control could produce" must parse to `AnyProduceableBy` (types) with a
     /// `ControllerRef::You`-scoped land filter. This is the building-block
     /// test (one parser arm covering the entire 5-card class).
     #[test]
@@ -3601,8 +3627,13 @@ mod tests {
         let Effect::Mana { produced, .. } = effect else {
             panic!("expected Effect::Mana, got something else");
         };
-        let ManaProduction::AnyTypeProduceableBy { count, land_filter } = produced else {
-            panic!("expected AnyTypeProduceableBy, got {produced:?}");
+        let ManaProduction::AnyProduceableBy {
+            count,
+            measure: CouldProduceMeasure::Types,
+            land_filter,
+        } = produced
+        else {
+            panic!("expected AnyProduceableBy (types), got {produced:?}");
         };
         assert_eq!(count, QuantityExpr::Fixed { value: 1 });
         let TargetFilter::Typed(typed) = land_filter else {
@@ -3624,8 +3655,13 @@ mod tests {
         let Effect::Mana { produced, .. } = effect else {
             panic!("expected Effect::Mana");
         };
-        let ManaProduction::AnyTypeProduceableBy { land_filter, .. } = produced else {
-            panic!("expected AnyTypeProduceableBy, got {produced:?}");
+        let ManaProduction::AnyProduceableBy {
+            measure: CouldProduceMeasure::Types,
+            land_filter,
+            ..
+        } = produced
+        else {
+            panic!("expected AnyProduceableBy (types), got {produced:?}");
         };
         let TargetFilter::Typed(typed) = land_filter else {
             panic!("expected Typed land filter");
@@ -3635,7 +3671,7 @@ mod tests {
 
     /// CR 106.7 + CR 608.2k: Squandered Resources — "any type the sacrificed
     /// land could produce" names the cost referent, so it parses to
-    /// `AnyTypeProduceableBy` with `TargetFilter::CostPaidObject`, the same
+    /// `AnyProduceableBy` (types) with `TargetFilter::CostPaidObject`, the same
     /// variant the census form uses.
     #[test]
     fn sacrificed_land_could_produce_binds_the_cost_referent() {
@@ -3648,8 +3684,9 @@ mod tests {
         };
         assert_eq!(
             produced,
-            ManaProduction::AnyTypeProduceableBy {
+            ManaProduction::AnyProduceableBy {
                 count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Types,
                 land_filter: TargetFilter::CostPaidObject,
             }
         );
@@ -3667,8 +3704,13 @@ mod tests {
         let Effect::Mana { produced, .. } = effect else {
             panic!("expected Effect::Mana");
         };
-        let ManaProduction::AnyTypeProduceableBy { land_filter, .. } = produced else {
-            panic!("expected AnyTypeProduceableBy, got {produced:?}");
+        let ManaProduction::AnyProduceableBy {
+            measure: CouldProduceMeasure::Types,
+            land_filter,
+            ..
+        } = produced
+        else {
+            panic!("expected AnyProduceableBy (types), got {produced:?}");
         };
         assert_eq!(land_filter, TargetFilter::CostPaidObject);
     }
@@ -3692,6 +3734,94 @@ mod tests {
             "Add one mana of any type the exiled card could produce"
         )
         .is_none());
+    }
+
+    /// CR 106.7 + CR 106.1b / CR 105.1: every census phrase of the class
+    /// lowers to one `AnyProduceableBy` whose measure and filter are the two
+    /// axes the clause varies on — Gond Gate, Harvester Druid, Star Compass and
+    /// Plaza of Harmony beside the Reflecting Pool / Exotic Orchard /
+    /// Squandered Resources forms they share the production with.
+    #[test]
+    fn could_produce_clause_lowers_every_measure_and_subject() {
+        let gates_you_control = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Subtype("Gate".to_string()))
+                .controller(ControllerRef::You),
+        );
+        let cases = [
+            (
+                "Add one mana of any color that a Gate you control could produce",
+                CouldProduceMeasure::Colors,
+                gates_you_control.clone(),
+            ),
+            (
+                "Add one mana of any color that a land you control could produce",
+                CouldProduceMeasure::Colors,
+                TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You)),
+            ),
+            (
+                "Add one mana of any color that a basic land you control could produce",
+                CouldProduceMeasure::Colors,
+                TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Land],
+                    controller: Some(ControllerRef::You),
+                    properties: vec![FilterProp::HasSupertype {
+                        value: crate::types::card_type::Supertype::Basic,
+                    }],
+                }),
+            ),
+            (
+                "Add one mana of any type that a Gate you control could produce",
+                CouldProduceMeasure::Types,
+                gates_you_control,
+            ),
+            (
+                "Add one mana of any type that a land you control could produce",
+                CouldProduceMeasure::Types,
+                TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You)),
+            ),
+            (
+                "Add one mana of any color that a land an opponent controls could produce",
+                CouldProduceMeasure::Colors,
+                TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent)),
+            ),
+            (
+                "Add one mana of any type the sacrificed land could produce",
+                CouldProduceMeasure::Types,
+                TargetFilter::CostPaidObject,
+            ),
+        ];
+        for (text, measure, land_filter) in cases {
+            let Some(Effect::Mana { produced, .. }) = try_parse_add_mana_effect(text) else {
+                panic!("{text:?} must parse to Effect::Mana");
+            };
+            assert_eq!(
+                produced,
+                ManaProduction::AnyProduceableBy {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    measure,
+                    land_filter,
+                },
+                "{text:?}"
+            );
+        }
+    }
+
+    /// CR 106.7: a colors clause whose subject the census and referent forms
+    /// both reject stays unparsed instead of falling into the any-color arm
+    /// and offering every color. The census form on the same head is the
+    /// paired positive.
+    #[test]
+    fn unparseable_color_could_produce_subject_stays_unparsed() {
+        assert!(
+            try_parse_add_mana_effect(
+                "Add one mana of any color that a land you control could produce"
+            )
+            .is_some(),
+            "reach-guard: the census arm is live for the colors head"
+        );
+        let unbound =
+            try_parse_add_mana_effect("Add one mana of any color that land could produce");
+        assert!(unbound.is_none(), "got {unbound:?}");
     }
 
     /// CR 106.1 + CR 601.2h: "add an amount of {C} equal to the

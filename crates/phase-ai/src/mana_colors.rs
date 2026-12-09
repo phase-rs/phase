@@ -49,8 +49,9 @@ pub fn land_produced_color_types(
 /// colorless excluded). Exhaustive over every `ManaProduction` variant: the
 /// statically-known producers (Fixed/Mixed/AnyOneColor/AnyCombination, and the
 /// filter-land `ChoiceAmongCombinations`) contribute their colors; the dynamic
-/// producers (chosen/opponent/commander-identity/etc.) and pure Colorless
-/// contribute nothing, since their colors aren't known from the card alone.
+/// producers (chosen/commander-identity/the "could produce" class of either
+/// measure, etc.) and pure Colorless contribute nothing, since their colors
+/// aren't known from the card alone.
 pub(crate) fn collect_mana_production_colors(
     colors: &mut Vec<ManaType>,
     produced: &ManaProduction,
@@ -84,8 +85,7 @@ pub(crate) fn collect_mana_production_colors(
         ManaProduction::Colorless { .. }
         | ManaProduction::ChosenColor { .. }
         | ManaProduction::NotedType { .. }
-        | ManaProduction::OpponentLandColors { .. }
-        | ManaProduction::AnyTypeProduceableBy { .. }
+        | ManaProduction::AnyProduceableBy { .. }
         | ManaProduction::ChoiceAmongExiledColors { .. }
         | ManaProduction::AnyInCommandersColorIdentity { .. }
         | ManaProduction::DistinctColorsAmongPermanents { .. }

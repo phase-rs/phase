@@ -12677,7 +12677,7 @@ fn effect_fields_read_filter_population(
             ..
         } => {
             let produced_reads = match produced {
-                ManaProduction::AnyTypeProduceableBy { land_filter, .. } => has_filter(land_filter),
+                ManaProduction::AnyProduceableBy { land_filter, .. } => has_filter(land_filter),
                 ManaProduction::DistinctColorsAmongPermanents { filter }
                 | ManaProduction::AnyOneColorAmongPermanents { filter, .. } => has_filter(filter),
                 ManaProduction::Fixed { .. }
@@ -12687,7 +12687,6 @@ fn effect_fields_read_filter_population(
                 | ManaProduction::AnyCombination { .. }
                 | ManaProduction::ChosenColor { .. }
                 | ManaProduction::NotedType { .. }
-                | ManaProduction::OpponentLandColors { .. }
                 | ManaProduction::AnyCombinationOfObjectColors { .. }
                 | ManaProduction::ChoiceAmongExiledColors { .. }
                 | ManaProduction::ChoiceAmongCombinations { .. }

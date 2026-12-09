@@ -50612,21 +50612,21 @@ fn mana_production_with_count(
             fixed_alternative: *fixed_alternative,
         }),
         ManaProduction::NotedType { .. } => Some(ManaProduction::NotedType { count }),
-        ManaProduction::OpponentLandColors { .. } => {
-            Some(ManaProduction::OpponentLandColors { count })
-        }
         ManaProduction::AnyCombinationOfObjectColors { scope, .. } => {
             Some(ManaProduction::AnyCombinationOfObjectColors {
                 count,
                 scope: *scope,
             })
         }
-        ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
-            Some(ManaProduction::AnyTypeProduceableBy {
-                count,
-                land_filter: land_filter.clone(),
-            })
-        }
+        ManaProduction::AnyProduceableBy {
+            measure,
+            land_filter,
+            ..
+        } => Some(ManaProduction::AnyProduceableBy {
+            count,
+            measure: *measure,
+            land_filter: land_filter.clone(),
+        }),
         ManaProduction::AnyInCommandersColorIdentity { contribution, .. } => {
             Some(ManaProduction::AnyInCommandersColorIdentity {
                 count,

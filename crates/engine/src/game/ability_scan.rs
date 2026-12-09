@@ -8757,7 +8757,6 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         | ManaProduction::AnyOneColor { count, .. }
         | ManaProduction::AnyCombination { count, .. }
         | ManaProduction::ChosenColor { count, .. }
-        | ManaProduction::OpponentLandColors { count }
         | ManaProduction::AnyInCommandersColorIdentity { count, .. } => {
             scan_quantity_expr(count, mode)
         }
@@ -8808,7 +8807,15 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
             FilterReadContext::LiveBoardCensus,
             mode,
         )),
-        ManaProduction::AnyTypeProduceableBy { count, land_filter } => Axes {
+        // CR 106.7: a could-produce clause of either measure reads the mana
+        // abilities of the lands its filter surveys. The Exotic Orchard class
+        // ("a land an opponent controls", formerly count-only) is a filtered
+        // board read too, a conservative widening.
+        ManaProduction::AnyProduceableBy {
+            count,
+            measure: _,
+            land_filter,
+        } => Axes {
             event: false,
             sibling: SiblingReads::filtered(land_filter, CharacteristicKinds::ABILITIES, mode),
             projected: false,
@@ -10570,7 +10577,7 @@ mod tests {
     use crate::types::events::ActivatedAbilityKind;
     use crate::types::identifiers::{ExtraPhaseId, ObjectId};
     use crate::types::keywords::CostBearingKeywordKind;
-    use crate::types::mana::{ManaColor, ManaCost};
+    use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost};
     use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::StaticMode;
@@ -12689,6 +12696,36 @@ mod tests {
         assert!(scan_mana_production(&p, ScanMode::LoopFirewall)
             .sibling
             .is_read());
+    }
+
+    /// CR 106.7: a could-produce clause of either measure reads the mana
+    /// abilities of the lands its filter surveys, so it declares its own
+    /// sibling read — Exotic Orchard's "a land an opponent controls" and Gond
+    /// Gate's "a Gate you control" alike. Revert-probe: bin the arm in the
+    /// COUNT-DRIVEN group (a fixed count reads nothing) ⇒ both flip.
+    #[test]
+    fn could_produce_clause_reads_its_surveyed_lands() {
+        for land_filter in [
+            TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent)),
+            TargetFilter::Typed(
+                TypedFilter::new(crate::types::ability::TypeFilter::Subtype(
+                    "Gate".to_string(),
+                ))
+                .controller(ControllerRef::You),
+            ),
+        ] {
+            let p = ManaProduction::AnyProduceableBy {
+                count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Colors,
+                land_filter,
+            };
+            assert!(
+                scan_mana_production(&p, ScanMode::LoopFirewall)
+                    .sibling
+                    .is_read(),
+                "{p:?}"
+            );
+        }
     }
 
     /// `TriggerEventManaType` reads the triggering event (event axis).

@@ -758,8 +758,7 @@ fn manual_selection_for_option(
             ManaProduction::AnyOneColor { count, .. }
             | ManaProduction::AnyCombination { count, .. }
             | ManaProduction::AnyOneColorAmongPermanents { count, .. }
-            | ManaProduction::OpponentLandColors { count }
-            | ManaProduction::AnyTypeProduceableBy { count, .. }
+            | ManaProduction::AnyProduceableBy { count, .. }
             | ManaProduction::AnyCombinationOfObjectColors { count, .. }
             | ManaProduction::AnyInCommandersColorIdentity { count, .. } => Some(count),
             ManaProduction::ChoiceAmongExiledColors { .. } => {
@@ -2529,29 +2528,22 @@ pub fn display_land_mana_pips(
                     }
                 }
             }
-            // CR 106.7: Dynamically computed from opponent lands.
-            ManaProduction::OpponentLandColors { .. } => {
-                let colors: Vec<ManaColor> = could_produce::census(
+            // CR 106.7 + CR 106.1b / CR 105.1: surface the clause's option set
+            // (Reflecting Pool class: the full type union, Colorless included;
+            // Exotic Orchard / Gond Gate class: colors only) as a per-unit
+            // choice. The colored options emit one `OneOfColors` pip; a
+            // Colorless option emits a separate `Colorless` pip so the frame
+            // faithfully shows the full option set. A cost-referent form ("the
+            // sacrificed land") has no referent until activation, so it shows
+            // no pips.
+            ManaProduction::AnyProduceableBy {
+                measure,
+                land_filter,
+                ..
+            } => {
+                let types = could_produce::options_for_clause(
                     state,
-                    could_produce::CouldProducePopulation::OpponentLands { controller },
-                    could_produce::CouldProduceMeasure::Colors,
-                )
-                .into_iter()
-                .filter_map(mana_type_to_color)
-                .collect();
-                if !colors.is_empty() {
-                    push(&mut pips, ManaPip::OneOfColors(colors));
-                }
-            }
-            // CR 106.7 + CR 106.1b: Reflecting Pool class — surface the full
-            // type union (including Colorless) as a per-unit choice. Each
-            // colored type emits a `Color` pip; a Colorless contribution emits
-            // a separate `Colorless` pip so the frame faithfully shows the
-            // full option set. A cost-referent form ("the sacrificed land") has
-            // no referent until activation, so it shows no pips.
-            ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
-                let types = could_produce::types_for_clause(
-                    state,
+                    *measure,
                     land_filter,
                     controller,
                     object_id,
@@ -3432,8 +3424,9 @@ fn usable_mana_ability_net(
     // produce mana, and nothing otherwise (CR 106.5). The resolver
     // alone would answer zero, because the referent is bound only
     // when the cost is paid.
-    let gross = if let ManaProduction::AnyTypeProduceableBy {
+    let gross = if let ManaProduction::AnyProduceableBy {
         count,
+        measure,
         land_filter: TargetFilter::CostPaidObject,
     } = produced
     {
@@ -3444,7 +3437,7 @@ fn usable_mana_ability_net(
                 source: object_id,
                 ability,
             },
-            could_produce::CouldProduceMeasure::Types,
+            *measure,
         );
         if options.is_empty() {
             0
@@ -3679,8 +3672,7 @@ pub(crate) fn single_color_production_count(produced: &ManaProduction) -> Option
     match produced {
         ManaProduction::AnyOneColor { count, .. }
         | ManaProduction::AnyOneColorAmongPermanents { count, .. }
-        | ManaProduction::OpponentLandColors { count }
-        | ManaProduction::AnyTypeProduceableBy { count, .. }
+        | ManaProduction::AnyProduceableBy { count, .. }
         | ManaProduction::AnyInCommandersColorIdentity { count, .. } => Some(count),
         ManaProduction::Fixed { .. }
         | ManaProduction::Colorless { .. }
@@ -3805,8 +3797,9 @@ fn profile_kind_from_production(
         // the cost's legal choices (KCI precedent: the estimator, not the gate,
         // is cost-aware). The count is read from the expression because the
         // resolver yields no types for an unbound referent.
-        ManaProduction::AnyTypeProduceableBy {
+        ManaProduction::AnyProduceableBy {
             count,
+            measure,
             land_filter: TargetFilter::CostPaidObject,
         } => {
             let options = could_produce::census(
@@ -3816,7 +3809,7 @@ fn profile_kind_from_production(
                     source: object_id,
                     ability,
                 },
-                could_produce::CouldProduceMeasure::Types,
+                *measure,
             );
             if options.is_empty() {
                 return None;
@@ -3827,8 +3820,7 @@ fn profile_kind_from_production(
                 options,
             ))
         }
-        ManaProduction::OpponentLandColors { .. }
-        | ManaProduction::AnyTypeProduceableBy { .. }
+        ManaProduction::AnyProduceableBy { .. }
         | ManaProduction::ChoiceAmongExiledColors { .. }
         | ManaProduction::AnyInCommandersColorIdentity { .. }
         | ManaProduction::AnyOneColorAmongPermanents { .. } => {
@@ -5070,21 +5062,25 @@ pub(crate) fn mana_options_from_production(
                 .into_iter()
                 .collect()
         }
-        // CR 106.7 + CR 105.1: the colors opponent-controlled lands could
-        // produce (Exotic Orchard class — never colorless).
-        ManaProduction::OpponentLandColors { .. } => could_produce::census(
+        // CR 106.7 + CR 106.1b / CR 105.1: what lands matching `land_filter`
+        // could produce, projected by the clause's measure — the full type set
+        // incl. Colorless (Reflecting Pool class), or the colors only (Exotic
+        // Orchard / Gond Gate class). This enumeration has no resolving
+        // ability, so a cost-referent form ("the sacrificed land") has no
+        // pre-activation option set and contributes nothing, like
+        // `AnyCombinationOfObjectColors` below.
+        ManaProduction::AnyProduceableBy {
+            measure,
+            land_filter,
+            ..
+        } => could_produce::options_for_clause(
             state,
-            could_produce::CouldProducePopulation::OpponentLands { controller },
-            could_produce::CouldProduceMeasure::Colors,
+            *measure,
+            land_filter,
+            controller,
+            object_id,
+            None,
         ),
-        // CR 106.7 + CR 106.1b: the full type set (incl. Colorless) lands
-        // matching `land_filter` could produce (Reflecting Pool class). This
-        // enumeration has no resolving ability, so a cost-referent form ("the
-        // sacrificed land") has no pre-activation option set and contributes
-        // nothing, like `AnyCombinationOfObjectColors` below.
-        ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
-            could_produce::types_for_clause(state, land_filter, controller, object_id, None)
-        }
         // CR 605.1a + CR 406.1 + CR 610.3: Compute colors dynamically from cards
         // exiled-with this source via `state.exile_links` (Pit of Offerings).
         ManaProduction::ChoiceAmongExiledColors { source } => {
@@ -5508,6 +5504,7 @@ mod tests {
         QuantityExpr, SacrificeCost,
     };
     use crate::types::identifiers::CardId;
+    use crate::types::mana::CouldProduceMeasure;
 
     /// CR 106.12a + CR 608.2d: fail at the actual expansion site before an
     /// obsolete ordered-choice product can allocate millions of source rows.
@@ -5931,11 +5928,15 @@ mod tests {
         });
         assert_eq!(command_tower, vec![ManaPip::AnyInCommandersIdentity]);
 
-        // CR 106.7: OpponentLandColors with no opponent lands contributes
-        // nothing; the variant is covered (no panic) and yields an empty pip
-        // list.
-        let exotic_orchard = pips_for_production(ManaProduction::OpponentLandColors {
+        // CR 106.7: Exotic Orchard's colors clause with no opponent lands
+        // contributes nothing; the variant is covered (no panic) and yields an
+        // empty pip list.
+        let exotic_orchard = pips_for_production(ManaProduction::AnyProduceableBy {
             count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Colors,
+            land_filter: TargetFilter::Typed(
+                TypedFilter::land().controller(ControllerRef::Opponent),
+            ),
         });
         assert!(exotic_orchard.is_empty());
 
@@ -5958,10 +5959,14 @@ mod tests {
         let opponent_land_colors = |state: &GameState| {
             could_produce::census(
                 state,
-                could_produce::CouldProducePopulation::OpponentLands {
+                could_produce::CouldProducePopulation::Matching {
+                    land_filter: &TargetFilter::Typed(
+                        TypedFilter::land().controller(ControllerRef::Opponent),
+                    ),
                     controller: PlayerId(0),
+                    source: ObjectId(9999),
                 },
-                could_produce::CouldProduceMeasure::Colors,
+                CouldProduceMeasure::Colors,
             )
         };
 

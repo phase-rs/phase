@@ -53,7 +53,7 @@ use crate::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::ActivatedAbilityKind;
 use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, ProtectionTarget};
-use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
+use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
@@ -2742,13 +2742,18 @@ fn fmt_mana_production(mp: &ManaProduction) -> String {
         ManaProduction::NotedType { count } => {
             format!("{} of noted type", fmt_quantity(count))
         }
-        ManaProduction::OpponentLandColors { count } => {
-            format!("{} of opponent land colors", fmt_quantity(count))
-        }
-        ManaProduction::AnyTypeProduceableBy { count, land_filter } => {
+        ManaProduction::AnyProduceableBy {
+            count,
+            measure,
+            land_filter,
+        } => {
             format!(
-                "{} of any type {} could produce",
+                "{} of any {} {} could produce",
                 fmt_quantity(count),
+                match measure {
+                    CouldProduceMeasure::Types => "type",
+                    CouldProduceMeasure::Colors => "color",
+                },
                 fmt_target(land_filter)
             )
         }
