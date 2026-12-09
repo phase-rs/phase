@@ -5603,6 +5603,9 @@ pub enum CastingPermission {
         /// `grant_permission::resolve`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_id: Option<ObjectId>,
+        /// Display name captured when the grant is created, for sources that leave the game.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_name: Option<String>,
         /// Controller of the ability that exiled this card and attached this
         /// permission. Evelyn-class statics use this as provenance, then find
         /// a currently-live static permission source at play/cast time.

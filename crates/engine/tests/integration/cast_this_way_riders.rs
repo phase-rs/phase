@@ -8,6 +8,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -356,11 +357,8 @@ struct BriefingGame {
     ark: Option<ObjectId>,
 }
 
-fn mission_briefing_grant(plain_grant: bool) -> BriefingGame {
-    use engine::types::game_state::CastPaymentMode;
-
+fn mission_briefing_setup(mut scenario: GameScenario, plain_grant: bool) -> BriefingGame {
     let db = fixture();
-    let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     seed_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Blue]);
     let briefing = scenario.add_real_card(P0, "Mission Briefing", Zone::Hand, db);
@@ -402,35 +400,8 @@ fn mission_briefing_grant(plain_grant: bool) -> BriefingGame {
         assert_eq!(runner.state().objects[&jab].zone, Zone::Graveyard);
         assert_eq!(runner.state().objects[&jab].casting_permissions.len(), 1);
     }
-    announce_spell(&mut runner, briefing, CastPaymentMode::Auto).expect("cast Mission Briefing");
-    runner.advance_until_stack_empty();
-    let WaitingFor::SurveilChoice { cards, .. } = &runner.state().waiting_for else {
-        panic!(
-            "Mission Briefing did not reach surveil: {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(cards.len(), 2);
-    assert!(cards.contains(&first));
-    assert!(cards.contains(&second));
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![first, second],
-        })
-        .expect("keep both cards on top");
-    let WaitingFor::ChooseFromZoneChoice { cards, .. } = &runner.state().waiting_for else {
-        panic!(
-            "Mission Briefing did not offer the graveyard choice: {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert!(cards.contains(&jab));
-    runner
-        .act(GameAction::SelectCards { cards: vec![jab] })
-        .expect("choose Flame Jab");
-    runner.advance_until_stack_empty();
-    assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&briefing].zone, Zone::Graveyard);
+    assert_eq!(runner.state().library_of(P0).front(), Some(&first));
+    assert_eq!(runner.state().library_of(P0).get(1), Some(&second));
     BriefingGame {
         runner,
         jab,
@@ -441,6 +412,91 @@ fn mission_briefing_grant(plain_grant: bool) -> BriefingGame {
         briefing,
         ark,
     }
+}
+
+fn choose_briefing_card(runner: &mut GameRunner, card: ObjectId) {
+    let WaitingFor::SurveilChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Mission Briefing did not reach surveil: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2);
+    let cards = cards.clone();
+    runner
+        .act(GameAction::SelectCards { cards })
+        .expect("keep both cards on top");
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Mission Briefing did not offer the graveyard choice: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(cards.contains(&card));
+    runner
+        .act(GameAction::SelectCards { cards: vec![card] })
+        .expect("choose the card to grant");
+}
+
+fn mission_briefing_grant(plain_grant: bool) -> BriefingGame {
+    let mut game = mission_briefing_setup(GameScenario::new(), plain_grant);
+    announce_spell(&mut game.runner, game.briefing, Default::default())
+        .expect("cast Mission Briefing");
+    game.runner.advance_until_stack_empty();
+    choose_briefing_card(&mut game.runner, game.jab);
+    game.runner.advance_until_stack_empty();
+    assert!(game.runner.state().stack.is_empty());
+    assert_eq!(
+        game.runner.state().objects[&game.briefing].zone,
+        Zone::Graveyard
+    );
+    game
+}
+
+fn mission_briefing_with_twincast() -> (BriefingGame, ObjectId) {
+    let mut scenario = GameScenario::new();
+    seed_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Blue]);
+    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, fixture());
+    let game = mission_briefing_setup(scenario, false);
+    (game, twincast)
+}
+
+fn resolve_top_spell(runner: &mut GameRunner, spell: ObjectId) -> Vec<GameEvent> {
+    assert_eq!(
+        runner.state().stack.back().map(|entry| entry.id),
+        Some(spell)
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    runner.pass_holding_team().expect("first pass");
+    assert_eq!(
+        runner.state().stack.back().map(|entry| entry.id),
+        Some(spell)
+    );
+    runner.pass_holding_team().expect("second pass")
+}
+
+fn twincast_copy(runner: &mut GameRunner, twincast: ObjectId, original: ObjectId) -> ObjectId {
+    let _ = runner.cast(twincast).target_object(original).commit();
+    resolve_top_spell(runner, twincast)
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::SpellCopied {
+                object_id,
+                original_id,
+                ..
+            } if *original_id == original => Some(*object_id),
+            _ => None,
+        })
+        .expect("Twincast copied the intended spell")
 }
 
 enum JabRoute {
@@ -615,6 +671,139 @@ fn elected_rider_survives_saving_during_mana_payment() {
 }
 
 #[test]
+fn committed_graveyard_redirect_survives_card_database_restore() {
+    use engine::game::printed_cards::{
+        rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+    };
+    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+
+    let mut game = mission_briefing_grant(false);
+    elect_flame_jab(&mut game, JabRoute::Briefing, false);
+    assert_eq!(game.runner.state().objects[&game.jab].zone, Zone::Stack);
+    assert!(matches!(
+        game.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
+    let save = serde_json::to_vec(&PersistedGameState::capture(game.runner.state().clone()))
+        .expect("save the committed Flame Jab");
+    let saved: PersistedGameState = serde_json::from_slice(&save).expect("decode the save");
+    let restored = saved
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("admit the save")
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                fixture(),
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+        .expect("restore the game with the printed card database");
+
+    let mut runner = GameRunner::from_state(restored);
+    assert_eq!(runner.state().objects[&game.jab].zone, Zone::Stack);
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.life(P1), 19);
+    // CR 400.7h + CR 608.2n: Mission Briefing finds the committed spell and redirects its move.
+    assert_eq!(runner.state().objects[&game.jab].zone, Zone::Exile);
+}
+
+#[test]
+fn twincast_copy_of_granted_flame_jab_goes_to_graveyard() {
+    let (mut game, twincast) = mission_briefing_with_twincast();
+    announce_spell(&mut game.runner, game.briefing, Default::default())
+        .expect("cast Mission Briefing");
+    resolve_top_spell(&mut game.runner, game.briefing);
+    choose_briefing_card(&mut game.runner, game.jab);
+    elect_flame_jab(&mut game, JabRoute::Briefing, false);
+
+    let copy = twincast_copy(&mut game.runner, twincast, game.jab);
+    assert!(matches!(
+        game.runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, copy_id, .. } if copy_id == copy
+    ));
+    game.runner
+        .act(GameAction::KeepAllCopyTargets)
+        .expect("keep Flame Jab's target");
+
+    // CR 707.2 + CR 707.10: the copy never acquired the original's cast-grant redirect.
+    let events = resolve_top_spell(&mut game.runner, copy);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. }
+                if *object_id == copy
+        )),
+        "Flame Jab copy must move to the graveyard: {events:?}"
+    );
+    // CR 704.5e: the copy ceases to exist off the stack.
+    assert!(!game.runner.state().objects.contains_key(&copy));
+    assert_eq!(game.runner.state().objects[&game.jab].zone, Zone::Stack);
+    assert_eq!(game.runner.life(P1), 19);
+
+    // CR 400.7h: the spell that was cast using Mission Briefing still has its redirect.
+    let events = resolve_top_spell(&mut game.runner, game.jab);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+            if *object_id == game.jab
+    )));
+    assert_eq!(game.runner.state().objects[&game.jab].zone, Zone::Exile);
+    assert_eq!(game.runner.life(P1), 18);
+    assert!(game.runner.state().stack.is_empty());
+    assert!(matches!(
+        game.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn twincast_copy_of_mission_briefing_leaves_named_cast_option() {
+    let (mut game, twincast) = mission_briefing_with_twincast();
+    announce_spell(&mut game.runner, game.briefing, Default::default())
+        .expect("cast Mission Briefing");
+    let copy = twincast_copy(&mut game.runner, twincast, game.briefing);
+
+    resolve_top_spell(&mut game.runner, copy);
+    choose_briefing_card(&mut game.runner, game.jab);
+    // CR 704.5e: the granting copy ceases to exist off the stack.
+    assert!(!game.runner.state().objects.contains_key(&copy));
+    resolve_top_spell(&mut game.runner, game.briefing);
+    choose_briefing_card(&mut game.runner, twincast);
+    assert!(game.runner.state().stack.is_empty());
+
+    announce_spell(&mut game.runner, game.jab, Default::default()).expect("announce Flame Jab");
+    let WaitingFor::CastingVariantChoice {
+        player: P0,
+        options,
+        ..
+    } = &game.runner.state().waiting_for
+    else {
+        panic!(
+            "expected the grant and Retrace: {:?}",
+            game.runner.state().waiting_for
+        );
+    };
+    assert!(options
+        .iter()
+        .any(|option| { option.variant == engine::types::game_state::CastingVariant::Retrace }));
+    let grant = options
+        .iter()
+        .find(|option| option.casting_permission_source == Some(copy))
+        .expect("the copy's grant remains available");
+    assert_eq!(
+        grant.casting_permission_source_name.as_deref(),
+        Some("Mission Briefing")
+    );
+}
+
+#[test]
 fn mission_briefing_replacement_is_stack_only_and_retires() {
     let mut game = mission_briefing_grant(false);
     elect_flame_jab(&mut game, JabRoute::Briefing, false);
@@ -719,6 +908,13 @@ fn loads_and_retires_a_legacy_committed_gearhulk_rider() {
         .unwrap()
         .replacement_definitions[0]
         .purpose = None;
+    let rider = &mut runner
+        .state_mut()
+        .objects
+        .get_mut(&bolt)
+        .unwrap()
+        .replacement_definitions[0];
+    rider.origin = engine::types::ability::DefinitionOrigin::Characteristic;
     let save = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
         .expect("save the committed cast");
     assert!(!save.contains("\"purpose\""));
@@ -727,7 +923,11 @@ fn loads_and_retires_a_legacy_committed_gearhulk_rider() {
     let card = &runner.state().objects[&bolt];
     assert_eq!(card.zone, Zone::Stack);
     assert_eq!(card.replacement_definitions.len(), 1);
-    assert_eq!(card.replacement_definitions[0].purpose, None);
+    assert_eq!(
+        card.replacement_definitions[0].purpose,
+        Some(engine::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect)
+    );
+    assert!(card.replacement_definitions[0].is_resolution_installed());
     remand_gearhulk_bolt_and_recast(&mut runner, bolt, remand);
 }
 

@@ -178,6 +178,11 @@ pub fn resolve(
         }
     };
 
+    let granting_name = state
+        .objects
+        .get(&ability.source_id)
+        .filter(|source| source.zone.is_public() && !source.face_down)
+        .map(|source| source.name.clone());
     // CR 611.2b: set when a host-bound lifetime was attached below.
     let mut needs_lifetime_check = false;
     for obj_id in target_ids {
@@ -219,6 +224,7 @@ pub fn resolve(
         if let CastingPermission::PlayFromExile {
             granted_to,
             source_id,
+            source_name,
             exiled_by_ability_controller,
             single_use,
             single_use_group,
@@ -227,6 +233,7 @@ pub fn resolve(
         {
             *granted_to = granted_to_pid;
             *source_id = Some(ability.source_id);
+            source_name.clone_from(&granting_name);
             *exiled_by_ability_controller = Some(ability.controller);
             if *single_use {
                 *single_use_group = tracked_set_group;
@@ -422,6 +429,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -490,6 +498,7 @@ mod tests {
             granted_to: PlayerId(0),
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: Some(source),
+            source_name: None,
             exiled_by_ability_controller: Some(PlayerId(0)),
             mana_spend_permission: None,
             card_filter: None,
@@ -575,6 +584,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -803,6 +813,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -865,6 +876,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -940,6 +952,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -1027,6 +1040,7 @@ mod tests {
             granted_to,
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -1110,6 +1124,7 @@ mod tests {
             granted_to: PlayerId(1),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: Some(PlayerId(0)),
             mana_spend_permission: None,
             card_filter: None,
@@ -1179,6 +1194,7 @@ mod tests {
             granted_to: PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -1221,6 +1237,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -1296,6 +1313,7 @@ mod tests {
                 granted_to: PlayerId(0),
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -1344,6 +1362,7 @@ mod tests {
                 granted_to: PlayerId(0),
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -1407,6 +1426,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                     card_filter: None,
@@ -1462,6 +1482,7 @@ mod tests {
                 granted_to: PlayerId(0),
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: Some(
                     crate::types::ability::ManaSpendPermission::AnyTypeOrColor,

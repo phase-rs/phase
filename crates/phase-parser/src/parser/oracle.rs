@@ -3396,6 +3396,7 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                     duration: _,
                     granted_to: _,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     // CR 609.4b: a spend permission scopes only how a spell
                     // cast this way is paid (Elder Brain); a land play pays

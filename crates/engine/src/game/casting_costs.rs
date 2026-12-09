@@ -19558,7 +19558,7 @@ pub(crate) fn apply_spell_graveyard_replacement_rider(
         });
         let mut replacement = spell_graveyard_replacement_def(dest);
         replacement.source_object = Some(cast_object);
-        obj.replacement_definitions.push(replacement);
+        obj.install_resolution_replacement(replacement);
     }
 }
 
@@ -19585,6 +19585,43 @@ pub(super) fn withdraw_legacy_spell_graveyard_replacement(state: &mut GameState,
         obj.replacement_definitions.retain(|replacement| {
             replacement.source_object.is_some() || !is_spell_graveyard_replacement(replacement)
         });
+    }
+}
+
+/// CR 400.7h: upgrade an older committed cast's live redirect before any
+/// restore step refreshes the spell's printed characteristics.
+pub(crate) fn restore_legacy_spell_graveyard_replacements(state: &mut GameState) {
+    use crate::types::ability::ReplacementPurpose;
+
+    for entry in state.stack.iter().chain(state.resolving_stack_entry.iter()) {
+        if !matches!(entry.kind, StackEntryKind::Spell { .. }) {
+            continue;
+        }
+        let Some(obj) = state
+            .objects
+            .get_mut(&entry.id)
+            .filter(|obj| obj.zone == Zone::Stack)
+        else {
+            continue;
+        };
+        let Some(mut rider) = obj
+            .replacement_definitions
+            .iter_all()
+            .find(|replacement| {
+                !replacement.is_resolution_installed()
+                    && replacement.active_zones.as_slice() == [Zone::Stack]
+                    && replacement.source_object.is_none_or(|host| host == obj.id)
+                    && is_spell_graveyard_replacement(replacement)
+            })
+            .cloned()
+        else {
+            continue;
+        };
+        obj.replacement_definitions
+            .retain(|replacement| replacement != &rider);
+        rider.purpose = Some(ReplacementPurpose::CastGrantedGraveyardRedirect);
+        rider.source_object = Some(obj.id);
+        obj.install_resolution_replacement(rider);
     }
 }
 

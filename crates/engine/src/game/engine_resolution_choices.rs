@@ -1980,6 +1980,7 @@ pub(crate) fn grant_search_found_permission_after_delivery(
                 granted_to: grant.grantee,
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: grant.mana_spend_permission,
                 card_filter: None,
@@ -15887,6 +15888,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission,
                     card_filter: None,
@@ -16476,6 +16478,7 @@ mod tests {
                     duration: Duration::Permanent,
                     granted_to: PlayerId(0),
                     source_id: Some(grant_source),
+                    source_name: None,
                     exiled_by_ability_controller: Some(PlayerId(0)),
                     mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                     ..
@@ -16959,6 +16962,7 @@ mod tests {
             state.objects[&found].casting_permissions.as_slice(),
             [CastingPermission::PlayFromExile {
                 granted_to: PlayerId(0),
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 ..
             }]
@@ -17443,6 +17447,7 @@ mod tests {
             [CastingPermission::PlayFromExile {
                 granted_to: PlayerId(0),
                 source_id: Some(source_id),
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 ..

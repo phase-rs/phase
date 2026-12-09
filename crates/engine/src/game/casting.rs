@@ -10212,6 +10212,14 @@ fn casting_variant_choice_option(
         )
         | None => None,
     };
+    let casting_permission_source_name = casting_permission_source
+        .and_then(|id| candidate.transformed_state.objects.get(&id))
+        .filter(|source| source.zone.is_public() && !source.face_down)
+        .map(|source| source.name.clone())
+        .or_else(|| match object_permission {
+            Some(CastingPermission::PlayFromExile { source_name, .. }) => source_name.clone(),
+            _ => None,
+        });
     let residual = residual.or_else(|| {
         casting_permission_index.and_then(|index| {
             casting_costs::elected_cast_alternative_ability_cost(
@@ -10243,6 +10251,7 @@ fn casting_variant_choice_option(
         library_permission,
         casting_permission_index,
         casting_permission_source,
+        casting_permission_source_name,
         alternative_cost_keyword: candidate.prepared.alternative_cost_keyword.clone(),
     })
 }
@@ -44502,6 +44511,7 @@ mod dandan_read_sweep_tests {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -44647,6 +44657,7 @@ mod selected_impulse_authority_tests {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,

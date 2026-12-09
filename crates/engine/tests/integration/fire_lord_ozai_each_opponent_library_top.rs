@@ -494,6 +494,7 @@ fn paid_play_from_exile_sibling() -> CastingPermission {
         mode: CardPlayMode::Play,
         frequency: CastFrequency::Unlimited,
         source_id: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,

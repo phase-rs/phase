@@ -99,9 +99,7 @@ function CastingVariantContent({
               candidate.type === "ChooseCastingVariant" && candidate.data.index === index,
           );
           if (!action) return null;
-          const grantName = option.casting_permission_source == null
-            ? undefined
-            : objects?.[option.casting_permission_source]?.name;
+          const grantName = option.casting_permission_source_name;
           return <button
             key={`${option.variant.type}-${index}`}
             onClick={() => dispatch(action)}

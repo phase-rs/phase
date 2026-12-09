@@ -387,6 +387,7 @@ fn stage_lara_class_grant(runner: &mut GameRunner, id: ObjectId) {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,

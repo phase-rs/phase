@@ -1468,6 +1468,7 @@ export interface CastingVariantChoiceOption {
   /** The exact object-attached grant elected by this option. */
   casting_permission_index?: number | null;
   casting_permission_source?: ObjectId | null;
+  casting_permission_source_name?: string | null;
   /**
    * CR 113.2c + CR 601.2b: the keyword instance whose alternative cost this
    * option pays (Deep Analysis' printed flashback or Lier's granted one).

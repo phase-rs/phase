@@ -3090,6 +3090,7 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             mode: _,
             frequency,
             source_id: _,
+            source_name: _,
             exiled_by_ability_controller: _,
             mana_spend_permission: _,
             card_filter,

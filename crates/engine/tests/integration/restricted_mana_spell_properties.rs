@@ -255,6 +255,7 @@ fn jeweled_lotus_commander_gate_rejects_non_commander_and_foreign_commander() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: Some(P0),
                 mana_spend_permission: None,
                 card_filter: None,
