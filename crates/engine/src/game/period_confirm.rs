@@ -430,7 +430,7 @@ pub(crate) struct ShortenRun {
     pub(crate) seat: PlayerId,
     /// Per place decided: true when the take there left `seat` no game choice other than passing.
     pub(crate) refused: std::collections::BTreeMap<u32, bool>,
-    /// The applied stretches whose inner places are not all decided.
+    /// The stretches a forward performance applied in closed form.
     pub(crate) stretches: Vec<Stretch>,
     pub(crate) next: RunNext,
 }

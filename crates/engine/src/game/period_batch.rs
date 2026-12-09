@@ -14,7 +14,7 @@ use crate::analysis::repetition_delta::{
 };
 use crate::analysis::resource::{AnnouncedLead, PredictedDeparture};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
-use crate::game::extremum::record_extremum_reads;
+use crate::game::extremum::{record_extremum_reads, without_extremum_reads};
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{
     departure_charge, library_ids, seats, Charge, Count, CycleEnd, Repetition,
@@ -646,13 +646,21 @@ impl Performing<'_, '_> {
         };
         self.charges = [self.charges[1], charge];
         let more = self.count.note(before, state, &self.last, charge);
-        if let (Some(observe), true) = (self.observe.as_deref_mut(), self.last.performed()) {
-            self.reads = observe(Reached::Performed {
+        if self.last.performed() {
+            self.show(Reached::Performed {
                 place: index + 1,
                 state,
             });
         }
         more
+    }
+
+    /// Shows the consumer `reached`, noting what it reads from the rest.
+    fn show(&mut self, reached: Reached<'_>) {
+        if let Some(observe) = self.observe.as_deref_mut() {
+            // CR 608.2h: only a repetition's own extremum reads refuse its window.
+            self.reads = without_extremum_reads(|| observe(reached));
+        }
     }
 
     /// CR 401.2: the measured segment's charge rate, from its last two performed repetitions.
@@ -677,8 +685,8 @@ impl Performing<'_, '_> {
     fn applied(&mut self, k: u32, start: Option<GameState>, orders: usize, state: &GameState) {
         let from = self.count.repetitions;
         self.count.repetitions += k;
-        if let (Some(observe), Some(start)) = (self.observe.as_deref_mut(), start) {
-            self.reads = observe(Reached::Applied {
+        if let Some(start) = start {
+            self.show(Reached::Applied {
                 from,
                 start: Box::new(start),
                 orders,
@@ -942,12 +950,10 @@ pub(crate) fn perform_observed<'p>(
             {
                 let from = run.count.repetitions;
                 run.count.repetitions += rest;
-                if let Some(observe) = run.observe.as_deref_mut() {
-                    observe(Reached::Counted {
-                        from,
-                        to: from + rest,
-                    });
-                }
+                run.show(Reached::Counted {
+                    from,
+                    to: from + rest,
+                });
                 break;
             }
         }

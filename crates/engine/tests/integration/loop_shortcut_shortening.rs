@@ -1401,13 +1401,32 @@ fn mana_engine_window(
     count: u32,
     cards: &[&str],
 ) -> GameState {
+    mana_engine_window_with(db, count, cards, |_| {})
+}
+
+/// [`mana_engine_window`] over a board `prepare`d before the engine is driven.
+fn mana_engine_window_with(
+    db: &engine::database::card_db::CardDatabase,
+    count: u32,
+    cards: &[&str],
+    prepare: impl FnOnce(&mut GameState),
+) -> GameState {
     use crate::loop_shortcut_mana_engine as rig;
     let mut engine_rig = rig::setup(true, LoopDetectionMode::Interactive, db);
+    prepare(engine_rig.runner.state_mut());
     let mana = rig::mana_ability_index(engine_rig.runner.state(), engine_rig.basalt)
         .expect("Basalt publishes its mana ability");
     let untap = rig::untap_ability_index(engine_rig.runner.state(), engine_rig.basalt)
         .expect("Basalt publishes its untap ability");
     rig::drive_one_period(&mut engine_rig, mana, untap);
+    // CR 117.3b: on the responder's turn the untap's resolution gives it priority, and its pass
+    // reaches the offer.
+    if engine_rig.runner.state().active_player == PlayerId(1) {
+        engine_rig
+            .runner
+            .act(GameAction::PassPriority)
+            .expect("P1 passes");
+    }
     assert!(
         matches!(
             engine_rig.runner.state().waiting_for,
@@ -1840,6 +1859,36 @@ fn a_bare_seat_is_refused_by_the_count() {
     let db = crate::support::shared_card_db().expect("the integration card fixture loads");
     let window = mana_engine_window(db, 999, &[]);
     for (every, counts) in [(false, (2, 0)), (true, (998, 0))] {
+        let mut state = window.clone();
+        let (answered, performed) = shorten_counted(&mut state, 998, every);
+        assert!(
+            names_no_different_choice(&answered),
+            "every={every}: {answered:?}"
+        );
+        assert_eq!(performed, counts, "every={every}");
+    }
+}
+
+/// CR 608.2h + CR 732.2b: P1 holding a Forest and The Great Henge ("This spell costs {X} less to
+/// cast, where X is the greatest power among creatures you control.") in its own main phase reads
+/// a greatest wherever its castability is probed, but only a repetition's own reads refuse a
+/// measured window, so its Shorten at 998 of a declared 999 is refused as the Forest seat's is.
+#[test]
+fn a_place_probe_reading_a_greatest_leaves_the_run_batched() {
+    let db = crate::support::shared_card_db().expect("the integration card fixture loads");
+    let window = mana_engine_window_with(db, 999, &["Forest"], |state| {
+        state.active_player = PlayerId(1);
+        let face = db
+            .get_face_by_name("The Great Henge")
+            .expect("card in fixture");
+        let henge =
+            engine::game::deck_loading::create_object_from_card_face(state, face, PlayerId(1));
+        engine::game::zones::remove_from_zone(state, henge, Zone::Library, PlayerId(1));
+        engine::game::zones::add_to_zone(state, henge, Zone::Hand, PlayerId(1));
+        state.objects.get_mut(&henge).expect("created").zone = Zone::Hand;
+    });
+    assert_eq!(window.active_player, PlayerId(1), "reach: P1's turn");
+    for (every, counts) in [(false, (3, 995)), (true, (998, 0))] {
         let mut state = window.clone();
         let (answered, performed) = shorten_counted(&mut state, 998, every);
         assert!(
