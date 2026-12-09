@@ -21333,7 +21333,11 @@ mod tests {
         // Hostile: an "up to one target creature that player controls"
         // override declares its own optional target role (CR 601.2c). Its empty
         // declared list is authoritative and must not be widened to the
-        // parent's target.
+        // parent's target. The wording is synthetic. Divine Resilience ("instead
+        // any number of target creatures you control gain indestructible") is
+        // the nearest printed override that declares its own targets and can
+        // declare none; this fixture adds a parent reference ("that player")
+        // inside that declaration so the guard sees both at once.
         let mut declared_override = ResolvedAbility::new(
             Effect::Destroy {
                 target: TargetFilter::Typed(
