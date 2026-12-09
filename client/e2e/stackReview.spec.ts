@@ -1320,16 +1320,16 @@ for (const { label, viewport, scale, cardHeight } of [
 }
 
 test("third review F4: a tap in the top-left corner of a x2 row's name button reaches the button", async ({ page }) => {
-  const row = await castOptPair(page, { viewport: { width: 390, height: 740 } });
+  const row = await castOptPair(page, { viewport: { width: 390, height: 660 } });
   // Both engine-cast Opts are in this one row.
   await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
   const badge = row.getByTestId("stack-group-count");
   await expect(badge).toHaveText("\u00D72");
   const tag = row.getByTestId("stack-controller-name");
-  // The action rail's priority-mode control leaves the panel shorter than this
-  // row, so the pile scroller shows the pile's end (#11119) and the button can
-  // sit above the scroller's visible area: bring it into view first, as a
-  // player scrolling the pile would.
+  // This short screen leaves the panel shorter than the row, so the pile
+  // scroller shows the pile's end (#11119) and the button can sit above the
+  // scroller's visible area: bring it into view first, as a player scrolling
+  // the pile would.
   await expectReachableInPile(page, tag, { clippedAtStart: true });
   const tagBox = await rectangle(tag);
   const badgeRect = asRect(await rectangle(badge));
@@ -1700,14 +1700,10 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    // With the priority-mode control in the action rail the panel has less room,
-    // so the pile scroller shows the pile's end (#11119). Docked right, the rail
-    // takes the room and this controller starts clipped: scroll it into view as
-    // a player would. Docked left no rail shortens the panel, and the two 48px
-    // rows and their card fit this board whole: the controller is in view with
-    // nothing to scroll.
+    // With the mode buttons gone from the action rail, the two 48px rows and
+    // their card fit this board whole on either dock: the controller is in view.
     if (dock === "right") {
-      await expectReachableInPile(page, nextController, { clippedAtStart: true });
+      await expectReachableInPile(page, nextController, { clippedAtStart: false });
     } else {
       await expect(page.getByTestId("stack-pile-scroller")).toHaveCSS("overflow-y", "hidden");
       expect(await clippedByPile(nextController), "premise: the whole pile fits docked left").toBe(0);
@@ -2833,6 +2829,56 @@ test("sixth review F1: menu-anchored short stack keeps screen position across bo
   expect(Math.abs(dropped.y - start.y)).toBeLessThan(1);
   expect(await savedOffset()).toEqual(expectedDrop);
   await expectBoundedHeader(page);
+});
+
+test("the expanded stack's resize grip resizes without dragging the panel", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadBoard(page, { dock: "right", scale: 0.5, shockOnly: true, logPanelLastChoice: "closed" });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  const panel = page.getByTestId("stack-panel");
+  const widget = page.locator('[data-flex-zone="stackPanel"]');
+  const entry = page.locator('[data-stack-entry="2"]');
+  const grip = widget.getByRole("slider", { name: "Resize", exact: true });
+  await waitForStill(panel);
+  await hitTest(grip);
+  const saved = () => page.evaluate(() => {
+    const layout = JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout;
+    return { offset: layout.widgets.stackPanel as { dx: number; dy: number }, scale: layout.scales.stack as number };
+  });
+  const translation = () => widget.evaluate((element) => {
+    const { transform } = getComputedStyle(element);
+    const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    return { x: matrix.e, y: matrix.f };
+  });
+  const home = { offset: { dx: 0, dy: 0 }, translation: { x: 0, y: 0 } };
+  expect(await translation()).toEqual(home.translation);
+  expect(await saved()).toEqual({ offset: home.offset, scale: 0.5 });
+  const before = await rectangle(entry);
+
+  // The right-docked panel grips bottom left, so dragging left grows it, and a
+  // leftward reposition is within its bounds too.
+  const grab = await rectangle(grip);
+  const pointer = { x: grab.x + grab.width / 2, y: grab.y + grab.height / 2 };
+  await page.mouse.move(pointer.x, pointer.y);
+  await page.mouse.down();
+  await page.mouse.move(pointer.x - 90, pointer.y, { steps: 10 });
+  await waitForStill(panel);
+  // Held: the stack has grown, with no reposition drag and its ghost outline.
+  expect(await translation()).toEqual(home.translation);
+  await expect(widget.locator(":scope > [aria-hidden].border-dashed")).toHaveCount(0);
+  expect((await rectangle(entry)).width).toBeGreaterThan(before.width + 20);
+
+  await page.mouse.up();
+  await waitForStill(panel);
+  const after = await saved();
+  expect(after.scale).toBeGreaterThan(0.7);
+  expect(after.offset).toEqual(home.offset);
+  expect(await translation()).toEqual(home.translation);
 });
 
 // CR 117.1 + CR 117.4: Full Control is never auto-passed, so the player's own

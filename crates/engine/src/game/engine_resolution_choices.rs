@@ -10533,6 +10533,7 @@ pub(super) fn handle_resolution_choice(
                 &choice,
                 source.as_mut(),
                 persist_player,
+                None,
             );
             // CR 101.4 + CR 608.2d: additionally record a chosen NUMBER on the
             // player who chose it, so a later clause can read every player's
@@ -10717,7 +10718,7 @@ pub(super) fn handle_resolution_choice(
             // last-committed read) guesser-free. Only meaningful for a committed
             // number guess; propositions carry no downstream guessed-value read.
             if proposition_truth.is_none() {
-                effects::choose::bind_named_choice(state, &choice_type, &choice, None, None);
+                effects::choose::bind_named_choice(state, &choice_type, &choice, None, None, None);
             }
 
             // (d) Stamp the outcome across the stashed continuation chain so each

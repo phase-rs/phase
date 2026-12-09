@@ -1129,6 +1129,7 @@ pub(crate) fn identity_projection_for_viewer(
                 }),
         )
         .chain(state.stack.iter().map(|entry| entry.id))
+        .chain(state.resolving_stack_entry.iter().map(|entry| entry.id))
         .filter(|obj_id| {
             state
                 .objects
@@ -1140,15 +1141,27 @@ pub(crate) fn identity_projection_for_viewer(
         let Some(source) = state.objects.get(&obj_id) else {
             continue;
         };
+        // CR 601.2a + CR 708.5: while a cross-owner cast (e.g., from face-down exile
+        // via Gonti) is announced on the stack and paused during payment before
+        // `finalize_cast`, `source.controller` is still the card's owner while the
+        // live `StackEntry.controller` is the caster. Resolve face-down spell
+        // visibility from the stack entry's controller so the opponent owner cannot
+        // read their exiled card and the caster keeps visibility of their own spell.
+        let controller = state
+            .stack
+            .iter()
+            .chain(state.resolving_stack_entry.iter())
+            .find(|entry| entry.id == obj_id)
+            .map_or(source.controller, |entry| entry.controller);
         // CR 708.5: the controller always sees their own face-down
-        // permanents. A non-controller viewer may additionally see this
+        // permanents and spells. A non-controller viewer may additionally see this
         // face-down permanent if they control an active "you may look at
         // face-down [filter] any time" static (CR 708.5 exception) whose
         // affected filter matches this permanent.
         // CR 708.9: at the end of each game, all face-down permanents,
         // components of merged permanents, and spells are revealed to all players.
         let viewer_may_look = matches!(state.waiting_for, WaitingFor::GameOver { .. })
-            || can_view_private_for_player(source.controller)
+            || can_view_private_for_player(controller)
             || viewer_may_look_at_face_down(state, obj_id, &can_view_private_for_player);
         projections.insert(
             obj_id,
@@ -1214,6 +1227,7 @@ pub(crate) fn identity_projection_for_unseated_viewer(
         .iter()
         .chain(state.command_zone.iter())
         .chain(state.stack.iter().map(|entry| &entry.id))
+        .chain(state.resolving_stack_entry.iter().map(|entry| &entry.id))
     {
         if state
             .objects
@@ -2412,6 +2426,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         )
     {
         redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+        redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
     }
     // CR 708.5: an entry held across answers records the card under a face-down entrant, which
@@ -2420,6 +2435,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .union(&face_down_observed_ids)
         .copied()
         .collect();
+    // CR 708.5: mask the printed card_id carried by a face-down or hidden spell's stack entry.
+    for entry in filtered
+        .stack
+        .iter_mut()
+        .chain(filtered.resolving_stack_entry.iter_mut())
+    {
+        if held_entry_hidden_ids.contains(&entry.id) {
+            if let StackEntryKind::Spell { card_id, .. } = &mut entry.kind {
+                *card_id = CardId(0);
+            }
+        }
+    }
     for event in filtered
         .deferred_entry_events
         .iter_mut()
@@ -2600,7 +2627,21 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .iter()
         .cloned()
         .map(|mut record| {
-            if hidden_zone_change_ids.contains(&record.object_id) {
+            // CR 708.5 + CR 400.2 + CR 406.3: When an object is currently face down on the stack
+            // or battlefield (and hidden from this viewer), redact both its face-down transitions
+            // (other than public Graveyard returns such as Yedora) and any earlier same-turn
+            // hidden-origin transitions into Hand, Library, or Exile (such as a draw or Gonti's
+            // Library -> face-down Exile before the card is cast face down) so
+            // `zone_changes_this_turn` cannot retroactively reveal the face-down card's identity.
+            let face_down_hidden_transition = face_down_observed_ids.contains(&record.object_id)
+                && record.from_zone != Some(Zone::Graveyard)
+                && (record
+                    .trigger_source_context
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.face_down)
+                    || (matches!(record.from_zone, Some(Zone::Library | Zone::Hand))
+                        && matches!(record.to_zone, Zone::Hand | Zone::Library | Zone::Exile)));
+            if hidden_zone_change_ids.contains(&record.object_id) || face_down_hidden_transition {
                 redact_zone_change_record(&mut record);
             } else {
                 redact_public_zone_change_record(&mut record, &hidden_zone_change_ids);
@@ -2622,6 +2663,33 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         parked.held_triggers.clear();
     }
     redact_hidden_identity_side_tables(&mut filtered, &hidden_zone_change_ids);
+    // CR 708.5: a face-down spell that departed the stack (e.g., resolved onto the battlefield
+    // face down) still carries its printed card_id and back_face in `departed_stack_spells`.
+    // Prune only face-down incarnations of observed face-down objects without touching the map
+    // when nothing matches, preserving `im::HashMap` structural sharing.
+    for id in &face_down_observed_ids {
+        let has_face_down_incarnation =
+            filtered
+                .departed_stack_spells
+                .get(id)
+                .is_some_and(|incarnations| {
+                    incarnations
+                        .values()
+                        .any(|departed| departed.object.face_down)
+                });
+        if has_face_down_incarnation {
+            let remove_outer =
+                if let Some(incarnations) = filtered.departed_stack_spells.get_mut(id) {
+                    incarnations.retain(|_, departed| !departed.object.face_down);
+                    incarnations.is_empty()
+                } else {
+                    false
+                };
+            if remove_outer {
+                filtered.departed_stack_spells.remove(id);
+            }
+        }
+    }
 
     // Source-bound named choices carry complete source contexts in authoritative
     // state. The client needs only the exact public prompt projection, never its
@@ -4099,6 +4167,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .priority_passing_interrupted
         .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
+    // A reaction-aware Pass turn record is private to its seat and to the
+    // player who installed it (a controller, while it controls the seat).
+    filtered.pass_turn_shortcuts.retain(|seat, record| {
+        viewer.is_some_and(|viewer| *seat == viewer || record.installer == viewer)
+    });
     filtered
         .replacement_auto_choices
         .retain(|record| viewer == Some(record.key.player));
@@ -4131,14 +4204,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .outside_game_cards_brought_in
         .retain(|record| viewer.is_some_and(|viewer| record.player == viewer));
 
-    // CR 601.2 + CR 400.2: A spell being cast is on the stack and is public information —
-    // caster, targets, chosen X values, and pending mana payment are all visible to
-    // opponents. The old behavior of clearing `pending_cast` for non-casters was both
-    // rules-incorrect and inconsistent with the inline `pending_cast` fields embedded in
-    // `WaitingFor` variants (ChooseXValue, TargetSelection, etc.), which were already
-    // leaking through unfiltered. `PendingCast` itself carries only public data
-    // (object_id, card_id, ability, cost) — the card's identity is already visible via
-    // the stack object.
+    // CR 601.2 + CR 400.2 + CR 708.5: A spell being cast is on the stack and is public
+    // information — caster, targets, chosen X values, and pending mana payment are all
+    // visible to opponents. The old behavior of clearing `pending_cast` for non-casters
+    // was both rules-incorrect and inconsistent with the inline `pending_cast` fields
+    // embedded in `WaitingFor` variants (ChooseXValue, TargetSelection, etc.), which
+    // were already leaking through unfiltered. Paused face-down/hidden casts still mask
+    // `card_id` and `alternative_cost_keyword` in `redact_pending_cast_payment` below so
+    // an opponent or spectator cannot read the hidden card identity before completion.
 
     // CR 100.4: a sideboard is the group of additional cards a player may use to
     // modify their deck between games of a match, so the only moment a projection must
@@ -4324,22 +4397,25 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // face-down battlefield entrants.
     // The projected state also keeps cast causes independently of the event list.
     // Apply the same cast mask to retained events and rebuilt prompt copies.
-    let mut redact_cast = |event: &mut GameEvent| redact_spell_cast_event(event, state, viewer);
-    filtered.for_each_trigger_event_carrier_mut(&mut redact_cast);
+    let mut redact_retained_event = |event: &mut GameEvent| {
+        redact_spell_cast_event(event, state, viewer);
+        redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
+    };
+    filtered.for_each_trigger_event_carrier_mut(&mut redact_retained_event);
     for (_, entry) in filtered.departed_triggered_abilities.iter_mut() {
         if let StackEntryKind::TriggeredAbility {
             trigger_event: Some(event),
             ..
         } = &mut entry.kind
         {
-            redact_cast(event);
+            redact_retained_event(event);
         }
     }
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
             redact_ability_triggered_causes(event, &held_entry_hidden_ids);
-            redact_cast(event);
+            redact_retained_event(event);
         });
 
     redact_hidden_library_identity_carriers(&mut filtered, &hidden_library_ids);
@@ -4352,10 +4428,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     redact_waiting_for_payment(
         &mut filtered.waiting_for,
         &hidden_zone_change_ids,
+        &held_entry_hidden_ids,
         &face_down_observed_ids,
     );
     redact_mana_recipient_prompt_authority(&mut filtered);
-    redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids);
+    redact_paused_ability_payment(
+        &mut filtered,
+        &hidden_zone_change_ids,
+        &held_entry_hidden_ids,
+    );
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking
     // a hidden card's printed identity is not enough by itself: viewers keep
@@ -4681,6 +4762,7 @@ pub fn filter_events_for_viewer(
                 | GameEvent::CreatureExploited { record, .. } => record.departure_copy = None,
                 _ => {}
             }
+            redact_face_down_zone_change_event(&mut event, state, viewer, spectator);
             redact_spell_cast_event(&mut event, state, Some(viewer));
             event
         })
@@ -5160,6 +5242,80 @@ fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
     obj.base_printing = DisplayOnly::default();
 }
 
+/// CR 702.168b + CR 708.5 + CR 708.9: a face-down spell resolving onto the
+/// battlefield remains face down. Keep the public `Stack -> Battlefield` move
+/// event while redacting its `ZoneChangeRecord` (which carries
+/// `trigger_source_context.card_id` and printed identity) for viewers who may
+/// not look at the face-down object.
+fn redact_face_down_zone_change_event(
+    event: &mut GameEvent,
+    state: &GameState,
+    viewer: PlayerId,
+    spectator: bool,
+) {
+    if let GameEvent::ZoneChanged {
+        object_id,
+        from: Some(Zone::Stack),
+        to: Zone::Battlefield,
+        record,
+    } = event
+    {
+        let was_face_down = record
+            .trigger_source_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.face_down)
+            || state
+                .objects
+                .get(object_id)
+                .is_some_and(|obj| obj.face_down);
+        if was_face_down {
+            let controller = state
+                .objects
+                .get(object_id)
+                .map_or(record.arrival.controller, |obj| obj.controller);
+            let may_see = matches!(state.waiting_for, WaitingFor::GameOver { .. })
+                || (!spectator
+                    && (viewer_has_private_access_to_player(state, viewer, controller)
+                        || viewer_may_look_at_face_down(state, *object_id, &|p| {
+                            viewer_has_private_access_to_player(state, viewer, p)
+                        })));
+            if !may_see {
+                redact_zone_change_record(record);
+            }
+        }
+    }
+}
+
+/// CR 702.168b + CR 708.5: redact a retained face-down `Stack -> Battlefield`
+/// `ZoneChanged` event in state trigger carriers when this viewer observes the
+/// permanent face down.
+fn redact_observed_face_down_stack_to_battlefield_event(
+    event: &mut GameEvent,
+    face_down_observed_ids: &HashSet<ObjectId>,
+) {
+    match event {
+        GameEvent::ZoneChanged {
+            object_id,
+            from: Some(Zone::Stack),
+            to: Zone::Battlefield,
+            record,
+        } if face_down_observed_ids.contains(object_id)
+            && record
+                .trigger_source_context
+                .as_ref()
+                .is_some_and(|ctx| ctx.face_down) =>
+        {
+            redact_zone_change_record(record);
+        }
+        GameEvent::AbilityTriggered { causes, .. } => {
+            for cause in causes {
+                redact_observed_face_down_stack_to_battlefield_event(cause, face_down_observed_ids);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// CR 400.2 + CR 708.5: projected casts keep their public stack references.
 /// A viewer without private access cannot see the stable card ID or associated
 /// cast facts for a face-down spell. Spectators receive the same mask on all casts.
@@ -5188,6 +5344,28 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
                 *cast_mana_value = None;
                 *cast_mana_spent = None;
                 *cast_incarnation = None;
+            }
+        }
+        GameEvent::SpellCopied {
+            card_id,
+            controller,
+            object_id,
+            original_id,
+        } => {
+            if state
+                .objects
+                .get(original_id)
+                .is_some_and(|object| object.face_down)
+                || (!viewer.is_some_and(|viewer| {
+                    viewer_has_private_access_to_player(state, viewer, *controller)
+                }) && (viewer
+                    .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
+                    || state
+                        .objects
+                        .get(object_id)
+                        .is_some_and(|object| object.face_down)))
+            {
+                *card_id = CardId(0);
             }
         }
         GameEvent::LandPlayed { linked_exile, .. } => linked_exile.clear(),
@@ -5466,14 +5644,21 @@ fn ability_payment_names_hidden_source(
 }
 
 /// A paused cast keeps its spell ability; blank only its hidden-source payment entries and
-/// hidden linked-exile members' mana values. Its commit finalization is server authority.
+/// hidden linked-exile members' mana values, and mask `card_id` / `alternative_cost_keyword`
+/// when the cast object's identity is hidden from this viewer (CR 708.5). Its commit
+/// finalization is server authority.
 fn redact_pending_cast_payment(
     pending: &mut crate::types::game_state::PendingCast,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
+    if hidden_identity_ids.contains(&pending.object_id) {
+        pending.card_id = CardId(0);
+        pending.alternative_cost_keyword = None;
+    }
 }
 
 /// A paused mana ability keeps the ability it pays for in its resume cursors. Its
@@ -5609,13 +5794,14 @@ fn redact_mana_choice_context_payment(
 fn redact_waiting_for_payment(
     waiting_for: &mut WaitingFor,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
     face_down_ids: &HashSet<ObjectId>,
 ) {
     use crate::types::game_state::{CollectEvidenceResume, CostResume};
     // Every casting prompt that holds a `PendingCast` (including a `PayCost` spell resume
     // and a casting `CollectEvidenceChoice`); the match below covers only the rest.
     if let Some(pending) = waiting_for.pending_cast_mut() {
-        redact_pending_cast_payment(pending, hidden_ids);
+        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
     }
     match waiting_for {
         WaitingFor::UnlessPayment { pending_effect, .. }
@@ -5724,9 +5910,13 @@ fn redact_waiting_for_payment(
 /// CR 615.5). Only hidden-source payment entries are blanked and hidden linked-exile
 /// members' mana values zeroed, except that a `replacement_continuations` entry no shield
 /// names any more is blanked whole once it names a hidden object.
-fn redact_paused_ability_payment(state: &mut GameState, hidden_ids: &HashSet<ObjectId>) {
+fn redact_paused_ability_payment(
+    state: &mut GameState,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
+) {
     if let Some(pending) = state.pending_cast.as_deref_mut() {
-        redact_pending_cast_payment(pending, hidden_ids);
+        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
     }
     if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);
@@ -9993,6 +10183,47 @@ mod tests {
         assert!(spectator.priority_passing_interrupted.is_empty());
     }
 
+    /// The reaction-aware Pass turn record is visible to its seat and to the
+    /// player who installed it (a controller), and to nobody else.
+    #[test]
+    fn pass_turn_shortcut_is_visible_only_to_its_seat_and_installer() {
+        use crate::types::game_state::{AutoPassMode, PassTurnShortcut, TurnBoundary};
+
+        let record = |installer| PassTurnShortcut {
+            installer,
+            mode: AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+            consumed_step: None,
+            held_for: None,
+            passed_triggers: Vec::new(),
+            released_window: None,
+        };
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        // Seat 0 installed its own request; seat 1's request was installed by
+        // seat 2 (a controller).
+        state
+            .pass_turn_shortcuts
+            .insert(PlayerId(0), record(PlayerId(0)));
+        state
+            .pass_turn_shortcuts
+            .insert(PlayerId(1), record(PlayerId(2)));
+
+        let seats = |viewer: PlayerId| -> Vec<PlayerId> {
+            filter_state_for_viewer(&state, viewer)
+                .pass_turn_shortcuts
+                .keys()
+                .copied()
+                .collect()
+        };
+        assert_eq!(seats(PlayerId(0)), vec![PlayerId(0)]);
+        assert_eq!(seats(PlayerId(1)), vec![PlayerId(1)]);
+        assert_eq!(seats(PlayerId(2)), vec![PlayerId(1)]);
+        assert!(filter_state_for_unseated_viewer(&state)
+            .pass_turn_shortcuts
+            .is_empty());
+    }
+
     fn dummy_pending_cast(
         object_id: ObjectId,
         card_id: CardId,
@@ -10066,6 +10297,7 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: None,
         })
     }
 

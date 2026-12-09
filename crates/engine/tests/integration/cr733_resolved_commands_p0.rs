@@ -98,6 +98,21 @@ fn authority_matrix() -> Value {
                 "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
             ]
         }));
+    // The compressed P0 snapshot also predates the reaction-aware Pass turn
+    // record. Its writers are the direct auto-pass install (a player's own
+    // action) and the scrubs that end the request with it (cancel, finish, turn
+    // start, elimination, a deliberate action, a probe clear); the step and stop
+    // edits clear a consumed-stop marker. A player's pass, a new step and a
+    // land play maintain the kept window and the passed triggers. None is a
+    // rules-resolution effect.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "pass_turn_shortcuts",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written by a player's own SetAutoPass install or CancelAutoPass (which keeps the record for a held window, surviving deliberate actions) and otherwise cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change, and the action boundary marks the held entry when the seat starts a mana ability, which the seat's pass clears; a pass records the opposing trigger it passed, which a deliberate action from a priority window, a pass over a spell or ability, a land play or a new step forgets, and a cancel at a held window keeps the record for that window; no writer inside ability-cost, mana-ability or replacement resolution."
+        }));
     matrix
 }
 

@@ -628,7 +628,7 @@ pub(super) fn prepare_mana_ability_excluding(
             "Activated abilities of this permanent can't be activated (CR 602.5)".to_string(),
         ));
     }
-    if super::casting::is_blocked_by_cant_activate_during(state, player, ability_def) {
+    if super::casting::is_blocked_by_cant_activate_during(state, player, source_id, ability_def) {
         return Err(EngineError::ActionNotAllowed(
             "Activated abilities can't be activated at this time (CR 602.5)".to_string(),
         ));
@@ -1587,9 +1587,9 @@ fn begin_mana_ability_activation(
             "Activated abilities of this permanent can't be activated (CR 602.5)".to_string(),
         ));
     }
-    if super::casting::is_blocked_by_cant_activate_during(state, player, ability_def) {
+    if super::casting::is_blocked_by_cant_activate_during(state, player, source_id, ability_def) {
         return Err(EngineError::ActionNotAllowed(
-            "Activated abilities can't be activated during this turn (CR 602.5 + CR 117.1b)"
+            "Activated abilities can't be activated at this time (CR 602.5 + CR 117.1b)"
                 .to_string(),
         ));
     }
@@ -2674,9 +2674,9 @@ pub(crate) fn mana_ability_ready_without_simulation_gated(
     {
         return false;
     }
-    // CR 602.5 + CR 117.1b: CantActivateDuring blocks activation this turn.
+    // CR 602.5 + CR 117.1b: CantActivateDuring blocks activation during this turn/phase.
     if gates.has_cant_activate_during
-        && super::casting::is_blocked_by_cant_activate_during(state, player, ability_def)
+        && super::casting::is_blocked_by_cant_activate_during(state, player, source_id, ability_def)
     {
         return false;
     }

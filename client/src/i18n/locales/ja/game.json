@@ -238,6 +238,7 @@
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
     "pass": "ターンをパス",
+    "stopPassing": "自動パスを停止",
     "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、終了ステップまで自動的にパスします。ショートカット: Enter。",
     "autoPassing": "終了ステップまで自動パス中…",
     "resolvingStack": "スタック解決中…"
@@ -501,7 +502,8 @@
     "creaturesLeft_one": "残り{{count}}体のクリーチャー",
     "creaturesLeft_few": "残り{{count}}体のクリーチャー",
     "creaturesLeft_many": "残り{{count}}体のクリーチャー",
-    "creaturesLeft_other": "残り{{count}}体のクリーチャー"
+    "creaturesLeft_other": "残り{{count}}体のクリーチャー",
+    "surplus": "ライフ{{life}}、開始値より{{surplus}}多い"
   },
   "phaseStop": {
     "untapLabel": "アンタップ・ステップ",
@@ -3183,7 +3185,6 @@
     "more": "他に{{n}}件"
   },
   "priorityControl": {
-    "info": "各優先権モードの説明",
     "label": "優先権の設定",
     "FullControl": "フル操作",
     "Standard": "通常",
@@ -3194,6 +3195,24 @@
       "Standard": "行動できるときと、指定したステップで停止します。",
       "SkipLowUseWindows": "スタックが空なら、どのターンでもアップキープ、ドロー、終了ステップをパスします。使えるインスタントや能力があっても同様です。指定した停止位置は有効です。",
       "AutoPass": "優先権を得るたびにパスします。対戦相手の呪文や能力への応答も含みます。ゲームがあなたに求める選択でのみ止まり、設定を解除するまで続きます。"
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "バーの詳細",
+    "moreAria": "バーの詳細を表示"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "ターン1前",
+      "named": "{{player}}のターン",
+      "noOwner": "ターン継続中（アクティブ・プレイヤーなし）",
+      "teamNamed": "{{team}}のターン",
+      "theirs": "相手のターン",
+      "yourTeam": "あなたのチームのターン",
+      "yours": "あなたのターン"
+    },
+    "status": {
+      "openingHands": "初手"
     }
   }
 }

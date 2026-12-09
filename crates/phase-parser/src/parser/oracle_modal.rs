@@ -1416,12 +1416,50 @@ fn modal_relative_player_scope_for_trigger(trigger: &TriggerIr) -> Option<Contro
     }
 }
 
+const MODAL_WEIGHTED_BUDGET_EQUALS: &str = "ModalWeightedBudgetEquals";
+
+/// CR 700.2i: A pawprint modal spell chooses up to a specified total. A printed
+/// "{P} worth of modes equal to" instruction instead requires an exact total,
+/// which the fixed count fallback cannot represent.
+fn report_unsupported_pawprint_budget(header: &ModalHeaderAst, ctx: &mut ParseContext) {
+    use super::oracle_ir::diagnostic::OracleDiagnostic;
+
+    let lower = header.raw.to_lowercase();
+    let prefix = preceded(
+        opt(tag("you may ")),
+        tag::<_, _, OracleError<'_>>("choose {p} worth of modes equal to "),
+    );
+    if preceded(
+        prefix,
+        nom::combinator::verify(rest, |text: &str| !text.trim().is_empty()),
+    )
+    .parse(lower.trim())
+    .is_ok()
+    {
+        ctx.diagnostics.push(OracleDiagnostic::swallowed_clause(
+            MODAL_WEIGHTED_BUDGET_EQUALS,
+            &header.raw,
+            None,
+        ));
+    }
+}
+
 pub(crate) fn lower_oracle_block_ir(
     block: OracleBlockAst,
     card_name: &str,
     host_self_reference: Option<TargetFilter>,
     ctx: &mut ParseContext,
 ) -> OracleBlockIr {
+    match &block {
+        OracleBlockAst::ActivatedModal { header, modes, .. }
+        | OracleBlockAst::Modal { header, modes }
+        | OracleBlockAst::TriggeredModal { header, modes, .. }
+            if pawprint_block_id(modes).is_some() =>
+        {
+            report_unsupported_pawprint_budget(header, ctx);
+        }
+        _ => {}
+    }
     match block {
         OracleBlockAst::ActivatedModal {
             cost_text,
@@ -1750,6 +1788,7 @@ fn parse_modal_mode_irs(
     kind: AbilityKind,
     base_ctx: &mut ParseContext,
 ) -> Vec<ModalModeIr> {
+    let pawprint_block = pawprint_block_id(modes);
     modes
         .iter()
         .map(|mode| {
@@ -1779,11 +1818,15 @@ fn parse_modal_mode_irs(
             base_ctx.diagnostics.extend(mode_ctx.diagnostics);
             // CR 700.2: the selected modes resolve as one chain, so their declared-player groups must not repeat.
             base_ctx.next_declared_player_group = mode_ctx.next_declared_player_group;
-            ModalModeIr {
+            let mut row = ModalModeIr {
                 source_text: mode.source_text.clone(),
                 source_line: mode.source_line,
                 ability: Box::new(ability),
-            }
+            };
+            row.ability.shell.pawprint_row = pawprint_block
+                .zip(row.source_line)
+                .map(|(block, line)| crate::types::ability::PawprintRow { block, line });
+            row
         })
         .collect()
 }
@@ -2349,6 +2392,15 @@ fn build_mode_costs(modes: &[ModeAst]) -> Vec<ManaCost> {
     }
 }
 
+fn pawprint_block_id(modes: &[ModeAst]) -> Option<crate::types::ability::PawprintBlockId> {
+    if !modes.iter().any(|mode| mode.mode_pawprint.is_some()) {
+        return None;
+    }
+    // The physical block collector starts immediately after the header.
+    let header_line = modes.first()?.source_line?.checked_sub(1)?;
+    Some(crate::types::ability::PawprintBlockId(header_line))
+}
+
 fn build_modal_choice(header: &ModalHeaderAst, modes: &[ModeAst]) -> ModalChoice {
     let mode_count = modes.len();
     let mode_pawprints: Vec<u8> = modes.iter().filter_map(|m| m.mode_pawprint).collect();
@@ -2372,6 +2424,18 @@ fn build_modal_choice(header: &ModalHeaderAst, modes: &[ModeAst]) -> ModalChoice
             !mode_pawprints.is_empty(),
         ),
         mode_costs: build_mode_costs(modes),
+        pawprint_block: pawprint_block_id(modes).map(|id| {
+            Box::new(crate::types::ability::PawprintBlock {
+                id,
+                rows: modes
+                    .iter()
+                    .filter_map(|mode| {
+                        mode.source_line
+                            .map(|line| crate::types::ability::PawprintRow { block: id, line })
+                    })
+                    .collect(),
+            })
+        }),
         mode_pawprints,
         entwine_cost: None,
         // CR 700.2e: the player who chooses the mode(s).
@@ -3847,6 +3911,32 @@ mod tests {
         assert_eq!(header.optionality, ModalOptionality::Mandatory);
         assert_eq!(header.min_choices, 0);
         assert_eq!(header.max_choices, 2);
+    }
+
+    // Blustering Barnyard's printed Oracle text, as exported to
+    // `crates/engine/tests/fixtures/blustering_barnyard_pawprint.json`.
+    const BLUSTERING_BARNYARD_ORACLE: &str = "Storm (Pretend it works on a land.)\n{T}: Add one mana of any color and lose life equal to the number of barnyards you control.\nChannelstorm \u{2014} {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} \u{2014} Create a 1/1 white Bird token with flying.\n{P}{P} \u{2014} Create a 2/2 white Horse token with horsemanship.\n{P}{P}{P} \u{2014} Create a 3/3 green Ox token with trample.";
+
+    #[test]
+    fn blustering_barnyard_warns_once_on_the_channelstorm_header() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            BLUSTERING_BARNYARD_ORACLE,
+            "Blustering Barnyard",
+            &["Storm".to_owned()],
+            &["Land".to_owned()],
+            &["Barnyard".to_owned()],
+        );
+        let budget_warning_lines: Vec<_> = parsed
+            .parse_warnings
+            .iter()
+            .filter(|warning| {
+                matches!(warning, super::super::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause { detector, .. }
+                    if detector == MODAL_WEIGHTED_BUDGET_EQUALS)
+            })
+            .map(|warning| warning.line_index())
+            .collect();
+        // Line 2 (zero-based) is the printed Channelstorm header.
+        assert_eq!(budget_warning_lines, [2]);
     }
 
     #[test]

@@ -234,6 +234,8 @@ interface GameStoreState {
   nativeEngineFallbackReason: string | null;
   gameState: GameState | null;
   events: GameEvent[];
+  /** Presentation eligibility of `events`; history remains available when false. */
+  eventsPresented: boolean;
   eventHistory: GameEvent[];
   logHistory: GameLogEntry[];
   nextLogSeq: number;
@@ -369,6 +371,7 @@ interface GameStoreState {
  */
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
+  | "eventsPresented"
   | "localPosition"
   | "waitingFor"
   | "legalActions"
@@ -453,6 +456,8 @@ interface GameStoreActions {
     opts?: {
       /** Replaces `events`; appended to `eventHistory`. Applied even when the pair is dropped. */
       events?: GameEvent[];
+      /** False for catch-up batches retained as history without presentation. */
+      presentEvents?: boolean;
       /** Seq-stamped and appended to `logHistory`. Applied even when the pair is dropped. */
       logEntries?: GameLogEntry[];
       /**
@@ -1812,6 +1817,7 @@ const initialState: GameStoreState = {
   nativeEngineFallbackReason: null,
   gameState: null,
   events: [],
+  eventsPresented: false,
   eventHistory: [],
   logHistory: [],
   nextLogSeq: 0,
@@ -1970,6 +1976,10 @@ export const useGameStore = create<GameStore>()(
           ...(opts?.events
             ? {
                 events: opts.events,
+                // Visibility can change while the director is awaited. Fence publication,
+                // including unmounted cards' pending tap edges, not just animation startup.
+                eventsPresented: accepted && opts.presentEvents !== false
+                  && (typeof document === "undefined" || !document.hidden),
                 eventHistory: [...prev.eventHistory, ...opts.events].slice(-1000),
               }
             : {}),

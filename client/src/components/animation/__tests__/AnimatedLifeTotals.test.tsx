@@ -13,21 +13,24 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { LifeBar } from "../../controls/LifeBar.tsx";
 import { LifeTotal } from "../../controls/LifeTotal.tsx";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
 
 vi.mock("../ParticleCanvas.tsx", () => ({ ParticleCanvas: () => null }));
 
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
+const sourceCards: HTMLElement[] = [];
 
-/** One attacker connecting with a player: the engine's event pair for that hit. */
+/** One attacker connecting with a player: the engine's event pair for that hit,
+ *  the loss first (`life_loss_precedes_combat_damage_event.rs`). */
 function combatHit(sourceId: number, playerId: number, amount: number, newTotal: number): GameEvent[] {
   return [
+    { type: "LifeChanged", data: { player_id: playerId, amount: -amount, new_total: { total: newTotal }, damage_source: sourceId } },
     {
       type: "DamageDealt",
       data: { source_id: sourceId, target: { Player: playerId }, amount, is_combat: true },
     },
-    { type: "LifeChanged", data: { player_id: playerId, amount: -amount, new_total: newTotal } },
   ];
 }
 
@@ -42,6 +45,18 @@ function setLife(playerId: number, life: number) {
 }
 
 function playSteps(steps: AnimationStep[]) {
+  // These are delayed-impact tests: mount real sources so Classic actually
+  // slams instead of taking its immediate missing-element fallback.
+  for (const step of steps) {
+    for (const { event } of step.effects) {
+      if (event.type !== "DamageDealt") continue;
+      const card = document.createElement("div");
+      card.dataset.objectId = String(event.data.source_id);
+      card.getBoundingClientRect = () => new DOMRect(40, 100, 63, 88);
+      document.body.append(card);
+      sourceCards.push(card);
+    }
+  }
   act(() => {
     useAnimationStore.getState().enqueueSteps(steps, 1);
   });
@@ -54,15 +69,18 @@ function playSteps(steps: AnimationStep[]) {
  */
 describe("life totals during a damage animation", () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
+    });
     currentSnapshot.clear();
     useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
-    usePreferencesStore.setState({ vfxQuality: "full", animationSpeedMultiplier: 1 });
+    usePreferencesStore.setState({ cardAnimationStyle: "classic", vfxQuality: "full", animationSpeedMultiplier: 1 });
     setLife(1, 20);
   });
 
   afterEach(() => {
     cleanup();
+    for (const card of sourceCards.splice(0)) card.remove();
     useAnimationStore.getState().clearQueue();
     useGameStore.getState().reset();
     currentSnapshot.clear();
@@ -89,7 +107,8 @@ describe("life totals during a damage animation", () => {
     playSteps(steps);
     for (const expected of ["18", "16", "14"]) {
       act(() => {
-        vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS);
+        // The slam lands on the first frame at or after its flight.
+        vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS + 16);
       });
       expect(screen.getByText(expected)).toBeInTheDocument();
       // The snapshot is still the pre-combat one — the tick came from the
@@ -153,6 +172,53 @@ describe("life totals during a damage animation", () => {
     expect(screen.queryByText("18")).not.toBeInTheDocument();
   });
 
+  it("draws a landed total from the event's own projection, not the snapshot's", () => {
+    // The snapshot still publishes a full high bar; the landed hit reports a low one.
+    useGameStore.setState({
+      gameState: buildGameState({
+        derived: {
+          life_projections: {
+            "1": { tier: "High", bar: { starting: 20, filled: 20, layer: 0, layer_filled: 0, surplus: 0 } },
+          },
+        },
+      }),
+    });
+    const { container } = render(
+      <>
+        <AnimationOverlay containerRef={containerRef} />
+        <LifeBar playerId={1} />
+        <LifeTotal playerId={1} hideLabel />
+      </>,
+    );
+    const now = () => container.querySelector(".life-bar-now");
+    expect(now()).toHaveStyle({ width: "100%" });
+    expect(screen.getByText("20")).toHaveClass("text-green-400");
+
+    playSteps(normalizeEvents([{
+      type: "LifeChanged",
+      data: {
+        player_id: 1,
+        amount: -16,
+        new_total: {
+          total: 4,
+          projection: { tier: "Low", bar: { starting: 20, filled: 4, layer: 0, layer_filled: 0, surplus: 0 } },
+        },
+      },
+    }]));
+    act(() => { vi.advanceTimersByTime(1000); });
+
+    expect(now()).toHaveStyle({ width: "20%" });
+    expect(now()).toHaveClass("bg-red-400");
+    expect(screen.getByText("4")).toHaveClass("text-red-400");
+
+    // A reading with no projection shows its number with no bar and no tier.
+    playSteps(normalizeEvents([{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 3 } } }]));
+    act(() => { vi.advanceTimersByTime(1000); });
+
+    expect(now()).toBeNull();
+    expect(screen.getByText("3").className).not.toMatch(/text-(green|yellow|red)-400/);
+  });
+
   it("keeps the snapshot value for an event carrying no engine total", () => {
     const steps = normalizeEvents([
       {
@@ -196,11 +262,12 @@ describe("life totals during a damage animation", () => {
     const readings = () => [0, 1, 2, 3].map((id) => screen.getByTestId(`plate-${id}`).textContent);
     expect(readings()).toEqual(["30", "30", "30", "30"]);
     const steps = normalizeEvents(amount < 0 ? combatHit(11, 0, 3, total) : [
-      { type: "LifeChanged", data: { player_id: 0, amount, new_total: total } },
+      { type: "LifeChanged", data: { player_id: 0, amount, new_total: { total } } },
     ]);
     playSteps(steps);
-    expect(readings()).toEqual(["30", "30", "30", "30"]);
-    act(() => { vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS); });
+    // A change no hit causes has nothing to wait for.
+    expect(readings()).toEqual(amount < 0 ? ["30", "30", "30", "30"] : [String(total), String(total), "30", "30"]);
+    act(() => { vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS + 16); });
     expect(readings()).toEqual([String(total), String(total), "30", "30"]);
     expect(useGameStore.getState().gameState?.derived?.shared_life?.[0].current).toBe(30);
     act(() => { vi.advanceTimersByTime(steps.reduce((sum, step) => sum + step.duration, 0) * 2); });
@@ -234,7 +301,7 @@ describe("life totals during a damage animation", () => {
       { members: [2, 3], current: afterCombat ? 17 : 30, starting: 30 },
     ] } });
     const events: GameEvent[] = targets.flatMap((head, index): GameEvent[] => [
-      { type: "LifeChanged", data: { player_id: head, amount: -1, new_total: 29 - index } },
+      { type: "LifeChanged", data: { player_id: head, amount: -1, new_total: { total: 29 - index }, damage_source: warriors[index].id } },
       { type: "DamageDealt", data: { source_id: warriors[index].id, target: { Player: head }, amount: 1, is_combat: true } },
     ]);
     for (const head of [2, 3]) {
@@ -260,7 +327,7 @@ describe("life totals during a damage animation", () => {
     const impacts: number[] = [];
     const unsubscribe = useAnimationStore.subscribe((state, previous) => {
       if (state.displayedLife && state.displayedLife !== previous.displayedLife) {
-        impacts.push(state.displayedLife.totals.get(2)!);
+        impacts.push(state.displayedLife.totals.get(2)!.total);
       }
     });
     try {
@@ -321,7 +388,7 @@ describe("life totals during a damage animation", () => {
     render(<><AnimationOverlay containerRef={containerRef} />
       {[0, 1, 2, 3].map((id) => <div key={id} data-testid={`plate-${id}`}><LifeTotal playerId={id} hideLabel /></div>)}
     </>);
-    playSteps(normalizeEvents([{ type: "LifeChanged", data: { player_id: 0, amount: 3, new_total: 33 } }]));
+    playSteps(normalizeEvents([{ type: "LifeChanged", data: { player_id: 0, amount: 3, new_total: { total: 33 } } }]));
     act(() => { vi.advanceTimersByTime(1000); });
     expect(screen.getByTestId("plate-0").textContent).toBe("∞");
     expect(screen.getByTestId("plate-1").textContent).toBe("∞");

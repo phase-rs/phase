@@ -8,6 +8,7 @@ import { type GameStore, useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
+import { passTurnEnvelopes } from "../factories/passTurnEnvelopes";
 import { setGameStoreForTest } from "./gameStoreHelpers";
 
 /** The actions the global shortcuts send for Enter, Space and an armed Escape. */
@@ -93,7 +94,10 @@ export function setShortcutGameState(
   gameState: GameState,
   dispatch: GameStore["dispatch"],
 ): void {
-  setGameStoreForTest({ gameState, gameMode: "ai", dispatch });
+  // The engine publishes who can cancel a request; the local seat's own armed
+  // request is one it can cancel.
+  const viewerInteraction = gameState.auto_pass?.[0] ? passTurnEnvelopes.plainOwnRequest.viewerInteraction : null;
+  setGameStoreForTest({ gameState, gameMode: "ai", dispatch, viewerInteraction });
   act(() => {
     useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false, playerNames: new Map() });
     useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });

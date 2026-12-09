@@ -5527,6 +5527,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         reads_chosen_group,
         linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -5623,6 +5624,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && reads_chosen_group.is_none()
         && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && source_incarnation.is_none()
@@ -5797,6 +5799,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         reads_chosen_group,
         linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -5892,6 +5895,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && reads_chosen_group.is_none()
         && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
@@ -6046,6 +6050,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         reads_chosen_group,
         linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -6146,6 +6151,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && reads_chosen_group.is_none()
         && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
@@ -6409,6 +6415,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         reads_chosen_group: a_reads_chosen_group,
         linked_exile_role: a_linked_exile_role,
         declares_return_result: a_declares_return_result,
+        instruction_card_type: a_instruction_card_type,
         reads_return_result: a_reads_return_result,
         source_id: _,
         cast_occurrence: _,
@@ -6510,6 +6517,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         reads_chosen_group: b_reads_chosen_group,
         linked_exile_role: b_linked_exile_role,
         declares_return_result: b_declares_return_result,
+        instruction_card_type: b_instruction_card_type,
         reads_return_result: b_reads_return_result,
         source_id: _,
         cast_occurrence: _,
@@ -6625,7 +6633,8 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_reads_chosen_group == b_reads_chosen_group
         && a_linked_exile_role == b_linked_exile_role
         && a_declares_return_result == b_declares_return_result
-        && a_reads_return_result == b_reads_return_result
+        && a_instruction_card_type == b_instruction_card_type
+            && a_reads_return_result == b_reads_return_result
         && a_force_block_attacker == b_force_block_attacker
         // CR 400.7 + CR 603.7c: two otherwise-identical abilities pinned to
         // DIFFERENT incarnations are not the same ability. Participating here
@@ -10601,11 +10610,13 @@ mod tests {
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
             GameEvent::LifeChanged {
                 player_id: PlayerId(1),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
         ]
         .into_iter()
@@ -12019,6 +12030,7 @@ mod tests {
                 player_id,
                 amount,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             }
         }
 
@@ -12600,7 +12612,13 @@ mod tests {
             GameEvent::LifeChanged {
                 player_id: PlayerId(0),
                 amount,
-                new_total: crate::types::events::LifeTotalReading(Some(total)),
+                new_total: crate::types::events::LifeTotalReading(Some(
+                    crate::types::events::ReportedLife {
+                        total,
+                        projection: None,
+                    },
+                )),
+                damage_source: Default::default(),
             }
         }
 
@@ -12678,7 +12696,7 @@ mod tests {
             let totals: Vec<_> = events
                 .iter()
                 .filter_map(|event| match event {
-                    GameEvent::LifeChanged { new_total, .. } => Some(new_total.0),
+                    GameEvent::LifeChanged { new_total, .. } => Some(new_total.total()),
                     _ => None,
                 })
                 .collect();
