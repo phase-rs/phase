@@ -15,7 +15,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::zones::move_to_zone;
+use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::{
     AbilityCost, ControllerRef, FilterProp, TargetFilter, TargetRef, TypedFilter,
 };
@@ -229,8 +229,11 @@ fn daretti_ultimate_makes_no_tokens_when_its_target_changed_zones() {
         };
         choose(&mut board.runner, target);
         assert_eq!(board.runner.state().stack.len(), 1);
-        let mut events = Vec::new();
-        move_to_zone(board.runner.state_mut(), target, destination, &mut events);
+        assert!(!move_object_for_test(
+            board.runner.state_mut(),
+            ZoneMoveRequest::effect(target, destination, target),
+            &mut Vec::new(),
+        ));
         board.runner.advance_until_stack_empty();
         let runner = &board.runner;
         assert_resolved(runner);
