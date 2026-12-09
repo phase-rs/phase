@@ -100,6 +100,29 @@ describe("useFitSeatZoom", () => {
     expect(content.style.zoom).not.toBe("");
   });
 
+  it("replays a press, release and click on the control on screen, and keeps focus off the picture", async () => {
+    const { container, getByTestId } = render(<Seat strayLand />);
+    await pass(5000);
+    const content = getByTestId("content");
+    const button = content.querySelector("button")!;
+    const seen: string[] = [];
+    for (const type of ["pointerdown", "pointerup", "click"]) button.addEventListener(type, (event) => seen.push(event.type));
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    expect(hold.querySelector("button")!.getAttribute("tabindex")).toBe("-1");
+    // The picture is over the button; the test DOM has no hit-testing, so the point is answered with the real button.
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(button);
+    for (const type of ["pointerdown", "pointerup", "click"]) {
+      hold.querySelector("button")!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    }
+    // Nothing reaches the control before the rows have settled back.
+    expect(seen).toEqual([]);
+    await pass(60);
+    expect(seen).toEqual(["pointerdown", "pointerup", "click"]);
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+  });
+
   it("fits a mounted split pane again when Mutavault animates, and gives the size back when it stops", async () => {
     // Mutavault: "{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's still a land."
     const mutavault = gameObjectFactory.land().named("Mutavault").onBattlefield().ownedBy(1).withId(7).build();

@@ -163,6 +163,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         }
       }
       for (const image of copy.querySelectorAll("img")) image.loading = "eager";
+      // Focus belongs to the live controls: nothing in the picture can be tabbed to.
+      for (const control of copy.querySelectorAll("a, button, input, select, textarea, [tabindex]")) control.setAttribute("tabindex", "-1");
       const box = content.getBoundingClientRect();
       const outer = seat.getBoundingClientRect();
       cover = document.createElement("div");
@@ -181,27 +183,49 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       content.setAttribute("data-seat-held", "");
       window.addEventListener("keydown", onKey, true);
       const held = cover;
-      // A press on the copy restores the seat beneath it, and the click (or context menu) is passed to what is there.
-      held.addEventListener("pointerdown", () => {
-        restore(held.dataset.zoom ?? "");
-        window.clearTimeout(endTimer);
-        // A press that never clicks (a drag, a long press).
-        endTimer = window.setTimeout(abandon, SETTLE_MS);
-      });
-      const pass = (event: MouseEvent) => {
-        event.preventDefault();
-        event.stopPropagation();
-        restore(held.dataset.zoom ?? "");
-        window.clearTimeout(endTimer);
-        // The rows may have begun to solve for the trial size: give them a moment to settle back.
-        endTimer = window.setTimeout(() => {
-          abandon();
-          const under = document.elementFromPoint(event.clientX, event.clientY);
-          under?.dispatchEvent(new MouseEvent(event.type, event));
-        }, 50);
+      // A press on the copy restores the seat beneath it. Once the rows have settled back, the whole gesture (press, moves, release,
+      // click or context menu) is replayed in order on what is under the finger, so a hold or a touch tooltip behaves as it would
+      // on the real control. The copy stays up until the gesture ends, as the browser aims the click at the press's own target.
+      const queue: MouseEvent[] = [];
+      let settled = false;
+      let ended = false;
+      const replay = (event: MouseEvent) => {
+        held.style.pointerEvents = "none";
+        const target = document.elementFromPoint(event.clientX, event.clientY);
+        held.style.pointerEvents = "";
+        if (!target) return;
+        if (event.type === "pointerdown") target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
+        target.dispatchEvent(new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event));
+        if (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel") abandon();
+        else if (event.type === "pointerup") {
+          // The click that follows a release is still to come.
+          window.clearTimeout(endTimer);
+          endTimer = window.setTimeout(abandon, 100);
+        }
       };
-      held.addEventListener("click", pass);
-      held.addEventListener("contextmenu", pass);
+      const route = (event: Event) => {
+        const mouse = event as MouseEvent;
+        event.stopPropagation();
+        if (event.type !== "pointermove" && event.type !== "pointerup" && event.type !== "pointercancel") event.preventDefault();
+        if (event.type === "pointerdown") {
+          restore(held.dataset.zoom ?? "");
+          window.clearTimeout(endTimer);
+          // The rows may have begun to solve for the trial size: give them a moment to settle back.
+          endTimer = window.setTimeout(() => {
+            settled = true;
+            for (const queued of queue.splice(0)) replay(queued);
+            // A gesture that never ends (a lost release) is let go.
+            if (cover === held && !ended) endTimer = window.setTimeout(abandon, SETTLE_MS * 4);
+          }, 50);
+        }
+        if (event.type === "pointerup" || event.type === "pointercancel" || event.type === "click" || event.type === "contextmenu") ended = true;
+        if (settled) replay(mouse);
+        else queue.push(mouse);
+      };
+      for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "contextmenu", "mousedown"]) {
+        // The compatibility mouse events are dropped; the pointer events carry the gesture.
+        held.addEventListener(type, type === "mousedown" ? (event) => event.preventDefault() : route);
+      }
     };
 
     let frame = 0;
