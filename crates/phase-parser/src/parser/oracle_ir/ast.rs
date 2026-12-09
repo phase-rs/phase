@@ -624,6 +624,10 @@ pub(crate) enum ContinuationAst {
         /// fails closed unless its put partition went to `zone`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         complement_of_put: Option<Zone>,
+        /// CR 401.4: the library position the rest clause names; Top lowers to
+        /// the Dig's all-top remainder split.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_library_position: Option<Box<LibraryPosition>>,
     },
     /// CR 701.20e + CR 608.2c: "Put up to N [filter] from among them onto the battlefield/into
     /// your hand" after Dig — patches the Dig's keep_count, filter, destination, and rest_destination.

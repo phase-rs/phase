@@ -5941,11 +5941,9 @@ fn parse_cost_paid_object_prepositional_ref(input: &str) -> OracleResult<'_, Qua
 ///   - "the power of the chosen creature or card"               (Close Encounter)
 ///   - "the power of the creature you chose or the card you revealed" (Monstrous Emergence)
 ///
-/// The beheld object is stamped as this ability's `cost_paid_object` by
-/// `handle_behold_for_cost` (CR 400.7j: a cost that reveals/moves an object in a
-/// public zone makes that object findable by the spell's effects), so the
-/// referent resolves to `ObjectScope::CostPaidObject`. CR 208.1 + CR 608.2:
-/// power/toughness are read at resolution from that snapshot. The leading
+/// CR 608.2k: The spell can refer to the object named by its cost, so the
+/// quantity uses `ObjectScope::CostPaidObject`. CR 608.2h: a permanent chosen
+/// on the battlefield supplies current characteristics or departure LKI. The leading
 /// "the {power|toughness} of " preposition mirrors
 /// `parse_cost_paid_object_prepositional_ref` (mana value); the object phrase is
 /// its own `alt()` axis so a new beheld-object phrasing extends one branch.
@@ -6016,6 +6014,13 @@ fn parse_chosen_revealed_object_phrase(input: &str) -> OracleResult<'_, ()> {
     alt((
         value((), tag("the chosen creature or card")),
         value((), tag("the creature you chose or the card you revealed")),
+        value(
+            (),
+            preceded(
+                tag("that "),
+                alt((tag("card or creature"), tag("creature or card"))),
+            ),
+        ),
     ))
     .parse(input)
 }
@@ -13302,6 +13307,7 @@ mod tests {
             "the power of the chosen creature or card",
             "power of the chosen creature or card",
             "the power of the creature you chose or the card you revealed",
+            "the power of that card or creature",
         ] {
             let (rest, q) = parse_quantity_ref(phrase).unwrap();
             assert_eq!(

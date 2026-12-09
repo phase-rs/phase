@@ -13447,6 +13447,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         assert!(match_life_gained(
             &event,
@@ -13459,6 +13460,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         assert!(!match_life_gained(
             &loss_event,
@@ -13476,6 +13478,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         assert!(match_life_lost(
             &event,
@@ -13488,6 +13491,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         assert!(!match_life_lost(
             &gain_event,
@@ -13509,6 +13513,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         assert!(match_life_lost(
             &loss_one,
@@ -13521,6 +13526,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: -2,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         assert!(!match_life_lost(
             &loss_two,
@@ -13541,6 +13547,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: -2,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         assert!(!match_life_lost(
             &loss_two,
@@ -13553,6 +13560,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: -4,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         assert!(match_life_lost(
             &loss_four,

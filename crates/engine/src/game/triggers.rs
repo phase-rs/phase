@@ -19877,11 +19877,13 @@ pub(crate) fn filter_consumed_trigger_events(
 ///
 /// A collector whose slice is provably exactly one owner's completion slice does
 /// NOT need this — a blanket `ZoneChanged` drop is equivalent there, and that is
-/// what `engine_resolution_choices::batch_or_drain_observer_triggers`
-/// (owner-bounded slice + `zone_changes_are_logically_owned`) and the resumed
-/// `ChangeZone` drain in `effects/mod.rs` do. `collect_search_observer_triggers`'
-/// slice spans a whole continuation drain and can hold zone changes no owner
-/// allocated a group for, so it must consult this instead.
+/// what the resumed `ChangeZone` drain in `effects/mod.rs` does.
+/// `engine_resolution_choices::batch_or_drain_observer_triggers` blanket-drops
+/// `ZoneChanged` only inside its owner-bounded slice
+/// (`zone_changes_are_logically_owned`), and collects its continuation suffix
+/// through this authority. `collect_search_observer_triggers`' slice spans a
+/// whole continuation drain and can hold zone changes no owner allocated a group
+/// for, so it must consult this.
 ///
 /// [`park_observer_triggers_if_paused`] also uses this filter: resumed coin-flip
 /// and scry continuations can pass a logical zone-change owner before pausing.
@@ -35491,6 +35493,8 @@ pub mod tests {
         let snapshot = {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -35562,6 +35566,8 @@ pub mod tests {
         let snapshot = {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -35756,6 +35762,8 @@ pub mod tests {
         let snapshot = {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -40878,6 +40886,7 @@ pub mod tests {
             player_id: opponent,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         let mut ability = ResolvedAbility::new(
             Effect::Draw {
@@ -46704,6 +46713,7 @@ pub mod tests {
             player_id,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
 
         // Reach-guard: with an event that NAMES a player, the arm resolves and
@@ -47443,6 +47453,7 @@ pub mod tests {
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
         );
         assert!(
@@ -50131,6 +50142,7 @@ pub mod tests {
             player_id: opponent,
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         state.active_player = controller;
         assert!(!check_trigger_constraint(
@@ -50171,6 +50183,7 @@ pub mod tests {
             player_id: controller,
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         state.active_player = controller;
         assert!(!check_trigger_constraint(
@@ -58344,6 +58357,7 @@ pub mod tests {
             player_id: PlayerId(0),
             amount: 1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         for mode in [LoopDetectionMode::Off, LoopDetectionMode::Interactive] {
             for ability in [pr625_sound_ability(), pr625_sibling_mutable_ability()] {
@@ -58389,11 +58403,13 @@ pub mod tests {
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         let ev_b = Some(GameEvent::LifeChanged {
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
 
         // OFF arm — must PROMPT.
@@ -58610,11 +58626,13 @@ pub mod tests {
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         let ev_b = Some(GameEvent::LifeChanged {
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
         let mut on = setup();
         on.loop_detection = LoopDetectionMode::Interactive;

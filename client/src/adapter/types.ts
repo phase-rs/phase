@@ -1133,11 +1133,29 @@ export type CollectEvidenceResume =
   | { type: "Resolution"; data: { source_id: ObjectId } }
   | { type: "ManaAbility"; data: unknown };
 
+type AdditionalCostOrigin =
+  | "Kicker"
+  | "Casualty"
+  | "Offspring"
+  | "Squad"
+  | "Replicate"
+  | "Conspire"
+  | "Bargain"
+  | "Teamwork"
+  | "Gift"
+  | "Printed"
+  | "Other";
+
 // CR 118.12 + CR 601.2b + CR 605.3b + CR 702.37e: resumption context after a `PayCost`
 // choice. The frontend treats the inner pending payload as opaque pass-through.
 export type CostResume =
   | { type: "Spell"; Spell: PendingCast }
-  | { type: "SpellCost"; Spell: PendingCast; cost: unknown; source: "Other" | "Offering" | "Emerge" }
+  | {
+      type: "SpellCost";
+      Spell: PendingCast;
+      cost: unknown;
+      source: "Other" | "Offering" | "Emerge" | { Additional: AdditionalCostOrigin };
+    }
   | { type: "Resolution" }
   | { type: "ManaAbility"; ManaAbility: unknown }
   | {
@@ -4151,10 +4169,13 @@ export type GameEvent =
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
   | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
-  // `new_total` is the settled displayed total: shared-side life for a pooled
-  // seat, otherwise individual life. `player_id`/`amount` remain individual.
-  // Supplied by the engine; absent on old events, which retain snapshot fallback.
-  | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; new_total?: number } }
+  // `new_total` is the settled displayed total and its projection: shared-side
+  // life for a pooled seat, otherwise individual life. `player_id`/`amount`
+  // remain individual. Supplied by the engine; absent on old events, which
+  // retain snapshot fallback.
+  // CR 120.3a: `damage_source` is set only on the loss a hit's damage causes; that hit's
+  // `DamageDealt` is reported after it.
+  | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; new_total?: ReportedLife; damage_source?: ObjectId } }
   | { type: "ManaAdded"; data: { player_id: PlayerId; mana_type: ManaType; source_id: ObjectId; tapped_for_mana?: boolean } }
   | { type: "PermanentTapped"; data: { object_id: ObjectId } }
   | { type: "PlayerLost"; data: { player_id: PlayerId; reasons: LossReason[] } }
@@ -4820,6 +4841,30 @@ export type PassDestination =
   | { type: "NextTurn" }
   | { type: "Unknown" };
 
+/** Mirrors `engine::types::events::LifeTier`. */
+export type LifeTier = "High" | "Mid" | "Low";
+
+/** Mirrors `engine::types::events::LifeBarView`; every value is in life points. */
+export interface LifeBarView {
+  starting: number;
+  filled: number;
+  layer: number;
+  layer_filled: number;
+  surplus: number;
+}
+
+/** Mirrors `engine::types::events::LifeProjection`. No `bar` for an unbounded total. */
+export interface LifeProjection {
+  tier: LifeTier;
+  bar?: LifeBarView;
+}
+
+/** Mirrors `engine::types::events::ReportedLife`. */
+export interface ReportedLife {
+  total: number;
+  projection?: LifeProjection;
+}
+
 /** One engine-published shared reading; clients never reconstruct membership. */
 export interface SharedLifeView {
   current: number;
@@ -5179,6 +5224,12 @@ export interface DerivedViews {
    */
   starting_life?: Record<string, number>;
   shared_life?: SharedLifeView[];
+  /**
+   * Per-seat life tier and bar numbers (`DerivedViews::life_projections`). Shared
+   * sides repeat the side's projection on each living member; seats with no life
+   * total are absent.
+   */
+  life_projections?: Record<string, LifeProjection>;
   turn?: TurnView;
   /**
    * CR 508.1a + CR 510.1a + CR 120.3a/b: per-candidate-attacker projection of unblocked damage,
