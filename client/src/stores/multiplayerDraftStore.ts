@@ -639,6 +639,8 @@ interface OwnerLifetime {
   readonly unsubscribe: () => void;
   /** The route abort binding, released when a closed match returns ownership to the pod. */
   route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
+  /** A closed-match recovery waiting for pod entry, or already held by the pod. */
+  closedMatchHandoff?: { gameId: string } | "adopted";
 }
 
 /** The tab's one installed draft owner. Each install is a new object, so identity says whether it is still installed. */
@@ -1442,6 +1444,13 @@ function detachedPersistenceId(detached: InstalledDraftOwner | null): string | n
   }
 }
 
+function retireInstalledDraftOwner(): void {
+  advanceDraftAdapterEpoch("ended");
+  const detached = detachInstalledDraftOwner();
+  const teardown = disposeDetachedOwner(detached, true);
+  retainDraftSessionTeardown(detachedPersistenceId(detached), teardown);
+}
+
 /**
  * Disposes a host adapter once: memoized per adapter, so a later caller for
  * the same adapter gets the SAME teardown back instead of starting a second
@@ -2167,11 +2176,7 @@ function installDraftOwner(
   const abortOwner = () => {
     controller.abort();
     if (installedDraftOwner !== owner) return;
-    advanceDraftAdapterEpoch("ended");
-    const detached = detachInstalledDraftOwner();
-    const teardown = disposeDetachedOwner(detached, true);
-    retainDraftSessionTeardown(detachedPersistenceId(detached), teardown);
-    void teardown;
+    retireInstalledDraftOwner();
     set(initialState);
   };
   const route = routeSignal ? { signal: routeSignal, listener: abortOwner } : null;
@@ -4043,13 +4048,15 @@ export const useMultiplayerDraftStore = create<
     const recoverInstalledMatch = async (): Promise<DraftMatchRecoveryOutcome> => {
       const owner = installedDraftOwner;
       const result = await get().startMatchAttempt(signal);
-      if (result.status === "closed" && isCurrent() && owner && installedDraftOwner === owner) {
+      if (result.status === "closed" && draftCloseResponders.has(gameId)
+        && isCurrent() && owner && installedDraftOwner === owner) {
         const { route } = owner.lifetime;
         if (route?.signal === signal) {
-          // The game route's redirect ends its signal. The pod now owns the
-          // installed adapter and its close responder until teardown or expiry.
+          // Keep the owner through the redirect. The responder's completion
+          // bounds the handoff until the pod's entry claims the session.
           route.signal.removeEventListener("abort", route.listener);
           owner.lifetime.route = null;
+          owner.lifetime.closedMatchHandoff = { gameId };
         }
       }
       return result;
@@ -4345,6 +4352,10 @@ export const useMultiplayerDraftStore = create<
             if (draftCloseResponders.get(gameId) !== release) return;
             draftCloseResponders.delete(gameId);
             release();
+            const handoff = owner?.lifetime.closedMatchHandoff;
+            if (owner && installedDraftOwner === owner && typeof handoff === "object" && handoff.gameId === gameId) {
+              get().reset();
+            }
           };
           void matchAdapter.waitForDraftRoomCloseDelivery().then(finish, finish);
           return { status: "closed" };
@@ -4788,11 +4799,18 @@ export const useMultiplayerDraftStore = create<
 
   reset: () => {
     draftOwnerGeneration += 1;
+    if (installedDraftOwner?.lifetime.closedMatchHandoff) retireInstalledDraftOwner();
     beginDraftLifecycle();
     disposeMatchAdapter(set);
     replaceDraftSession(set, { interactionGeneration: lifecycleGeneration });
   },
 })));
+
+/** Automatic pod entry keeps the currently held session after a match redirect. */
+export function adoptRecoveredDraftPod(): void {
+  const owner = installedDraftOwner;
+  if (owner?.lifetime.closedMatchHandoff) owner.lifetime.closedMatchHandoff = "adopted";
+}
 
 // ── Event handlers ─────────────────────────────────────────────────────
 

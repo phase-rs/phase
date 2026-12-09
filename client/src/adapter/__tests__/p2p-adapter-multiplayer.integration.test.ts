@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createElement } from "react";
-import { render, type RenderResult } from "@testing-library/react";
+import { act, render, type RenderResult } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import init, * as engine from "@wasm/engine";
 import initDraft from "@wasm/draft";
@@ -1688,7 +1688,10 @@ it.each([
   }
 }, 45_000);
 
-it.each(["returns to the pod", "unmounts while recovery is pending"] as const)(
+it.each([
+  "returns to the pod", "unmounts while recovery is pending", "resets after pod entry",
+  "expires without a pod visit", "expires after an on-time proof without a pod visit",
+] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
     vi.stubGlobal("Worker", class {
       constructor() { throw new Error("force the production main-thread fallback"); }
@@ -1725,6 +1728,10 @@ it.each(["returns to the pod", "unmounts while recovery is pending"] as const)(
     let page: RenderResult | undefined;
     let tokenKey: string | undefined;
     let unblockRead: (() => void) | undefined;
+    const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
+    const proofMargin = proofWindow / 3;
+    const holdsProof = scenario === "expires after an on-time proof without a pod visit";
+    const skipsPodPage = scenario === "expires without a pod visit" || holdsProof;
     try {
       await host.initialize();
       const first = connectPair(accept, hostPeerId, peer.id);
@@ -1744,7 +1751,10 @@ it.each(["returns to the pod", "unmounts while recovery is pending"] as const)(
       first.host.close();
       firstGuest.dispose();
       await host.terminateGame();
-      expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toMatchObject({ draftRoom: { closed: true } });
+      const closed = await gamePersistence.loadP2PHostSessionStrict(gameId);
+      expect(closed).toMatchObject({ draftRoom: { closed: true } });
+      if (!closed?.draftRoom) throw new Error("Expected the closed room's recovery deadline");
+      const { recoverUntil } = closed.draftRoom;
 
       const retainSeat = async (launch: typeof hostLaunch | typeof guestLaunch) => {
         const identity = {
@@ -1767,7 +1777,8 @@ it.each(["returns to the pod", "unmounts while recovery is pending"] as const)(
         peer, closeConn: () => podLink.close(), destroyPeer: destroyPod,
       });
       const openMatch = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
-        peer, peerId: hostPeerId, roomCode, onGuestConnected: subscribeMatch, destroy: destroyMatch,
+        peer: { ...peer, destroy: destroyMatch },
+        peerId: hostPeerId, roomCode, onGuestConnected: subscribeMatch, destroy: destroyMatch,
       });
       const read = gamePersistence.loadDraftRoomHostSessionStrict;
       const pendingRead = new Promise<void>((resolve) => { unblockRead = resolve; });
@@ -1776,11 +1787,19 @@ it.each(["returns to the pod", "unmounts while recovery is pending"] as const)(
         await pendingRead;
         return row;
       });
-      const { GamePage } = await import("../../pages/GamePage");
+      const [{ GamePage }, { DraftPodPage }] = await Promise.all([
+        import("../../pages/GamePage"), import("../../pages/DraftPodPage"),
+      ]);
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(recoverUntil - 2 * proofWindow);
       page = render(createElement(MemoryRouter, { initialEntries: [`/game/${gameId}?mode=draft-match`] },
         createElement(Routes, {},
           createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
-          createElement(Route, { path: "/draft-pod", element: "Draft pod destination" }),
+          createElement(Route, {
+            path: "/draft-pod",
+            element: createElement("div", { "data-testid": "pod-route" },
+              skipsPodPage ? null : createElement(DraftPodPage)),
+          }),
           createElement(Route, { path: "/", element: "Home destination" }),
         ),
       ));
@@ -1810,8 +1829,41 @@ it.each(["returns to the pod", "unmounts while recovery is pending"] as const)(
       }
 
       unblockRead?.();
-      await vi.waitFor(() => expect(page?.container).toHaveTextContent("Draft pod destination"));
+      await vi.waitFor(() => expect(page?.getByTestId("pod-route")).toBeInTheDocument());
       expect(subscribeMatch).toHaveBeenCalledOnce();
+      if (scenario === "resets after pod entry") {
+        expect(page.getByText("You are hosting")).toBeInTheDocument();
+        await act(async () => { store.reset(); });
+        expect(destroyMatch).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
+        return;
+      }
+      if (skipsPodPage) {
+        expect(destroyPod).not.toHaveBeenCalled();
+        let pending: ReturnType<typeof connectPair> | undefined;
+        if (holdsProof) {
+          await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() - proofMargin);
+          pending = connectPair(accept, hostPeerId, peer.id);
+          const challenge = crypto.randomUUID();
+          await pending.host.simulateData({ type: "draft_room_challenge", challenge });
+          expect(await pending.host.getSentMessages()).toContainEqual(expect.objectContaining({
+            type: "draft_room_proof", challenge,
+          }));
+        }
+        await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() - 1);
+        expect(destroyPod).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        if (holdsProof) {
+          expect(destroyMatch).not.toHaveBeenCalled();
+          expect(destroyPod).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(Math.ceil(proofWindow - proofMargin));
+        }
+        pending?.guest.close();
+        expect(destroyMatch).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, matchAdapter: null });
+        return;
+      }
       const opponent = await retainSeat(guestLaunch);
       tokenKey = `${opponent.capabilityId}:${gameId}:${admission.binding.lifetime}`;
       await p2pSession.saveP2PSessionStrict(tokenKey, token);
@@ -1846,10 +1898,15 @@ it.each(["returns to the pod", "unmounts while recovery is pending"] as const)(
       expect(destroyPod).not.toHaveBeenCalled();
       expect(openMatch).toHaveBeenCalledOnce();
       expect(dial).toHaveBeenCalledTimes(2);
+      expect(page.getByText("You are hosting")).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1);
+      expect(destroyMatch).toHaveBeenCalledOnce();
+      expect(destroyPod).not.toHaveBeenCalled();
     } finally {
       unblockRead?.();
       page?.unmount();
       store.reset();
+      vi.useRealTimers();
       firstGuest?.dispose();
       host.dispose();
       await draftPersistence.clearActiveDraftGuest();
