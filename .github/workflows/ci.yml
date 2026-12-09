@@ -24,9 +24,17 @@ on:
     branches: [main]
   merge_group:
 
+# Pull requests cancel their superseded run: only the newest head matters.
+# Pushes to main must not. A main run takes ~55 minutes and main merges more
+# often than that, so cancelling the run in flight meant almost no main run
+# ever finished: on 2026-12-08 every run after 09:00 was cancelled, and
+# deploy.yml, which deploys only a CI run that concluded `success`, skipped
+# every one of them. Queueing is bounded: the group keeps at most one pending
+# run, and a newer push replaces it, so main runs the run in flight plus the
+# newest commit (the same trade deploy.yml makes).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -1348,15 +1356,13 @@ jobs:
         run: pnpm exec vitest run --config vitest.integration.config.ts --pool=forks --isolate --coverage.enabled=false --reporter=verbose src/adapter/__tests__/setDraftMatchProof.integration.test.ts src/adapter/__tests__/cubeDraftMatchProof.integration.test.ts src/game/__tests__/waitingForIdentity.integration.test.ts src/game/__tests__/undoTerminalGame.integration.test.tsx src/adapter/__tests__/p2p-horde-seating.integration.test.ts src/adapter/__tests__/psychatogExileCountWasm.integration.test.ts
         working-directory: client
 
-  browser-tests:
-    # Every spec under client/e2e/ against the built client on the real WASM
-    # engines, served by `vite preview`. Set up like draft-match-wasm-proof and
-    # sharing its rust-wasm cache: both build the same wasm-dev engines.
-    name: Browser tests (real WASM)
+  browser-wasm:
+    # Builds the wasm-dev engines once for every browser test shard. Set up
+    # like draft-match-wasm-proof and sharing its rust-wasm cache: both build
+    # the same wasm-dev engines.
+    name: Browser tests (build WASM)
     runs-on: ubuntu-latest
-    # The wasm-dev build is most of this job, as in draft-match-wasm-proof; the
-    # client build and the browser run add a few minutes on top.
-    timeout-minutes: 50
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1372,6 +1378,48 @@ jobs:
         with:
           tool: wasm-bindgen-cli@0.2.121
 
+      # build-wasm.sh reads each module's memory section with plain node.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Build both WASM engines
+        run: ./scripts/build-wasm.sh wasm-dev
+
+      - name: Require generated bindings
+        run: |
+          test -s client/src/wasm/draft_wasm.js
+          test -s client/src/wasm/draft_wasm_bg.wasm
+          test -s client/src/wasm/engine_wasm.js
+          test -s client/src/wasm/engine_wasm_bg.wasm
+
+      - name: Upload WASM engines
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: browser-wasm-engines
+          # build-wasm.sh writes all of its output here.
+          path: client/src/wasm
+          retention-days: 1
+          if-no-files-found: error
+
+  browser-tests:
+    # Every spec under client/e2e/ against the built client on the real WASM
+    # engines, served by `vite preview`. The suite runs on one worker, so it is
+    # split across shards: run whole, it grew past 30 minutes on top of the
+    # ~17-minute engine build and hit the job ceiling on every run.
+    name: Browser tests (real WASM, shard ${{ matrix.shard }}/3)
+    needs: browser-wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 9
@@ -1385,8 +1433,11 @@ jobs:
       - name: Install dependencies
         run: cd client && pnpm install --frozen-lockfile
 
-      - name: Build both WASM engines
-        run: ./scripts/build-wasm.sh wasm-dev
+      - name: Download WASM engines
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: browser-wasm-engines
+          path: client/src/wasm
 
       - name: Require generated bindings
         run: |
@@ -1405,13 +1456,18 @@ jobs:
         run: cd client && pnpm exec playwright install --only-shell chromium
 
       - name: Run browser tests
-        run: pnpm test:e2e
+        # --fully-parallel lets --shard split by test rather than by file:
+        # gameChromeScale.spec.ts alone takes ~14 minutes. No test depends on
+        # another (no serial describe; the one beforeAll builds a fixed save
+        # and may rerun), and the config's single worker still runs each
+        # shard's tests one at a time.
+        run: pnpm test:e2e --fully-parallel --shard=${{ matrix.shard }}/3
         working-directory: client
 
       - name: Upload browser test traces
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: browser-test-results
+          name: browser-test-results-shard-${{ matrix.shard }}
           path: client/test-results
           retention-days: 14
