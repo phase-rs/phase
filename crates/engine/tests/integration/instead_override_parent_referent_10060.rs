@@ -154,7 +154,10 @@ fn stitch_together_without_threshold_returns_target_to_hand() {
 
 /// A5: with delirium, the swapped-in sacrifice reaches the targeted player
 /// (CR 701.21a), who sacrifices a creature. The caster's own creature is
-/// untouched. The planeswalker half is deferred.
+/// untouched. P1 also controls a planeswalker, so the base "creature or
+/// planeswalker" instruction would stop at a choice prompt: settling with no
+/// prompt proves the delirium branch replaced it. The planeswalker half of
+/// the upgraded sacrifice is deferred, so its zone is not asserted.
 #[test]
 fn to_the_slaughter_with_delirium_targeted_player_sacrifices_a_creature() {
     let mut scenario = GameScenario::new();
@@ -168,6 +171,7 @@ fn to_the_slaughter_with_delirium_targeted_player_sacrifices_a_creature() {
     scenario.add_spell_to_graveyard(P0, "Spent Instant", true);
     scenario.add_land_to_graveyard(P0, "Razed Land");
     let victim = scenario.add_vanilla(P1, 2, 2);
+    scenario.add_planeswalker_from_oracle(P1, "Idle Walker", "Idle", 3, "");
     let bystander = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
 
