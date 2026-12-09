@@ -2905,7 +2905,7 @@ pub fn candidate_actions_broad_with_probe(
                 .filter(|back_face| {
                     legal_faces.is_none_or(|faces| faces.face(*back_face).is_some())
                         && (!library_spell_choice
-                            || crate::game::casting::library_spell_face_is_castable(
+                            || crate::game::casting::spell_face_is_castable(
                                 state,
                                 *player,
                                 *object_id,
@@ -3691,8 +3691,9 @@ pub fn candidate_actions_broad_with_probe(
         // CR 510.1d + CR 702.22k: A banded blocker's damage is divided by the
         // ACTIVE player among the attackers it blocks. AI heuristic: dump the
         // blocker's full power onto the first (lowest-ObjectId, deterministic)
-        // blocked attacker. The handler validates only total conservation and
-        // blocked-attacker membership (no lethal rule), so this is always legal.
+        // blocked attacker. The handler validates total conservation,
+        // blocked-attacker membership and distinct recipients (no lethal
+        // rule), so this is always legal.
         WaitingFor::AssignBlockerDamage {
             player,
             total_damage,

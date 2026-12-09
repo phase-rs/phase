@@ -5,11 +5,16 @@ import { PlayerLatency } from "./PlayerLatency.tsx";
 
 import type { PlayerId } from "../../adapter/types.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
+import { lifeBarModel } from "../../viewmodel/lifeBar.ts";
+import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
+import { useHasActionableAura } from "../../hooks/useHasActionableAura.ts";
 import { useTurnStatus } from "../../hooks/useTurnStatus.ts";
 import { usePlayerDesignations } from "../../hooks/usePlayerDesignations.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
-import { formatLifeReadout, lifeReadoutTitle, useDisplayedLife } from "../../hooks/useDisplayedLife.ts";
+import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
+import { formatLifeReadout, lifeReadoutTitle, lifeTierClass, useDisplayedLife } from "../../hooks/useDisplayedLife.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useHordeDeckMeta } from "../../hooks/useHordeDeckMeta.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
@@ -29,6 +34,8 @@ import {
   resolveFocusedOpponent,
 } from "../../viewmodel/gameStateView.ts";
 import { HordeClockReadout } from "../controls/HordeClockReadout.tsx";
+import { LifeBarTrack } from "../controls/LifeBar.tsx";
+import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { ManaPoolSummary } from "./ManaPoolSummary.tsx";
 import { ScoreBadge } from "../draft/ScoreBadge.tsx";
@@ -75,6 +82,8 @@ export function OpponentHud({
   const gameState = useGameStore((s) => s.gameState);
   const isMobileViewport = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
+  const lifeBarFits = useLifeBarFits();
+  const stateDisplay = useStateDisplay();
   const forceCompactHud = isMobileViewport || isCompactHeight;
 
   // The Horde deck's engine-authored rules summary (undefined outside Horde).
@@ -245,11 +254,16 @@ export function OpponentHud({
   );
   // Always-called hook (rules-of-hooks) — used only on the 1v1 branch below.
   const primaryOpponentDesignations = usePlayerDesignations(primaryOpponentId);
+  // Decided from the model, not the element (see PlayerHud).
+  const { model: plateBarModel } = useLifeBarModel(primaryOpponentId);
 
   if (!isMultiplayer) {
     // 1v1: single opponent pill (existing design)
     const opponentId = primaryOpponentId;
-    const isOpponentTurn = gameState?.active_player === opponentId;
+    // CR 805.4a: the engine's turn owner, resolved by `useStateDisplay` (a
+    // teammate's shared turn is emerald, an opponent's rose, no owner nothing).
+    const opponentTurnTone = seatTurnTone(stateDisplay, opponentId);
+    const isOpponentTurn = opponentTurnTone !== null;
     const isValidTarget = validPlayerTargetIds.includes(opponentId);
     const opponentCompanion = gameState?.players[opponentId]?.companion;
     const opponentSpeed = gameState?.players[opponentId]?.speed ?? 0;
@@ -269,7 +283,7 @@ export function OpponentHud({
     const opponentAvatarIdentity = primaryOpponentAvatarIdentity;
     const compact = forceCompactHud;
 
-    const hudTone = isValidTarget ? "cyan" : isOpponentTurn ? "rose" : "neutral";
+    const hudTone = isValidTarget ? "cyan" : opponentTurnTone ?? "neutral";
     // As in PlayerHud: the plate is a target button only while this opponent
     // is a valid target; otherwise a tap on a badge shows its explanation.
     const badgeTouch = isValidTarget ? "ignore" : "toggle";
@@ -297,6 +311,8 @@ export function OpponentHud({
           density={compact ? "compact" : "default"}
           onClick={isValidTarget ? () => handlePlayerTarget(opponentId) : undefined}
           cornerBadge={<NextUpBadge playerId={opponentId} compact={compact} />}
+          life={<LifeTotal playerId={opponentId} size={compact ? "sm" : "lg"} hideLabel pop />}
+          lifeBar={lifeBarFits && plateBarModel ? <LifeBarTrack model={plateBarModel} /> : undefined}
           trailing={
             <>
               {isOpponentHorde && hordeMeta ? (
@@ -343,7 +359,6 @@ export function OpponentHud({
           }
         >
           <div className={`flex min-w-0 items-center ${compact ? "gap-1" : "gap-2"}`}>
-            <LifeTotal playerId={opponentId} size={compact ? "sm" : "lg"} hideLabel />
             <ManaPoolSummary playerId={opponentId} size={compact ? "sm" : "default"} />
           </div>
         </HudPlate>
@@ -578,7 +593,10 @@ function OpponentTab({
   const isMobile = useIsMobile();
   const gameState = useGameStore((s) => s.gameState);
   const hordeMeta = useHordeDeckMeta();
-  const isTheirTurn = gameState?.active_player === playerId;
+  // CR 805.4a: every seat of a shared turn is marked. The tone says whose side:
+  // emerald for a teammate, rose for an opponent.
+  const stateDisplay = useStateDisplay();
+  const turnTone = seatTurnTone(stateDisplay, playerId);
   const { waitingSeatId, reason } = useTurnStatus();
   const isWaitingOnThem = waitingSeatId === playerId;
   const seatColor = getSeatColor(playerId, gameState?.seat_order);
@@ -635,6 +653,25 @@ function OpponentTab({
   // the seat's `LifeTotal` above it.
   const displayedLife = useDisplayedLife(playerId);
   const lifeTitle = lifeReadoutTitle(t, displayedLife);
+  // The comfortable two-row tab draws the bar under its name row; the compact
+  // single row has no room for one and keeps the number alone. Either way, above the starting total the number takes the top layer colour and its
+  // accessible name states the surplus, as `LifeTotal` does.
+  const tabBarModel = lifeBarModel(displayedLife);
+  const tabNumberColor = tabBarModel?.numberColorHex ?? null;
+  // The bar must not make the tab taller: every extra pixel of this strip comes
+  // out of the focused opponent's board.
+  const lifeBarFits = useLifeBarFits();
+  const tabBarShown = !compact && lifeBarFits && tabBarModel !== null;
+  // The number's tier colour never depends on whether a bar can be drawn: it is the
+  // engine's tier, which an infinite total carries without a bar.
+  const tabNumberClass = lifeTierClass(displayedLife);
+  const lifeAriaLabel =
+    tabBarModel && tabBarModel.surplus > 0
+      ? t("lifeTotal.surplus", {
+          life: formatLifeReadout(displayedLife),
+          surplus: tabBarModel.surplus,
+        })
+      : lifeTitle;
   const isDisconnected = useMultiplayerStore((s) => s.disconnectedPlayers.has(playerId));
   const isOnline = useMultiplayerStore((s) => s.connectionStatus) !== "disconnected";
   const avatarIdentity = useMultiplayerStore((s) => s.playerAvatars.get(playerId) ?? null);
@@ -667,6 +704,7 @@ function OpponentTab({
   const auraIds = useGameStore(
     (s) => s.gameState?.derived?.auras_attached_to_player?.[String(playerId)] ?? EMPTY_OBJECT_IDS,
   );
+  const hasActionableAura = useHasActionableAura(auraIds);
   const setEnchantmentsDialogPlayer = useUiStore((s) => s.setEnchantmentsDialogPlayer);
   const auraBadgeRef = useRef<HTMLSpanElement>(null);
   const [auraHoverOpen, setAuraHoverOpen] = useState(false);
@@ -716,8 +754,10 @@ function OpponentTab({
     ? "border-cyan-300/70 bg-cyan-950/72 ring-1 ring-cyan-300/70 cursor-pointer"
     : isValidTarget
       ? "border-cyan-400/45 bg-cyan-950/30 ring-1 ring-cyan-300/35"
-      : isTheirTurn
+      : turnTone === "rose"
         ? "border-rose-300/70 bg-rose-950/72 ring-1 ring-rose-300/55 shadow-[0_0_0_1px_rgba(253,164,175,0.16),0_0_24px_rgba(244,63,94,0.30)]"
+      : turnTone === "emerald"
+        ? "border-emerald-300/70 bg-emerald-950/72 ring-1 ring-emerald-300/55 shadow-[0_0_0_1px_rgba(110,231,183,0.16),0_0_24px_rgba(16,185,129,0.30)]"
         : ally
           ? isFocused
             ? "border-emerald-400/40 bg-emerald-950/40 ring-1 ring-emerald-300/30"
@@ -775,11 +815,17 @@ function OpponentTab({
         // (labeled deck count) instead.
         <HordeClockReadout playerId={playerId} size="sm" />
       ) : (
-        <span className={`flex items-center gap-0.5 text-xs font-semibold tabular-nums @min-[10rem]:text-sm ${isTheirTurn ? "text-rose-200" : ally ? "text-emerald-200" : isFocused ? "text-amber-100" : "text-slate-100"}`}>
+        <span className={`flex items-center gap-0.5 text-xs font-semibold tabular-nums @min-[10rem]:text-sm ${tabNumberClass}`}>
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden className="h-2.5 w-2.5 text-rose-400/90">
             <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.219l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />
           </svg>
-          <span title={lifeTitle} aria-label={lifeTitle}>{formatLifeReadout(displayedLife)}</span>
+          <span
+            title={lifeAriaLabel}
+            aria-label={lifeAriaLabel}
+            style={tabNumberColor ? { color: tabNumberColor } : undefined}
+          >
+            {formatLifeReadout(displayedLife)}
+          </span>
         </span>
       )}
       {player.has_no_life_total && hordeMeta ? (
@@ -903,11 +949,15 @@ function OpponentTab({
         // space and the old life-over-stat overlap); board composition (with
         // progressive disclosure) sits on the row below. `min-w-0` lets the name
         // truncate; `overflow-hidden` is a structural guard against spill.
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5 overflow-hidden leading-none">
+        // With a bar, the column reaches into the tab's own padding by the bar
+        // plus its gap, so the tab keeps the height it has without one.
+        <div className={`flex min-w-0 flex-1 flex-col gap-0.5 overflow-hidden leading-none ${tabBarShown ? "-my-[calc(2.5px+0.0625rem)]" : ""}`}>
           <div className="flex w-full items-center justify-center gap-1">
             {nameSpan}
             {statusCluster}
           </div>
+
+          {tabBarModel ? <LifeBarTrack model={tabBarModel} className="w-full" /> : null}
 
           {/* Row 2: board composition + resources, or eliminated/phased status.
               Progressive disclosure (keyed off this tab's container width): HAND
@@ -955,6 +1005,7 @@ function OpponentTab({
           role="button"
           tabIndex={0}
           data-testid={`opponent-aura-badge-${playerId}`}
+          data-actionable={hasActionableAura || undefined}
           aria-label={t("enchantmentsBadge.ariaLabel", { count: auraIds.length })}
           title={t("enchantmentsBadge.tooltip", { count: auraIds.length })}
           onClick={(e) => {
@@ -972,7 +1023,11 @@ function OpponentTab({
           onMouseLeave={isMobile ? undefined : onAuraLeave}
           onFocus={isMobile ? undefined : onAuraEnter}
           onBlur={isMobile ? undefined : onAuraLeave}
-          className="absolute -right-1.5 -bottom-1.5 z-10 flex h-5 min-w-5 cursor-pointer items-center justify-center rounded-full bg-gradient-to-b from-violet-500 to-violet-700 px-1 text-[10px] font-bold text-violet-50 shadow ring-2 ring-violet-300/70 transition-all hover:from-violet-400 hover:to-violet-600"
+          className={`absolute -right-1.5 -bottom-1.5 z-10 flex h-5 min-w-5 cursor-pointer items-center justify-center rounded-full bg-gradient-to-b from-violet-500 to-violet-700 px-1 text-[10px] font-bold text-violet-50 ring-2 transition-all hover:from-violet-400 hover:to-violet-600 ${
+            hasActionableAura
+              ? "ring-lime-300 shadow-[0_0_16px_5px_rgba(190,242,100,0.7)]"
+              : "shadow ring-violet-300/70"
+          }`}
         >
           <span aria-hidden className="text-[11px] leading-none">✧</span>
           {auraIds.length > 1 ? <span className="ml-0.5 tabular-nums">×{auraIds.length}</span> : null}

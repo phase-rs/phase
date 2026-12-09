@@ -237,7 +237,8 @@
     "resolveAll": "Resolver Tudo",
     "resolveAllTooltip": "Continue passando a prioridade enquanto a pilha resolve. Uma escolha obrigatória ou parada pode interrompê-la.",
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
-    "pass": "Passar",
+    "pass": "Passar turno",
+    "stopPassing": "Parar de passar",
     "passToEndTooltip": "Passe automaticamente até a etapa final, a menos que uma escolha, parada ou o Controle Total interrompa. Atalho: Enter.",
     "autoPassing": "Passando Automaticamente até a Etapa Final...",
     "resolvingStack": "Resolvendo a Pilha..."
@@ -465,7 +466,8 @@
     "creaturesLeft_one": "{{count}} criatura restante",
     "creaturesLeft_few": "{{count}} criaturas restantes",
     "creaturesLeft_many": "{{count}} criaturas restantes",
-    "creaturesLeft_other": "{{count}} criaturas restantes"
+    "creaturesLeft_other": "{{count}} criaturas restantes",
+    "surplus": "{{life}} de vida, {{surplus}} acima do total inicial"
   },
   "phaseStop": {
     "untapLabel": "Etapa de desvirar",
@@ -880,6 +882,8 @@
     "dockLeft": "Encaixar a pilha à esquerda",
     "dockRight": "Encaixar a pilha à direita",
     "casting": "Conjurando…",
+    "hideAbilityText": "Ocultar o texto da habilidade",
+    "showAbilityText": "Mostrar o texto da habilidade",
     "selectedModes": "Modos selecionados",
     "next": "Próximo",
     "activated": "Ativada",
@@ -2766,8 +2770,7 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Passar prioridade",
-    "toPhase": "Para {{phase}}",
-    "toNextTurn": "Para o próximo turno"
+    "toNextTurn": "Próximo turno"
   },
   "outsideGame": {
     "fromExile": "Do exílio",
@@ -3191,8 +3194,8 @@
     "description": {
       "FullControl": "Para sempre que você recebe prioridade.",
       "Standard": "Para quando você pode agir e nas paradas que marcou.",
-      "SkipLowUseWindows": "Também passa na sua manutenção, compra e etapa final se a pilha estiver vazia. Suas paradas continuam valendo.",
-      "AutoPass": "Passa até um oponente colocar uma mágica ou habilidade na pilha, você precisar fazer uma escolha ou você desativar este modo."
+      "SkipLowUseWindows": "Também passa manutenção, compra e etapa final com a pilha vazia em todo turno, mesmo com uma mágica instantânea ou habilidade para usar. Suas paradas continuam valendo.",
+      "AutoPass": "Passa em todas as janelas de prioridade, inclusive em resposta a mágicas e habilidades dos oponentes. Só para em decisões que o jogo exige de você ou até você desativar este modo."
     }
   }
 }

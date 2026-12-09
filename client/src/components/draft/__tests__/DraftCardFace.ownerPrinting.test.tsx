@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
 import { useCardArtReload } from "../../../hooks/useLegacyCardImage";
 import { loadScryfallData, resolveOracleIdSync } from "../../../services/scryfall";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture";
 import { encodeCandidateKey } from "../../../services/visualPacks/candidateKeys";
 import { visualPackRepository } from "../../../services/visualPacks/repository";
 import { assetKey, catalogRoot, packId } from "../../../services/visualPacks/types";
@@ -137,10 +138,11 @@ beforeEach(() => {
         [delverOracle]: delverCard, [delver.name.toLowerCase()]: delverCard,
       });
     }
-    if (path.endsWith("/scryfall-printings.json")) return Response.json({
+    const printings = printingsFixtureResponse({
       [cryptOracle]: [printing(crypt, cryptId, "Dominaria Remastered", "2023-01-13", [cryptImage])],
       [delverOracle]: [printing(delver, delverId, "Innistrad", "2011-09-30", [delverFront, delverBack])],
-    });
+    }, input);
+    if (printings) return printings;
     if (path.endsWith("/scryfall-printings-singletons.json")) return Response.json({
       [agrarianOracle]: printing(agrarian, agrarianId, "Edge of Eternities", "2025-08-01", [cardUrl(agrarianId)]),
     });

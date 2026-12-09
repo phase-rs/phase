@@ -386,7 +386,11 @@ describe("OpponentSeatHeader", () => {
     it("prefers the turn accent over teammate chrome on the teammate's turn", () => {
       const waitingFor = targetSelectionWaitingFor([]);
       useGameStore.setState({
-        gameState: { ...teamGameState(waitingFor), active_player: 1 },
+        gameState: {
+          ...teamGameState(waitingFor),
+          active_player: 1,
+          derived: { ...teamGameState(waitingFor).derived, turn: { owner: { type: "Individual", data: 1 } } },
+        },
         waitingFor,
       });
 

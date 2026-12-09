@@ -6,7 +6,7 @@ import type { AnimationStep } from "../../../animation/types.ts";
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { director } from "../../../animation/director.ts";
-import { impactDelayMsForAnimationEvent } from "../../../animation/types.ts";
+import { CARD_SLAM_FLIGHT_MS } from "../../../animation/types.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import { PermanentCard } from "../../board/PermanentCard.tsx";
 import { buildLegalActionsResult, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -298,7 +298,7 @@ describe("settled P/T mounted one-shot ownership", () => {
     expect(handles.every(h => vi.mocked(h.animation.cancel).mock.calls.length === 0)).toBe(true);
     act(() => {
       useAnimationStore.getState().veilFlight(99);
-      useAnimationStore.getState().recordDisplayedLife([1], 17, 0, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([1], { total: 17 }, 0, 0, 1);
     });
     const idle = useAnimationStore.getState();
     const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
@@ -357,8 +357,7 @@ describe("settled P/T mounted one-shot ownership", () => {
     const bolt: GameEvent = { type: "DamageDealt", data: {
       source_id: 90, target: { Player: 1 }, amount: 3, is_combat: false,
     } };
-    const delay = impactDelayMsForAnimationEvent(bolt);
-    expect(delay).toBeGreaterThan(50);
+    const delay = CARD_SLAM_FLIGHT_MS;
     act(() => enqueue(bolt));
     act(() => vi.advanceTimersByTime(50));
     act(() => usePreferencesStore.getState().setVfxQuality("full"));

@@ -616,6 +616,14 @@ pub(crate) enum ContinuationAst {
         /// randomizes the unchosen library remainder.
         #[serde(default, skip_serializing_if = "DigRestOrder::is_preserve")]
         rest_order: DigRestOrder,
+        /// CR 608.2c + CR 701.20a: `Some(zone)` when the clause names this pile as
+        /// "all cards revealed this way that weren't put <zone>" (Genesis Wave,
+        /// Genesis Storm) instead of "the rest". The clause that puts cards into
+        /// `zone` is absorbed into the antecedent and patches it only at lowering,
+        /// so detection cannot compare zones; lowering binds the antecedent and
+        /// fails closed unless its put partition went to `zone`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        complement_of_put: Option<Zone>,
     },
     /// CR 701.20e + CR 608.2c: "Put up to N [filter] from among them onto the battlefield/into
     /// your hand" after Dig — patches the Dig's keep_count, filter, destination, and rest_destination.

@@ -10,6 +10,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { compression } from "vite-plugin-compression2";
 import { resolveMultiplayerServerUrls } from "./src/config/multiplayerServerUrls";
 import { resolveTurnCredentialsUrl } from "./src/config/turnCredentials";
+import { localeArtShardFamilies, printingsShardFamilyWidth, type LocaleArtShardFamilies } from "./src/services/printingsShard";
 import type { Plugin } from "vite";
 
 generateProtocolVersions();
@@ -105,6 +106,64 @@ function workspaceVersion(): string {
   }
 }
 
+/**
+ * Prefix width of the per-oracle printings shard family: the partition of
+ * `scryfall-printings.json` by the lowercase prefix of each oracle id that
+ * `scripts/gen-scryfall-printings.sh` emits beside the full catalog. The
+ * family's `scryfall-printings-shard-<prefix>.json` entries in data-files.json
+ * are the one declaration of this width; the generator reads it from there too.
+ * Fails closed unless the family lists every lowercase hex prefix of one width
+ * exactly once (see `printingsShardFamilyWidth`).
+ */
+function printingsShardPrefixWidth(manifest: readonly string[]): number {
+  const width = printingsShardFamilyWidth(manifest);
+  if (width === null) {
+    throw new Error(
+      "data-files.json must list scryfall-printings-shard-<prefix>.json for every lowercase hex prefix of one width",
+    );
+  }
+  return width;
+}
+
+/**
+ * The per-locale card-art shard families (`scryfall-images.v2.<lng>.shard-<prefix>.json`,
+ * projected from each locale's whole map by `scripts/gen-scryfall-locale-images.sh`)
+ * as data-files.json declares them: their locales and their one prefix width.
+ * Fails closed unless every listed locale's family is complete at one shared
+ * width (see `localeArtShardFamilies`).
+ */
+function localeArtShards(manifest: readonly string[]): LocaleArtShardFamilies {
+  const families = localeArtShardFamilies(manifest);
+  if (families === null) {
+    throw new Error(
+      "data-files.json must list scryfall-images.v2.<lng>.shard-<prefix>.json for every lowercase hex prefix of one width, the same width for every locale",
+    );
+  }
+  return families;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The Workbox route for a shard family served at `template` (`{prefix}` is the
+ * shard key, `{lng}` a locale): its file pattern is the template's last
+ * segment, so the route matches exactly the URLs the client fetches. Workbox
+ * accepts a cross-origin RegExp match only at index 0 of the href, so a data
+ * host gets an anchored branch (`new URL(".", template)` drops the file
+ * segment and normalizes the host); the unanchored branch serves the
+ * same-origin path (dev, Tauri, a build without a data base).
+ */
+function shardFamilyRoute(template: string, width: number): RegExp {
+  const file = escapeRegExp(template.slice(template.lastIndexOf("/") + 1))
+    .replace("\\{lng\\}", "[a-z]{2}")
+    .replace("\\{prefix\\}", `[0-9a-f]{${width}}`) + "$";
+  return new RegExp(
+    (/^https?:\/\//i.test(template) ? `^${escapeRegExp(new URL(".", template).href)}${file}|` : "") + `\\/${file}`,
+  );
+}
+
 // Single source of truth: ../data-files.json lists every shared JSON the
 // frontend fetches at runtime. Generate one `__<NAME>_URL__` define per
 // filename so adding a new file is one line in data-files.json + one line
@@ -114,7 +173,10 @@ function workspaceVersion(): string {
 // Resolution: at deploy time, set DATA_BASE_URL to the R2 prefix; defines
 // resolve to `${BASE}/<filename>`. Local dev with no env defaults to
 // site-root paths.
-//
+function dataFilesManifest(): string[] {
+  return JSON.parse(readFileSync(path.resolve(__dirname, "../data-files.json"), "utf-8")) as string[];
+}
+
 // `__CARD_DATA_URL__` is NOT manifest-driven — the WASM bundle is pinned to
 // a content-addressed `card-data-<hash>.json` URL via CARD_DATA_URL at build
 // time (see release.yml / deploy.yml). That hashed file lives on R2 only;
@@ -122,10 +184,12 @@ function workspaceVersion(): string {
 // weight since no frontend code fetches it. Local dev falls back to the
 // public/ copy served at `/card-data.json` (also used by Tauri bundles and
 // phase-server via `data/card-data.json`).
-function dataFileDefines(mode: string, buildHash: string): Record<string, string> {
-  const manifest = JSON.parse(
-    readFileSync(path.resolve(__dirname, "../data-files.json"), "utf-8"),
-  ) as string[];
+function dataFileDefines(
+  mode: string,
+  buildHash: string,
+  manifest: readonly string[],
+  localeArt: LocaleArtShardFamilies,
+): Record<string, string> {
   // Bridge a gitignored repo-root .env into build-time defines for local dev.
   // Vite does not auto-populate process.env from .env files, so without this the
   // __SUPABASE_*__ tokens would never resolve from a .env. CI/deploy sets these
@@ -211,16 +275,32 @@ function dataFileDefines(mode: string, buildHash: string): Record<string, string
       process.env.CARD_DATA_LOCALE_URL_TEMPLATE ||
         (base ? `${base}/card-data.{lng}.json` : "/card-data.{lng}.json"),
     ),
-    // Per-locale card-ART map URL template ({lng} replaced at runtime). Maps an
-    // English Scryfall printing id to the same printing's localized sibling id,
-    // so the art the player already chose is re-rendered in their language. Same
-    // manifest/upload/strip lifecycle as the content sidecar above; a 404
-    // degrades to English art, which is also the per-card fallback whenever a
-    // printing has no localized sibling. An explicit env override still wins.
-    __SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__: JSON.stringify(
-      process.env.SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE ||
-        (base ? `${base}/scryfall-images.v2.{lng}.json` : "/scryfall-images.v2.{lng}.json"),
+    // Per-oracle locale card-art shard URL template ({lng} and {prefix}
+    // replaced at runtime: the locale, then the shard key of an oracle id) and
+    // the families' one prefix width. Like the printings template below it is
+    // derived from the data base with no env override, so a build without
+    // DATA_BASE_URL (local dev, Tauri, the manual Pages deploy) reads the
+    // shards from the site root, where that build ships them.
+    __SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__: JSON.stringify(
+      `${base}/scryfall-images.v2.{lng}.shard-{prefix}.json`,
     ),
+    __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__: JSON.stringify(localeArt.width),
+    // The locales those shard families are declared for (`localeArt.locales`).
+    // The client reads card art only for these. Every other language, English
+    // and a UI language whose art is not published (such as `pl`), keeps
+    // English art and reads nothing, so a host that answers a missing file
+    // with its index page is never asked for one.
+    __SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__: JSON.stringify(localeArt.locales),
+    // Per-oracle printings shard URL template ({prefix} replaced at runtime by
+    // the shard key of an oracle id) and the family's prefix width. The shards
+    // are explicit data-files.json entries, so they share the manifest's
+    // upload/verify/strip lifecycle, and the loop below still mints their
+    // per-file `__SCRYFALL_PRINTINGS_SHARD_<P>_URL__` tokens like the locale
+    // tokens; the client reaches the family through this template instead.
+    __SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__: JSON.stringify(
+      `${base}/scryfall-printings-shard-{prefix}.json`,
+    ),
+    __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: JSON.stringify(printingsShardPrefixWidth(manifest)),
   };
   for (const filename of manifest) {
     // "card-names.json" → "__CARD_NAMES_URL__"; "card-data.de.json" →
@@ -262,13 +342,20 @@ function buildManifest(buildHash: string): Plugin {
 
 export default defineConfig(({ mode }) => {
   const buildHash = gitHash();
-  const define = dataFileDefines(mode, buildHash);
+  const manifest = dataFilesManifest();
+  const localeArt = localeArtShards(manifest);
+  const define = dataFileDefines(mode, buildHash, manifest, localeArt);
   const singletonUrl = JSON.parse(define.__SCRYFALL_PRINTINGS_SINGLETONS_URL__) as string;
   const dataJsonPattern =
     /(?:^https:\/\/data\.phase-rs\.dev\/(?:staging\/)?|\/)(scryfall-data|scryfall-printings(?:-singletons)?|scryfall-token-images|scryfall-sets|card-names|card-data-meta|set-list|decks|draft-pools|coverage-data|coverage-summary)\.json$/;
   const singletonRoute = /^https?:\/\//i.test(singletonUrl)
-    ? `^${new URL(singletonUrl).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$|`
+    ? `^${escapeRegExp(new URL(singletonUrl).href)}$|`
     : "";
+  const shardTemplate = JSON.parse(define.__SCRYFALL_PRINTINGS_SHARD_URL_TEMPLATE__) as string;
+  const shardPrefixWidth = JSON.parse(define.__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__) as number;
+  const shardRoute = shardFamilyRoute(shardTemplate, shardPrefixWidth);
+  const localeArtShardTemplate = JSON.parse(define.__SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__) as string;
+  const localeArtShardRoute = shardFamilyRoute(localeArtShardTemplate, localeArt.width);
   const offlineShellMarkerFilename = `offline-shell-${buildHash}.json`;
 
   return {
@@ -424,37 +511,47 @@ export default defineConfig(({ mode }) => {
             },
           },
           {
-            // Per-locale card-ART maps (`scryfall-images.v2.<lng>.json`), the image
-            // counterpart to the content sidecars above. The data-manifest rule
-            // below is an exact-name alternation that does not list these, and
-            // the precache glob covers only js/css/html — so without this rule a
-            // non-English PWA user would fall back to English art offline while
-            // their card *text* stayed localized. Same mutability and reasoning
-            // as card-locale-sidecars: regenerated each deploy, so
-            // StaleWhileRevalidate.
-            //
-            // The anchored R2 branch covers both production and staging,
-            // mirroring the engine-WASM rule above.
-            // Workbox's RegExpRoute refuses a cross-origin match that does not
-            // begin at index 0 of the href, and in production these are served
-            // from R2 at DATA_BASE_URL — so a bare `…\.json$` suffix pattern
-            // silently never routes the very requests this rule exists for. The
-            // second branch keeps the same-origin path working in dev/Tauri,
-            // where the files are served from the site root.
-            urlPattern:
-              /(?:^https:\/\/data\.phase-rs\.dev\/(?:staging\/)?scryfall-images\.v2\.[a-z]{2}\.json$|\/scryfall-images\.v2\.[a-z]{2}\.json$)/,
-            handler: "StaleWhileRevalidate",
-            options: {
-              cacheName: "card-art-locale-maps",
-              expiration: { maxEntries: 6, maxAgeSeconds: 2592000 },
-            },
-          },
-          {
             urlPattern: /^https:\/\/data\.phase-rs\.dev\/audio\//,
             handler: "CacheFirst",
             options: {
               cacheName: "audio-r2",
               expiration: { maxEntries: 50, maxAgeSeconds: 2592000 },
+            },
+          },
+          {
+            // Per-oracle printings shards (`scryfall-printings-shard-<prefix>.json`).
+            // Mutable like the data-json files below — regenerated each deploy
+            // and served `max-age=60, must-revalidate` — so StaleWhileRevalidate.
+            // They get their own cache because data-json's `maxEntries: 12`
+            // equals the number of names its pattern lists, so shards stored
+            // there would evict those siblings; `maxEntries` here equals the
+            // family size so every shard can stay available offline. The
+            // anchored branch follows the singleton-route reasoning: Workbox
+            // requires a cross-origin match at index 0 of the href.
+            urlPattern: shardRoute,
+            handler: "StaleWhileRevalidate",
+            options: {
+              cacheName: "printings-shards",
+              expiration: { maxEntries: 16 ** shardPrefixWidth, purgeOnQuotaError: true },
+            },
+          },
+          {
+            // Per-oracle locale card-art shards
+            // (`scryfall-images.v2.<lng>.shard-<prefix>.json`). Mutable like the
+            // printings shards (regenerated each deploy), so
+            // StaleWhileRevalidate. Their own cache: `maxEntries` equals every
+            // locale's family together, so a user's own language stays
+            // available offline beside any other they visit, and the
+            // printings-shards and data-json caches keep their own bounds. This
+            // cache is what keeps a non-English PWA user's card art localized
+            // offline: the precache glob covers only js/wasm/css/html/woff2, and
+            // the data-json rule lists no shard. Anchoring follows
+            // `shardFamilyRoute`.
+            urlPattern: localeArtShardRoute,
+            handler: "StaleWhileRevalidate",
+            options: {
+              cacheName: "card-art-locale-shards",
+              expiration: { maxEntries: 16 ** localeArt.width * localeArt.locales.length, purgeOnQuotaError: true },
             },
           },
           {

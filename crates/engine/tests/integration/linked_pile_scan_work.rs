@@ -27,10 +27,11 @@
 //!   one other target creature.\nWhenever another nontoken creature dies, you may exile it.\nPay 1
 //!   life: Choose a creature card exiled with Koh.\nKoh has all activated and triggered abilities
 //!   of the last chosen card."
-//!   Collected Conjuring {2}{U}{R}, Sorcery (fixture c.jsonl): "Exile the top six cards
-//!   of your library. You may cast up to two sorcery spells with mana value 3 or less from
-//!   among them without paying their mana costs. Put the exiled cards not cast this way on the
-//!   bottom of your library in a random order."
+//!   Possibility Storm {3}{R}{R}, Enchantment (fixture p.jsonl): "Whenever a player casts a
+//!   spell from their hand, that player exiles it, then exiles cards from the top of their
+//!   library until they exile a card that shares a card type with it. That player may cast that
+//!   card without paying its mana cost. Then they put all cards exiled with this enchantment on
+//!   the bottom of their library in a random order."
 //!   Mirror of Life Trapping, Artifact (fixture m.jsonl): "Whenever a creature enters,
 //!   if it was cast, exile it, then return all other permanent cards exiled with this artifact to
 //!   the battlefield under their owners' control."
@@ -416,12 +417,12 @@ fn linked_pile_scan_work_choose_from_zone_offers_exactly_the_pile() {
     assert_eq!(small, large, "scans do not grow with the candidate count");
 }
 
-/// CR 307.2: resolving Collected Conjuring follows its instruction "Put the exiled cards not
-/// cast this way on the bottom of your library in a random order", which moves exactly the
-/// pile, with one link-store read at 4 and at 40 unrelated exile cards.
+/// CR 607.2a: Possibility Storm's "Then they put all cards exiled with this enchantment on
+/// the bottom of their library in a random order" moves exactly the pile, with one link-store
+/// read at 4 and at 40 unrelated exile cards.
 #[test]
 fn linked_pile_scan_work_put_on_bottom_moves_exactly_the_pile() {
-    let def = printed_definition("Collected Conjuring", |e| {
+    let def = printed_definition("Possibility Storm", |e| {
         matches!(e, Effect::PutAtLibraryPosition { .. })
     });
     let measure = |filler: usize| {

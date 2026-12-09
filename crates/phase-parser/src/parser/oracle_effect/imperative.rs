@@ -5872,7 +5872,7 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
     }
 }
 
-fn parse_hand_possessive_target(input: &str) -> nom::IResult<&str, TargetFilter, OracleError<'_>> {
+pub(super) fn parse_hand_possessive_target(input: &str) -> OracleResult<'_, TargetFilter> {
     alt((
         value(TargetFilter::Controller, tag("your hand")),
         value(TargetFilter::Player, tag("target player's hand")),
@@ -6262,13 +6262,13 @@ pub(super) fn is_standalone_object_choice_clause(fragment: &str) -> bool {
 }
 
 fn is_you_controlled_target(target: &TargetFilter) -> bool {
-    matches!(
-        target,
-        TargetFilter::Typed(TypedFilter {
-            controller: Some(ControllerRef::You),
-            ..
-        })
-    )
+    match target {
+        TargetFilter::Typed(filter) => filter.controller == Some(ControllerRef::You),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(is_you_controlled_target)
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn parse_choose_ast(

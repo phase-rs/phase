@@ -33,8 +33,8 @@ use engine::types::zones::Zone;
 use crate::card_value::{cmp_keep, intrinsic_value, keep_key};
 use crate::cast_facts::cast_facts_for_action;
 use crate::combat_ai::{
-    choose_attackers_with_targets_with_profile_and_deadline_and_threat,
-    choose_blockers_with_profile, AttackTargetingContext, CombatLookahead,
+    choose_attackers_with_targets_with_profile_and_deadline_and_threat, choose_blocker_declaration,
+    AttackTargetingContext, CombatLookahead,
 };
 use crate::config::{AiConfig, PlannerMode, ThreatAwareness};
 use crate::context::AiContext;
@@ -5398,44 +5398,18 @@ pub(crate) fn deterministic_choice(
         ..
     } = &state.waiting_for
     {
-        if let Some(combat) = &state.combat {
-            // CR 509.1: Blockers may only be declared against attackers attacking
-            // the defending player or a planeswalker/battle they control. In a
-            // multi-defender pod, `combat.attackers` carries attackers heading to
-            // every defender — filter to those targeting the AI before evaluating
-            // block objective and assignments.
-            let attacker_ids: Vec<_> = combat
-                .attackers
-                .iter()
-                .filter(|a| a.defending_player == ai_player)
-                .map(|a| a.object_id)
-                .collect();
-            let assignments = choose_blockers_with_profile(
-                state,
-                ai_player,
-                &attacker_ids,
-                &config.profile,
-                Some(valid_block_targets),
-            );
-            // CR 509.1c: a block tax is an offer the defender may
-            // take. Accepting keeps the taxed blockers; refusing lets the engine
-            // substitute its tax-free witness, which drops every one of them.
-            let default_features = crate::features::DeckFeatures::default();
-            let features = context
-                .and_then(|context| context.session.features.get(&ai_player))
-                .unwrap_or(&default_features);
-            let posture =
-                crate::combat_tax::plan_block_tax(state, ai_player, features, &assignments);
-            return Some(engine::game::combat::complete_blocker_proposal(
-                state,
-                ai_player,
-                &assignments,
-                posture,
-            ));
-        }
-        return Some(GameAction::DeclareBlockers {
-            assignments: Vec::new(),
-        });
+        let default_features = DeckFeatures::default();
+        let features = context
+            .map(|context| context.session.as_ref())
+            .and_then(|session| session.features.get(&ai_player))
+            .unwrap_or(&default_features);
+        return Some(choose_blocker_declaration(
+            state,
+            ai_player,
+            &config.profile,
+            valid_block_targets,
+            features,
+        ));
     }
 
     None
@@ -5495,40 +5469,17 @@ fn deterministic_combat_choice(
         ..
     } = &state.waiting_for
     {
-        if let Some(combat) = &state.combat {
-            // CR 509.1: Filter to attackers targeting the AI; see deterministic_choice.
-            let attacker_ids: Vec<_> = combat
-                .attackers
-                .iter()
-                .filter(|a| a.defending_player == ai_player)
-                .map(|a| a.object_id)
-                .collect();
-            let assignments = choose_blockers_with_profile(
-                state,
-                ai_player,
-                &attacker_ids,
-                profile,
-                Some(valid_block_targets),
-            );
-            // CR 509.1c: a block tax is an offer the defender may
-            // take. Accepting keeps the taxed blockers; refusing lets the engine
-            // substitute its tax-free witness, which drops every one of them.
-            let default_features = crate::features::DeckFeatures::default();
-            let features = session
-                .and_then(|session| session.features.get(&ai_player))
-                .unwrap_or(&default_features);
-            let posture =
-                crate::combat_tax::plan_block_tax(state, ai_player, features, &assignments);
-            return Some(engine::game::combat::complete_blocker_proposal(
-                state,
-                ai_player,
-                &assignments,
-                posture,
-            ));
-        }
-        return Some(GameAction::DeclareBlockers {
-            assignments: Vec::new(),
-        });
+        let default_features = DeckFeatures::default();
+        let features = session
+            .and_then(|session| session.features.get(&ai_player))
+            .unwrap_or(&default_features);
+        return Some(choose_blocker_declaration(
+            state,
+            ai_player,
+            profile,
+            valid_block_targets,
+            features,
+        ));
     }
 
     None
@@ -18893,6 +18844,9 @@ mod tests {
                 up_to: false,
                 unless_filter: None,
                 discard_frame: None,
+                occurrence_owner: Some(
+                    engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
             }
         });
         push("EffectZoneChoice", &|state| {
