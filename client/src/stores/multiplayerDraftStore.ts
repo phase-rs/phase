@@ -639,8 +639,8 @@ interface OwnerLifetime {
   readonly unsubscribe: () => void;
   /** The route abort binding, released when a closed match returns ownership to the pod. */
   route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
-  /** A closed-match recovery waiting for pod entry, or already held by the pod. */
-  closedMatchHandoff?: "pending" | "adopted";
+  /** A closed-match recovery awaiting pod entry, abandoned by navigation, or claimed by the pod. */
+  closedMatchHandoff?: "pending" | "abandoned" | "adopted";
 }
 
 /** The tab's one installed draft owner. Each install is a new object, so identity says whether it is still installed. */
@@ -4360,6 +4360,7 @@ export const useMultiplayerDraftStore = create<
             if (draftCloseResponders.get(gameId) !== release) return;
             draftCloseResponders.delete(gameId);
             release();
+            if (installedDraftOwner === owner) retireAbandonedDraftPod();
           };
           void matchAdapter.waitForDraftRoomCloseDelivery().then(finish, finish);
           return { status: "closed" };
@@ -4813,14 +4814,23 @@ export const useMultiplayerDraftStore = create<
 /** The pod page has committed a display of this draft lifecycle. */
 export function adoptRecoveredDraftPod(generation: number): void {
   const owner = installedDraftOwner;
-  if (owner?.lifetime.closedMatchHandoff === "pending" && owner.lifetime.generation === generation) {
+  if (owner?.lifetime.closedMatchHandoff && owner.lifetime.generation === generation) {
     owner.lifetime.closedMatchHandoff = "adopted";
   }
 }
 
 /** Navigation left the pod destination before its page claimed the owner. */
 export function abandonRecoveredDraftPod(): void {
-  if (installedDraftOwner?.lifetime.closedMatchHandoff === "pending") {
+  const owner = installedDraftOwner;
+  if (owner?.lifetime.closedMatchHandoff === "pending") {
+    owner.lifetime.closedMatchHandoff = "abandoned";
+    retireAbandonedDraftPod();
+  }
+}
+
+function retireAbandonedDraftPod(): void {
+  // Reset drains the responder map. Let each live responder finish first.
+  if (installedDraftOwner?.lifetime.closedMatchHandoff === "abandoned" && draftCloseResponders.size === 0) {
     useMultiplayerDraftStore.getState().reset();
   }
 }

@@ -1700,6 +1700,7 @@ it.each([
   "settles an opponent concession before the open room runtime installs",
   "clears the departed room after acknowledged standings exit",
   "keeps the recovered pod while its lazy route loads past responder expiry",
+  "answers the opponent after abandoning the lazy pod route before expiry",
 ] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
     vi.stubGlobal("Worker", class {
@@ -1752,6 +1753,8 @@ it.each([
       : scenario === "keeps the next match after native pod entry" ? "native"
       : null;
     const abandonsLazyEntry = scenario === "expires without a pod visit";
+    const abandonsBeforeExpiry = scenario === "answers the opponent after abandoning the lazy pod route before expiry";
+    const lazyEntry = delayedEntry || abandonsLazyEntry || abandonsBeforeExpiry;
     const skipsPodPage = explicitEntry !== null || holdsProof;
     const { browserOnline } = useConnectivityStore.getState();
     try {
@@ -1812,7 +1815,7 @@ it.each([
       });
       const { GamePage } = await import("../../pages/GamePage");
       const loadPodPage = () => import("../../pages/DraftPodPage");
-      const eagerPodPage = delayedEntry || abandonsLazyEntry ? null : (await loadPodPage()).DraftPodPage;
+      const eagerPodPage = lazyEntry ? null : (await loadPodPage()).DraftPodPage;
       let loadDestination!: () => void;
       const destinationReady = new Promise<void>((resolve) => { loadDestination = resolve; });
       const loadLazyPodPage = vi.fn(async () => {
@@ -1904,7 +1907,7 @@ it.each([
         return;
       }
       unblockRead?.();
-      if (delayedEntry || abandonsLazyEntry) {
+      if (lazyEntry) {
         await vi.waitFor(() => expect(loadLazyPodPage).toHaveBeenCalledOnce());
         expect(page.queryByTestId("pod-route")).not.toBeInTheDocument();
       } else {
@@ -2073,6 +2076,12 @@ it.each([
         expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, matchAdapter: null });
         return;
       }
+      if (abandonsBeforeExpiry) {
+        expect(Date.now()).toBeLessThan(recoverUntil);
+        expect(destroyMatch).not.toHaveBeenCalled();
+        await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
+        expect(page.getByText("Home destination")).toBeInTheDocument();
+      }
       const opponent = await retainSeat(guestLaunch);
       tokenKey = `${opponent.capabilityId}:${gameId}:${admission.binding.lifetime}`;
       await p2pSession.saveP2PSessionStrict(tokenKey, token);
@@ -2084,6 +2093,7 @@ it.each([
       const { useMultiplayerDraftStore: opponentStore }: typeof import("../../stores/multiplayerDraftStore") =
         await import(/* @vite-ignore */ opponentStoreModule);
       expect(opponentStore).not.toBe(useMultiplayerDraftStore);
+      if (abandonsBeforeExpiry) expect(Date.now()).toBeLessThan(recoverUntil);
       const returning = connectPair(accept, hostPeerId, peer.id);
       dial.mockResolvedValueOnce({
         conn: returning.guest, peer, closeConn: () => returning.guest.close(), destroyPeer: () => {},
@@ -2107,11 +2117,16 @@ it.each([
       expect(destroyPod).not.toHaveBeenCalled();
       expect(openMatch).toHaveBeenCalledOnce();
       expect(dial).toHaveBeenCalledTimes(2);
-      if (!completesBeforeEntry) expect(page.getByText("You are hosting")).toBeInTheDocument();
+      if (!completesBeforeEntry && !abandonsBeforeExpiry) expect(page.getByText("You are hosting")).toBeInTheDocument();
       await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1);
       if (completesBeforeEntry) expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
       expect(destroyMatch).toHaveBeenCalledOnce();
-      expect(destroyPod).not.toHaveBeenCalled();
+      if (abandonsBeforeExpiry) {
+        await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, matchAdapter: null });
+      } else {
+        expect(destroyPod).not.toHaveBeenCalled();
+      }
     } finally {
       page?.unmount();
       unblockSnapshot?.();
