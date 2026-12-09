@@ -773,6 +773,8 @@ fn arena_of_glory_board() -> (GameRunner, ObjectId, ObjectId) {
     let basin = add(&mut scenario, P0, "Overflowing Basin", Zone::Battlefield);
     let mountain = add(&mut scenario, P0, "Mountain", Zone::Battlefield);
     let mut runner = build(scenario);
+    // Arena of Glory enters tapped unless its controller controls a Mountain.
+    runner.state_mut().objects.get_mut(&arena).unwrap().tapped = false;
     float(&mut runner, mountain);
     assert_eq!(pool(&runner), mana(&[(R, 1)]), "reach guard: {{R}} floats");
     (runner, arena, basin)
@@ -791,7 +793,13 @@ fn a_manual_stamp_on_a_coloured_cost_land_is_paid_as_auto() {
     for mode in [CastPaymentMode::Auto, CastPaymentMode::Manual] {
         let (mut runner, arena, _) = arena_of_glory_board();
         let taps = offered_mana_paying_taps(&runner, arena);
-        assert_eq!(taps.len(), 1, "reach guard: the Arena offers {{R}}{{R}}");
+        assert_eq!(
+            taps.len(),
+            1,
+            "reach guard: the Arena offers {{R}}{{R}} (tapped: {}, rows: {:?})",
+            tapped(&runner, arena),
+            offered_taps(&runner, arena)
+        );
         let waiting_for = act(&mut runner, stamped(&taps[0], mode));
         assert_eq!(
             window_source(&waiting_for),
@@ -1093,6 +1101,8 @@ fn a_fenced_land_tap_has_no_manual_sibling() {
     let floated =
         ["Island", "Swamp", "Mountain"].map(|name| add(&mut scenario, P0, name, Zone::Battlefield));
     let mut runner = build(scenario);
+    // Arena of Glory enters tapped unless its controller controls a Mountain.
+    runner.state_mut().objects.get_mut(&arena).unwrap().tapped = false;
     for land in floated {
         float(&mut runner, land);
     }
@@ -1111,7 +1121,9 @@ fn a_fenced_land_tap_has_no_manual_sibling() {
     assert_eq!(
         arena_taps.len(),
         1,
-        "reach guard: the Arena offers {{R}}{{R}}"
+        "reach guard: the Arena offers {{R}}{{R}} (tapped: {}, rows: {:?})",
+        tapped(&runner, arena),
+        offered_taps(&runner, arena)
     );
     for tap in ruins_taps.iter().chain(&arena_taps) {
         let auto = offered_surfaces(&runner, tap);
