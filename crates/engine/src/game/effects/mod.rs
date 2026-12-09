@@ -85463,12 +85463,12 @@ mod with_entry_effect_tests {
     }
 
     /// R-U1a-d — CR 611.2e: an effect applies simultaneously with an entry only when the
-    /// resolution puts the permanent onto the battlefield. Durnan of the Yawning Portal: "You may
-    /// exile a creature card from among them. … That spell has undaunted." parses an exile
-    /// `ChangeZone` followed by a `WithEntry` rider on `ParentTarget`, so nothing is carried. The
-    /// `ChangeZoneAll` form is synthetic (no printed `ChangeZoneAll` to a zone other than the
-    /// battlefield carries a `WithEntry` node; nearest printed card Durnan of the Yawning Portal),
-    /// kept because `with_entry_effect` also serves `change_zone::resolve_all`. Paired positive:
+    /// resolution puts the permanent onto the battlefield. The nearest printed card is Durnan of
+    /// the Yawning Portal: "You may exile a creature card from among them. … That spell has
+    /// undaunted." Its exile is the look's own kept selection (a `Dig` to exile, CR 701.20e), and
+    /// its rider follows an exile, so nothing is carried. Both the `ChangeZone` and the
+    /// `ChangeZoneAll` forms below are synthetic: no printed exile instruction of either kind
+    /// carries a `WithEntry` node. The `ChangeZoneAll` form is kept because `with_entry_effect` also serves `change_zone::resolve_all`. Paired positive:
     /// the identical chains to the battlefield carry the rider.
     #[test]
     fn rider_after_a_move_off_the_battlefield_is_not_carried() {

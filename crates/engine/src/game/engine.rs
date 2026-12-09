@@ -8898,7 +8898,7 @@ fn declare_step<'t>(
     // CR 732.2b: living opponents in APNAP turn order, starting after the proposer.
     let mut opponents = crate::game::players::apnap_order_from(
         state,
-        Some(crate::types::ability::ControllerRef::You),
+        Some(crate::types::ability::ControllerRef::You.into()),
         offer.proposer,
     )
     .into_iter()

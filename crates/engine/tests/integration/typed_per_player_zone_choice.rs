@@ -3,20 +3,22 @@
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ContinuousModification,
-    ControllerRef, Duration, Effect, EffectError, EffectKind, FilterProp, PerPlayerScope,
-    QuantityExpr, SubAbilityLink, TargetFilter, TargetRef, TypedFilter, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneOwner,
+    ControllerRef, DistributedZoneChoice, Duration, Effect, EffectError, EffectKind, FilterProp,
+    PerPlayerScope, QuantityExpr, SubAbilityLink, TargetFilter, TargetRef, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
 };
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, GameState, PersistedGameState, PersistedRestoreError,
     PersistedRestoreFinalization, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::{ObjectId, TrackedSetId};
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -29,7 +31,7 @@ const P3: PlayerId = PlayerId(3);
 
 fn choice(scope: PerPlayerScope, zone: Zone, up_to: bool) -> Effect {
     Effect::ChooseFromZone {
-        chooser: ZoneChoiceChooser::Each(scope),
+        chooser: ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(scope)),
         zone_owner: ZoneOwner::Each(scope),
         zone,
         count: 1,
@@ -78,7 +80,7 @@ fn ordered_ability_source(
         head
     });
     ability.kind = AbilityKind::Activated;
-    ability.starting_with = starting_with;
+    ability.starting_with = starting_with.map(Into::into);
     scenario
         .add_artifact_from_oracle(controller, "Choice source", "")
         .with_ability_definition(ability.cost(AbilityCost::Tap))
@@ -705,7 +707,8 @@ fn restore_rejects_a_mismatched_active_actor_and_resumes_valid_picks_or_departur
         .unwrap()
         .unwrap();
     if let Effect::ChooseFromZone { chooser, .. } = &mut frame.ability.effect {
-        *chooser = ZoneChoiceChooser::Each(PerPlayerScope::AllPlayers);
+        *chooser =
+            ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(PerPlayerScope::AllPlayers));
     }
     broken.push_per_player_zone_choice(frame);
     assert!(
@@ -846,6 +849,7 @@ fn legacy_accumulated_frame_keeps_only_subsequent_public_answers() {
         match value {
             Value::Object(fields) => {
                 usize::from(fields.remove("prior_choices").is_some())
+                    + usize::from(fields.remove("completed_players").is_some())
                     + fields.values_mut().map(strip_history).sum::<usize>()
             }
             Value::Array(values) => values.iter_mut().map(strip_history).sum(),
@@ -863,9 +867,9 @@ fn legacy_accumulated_frame_keeps_only_subsequent_public_answers() {
     assert_eq!(state.tracked_object_sets[&set], [graves[0]]);
     assert_public_history(state, &[answer(P0, graves[0], Some("Grave of 0"))]);
     let mut save = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
-    // The prompt and the frame, each also in the journal: the prompt transition that raised P1's
-    // prompt and the push that parked the cursor.
-    assert_eq!(strip_history(&mut save), 4);
+    // The prompt's history and the frame's two lists, each also in the journal: the prompt
+    // transition that raised P1's prompt and the push that parked the cursor.
+    assert_eq!(strip_history(&mut save), 6);
     let mut state = serde_json::from_value::<PersistedGameState>(save)
         .unwrap()
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
@@ -1142,7 +1146,7 @@ fn existing_single_chooser_order_and_hidden_owning_player_routes_stay_available(
             expect_complete(state, before, set, &[two, one]);
         }
     }
-    let role = ZoneChoiceChooser::Each(PerPlayerScope::Opponents);
+    let role = ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(PerPlayerScope::Opponents));
     let encoded = serde_json::to_value(role).unwrap();
     assert_eq!(encoded, json!({"Each":"Opponents"}));
     assert_eq!(
@@ -1192,7 +1196,7 @@ fn an_ordinary_opponent_nomination_cannot_run_a_distributed_choice_as_one_player
         panic!("expected the ordinary nomination");
     };
     if let Effect::ChooseFromZone { chooser, .. } = &mut ability.effect {
-        *chooser = ZoneChoiceChooser::Each(PerPlayerScope::Opponents);
+        *chooser = ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(PerPlayerScope::Opponents));
     }
     let nominate = || GameAction::ChooseZoneOpponentChooser { opponent: P2 };
     assert!(apply(&mut malformed, P0, nominate()).is_err());
@@ -1204,4 +1208,910 @@ fn an_ordinary_opponent_nomination_cannot_run_a_distributed_choice_as_one_player
     let before = runner.life(P0);
     pick(runner.state_mut(), P2, &[card]);
     assert_eq!(runner.life(P0), before + 1);
+}
+
+fn begin_printed_choice(
+    mut scene: GameScenario,
+    controller: PlayerId,
+    active: PlayerId,
+    direction: TurnDirection,
+    card_name: &str,
+) -> GameRunner {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let face = db
+        .get_face_by_name(card_name)
+        .unwrap_or_else(|| panic!("{card_name} is missing from the fixture"));
+    let oracle = face.oracle_text.as_deref().expect("printed Oracle text");
+    scene.at_phase(Phase::PreCombatMain);
+    let mut spell = scene.add_spell_to_hand_from_oracle(controller, card_name, false, oracle);
+    if controller != active {
+        // A casting permission lets the nonactive controller cast the printed sorcery.
+        spell.flash();
+    }
+    let id = spell.id();
+    let mut runner = scene.build();
+    let state = runner.state_mut();
+    state.active_player = active;
+    state.turn_direction = direction;
+    state.priority_player = controller;
+    state.waiting_for = WaitingFor::Priority { player: controller };
+
+    let mut cast = runner.cast(id).commit();
+    for _ in 0..8 {
+        if !matches!(cast.state().waiting_for, WaitingFor::Priority { .. }) {
+            return runner;
+        }
+        assert!(
+            !cast.state().stack.is_empty(),
+            "spell resolved without a choice"
+        );
+        cast.act(GameAction::PassPriority).unwrap();
+    }
+    panic!("printed spell did not reach its resolution choice");
+}
+
+#[test]
+fn rejoin_uses_the_anchored_shared_graveyard_and_rejects_a_forged_repeat() {
+    for (direction, order) in [
+        (TurnDirection::Normal, [P3, P0, P1]),
+        (TurnDirection::Reversed, [P1, P0, P3]),
+    ] {
+        let mut scene = scenario();
+        let first = grave(&mut scene, P2, "First original card");
+        let second = grave(&mut scene, P2, "Second original card");
+        let third = grave(&mut scene, P2, "Third original card");
+        let db = crate::support::shared_card_db().expect("printed card fixture");
+        let milled = scene.add_real_card(P2, "Grizzly Bears", Zone::Library, db);
+        for player in [P0, P1, P3] {
+            grave(&mut scene, player, "Opponent's decoy");
+        }
+        let runner = begin_printed_choice(scene, P2, P0, direction, "Rejoin the Fight");
+        let mut state = restored(runner.state());
+        let anchor = engine::types::ability::TurnOrderAnchor::NEXT_OPPONENT;
+        assert_eq!(
+            state
+                .active_per_player_zone_choice()
+                .unwrap()
+                .ability
+                .starting_with,
+            Some(anchor)
+        );
+        prompt(&state, order[0], vec![first, second, third, milled]);
+        pick(&mut state, order[0], &[first]);
+        let mut state = restored(&state);
+        prompt(&state, order[1], vec![second, third, milled]);
+        assert_public_history(
+            &state,
+            &[answer(order[0], first, Some("First original card"))],
+        );
+        assert_eq!(state.objects[&first].zone, Zone::Graveyard);
+
+        let original = state.waiting_for.clone();
+        let WaitingFor::ChooseFromZoneChoice { cards, .. } = &mut state.waiting_for else {
+            unreachable!()
+        };
+        cards.push(first);
+        let error = apply(
+            &mut state,
+            order[1],
+            GameAction::SelectCards { cards: vec![first] },
+        )
+        .unwrap_err();
+        assert!(format!("{error:?}").contains("invalid answer for the current public choice"));
+        state.waiting_for = original;
+
+        pick(&mut state, order[1], &[milled]);
+        prompt(&state, order[2], vec![second, third]);
+        assert_eq!(state.objects[&milled].zone, Zone::Graveyard);
+        let final_choice = apply(
+            &mut state,
+            order[2],
+            GameAction::SelectCards {
+                cards: vec![second],
+            },
+        )
+        .unwrap();
+        let batch = [first, milled, second];
+        assert_batch(
+            &final_choice.events,
+            Zone::Graveyard,
+            Zone::Battlefield,
+            &batch,
+        );
+        for id in batch {
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+            assert_eq!(state.objects[&id].controller, P2);
+        }
+        assert_eq!(state.objects[&third].zone, Zone::Graveyard);
+        assert!(state.active_per_player_zone_choice().is_none());
+    }
+}
+
+#[test]
+fn saved_explicit_anchor_keeps_the_legacy_controller_reference_wire_shape() {
+    for reference in [ControllerRef::You, ControllerRef::SpecificPlayer { id: P2 }] {
+        let mut scene = scenario();
+        let graves = four_graves(&mut scene);
+        let runner = start_ordered(
+            scene,
+            P0,
+            P1,
+            TurnDirection::Normal,
+            Some(reference.clone()),
+        );
+        let expected_wire = json!(reference);
+        let frame = runner.state().active_per_player_zone_choice().unwrap();
+        assert_eq!(json!(frame.ability)["starting_with"], expected_wire);
+        let mut state = restored(runner.state());
+        let frame = state.active_per_player_zone_choice().unwrap();
+        assert_eq!(json!(frame.ability)["starting_with"], expected_wire);
+        let first = match reference {
+            ControllerRef::You => P0,
+            ControllerRef::SpecificPlayer { id } => id,
+            _ => unreachable!("this test names the legacy explicit anchors"),
+        };
+        take_own(&mut state, first, &graves);
+    }
+}
+
+#[test]
+fn rejoin_starts_at_the_opposing_side_and_skips_exhausted_pools() {
+    for (first_chooser, have_second_card) in [(P3, false), (P2, true)] {
+        let mut scene = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 53);
+        let first = grave(&mut scene, P1, "First candidate");
+        let second = have_second_card.then(|| grave(&mut scene, P1, "Second candidate"));
+        let mut runner =
+            begin_printed_choice(scene, P1, P0, TurnDirection::Normal, "Rejoin the Fight");
+        let state = runner.state_mut();
+        let pool = std::iter::once(first).chain(second).collect();
+        // CR 805.6: the opposing team picks which teammate chooses first.
+        election(state, P2, &[P2, P3]);
+        elect(state, P2, first_chooser);
+        prompt(state, first_chooser, pool);
+        pick(state, first_chooser, &[first]);
+        if let Some(second) = second {
+            assert_eq!(state.objects[&first].zone, Zone::Graveyard);
+            prompt(state, P3, vec![second]);
+            pick(state, P3, &[second]);
+            assert_eq!(state.objects[&second].zone, Zone::Battlefield);
+        }
+        assert_eq!(state.objects[&first].zone, Zone::Battlefield);
+        assert!(state.active_per_player_zone_choice().is_none());
+    }
+}
+
+fn assert_batch(events: &[GameEvent], from: Zone, to: Zone, members: &[ObjectId]) {
+    let mut seen = Vec::new();
+    for event in events {
+        let GameEvent::ZoneChanged {
+            object_id,
+            from: Some(origin),
+            to: destination,
+            record,
+        } = event
+        else {
+            continue;
+        };
+        if *origin != from || *destination != to || !members.contains(object_id) {
+            continue;
+        }
+        let observed = if to == Zone::Battlefield {
+            &record.co_entered
+        } else {
+            &record.co_departed
+        };
+        let mut expected: Vec<_> = members
+            .iter()
+            .copied()
+            .filter(|id| id != object_id)
+            .collect();
+        let mut observed = observed.clone();
+        observed.sort();
+        expected.sort();
+        assert_eq!(observed, expected);
+        seen.push(*object_id);
+    }
+    let mut members = members.to_vec();
+    members.sort();
+    seen.sort();
+    assert_eq!(seen, members);
+}
+
+#[test]
+fn sadistic_allows_repeats_and_destroys_only_after_every_player_chooses() {
+    let mut scene = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 53);
+    let own = scene.add_creature(P0, "Caster's own creature", 2, 2).id();
+    let teammate = scene.add_creature(P1, "Teammate's creature", 2, 2).id();
+    let resistant = scene
+        .add_creature(P2, "Indestructible creature", 2, 2)
+        .indestructible()
+        .id();
+    let second = scene.add_creature(P3, "Second creature", 2, 2).id();
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    scene.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+    let mut runner =
+        begin_printed_choice(scene, P0, P0, TurnDirection::Normal, "Sadistic Shell Game");
+    let state = runner.state_mut();
+    let pool = vec![teammate, resistant, second];
+
+    // CR 805.6: the opposing team can elect its nonrepresentative first.
+    election(state, P2, &[P2, P3]);
+    elect(state, P2, P3);
+    prompt(state, P3, pool.clone());
+    pick(state, P3, &[teammate]);
+    assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
+    prompt(state, P2, pool.clone());
+    assert_public_history(state, &[answer(P3, teammate, Some("Teammate's creature"))]);
+    pick(state, P2, &[teammate]);
+    assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
+    election(state, P0, &[P0, P1]);
+    elect(state, P0, P1);
+    prompt(state, P1, pool.clone());
+    pick(state, P1, &[resistant]);
+    assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
+    prompt(state, P0, pool);
+    let final_choice = apply(
+        state,
+        P0,
+        GameAction::SelectCards {
+            cards: vec![second],
+        },
+    )
+    .unwrap();
+    assert_batch(
+        &final_choice.events,
+        Zone::Battlefield,
+        Zone::Exile,
+        &[teammate, second],
+    );
+
+    assert_eq!(state.objects[&teammate].zone, Zone::Exile);
+    assert_eq!(state.objects[&second].zone, Zone::Exile);
+    assert_eq!(state.objects[&resistant].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&own].zone, Zone::Battlefield);
+    assert!(state.active_per_player_zone_choice().is_none());
+}
+
+#[test]
+fn sadistic_recursively_replaces_a_departed_substitute() {
+    let mut scene = scenario();
+    let survivor = scene.add_creature(P3, "Surviving pool", 2, 2).id();
+    let mut runner =
+        begin_printed_choice(scene, P0, P0, TurnDirection::Normal, "Sadistic Shell Game");
+    let state = runner.state_mut();
+    prompt(state, P1, vec![survivor]);
+    let concede = |state: &mut GameState, player| {
+        apply(state, player, GameAction::Concede { player_id: player }).unwrap();
+    };
+    concede(state, P1);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P0, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P2, P3])
+    );
+    // Forging the displayed list reaches the live election authority.
+    let original = state.waiting_for.clone();
+    let WaitingFor::ChooseFromZoneOpponentChooser { candidates, .. } = &mut state.waiting_for
+    else {
+        unreachable!()
+    };
+    candidates.push(P0);
+    let error = apply(
+        state,
+        P0,
+        GameAction::ChooseZoneOpponentChooser { opponent: P0 },
+    )
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("not eligible for the current substitute election"));
+    state.waiting_for = original;
+    elect(state, P0, P2);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneChoice {
+        player: P2, cards, ..
+    } if cards == &[survivor])
+    );
+    concede(state, P2);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P0, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P3])
+    );
+    elect(state, P0, P3);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P1)
+    );
+    pick(state, P3, &[survivor]);
+    assert_eq!(state.objects[&survivor].zone, Zone::Battlefield);
+    for actor in [P3, P0] {
+        prompt(state, actor, vec![survivor]);
+        pick(state, actor, &[survivor]);
+    }
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+    assert!(state.active_per_player_zone_choice().is_none());
+}
+
+fn cast_with_commandeer(
+    scene: GameScenario,
+    thief: PlayerId,
+    spell_name: &str,
+    spell_mana: usize,
+) -> (GameRunner, ObjectId) {
+    let (mut runner, spell, commandeer) =
+        prepare_commandeered_cast(scene, thief, spell_name, spell_mana);
+    cast_prepared_commandeered_spell(&mut runner, thief, spell, commandeer);
+    (runner, spell)
+}
+
+fn prepare_commandeered_cast(
+    mut scene: GameScenario,
+    thief: PlayerId,
+    spell_name: &str,
+    spell_mana: usize,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    scene.at_phase(Phase::PreCombatMain);
+    let spell = scene.add_real_card(P0, spell_name, Zone::Hand, db);
+    let commandeer = scene.add_real_card(thief, "Commandeer", Zone::Hand, db);
+    for (player, mana, count) in [
+        (P0, ManaType::Black, spell_mana),
+        (thief, ManaType::Blue, 7),
+    ] {
+        scene.with_mana_pool(
+            player,
+            (0..count)
+                .map(|_| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+    }
+    (scene.build(), spell, commandeer)
+}
+
+fn cast_prepared_commandeered_spell(
+    runner: &mut GameRunner,
+    thief: PlayerId,
+    spell: ObjectId,
+    commandeer: ObjectId,
+) {
+    runner.cast(spell).commit();
+    for _ in 0..runner.state().players.len() {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == thief)
+        {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == thief)
+    );
+    runner.cast(commandeer).target_object(spell).commit();
+    for _ in 0..10 {
+        if runner.state().objects[&commandeer].zone == Zone::Graveyard {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority).unwrap(),
+            WaitingFor::OptionalEffectChoice { .. } => runner
+                .act(GameAction::DecideOptionalEffect { accept: false })
+                .unwrap(),
+            ref other => panic!("unexpected Commandeer prompt: {other:?}"),
+        };
+    }
+    assert_eq!(runner.state().objects[&commandeer].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&spell].controller, thief);
+    for _ in 0..5 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+#[test]
+fn sadistic_prefers_live_controllers_opponents_after_commandeer_ends() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    let own = scene.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let earlier = scene.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    let final_pick = scene.add_creature(P2, "Second creature", 2, 2).id();
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+
+    let state = runner.state_mut();
+    for actor in [P2, P0] {
+        prompt(state, actor, vec![own, earlier, final_pick]);
+        pick(state, actor, &[earlier]);
+    }
+    prompt(state, P1, vec![own, earlier, final_pick]);
+    assert_eq!(
+        state
+            .active_per_player_zone_choice()
+            .unwrap()
+            .ability
+            .controller,
+        P1
+    );
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    // CR 800.4a + CR 800.4g: the spell returns to P0, so P0 elects another
+    // opponent to make P1's pending choice.
+    assert_eq!(state.objects[&spell].controller, P0);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P0, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P2])
+    );
+    elect(state, P0, P2);
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
+        panic!(
+            "expected the substitute's choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    let mut offered = cards.clone();
+    offered.sort();
+    let mut expected = [earlier, final_pick];
+    expected.sort();
+    assert_eq!(offered, expected);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P1)
+    );
+    assert_public_history(
+        state,
+        &[
+            answer(P2, earlier, Some("Grizzly Bears")),
+            answer(P0, earlier, Some("Grizzly Bears")),
+        ],
+    );
+
+    let mut forged = state.clone();
+    let WaitingFor::ChooseFromZoneChoice { cards, .. } = &mut forged.waiting_for else {
+        unreachable!()
+    };
+    cards.push(own);
+    let error = apply(
+        &mut forged,
+        P2,
+        GameAction::SelectCards { cards: vec![own] },
+    )
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("invalid answer for the current public choice"));
+
+    let result = apply(
+        state,
+        P2,
+        GameAction::SelectCards {
+            cards: vec![final_pick],
+        },
+    )
+    .unwrap();
+    assert_batch(
+        &result.events,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        &[earlier, final_pick],
+    );
+    assert_eq!(state.objects[&own].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&earlier].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&final_pick].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.active_per_player_zone_choice().is_none());
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
+fn sadistic_uses_the_next_elector_when_the_controller_leaves_at_their_pick() {
+    let mut scene = scenario();
+    let survivor = scene.add_creature(P3, "Surviving creature", 2, 2).id();
+    let mut runner =
+        begin_printed_choice(scene, P0, P0, TurnDirection::Normal, "Sadistic Shell Game");
+    let state = runner.state_mut();
+    for actor in [P1, P2, P3] {
+        prompt(state, actor, vec![survivor]);
+        pick(state, actor, &[survivor]);
+    }
+    prompt(state, P0, vec![survivor]);
+    apply(state, P0, GameAction::Concede { player_id: P0 }).unwrap();
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P1, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P1, P2, P3])
+    );
+    elect(state, P1, P2);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P0)
+    );
+    let final_choice = apply(
+        state,
+        P2,
+        GameAction::SelectCards {
+            cards: vec![survivor],
+        },
+    )
+    .unwrap();
+    assert_batch(
+        &final_choice.events,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        &[survivor],
+    );
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+    assert!(state.active_per_player_zone_choice().is_none());
+}
+
+#[test]
+fn rejoin_returns_chosen_card_under_live_controller_after_commandeer_ends() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let unchosen_bear = scene.add_real_card(P0, "Runeclaw Bear", Zone::Graveyard, db);
+    let thief_bear = scene.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let milled = ["First mill", "Second mill", "Third mill"]
+        .map(|name| scene.add_card_to_library_top(P1, name));
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Rejoin the Fight", 6);
+
+    let state = runner.state_mut();
+    // CR 109.5: the stolen spell mills for P1 and offers P1's graveyard to P2.
+    for id in milled {
+        assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+    }
+    prompt(state, P2, vec![thief_bear]);
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    // CR 800.4a + CR 109.5: the spell returns to P0, so both the pool and
+    // the return instruction's "under your control" refer to P0.
+    assert_eq!(state.objects[&spell].controller, P0);
+    prompt(state, P2, vec![caster_bear, unchosen_bear]);
+    pick(state, P2, &[caster_bear]);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "P2's pick should finish resolution, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&caster_bear].controller, P0);
+    assert_eq!(state.objects[&unchosen_bear].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.stack.is_empty());
+}
+
+fn assert_commandeered_resolution_drained(state: &GameState, spell: ObjectId) {
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected resolution to drain, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.stack.is_empty());
+}
+
+#[test]
+fn rejoin_closes_the_returned_casters_open_opponent_pick() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let chosen = scene.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let unchosen = scene.add_real_card(P1, "Runeclaw Bear", Zone::Graveyard, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Rejoin the Fight", 6);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![chosen, unchosen]);
+    pick(state, P2, &[chosen]);
+    prompt(state, P0, vec![unchosen]);
+    assert_public_history(state, &[answer(P2, chosen, Some("Grizzly Bears"))]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Graveyard);
+    // CR 400.3 + CR 800.4a: P1 owns the cards in P1's graveyard, so even
+    // the card P2 chose has left the game before Rejoin can return it.
+    assert_eq!(state.objects[&chosen].zone, Zone::Exile);
+    assert_eq!(state.objects[&unchosen].zone, Zone::Exile);
+}
+
+#[test]
+fn rejoin_admits_the_returned_archenemys_opponents_in_team_order() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = heroes();
+    let first = scene.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let second = scene.add_real_card(P0, "Runeclaw Bear", Zone::Graveyard, db);
+    let thief_bear = scene.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Rejoin the Fight", 6);
+    let state = runner.state_mut();
+    prompt(state, P0, vec![thief_bear]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_eq!(state.objects[&spell].controller, P0);
+    election(state, P2, &[P2, P3]);
+    elect(state, P2, P3);
+    prompt(state, P3, vec![first, second]);
+    pick(state, P3, &[second]);
+    prompt(state, P2, vec![first]);
+    pick(state, P2, &[first]);
+    assert_commandeered_resolution_drained(state, spell);
+    for id in [first, second] {
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&id].controller, P0);
+    }
+}
+
+#[test]
+fn sadistic_keeps_the_returned_casters_open_all_players_pick() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let chosen = scene.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    let next = scene.add_real_card(P2, "Runeclaw Bear", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![caster_bear, chosen, next]);
+    pick(state, P2, &[chosen]);
+    prompt(state, P0, vec![caster_bear, chosen, next]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    prompt(state, P0, vec![chosen, next]);
+    assert_public_history(state, &[answer(P2, chosen, Some("Grizzly Bears"))]);
+    assert_eq!(state.objects[&spell].controller, P0);
+    pick(state, P0, &[next]);
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&chosen].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&next].zone, Zone::Graveyard);
+}
+
+#[test]
+fn sadistic_reorders_an_unanswered_live_prompt_after_control_returns() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let survivor = scene.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P2, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P3, vec![survivor]);
+    assert_public_history(state, &[]);
+
+    let mut broken = state.clone();
+    let frame = broken
+        .take_active_per_player_zone_choice()
+        .unwrap()
+        .unwrap();
+    let mut frame = json!(frame);
+    frame["completed_players"] = json!([P3]);
+    broken.push_per_player_zone_choice(serde_json::from_value(frame).unwrap());
+    assert!(matches!(
+        persisted(broken).prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated),
+        Err(PersistedRestoreError::InvalidPerPlayerChoice(reason)) if reason.contains("completed seats")
+    ));
+    *state = restored(state);
+    prompt(state, P3, vec![survivor]);
+    assert_public_history(state, &[]);
+
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+
+    assert_eq!(state.objects[&spell].controller, P0);
+    let mut history = Vec::new();
+    for actor in [P1, P3, P0] {
+        prompt(state, actor, vec![survivor]);
+        assert_public_history(state, &history);
+        pick(state, actor, &[survivor]);
+        history.push(answer(actor, survivor, Some("Grizzly Bears")));
+    }
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+}
+
+#[test]
+fn sadistic_keeps_a_substitutes_own_slot_after_control_returns() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let first = scene.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db);
+    let second = scene.add_real_card(P3, "Runeclaw Bear", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![first, second]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    elect(state, P1, P0);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P2)
+    );
+    pick(state, P0, &[first]);
+    prompt(state, P3, vec![first, second]);
+
+    let mut state = restored(state);
+    apply(&mut state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    prompt(&state, P3, vec![first, second]);
+    pick(&mut state, P3, &[first]);
+    prompt(&state, P0, vec![first, second]);
+    pick(&mut state, P0, &[second]);
+    assert_commandeered_resolution_drained(&state, spell);
+    assert_eq!(state.objects[&first].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&second].zone, Zone::Graveyard);
+}
+
+fn substitute_election(state: &GameState, elector: PlayerId, offered: &[PlayerId]) {
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+            player, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+        } if *player == elector && candidates == offered),
+        "got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P2)
+    );
+}
+
+fn substitute_prompt(state: &GameState, nominee: PlayerId, offered: &[ObjectId]) {
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
+        panic!(
+            "expected a substitute's zone choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, nominee);
+    let mut cards = cards.clone();
+    cards.sort();
+    let mut offered = offered.to_vec();
+    offered.sort();
+    assert_eq!(cards, offered);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P2)
+    );
+}
+
+#[test]
+fn sadistic_rebuilds_an_unanswered_substitute_election_after_control_returns() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let survivor = scene.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![survivor]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    substitute_election(state, P1, &[P0, P3]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_eq!(state.objects[&spell].controller, P0);
+    for actor in [P3, P0] {
+        prompt(state, actor, vec![survivor]);
+        pick(state, actor, &[survivor]);
+    }
+    substitute_election(state, P0, &[P3]);
+    elect(state, P0, P3);
+    substitute_prompt(state, P3, &[survivor]);
+    pick(state, P3, &[survivor]);
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+}
+
+#[test]
+fn sadistic_keeps_a_living_nominee_and_refreshes_the_pool_after_control_returns() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let survivor = scene.add_real_card(P3, "Runeclaw Bear", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![caster_bear, survivor]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    substitute_election(state, P1, &[P0, P3]);
+    elect(state, P1, P0);
+    substitute_prompt(state, P0, &[caster_bear, survivor]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_eq!(state.objects[&spell].controller, P0);
+    for actor in [P3, P0] {
+        prompt(state, actor, vec![survivor]);
+        pick(state, actor, &[survivor]);
+    }
+    substitute_prompt(state, P0, &[survivor]);
+    pick(state, P0, &[survivor]);
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+}
+
+#[test]
+fn sadistic_reorders_a_departed_seat_and_preserves_its_nominee() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let instigator = scene.add_real_card(P3, "Goblin Instigator", Zone::Hand, db);
+    scene.with_mana_pool(
+        P3,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 2],
+    );
+    let (mut runner, spell, commandeer) =
+        prepare_commandeered_cast(scene, P1, "Sadistic Shell Game", 5);
+
+    // Set up P3's preceding main phase, then begin the witness on P0's turn.
+    {
+        let state = runner.state_mut();
+        state.active_player = P3;
+        state.priority_player = P3;
+        state.waiting_for = WaitingFor::Priority { player: P3 };
+    }
+    runner.cast(instigator).resolve();
+    assert!(runner.state().stack.is_empty());
+    let state = runner.state_mut();
+    assert_eq!(state.objects[&instigator].zone, Zone::Battlefield);
+    let mut tokens = state.objects.values().filter(|object| {
+        object.is_token
+            && object.zone == Zone::Battlefield
+            && object.controller == P3
+            && object.name == "Goblin"
+    });
+    let token = tokens.next().expect("Goblin Instigator's token").id;
+    assert!(tokens.next().is_none());
+    state.active_player = P0;
+    state.priority_player = P0;
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+    cast_prepared_commandeered_spell(&mut runner, P1, spell, commandeer);
+
+    let state = runner.state_mut();
+    let pool = [instigator, token];
+    prompt(state, P2, pool.to_vec());
+    assert_public_history(state, &[]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    substitute_election(state, P1, &[P0, P3]);
+    assert_public_history(state, &[]);
+    elect(state, P1, P0);
+    substitute_prompt(state, P0, &pool);
+    assert_public_history(state, &[]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+    assert_eq!(state.objects[&spell].controller, P0);
+    // CR 101.4b: P3 starts the rebuilt order with no previous creature pick.
+    prompt(state, P3, pool.to_vec());
+    assert_public_history(state, &[]);
+    let mut broken = state.clone();
+    let frame = broken
+        .take_active_per_player_zone_choice()
+        .unwrap()
+        .unwrap();
+    let mut wire = json!(frame);
+    wire["deferred_substitutes"] =
+        serde_json::to_value(std::collections::BTreeMap::from([(P3, Some(P0))])).unwrap();
+    broken.push_per_player_zone_choice(serde_json::from_value(wire).unwrap());
+    assert!(matches!(
+        persisted(broken).prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated),
+        Err(PersistedRestoreError::InvalidPerPlayerChoice(reason)) if reason.contains("deferred substitutes")
+    ));
+    *state = restored(state);
+    prompt(state, P3, pool.to_vec());
+    assert_public_history(state, &[]);
+    pick(state, P3, &[instigator]);
+
+    prompt(state, P0, pool.to_vec());
+    let mut history = vec![answer(P3, instigator, Some("Goblin Instigator"))];
+    assert_public_history(state, &history);
+    pick(state, P0, &[instigator]);
+    history.push(answer(P0, instigator, Some("Goblin Instigator")));
+
+    // CR 800.4g: P0's earlier designation applies to P2's slot.
+    substitute_prompt(state, P0, &pool);
+    assert_public_history(state, &history);
+    assert_eq!(state.objects[&instigator].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&token].zone, Zone::Battlefield);
+    let result = apply(state, P0, GameAction::SelectCards { cards: vec![token] }).unwrap();
+
+    assert_commandeered_resolution_drained(state, spell);
+    assert_batch(&result.events, Zone::Battlefield, Zone::Graveyard, &pool);
+    // CR 701.8a + CR 111.7: destruction sends both creatures to the
+    // graveyard, where the token ceases to exist.
+    assert_eq!(state.objects[&instigator].zone, Zone::Graveyard);
+    assert!(!state.objects.contains_key(&token));
 }

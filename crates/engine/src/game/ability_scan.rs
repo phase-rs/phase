@@ -94,6 +94,7 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
+use crate::types::ability::TurnOrderAnchor;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AttachCardinality, AttachSelection,
     AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
@@ -503,7 +504,10 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
     if let Some(player_scope) = player_scope {
         acc = acc.or(scan_player_filter(player_scope, mode));
     }
-    if let Some(starting_with) = starting_with {
+    if let Some(starting_with) = starting_with
+        .as_ref()
+        .and_then(TurnOrderAnchor::player_reference)
+    {
         acc = acc.or(scan_controller_ref(starting_with));
     }
     if let Some(repeat_for) = repeat_for {
@@ -7915,7 +7919,10 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
     if let Some(ps) = player_scope {
         acc = acc.or(scan_player_filter(ps, mode));
     }
-    if let Some(sw) = starting_with {
+    if let Some(sw) = starting_with
+        .as_ref()
+        .and_then(TurnOrderAnchor::player_reference)
+    {
         acc = acc.or(scan_controller_ref(sw));
     }
     if let Some(chooser) = target_chooser {

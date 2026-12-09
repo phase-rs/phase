@@ -22,7 +22,7 @@ use crate::types::ability::{
     ManaSpendPermission, MultiTargetSpec, OpponentMayScope, PlayerFilter, QuantityExpr,
     QuantityRef, RepeatForTiming, ReturnResultReadSpec, RoundingMode, SiblingCondition,
     SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode,
-    UnlessPayModifier,
+    TurnOrderAnchor, UnlessPayModifier,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaExpiry;
@@ -986,7 +986,7 @@ pub(crate) struct ClauseIr {
     /// `Some(ControllerRef::You)` = start with the controller (Join Forces
     /// "Starting with you, each player may pay any amount of mana").
     /// Stamped onto the produced `AbilityDefinition` during lowering.
-    pub(crate) starting_with: Option<ControllerRef>,
+    pub(crate) starting_with: Option<TurnOrderAnchor>,
     /// CR 603.7: Temporal suffix delayed trigger condition.
     pub(crate) delayed_condition: Option<DelayedTriggerCondition>,
     /// CR 603.7a: Temporal prefix delayed trigger condition.
@@ -1608,7 +1608,7 @@ pub(crate) struct ClauseDraft<'a> {
     accepting_player_bindings: Vec<AcceptingPlayerBinding>,
     repeat_for: Option<RepeatCount>,
     player_scope: Option<PlayerFilter>,
-    starting_with: Option<ControllerRef>,
+    starting_with: Option<TurnOrderAnchor>,
     delayed_condition: Option<DelayedTriggerCondition>,
     prefix_delayed_condition: Option<DelayedTriggerCondition>,
     multi_target: Option<MultiTargetSpec>,
@@ -1752,7 +1752,7 @@ impl ClauseDraft<'_> {
         self.player_scope = v;
         self
     }
-    pub(crate) fn starting_with(mut self, v: Option<ControllerRef>) -> Self {
+    pub(crate) fn starting_with(mut self, v: Option<TurnOrderAnchor>) -> Self {
         self.starting_with = v;
         self
     }

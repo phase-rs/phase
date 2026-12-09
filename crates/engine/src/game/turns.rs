@@ -1025,7 +1025,9 @@ fn enter_phase(
                 // active player.
                 Some(anchor) => super::players::apnap_order_from(
                     state,
-                    Some(crate::types::ability::ControllerRef::SpecificPlayer { id: anchor }),
+                    Some(
+                        crate::types::ability::ControllerRef::SpecificPlayer { id: anchor }.into(),
+                    ),
                     anchor,
                 ),
                 None => super::players::apnap_order(state),
