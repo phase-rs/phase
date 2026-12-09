@@ -40,7 +40,6 @@ import {
   DRAFT_RECOVERY_CONNECTION_ERROR,
   DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
   DRAFT_RECOVERY_UNREADABLE_ERROR,
-  adoptRecoveredDraftPod,
   useMultiplayerDraftStore,
   type DraftRole,
   type DraftSessionOpenOutcome,
@@ -1269,7 +1268,6 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
       // on to `resumeDraft`, which can replace a held host.
       if (options.entry === "auto") {
         if (isDraftPodSessionHeld(useMultiplayerDraftStore.getState())) {
-          adoptRecoveredDraftPod();
           // This entry asks for no recovery, so it retires any failure an
           // earlier route left: route tokens restart with each page mount.
           set({ hostRecoveryFailure: null });

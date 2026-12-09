@@ -21,6 +21,7 @@ import * as p2pSession from "../../services/p2pSession";
 import * as connection from "../../network/connection";
 import * as scryfall from "../../services/scryfall";
 import * as deckSubmission from "../../services/deckSubmission";
+import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useMultiplayerDraftStore, type DraftMatchRecoveryOutcome } from "../../stores/multiplayerDraftStore";
@@ -1690,7 +1691,8 @@ it.each([
 
 it.each([
   "returns to the pod", "unmounts while recovery is pending", "resets after pod entry",
-  "keeps the next match after guest pod entry",
+  "keeps the next match after guest pod entry", "keeps the next match after offline guest pod entry",
+  "keeps the next match after host pod entry", "keeps the next match after native pod entry",
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
 ] as const)(
   "cold reserved match recovery as a pod guest %s", async (scenario) => {
@@ -1732,8 +1734,13 @@ it.each([
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
     const holdsProof = scenario === "expires after an on-time proof without a pod visit";
-    const entersAsGuest = scenario === "keeps the next match after guest pod entry";
-    const skipsPodPage = entersAsGuest || scenario === "expires without a pod visit" || holdsProof;
+    const offlineEntry = scenario === "keeps the next match after offline guest pod entry";
+    const explicitEntry = offlineEntry || scenario === "keeps the next match after guest pod entry" ? "guest"
+      : scenario === "keeps the next match after host pod entry" ? "host"
+      : scenario === "keeps the next match after native pod entry" ? "native"
+      : null;
+    const skipsPodPage = explicitEntry !== null || scenario === "expires without a pod visit" || holdsProof;
+    const { browserOnline } = useConnectivityStore.getState();
     try {
       await host.initialize();
       const first = connectPair(accept, hostPeerId, peer.id);
@@ -1833,11 +1840,12 @@ it.each([
       unblockRead?.();
       await vi.waitFor(() => expect(page?.getByTestId("pod-route")).toBeInTheDocument());
       expect(subscribeMatch).toHaveBeenCalledOnce();
-      if (entersAsGuest) {
+      if (explicitEntry) {
         // The first redirect unmounted GamePage before the automatic pod
-        // destination mounted. Open the explicit guest entry on that tab.
+        // destination mounted. Open an explicit entry on that tab.
         page.unmount();
-        page = render(createElement(MemoryRouter, { initialEntries: ["/draft-pod?entry=guest"] },
+        if (offlineEntry) useConnectivityStore.setState({ browserOnline: false });
+        page = render(createElement(MemoryRouter, { initialEntries: [`/draft-pod?entry=${explicitEntry}`] },
           createElement(Routes, {},
             createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
           ),
@@ -1845,6 +1853,9 @@ it.each([
         expect(page.getByText("You are hosting")).toBeInTheDocument();
         expect(dial).toHaveBeenCalledOnce();
         expect(destroyPod).not.toHaveBeenCalled();
+        if (offlineEntry) {
+          await act(async () => { useConnectivityStore.setState({ browserOnline: true }); });
+        }
 
         const nextMatchId = "next-rats";
         const [playerRegistration, opponentRegistration] = hostLaunch.roomAdmission!.registrations;
@@ -1951,6 +1962,7 @@ it.each([
     } finally {
       unblockRead?.();
       page?.unmount();
+      if (offlineEntry) useConnectivityStore.setState({ browserOnline });
       store.reset();
       vi.useRealTimers();
       firstGuest?.dispose();

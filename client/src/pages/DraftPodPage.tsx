@@ -8,7 +8,7 @@
  * 4. Deckbuilding: LimitedDeckBuilder (reuses Quick Draft component)
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
@@ -69,6 +69,7 @@ import { DialogShell } from "../components/modal/DialogShell";
 import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import {
+  adoptRecoveredDraftPod,
   COMMANDER_P2P_SEAT_CEILING,
   currentDraftOwnerGeneration,
   draftPodScreen,
@@ -1811,6 +1812,8 @@ function phaseContent(
 function DraftPodPageContent() {
   const { t } = useTranslation("draft");
   const phase = useMultiplayerDraftStore((s) => s.phase);
+  const displayedPodGeneration = useMultiplayerDraftStore((s) =>
+    s.phase !== "connecting" && isDraftPodSessionHeld(s) ? s.interactionGeneration : null);
   const screen = useMultiplayerDraftStore(draftPodScreen);
   const promptKey = useMultiplayerDraftStore(intergamePromptKey);
   const playDrawPending = useMultiplayerDraftStore((s) => s.playDrawPrompt !== null);
@@ -1869,6 +1872,12 @@ function DraftPodPageContent() {
     && nativeRecoveryFailure?.routeToken === entryGeneration.current
     ? nativeRecoveryFailure
     : null;
+
+  useLayoutEffect(() => {
+    if (displayedPodGeneration !== null && !visibleHostRecoveryFailure) {
+      adoptRecoveredDraftPod(displayedPodGeneration);
+    }
+  }, [displayedPodGeneration, visibleHostRecoveryFailure]);
 
   const responsiveLayout: ResponsiveDraftLayout = getResponsiveDraftLayout(
     responsiveViewport.width,
@@ -2006,7 +2015,6 @@ function DraftPodPageContent() {
 
         if (outcome === "absent" || outcome === "terminal" || outcome === "invalid") {
           const guestOutcome: GuestDraftResumeOutcome = await resumeDraft({
-            entry: "pod",
             routeToken,
             signal: controller.signal,
           });
@@ -2018,7 +2026,6 @@ function DraftPodPageContent() {
         // cover this route or lend its retry CTA to a different locator.
         retireHostedPodRecoveryFailure();
         const guestOutcome: GuestDraftResumeOutcome = await resumeDraft({
-          entry: "pod",
           routeToken,
           signal: controller.signal,
         });
@@ -2042,7 +2049,7 @@ function DraftPodPageContent() {
     // The explicit retry supersedes a pending automatic entry recovery, the
     // pod store's own steps included, and clears the failure it would leave.
     retireHostedPodRecoveryFailure();
-    void resumeDraft({ entry: "pod", routeToken, signal: controller.signal }).finally(() => {
+    void resumeDraft({ routeToken, signal: controller.signal }).finally(() => {
       if (retryController.current === controller) retryController.current = null;
     });
   }, [resumeDraft, retireHostedPodRecoveryFailure]);

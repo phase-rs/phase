@@ -496,7 +496,7 @@ interface MultiplayerDraftActions {
     },
   ) => Promise<DraftSessionOpenOutcome>;
   /** Reconnect exclusively through the persisted capability, never `draft_join`. */
-  resumeDraft: (options?: GuestDraftResumeOptions) => Promise<GuestDraftResumeOutcome>;
+  resumeDraft: (options?: { routeToken?: number; signal?: AbortSignal; ownerSignal?: AbortSignal }) => Promise<GuestDraftResumeOutcome>;
   /**
    * Server-hosted draft: create a pod on `endpoint`. `signal` ends the attempt
    * before its install and the owner after it.
@@ -922,15 +922,10 @@ function advanceDraftAdapterEpoch(succession: DraftOwnerSuccession): number {
   }
   return draftAdapterEpoch;
 }
-interface GuestDraftResumeOptions {
-  entry?: "pod" | "match";
-  routeToken?: number;
-  signal?: AbortSignal;
-  ownerSignal?: AbortSignal;
-}
-
-let resumeGuestDraftAttempt: GuestDraftResumeOptions & {
+let resumeGuestDraftAttempt: {
   routeToken: number;
+  signal: AbortSignal | undefined;
+  ownerSignal: AbortSignal | undefined;
   promise: Promise<GuestDraftResumeOutcome>;
 } | null = null;
 const hostAdapterTeardowns = new WeakMap<DraftPodHostAdapter, Promise<void>>();
@@ -2906,7 +2901,6 @@ export const useMultiplayerDraftStore = create<
     if (
       resumeGuestDraftAttempt
       && resumeGuestDraftAttempt.routeToken === routeToken
-      && resumeGuestDraftAttempt.entry === options.entry
       && resumeGuestDraftAttempt.signal === options.signal
       && resumeGuestDraftAttempt.ownerSignal === options.ownerSignal
     ) {
@@ -2914,8 +2908,9 @@ export const useMultiplayerDraftStore = create<
     }
 
     const attempt: NonNullable<typeof resumeGuestDraftAttempt> = {
-      ...options,
       routeToken,
+      signal: options.signal,
+      ownerSignal: options.ownerSignal,
       promise: Promise.resolve("superseded"),
     };
     const isCurrent = () => resumeGuestDraftAttempt === attempt && !options.signal?.aborted;
@@ -2924,10 +2919,7 @@ export const useMultiplayerDraftStore = create<
       // A guest session this tab already holds is never replaced: `joinDraft`
       // disposes it to reconnect. `error` stays recoverable through this path.
       const { role, phase } = get();
-      if (role === "guest" && phase !== "idle" && phase !== "error") {
-        if (options.entry === "pod") adoptRecoveredDraftPod();
-        return "resumed";
-      }
+      if (role === "guest" && phase !== "idle" && phase !== "error") return "resumed";
       const active = inspectActiveDraftGuest();
       if (active.type === "absent") return "absent";
       if (active.type === "invalid") {
@@ -4081,7 +4073,7 @@ export const useMultiplayerDraftStore = create<
         return get().startMatchAttempt(signal, owner);
       }
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-      const resumed = await get().resumeDraft({ entry: "match", signal: deadline, ownerSignal: signal });
+      const resumed = await get().resumeDraft({ signal: deadline, ownerSignal: signal });
       if (resumed !== "resumed" || installedDraftOwner?.role !== "guest") return { status: "unavailable" };
       captureInstalledOwner();
       const current = inspectActiveDraftGuest();
@@ -4814,10 +4806,12 @@ export const useMultiplayerDraftStore = create<
   },
 })));
 
-/** Pod entry accepts the currently held session after a match redirect. */
-export function adoptRecoveredDraftPod(): void {
+/** The pod page has committed a display of this draft lifecycle. */
+export function adoptRecoveredDraftPod(generation: number): void {
   const owner = installedDraftOwner;
-  if (owner?.lifetime.closedMatchHandoff) owner.lifetime.closedMatchHandoff = "adopted";
+  if (owner?.lifetime.closedMatchHandoff && owner.lifetime.generation === generation) {
+    owner.lifetime.closedMatchHandoff = "adopted";
+  }
 }
 
 // ── Event handlers ─────────────────────────────────────────────────────
