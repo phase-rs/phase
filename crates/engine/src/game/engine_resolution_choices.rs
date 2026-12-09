@@ -18422,14 +18422,23 @@ mod tests {
     /// the continuation it parks. Keeping a card binds it and clears an older
     /// reason (a stale `ExileTop` would make the "you may" infeasible); keeping
     /// nothing records `Dig`, so the dependent "you may" is not offered. Both
-    /// Dig-choice sites are driven: the reveal-only keep (no kept destination,
-    /// synchronous bind) and the routed keep (exile, batch-completion bind).
+    /// Dig-choice sites are driven: a silent remainder (no kept destination,
+    /// `StayInLibrary`) binds synchronously in the handler, and a routed
+    /// remainder (no kept destination, or exile) binds in the batch completion.
     #[test]
     fn dig_choice_owns_the_parked_parent_target_missing_reason() {
+        use crate::types::ability::DigRestRemainder;
+
+        /// `(kept_destination, rest_destination, rest_remainder)`.
+        type Site = (Option<Zone>, Option<Zone>, DigRestRemainder);
+
+        /// With `independent_head`, the rider hangs under an always-feasible
+        /// optional head, so the reason the Dig stamps is read off the offer.
         fn run(
-            kept_destination: Option<Zone>,
+            (kept_destination, rest_destination, rest_remainder): Site,
             keep_first: bool,
             prior_reason: Option<ParentTargetMissingReason>,
+            independent_head: bool,
         ) -> (GameState, ObjectId) {
             let mut state = GameState::new_two_player(42);
             let source = create_object(
@@ -18476,8 +18485,24 @@ mod tests {
                 PlayerId(0),
             );
             rider.optional = true;
-            rider.parent_target_missing_reason = prior_reason;
-            state.park_ability_continuation(PendingContinuation::new(Box::new(rider), &state));
+            let mut chain = if independent_head {
+                let mut head = ResolvedAbility::new(
+                    Effect::GainLife {
+                        amount: QuantityExpr::Fixed { value: 1 },
+                        player: TargetFilter::Controller,
+                    },
+                    Vec::new(),
+                    source,
+                    PlayerId(0),
+                )
+                .sub_ability(rider);
+                head.optional = true;
+                head
+            } else {
+                rider
+            };
+            chain.parent_target_missing_reason = prior_reason;
+            state.park_ability_continuation(PendingContinuation::new(Box::new(chain), &state));
             let mut events = Vec::new();
             handle_resolution_choice(
                 &mut state,
@@ -18490,8 +18515,8 @@ mod tests {
                     up_to: true,
                     selectable_cards: vec![first, second],
                     kept_destination,
-                    rest_destination: Some(Zone::Library),
-                    rest_remainder: crate::types::ability::DigRestRemainder::Route,
+                    rest_destination,
+                    rest_remainder,
                     rest_split_top_count: None,
                     rest_order: DigRestOrder::Preserve,
                     source_id: Some(source),
@@ -18510,17 +18535,24 @@ mod tests {
             (state, first)
         }
 
-        for kept_destination in [None, Some(Zone::Exile)] {
+        for site in [
+            // Routed remainder, no kept destination: batch-completion bind.
+            (None, Some(Zone::Library), DigRestRemainder::Route),
+            // Routed remainder, kept into exile: batch-completion bind.
+            (
+                Some(Zone::Exile),
+                Some(Zone::Library),
+                DigRestRemainder::Route,
+            ),
+            // Silent remainder, no kept destination: synchronous bind.
+            (None, None, DigRestRemainder::StayInLibrary),
+        ] {
             // A kept card binds and clears the older `ExileTop` reason, so the
             // "you may" on it is offered.
-            let (state, first) = run(
-                kept_destination,
-                true,
-                Some(ParentTargetMissingReason::ExileTop),
-            );
+            let (state, first) = run(site, true, Some(ParentTargetMissingReason::ExileTop), false);
             assert!(
                 matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }),
-                "{kept_destination:?}: the kept card's \"you may\" is offered, got {:?}",
+                "{site:?}: the kept card's \"you may\" is offered, got {:?}",
                 state.waiting_for
             );
             let frame = state
@@ -18534,13 +18566,24 @@ mod tests {
             );
 
             // Keeping nothing records the Dig reason: no offer is made.
-            let (state, _) = run(kept_destination, false, None);
+            let (state, _) = run(site, false, None, false);
             assert!(
                 matches!(state.waiting_for, WaitingFor::Priority { .. }),
-                "{kept_destination:?}: an empty keep leaves no card to offer, got {:?}",
+                "{site:?}: an empty keep leaves no card to offer, got {:?}",
                 state.waiting_for
             );
             assert!(state.active_optional_effect_frame().is_none());
+
+            // The reason itself, read off an always-feasible head's offer.
+            let (state, _) = run(site, false, None, true);
+            let frame = state
+                .active_optional_effect_frame()
+                .expect("the independent head is offered");
+            assert_eq!(
+                frame.ability.parent_target_missing_reason,
+                Some(ParentTargetMissingReason::Dig),
+                "{site:?}: an empty keep parks the Dig reason"
+            );
         }
     }
 
