@@ -753,3 +753,213 @@ fn abdel_adrian_soldier_from_the_pick_continuation_triggers_altar_once() {
     );
     assert_eq!(library(P0), 3, "P1's Altar never triggered");
 }
+
+// ---------------------------------------------------------------------------
+// Siblings: the other answer handlers whose continuation runs before the
+// shared collector (scoped bounce, and the two may-cost accept branches)
+// ---------------------------------------------------------------------------
+
+const DISPERSAL: &str = "Each opponent returns a nonland permanent they control with the \
+greatest mana value among permanents they control to its owner's hand, then discards a card.";
+
+fn library_size(state: &GameState, player: PlayerId) -> usize {
+    state
+        .players
+        .iter()
+        .find(|candidate| candidate.id == player)
+        .expect("player exists")
+        .library
+        .len()
+}
+
+/// Dispersal: "... returns a nonland permanent ... to its owner's hand, then
+/// discards a card." Megrim: "Whenever an opponent discards a card, this
+/// enchantment deals 2 damage to that player." CR 608.2c: the discard follows
+/// P1's return answer, so it is output of that answer's continuation (P1's
+/// only hand card is the returned one, so no second prompt opens). CR 603.2 +
+/// CR 603.2c: Megrim triggers for it exactly once.
+///
+/// Guard, not a discriminator: the discard instruction collects its own
+/// completed discard (`triggers::collect_completed_hand_discard`) inside the
+/// continuation, so Megrim triggers with the old suffix filter too (measured).
+/// The scoped-bounce collector's widened suffix finds that occurrence already
+/// claimed and skips it; this row pins that it is not collected a second time.
+#[test]
+fn dispersal_return_answer_collects_the_following_discard_trigger_once() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let megrim = scenario.add_real_card(P0, "Megrim", Zone::Battlefield, db);
+    let dispersal = scenario
+        .add_spell_to_hand_from_oracle(P0, "Dispersal", true, DISPERSAL)
+        .id();
+    let p1_a = scenario.add_creature(P1, "P1 A", 1, 1).id();
+    let p1_b = scenario.add_creature(P1, "P1 B", 1, 1).id();
+    let mut runner = scenario.build();
+
+    runner.cast(dispersal).resolve();
+    let (chooser, offered, _) = zone_choice(runner.state());
+    assert_eq!(chooser, P1, "the opponent chooses what returns");
+    assert_eq!(set(&offered), set(&[p1_a, p1_b]));
+    runner
+        .act(GameAction::SelectCards { cards: vec![p1_a] })
+        .expect("the return pick is accepted");
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&p1_a].zone,
+        Zone::Graveyard,
+        "reach: the returned card was P1's only hand card and was discarded"
+    );
+    assert_eq!(state.objects[&p1_b].zone, Zone::Battlefield);
+    assert_eq!(
+        triggers_from(state, megrim),
+        1,
+        "CR 603.2c: P1's discard triggers Megrim once; stack = {:?}",
+        state.stack
+    );
+
+    settle(&mut runner, megrim);
+    let state = runner.state();
+    assert_settled(state);
+    assert_eq!(life(state, P1), 18, "Megrim dealt 2 damage to P1");
+}
+
+/// Mox Diamond: "If this artifact would enter, you may discard a land card
+/// instead. If you do, put this artifact onto the battlefield." Altar of the
+/// Brood: "Whenever another permanent you control enters, each opponent mills a
+/// card." The discard answer pays the cost; Mox Diamond then enters, after the
+/// discard. CR 603.6a + CR 603.2c: Altar triggers for that entry exactly once.
+#[test]
+fn mox_diamond_discard_answer_collects_the_entry_trigger_once() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db);
+    let mox = scenario.add_real_card(P0, "Mox Diamond", Zone::Hand, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let island = scenario.add_real_card(P0, "Island", Zone::Hand, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Swamp", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+
+    runner.cast(mox).resolve();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "Mox Diamond offers its discard, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("accepting the discard is accepted");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::DiscardChoice { .. }),
+        "two lands: the discard asks, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .expect("the discard pick is accepted");
+
+    let state = runner.state();
+    assert_eq!(state.objects[&forest].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&island].zone, Zone::Hand);
+    assert_eq!(
+        state.objects[&mox].zone,
+        Zone::Battlefield,
+        "reach: Mox Diamond entered"
+    );
+    // The discriminating assertion.
+    assert_eq!(
+        triggers_from(state, altar),
+        1,
+        "CR 603.6a + CR 603.2c: Mox Diamond's entry triggers Altar once; stack = {:?}",
+        state.stack
+    );
+
+    let before = library_size(state, P1);
+    settle(&mut runner, altar);
+    let state = runner.state();
+    assert_settled(state);
+    assert_eq!(library_size(state, P1), before - 1, "P1 milled a card");
+}
+
+/// The Mimeoplasm: "As The Mimeoplasm enters, you may exile two creature cards
+/// from graveyards. If you do, it enters as a copy of one of those cards ..."
+/// (CR 614.1c: an "As [this permanent] enters" effect is a replacement effect.)
+/// The exile answer pays for it; The Mimeoplasm then enters. CR 603.6a + CR
+/// 603.2c: Altar of the Brood triggers for that entry exactly once; the two
+/// cards moving from graveyard to exile are not entries.
+#[test]
+fn mimeoplasm_exile_answer_collects_the_entry_trigger_once() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db);
+    let mimeoplasm = scenario.add_real_card(P0, "The Mimeoplasm", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let giant = scenario.add_real_card(P0, "Hill Giant", Zone::Graveyard, db);
+    let angel = scenario.add_real_card(P0, "Serra Angel", Zone::Graveyard, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Swamp", Zone::Library, db);
+    }
+    scenario.with_mana_pool(
+        P0,
+        [
+            mana(ManaType::Black, 1),
+            mana(ManaType::Green, 1),
+            mana(ManaType::Blue, 3),
+        ]
+        .concat(),
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(mimeoplasm).resolve();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "The Mimeoplasm offers its exile, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("accepting the exile is accepted");
+    let (chooser, offered, _) = zone_choice(runner.state());
+    assert_eq!(chooser, P0);
+    assert_eq!(set(&offered), set(&[bears, giant, angel]));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![bears, giant],
+        })
+        .expect("the exile pick is accepted");
+
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Exile);
+    assert_eq!(state.objects[&giant].zone, Zone::Exile);
+    assert_eq!(
+        state.objects[&mimeoplasm].zone,
+        Zone::Battlefield,
+        "reach: The Mimeoplasm entered"
+    );
+    // The discriminating assertion.
+    assert_eq!(
+        triggers_from(state, altar),
+        1,
+        "CR 603.6a + CR 603.2c: The Mimeoplasm's entry triggers Altar once; stack = {:?}",
+        state.stack
+    );
+
+    let before = library_size(state, P1);
+    settle(&mut runner, altar);
+    let state = runner.state();
+    assert_settled(state);
+    assert_eq!(library_size(state, P1), before - 1, "P1 milled a card");
+}
