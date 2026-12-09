@@ -13,7 +13,7 @@ import * as draftProtocol from "../../network/draftProtocol";
 import { loadDraftHostSession, type PersistedDraftHostSession } from "../../services/draftPersistence";
 import * as draftPersistence from "../../services/draftPersistence";
 import * as gamePersistence from "../../services/gamePersistence";
-import { clearP2PSession, loadP2PSession } from "../../services/p2pSession";
+import { clearP2PSession, loadP2PSession, P2P_SESSION_TTL_MS } from "../../services/p2pSession";
 import * as p2pSession from "../../services/p2pSession";
 import * as connection from "../../network/connection";
 import * as scryfall from "../../services/scryfall";
@@ -128,6 +128,8 @@ it.each([
   "challenge arrives before expiry and storage returns after expiry",
   "challenge arrives on time after a forward wall-clock jump during storage read",
   "challenge arrives late after a backward wall-clock jump during storage read",
+  "challenge arrives on time with a forward wall-clock jump during the session hint read",
+  "challenge arrives late with a backward wall-clock jump during the session hint read",
 ] as const)(
   "handles %s before the first admission", async (scenario) => {
     // Keep the storage/transport ordering independent of the printing lookup budget.
@@ -157,6 +159,7 @@ it.each([
     let endpoint: connection.HostResult | undefined;
     let resumeRead: (() => void) | undefined;
     let initializing: Promise<void> | undefined;
+    let startingMatch: Promise<string | null> | undefined;
     let recovery: Promise<string | null> | undefined;
     let guest: P2PGuestAdapter | undefined;
     try {
@@ -197,8 +200,11 @@ it.each([
       expect(await loadP2PSession(tokenKey)).toBeNull();
 
       const crossesExpiry = scenario === "challenge arrives before expiry and storage returns after expiry";
-      const jumpsForward = scenario === "challenge arrives on time after a forward wall-clock jump during storage read";
-      const jumpsBackward = scenario === "challenge arrives late after a backward wall-clock jump during storage read";
+      const hintForward = scenario === "challenge arrives on time with a forward wall-clock jump during the session hint read";
+      const hintBackward = scenario === "challenge arrives late with a backward wall-clock jump during the session hint read";
+      const pendingHint = hintForward || hintBackward;
+      const jumpsForward = hintForward || scenario === "challenge arrives on time after a forward wall-clock jump during storage read";
+      const jumpsBackward = hintBackward || scenario === "challenge arrives late after a backward wall-clock jump during storage read";
       const pendingRead = crossesExpiry || jumpsForward || jumpsBackward
         || scenario === "challenge arrives during storage read";
       if (pendingRead) vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
@@ -211,43 +217,71 @@ it.each([
         id: peerId, destroyed: false, disconnected: false,
         destroy: vi.fn(() => { signaling.destroyed = true; signaling.emit("close"); }),
       });
-      endpoint = await connection.hostRoom(undefined, {
-        preferredRoomCode: roomCode,
-        bufferGuestFirstFrame: true,
-        transportFactory: {
-          create() {
-            queueMicrotask(() => signaling.emit("open"));
-            return signaling as unknown as TransportPeer;
-          },
+      const transportFactory = {
+        create() {
+          queueMicrotask(() => signaling.emit("open"));
+          return signaling as unknown as TransportPeer;
         },
-      });
-      host = openHost(endpoint.peer, endpoint.onGuestConnected);
+      };
       const readReached = vi.fn();
-      if (pendingRead) {
-        const read = gamePersistence.loadDraftRoomHostStartStrict;
-        const gate = new Promise<void>((resolve) => { resumeRead = resolve; });
-        vi.spyOn(gamePersistence, "loadDraftRoomHostStartStrict").mockImplementationOnce(async (...args) => {
-          const decision = await read(...args);
-          readReached(decision.type);
-          await gate;
-          return decision;
+      if (pendingHint) {
+        const openRoom = connection.hostRoom;
+        const open = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
+          peer: coordinator as unknown as TransportPeer, peerId: coordinator.id, roomCode: "ABCDE",
+          onGuestConnected: () => () => {}, destroy: () => {},
         });
+        expect(await store.hostDraft({
+          poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
+          tournamentFormat: "Swiss", podPolicy: "Competitive",
+        })).toEqual({ status: "opened" });
+        useMultiplayerDraftStore.setState({ matchPairing: hostLaunch, seatIndex: hostLaunch.localSeat });
+        open.mockImplementationOnce(async (signal, options) => {
+          endpoint = await openRoom(signal, { ...options, transportFactory });
+          return endpoint;
+        });
+        const read = gamePersistence.loadDraftRoomHostSessionStrict;
+        const gate = new Promise<void>((resolve) => { resumeRead = resolve; });
+        vi.spyOn(gamePersistence, "loadDraftRoomHostSessionStrict").mockImplementationOnce(async (id) => {
+          const hint = await read(id);
+          readReached(id, hint?.draftRoom?.closed);
+          await gate;
+          return hint;
+        });
+        startingMatch = store.startMatch(recoveryAbort.signal);
+      } else {
+        endpoint = await connection.hostRoom(undefined, {
+          preferredRoomCode: roomCode, bufferGuestFirstFrame: true, transportFactory,
+        });
+        host = openHost(endpoint.peer, endpoint.onGuestConnected);
+        if (pendingRead) {
+          const read = gamePersistence.loadDraftRoomHostStartStrict;
+          const gate = new Promise<void>((resolve) => { resumeRead = resolve; });
+          vi.spyOn(gamePersistence, "loadDraftRoomHostStartStrict").mockImplementationOnce(async (...args) => {
+            const decision = await read(...args);
+            readReached(decision.type);
+            await gate;
+            return decision;
+          });
+        }
+        initializing = host.initialize();
       }
-      initializing = host.initialize();
       const successor = host;
-      const dispose = vi.fn(() => successor.dispose());
+      const dispose = vi.fn(() => successor?.dispose());
       let delivery: Promise<void> | undefined;
       if (pendingRead) {
-        await vi.waitFor(() => expect(readReached).toHaveBeenCalledExactlyOnceWith("closed"));
+        await vi.waitFor(() => {
+          if (pendingHint) expect(readReached).toHaveBeenCalledExactlyOnceWith(gameId, true);
+          else expect(readReached).toHaveBeenCalledExactlyOnceWith("closed");
+        });
         if (jumpsBackward) await vi.advanceTimersByTimeAsync(501);
-        if (jumpsForward || jumpsBackward) {
+        if ((jumpsForward && !hintForward) || jumpsBackward) {
           const elapsed = performance.now();
           vi.setSystemTime(recoverUntil! + (jumpsForward ? 1_000 : -1_000));
           expect(performance.now()).toBe(elapsed);
         }
       } else {
         await initializing;
-        delivery = host.waitForDraftRoomCloseDelivery().then(dispose);
+        delivery = host!.waitForDraftRoomCloseDelivery().then(dispose);
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         expect(dispose).not.toHaveBeenCalled();
       }
@@ -257,17 +291,26 @@ it.each([
       };
       const pair = connectPair(accept, peerId, coordinator.id);
       const guestWire = pair.guest as unknown as LinkedConnection;
+      if (hintForward) pair.host.dropFrame = (message) => message.type === "draft_room_proof";
       if (pendingRead) {
+        const receivedChallenge = vi.fn();
+        pair.host.on("data", receivedChallenge);
         guest = new P2PGuestAdapter(
           { player: guestLaunch.localDeck }, coordinator as unknown as TransportPeer, peerId, pair.guest,
           undefined, undefined, admission.credential, gameId, undefined, false, { playerId: 1, binding: admission.binding },
         );
         const setup = guest.initializeGame().catch((error: unknown) => error);
         await guest.initialize();
-        await vi.waitFor(() => expect(guestWire.sentRaw).toHaveLength(1));
+        await vi.waitFor(() => expect(receivedChallenge).toHaveBeenCalledOnce());
         const firstFrames = await guestWire.getSentMessages();
         expect(firstFrames).toEqual([{ type: "draft_room_challenge", challenge: expect.any(String) }]);
         expect(await pair.host.getSentMessages()).toEqual([]);
+        if (hintForward) {
+          expect(Date.now()).toBeLessThan(recoverUntil!);
+          const elapsed = performance.now();
+          vi.setSystemTime(recoverUntil! + 1_000);
+          expect(performance.now()).toBe(elapsed);
+        }
         if (crossesExpiry) {
           expect(Date.now()).toBeLessThan(recoverUntil!);
           await vi.advanceTimersByTimeAsync(recoverUntil! - Date.now() + 1);
@@ -276,13 +319,28 @@ it.each([
         resumeRead?.();
         await initializing;
         if (jumpsBackward) {
+          if (pendingHint) {
+            await vi.waitFor(() => expect(!pair.host.open || pair.host.sentRaw.length > 0).toBe(true));
+          }
           expect(pair.host.open).toBe(false);
           expect(await pair.host.getSentMessages()).toEqual([]);
           expect(await guestWire.getSentMessages()).toEqual(firstFrames);
-          const live = connectPair(accept, peerId, coordinator.id);
-          expect(live.host.open).toBe(false);
-          expect(await live.host.getSentMessages()).toEqual([]);
+          if (startingMatch) {
+            expect(await startingMatch).toBeNull();
+            expect(signaling.destroyed).toBe(true);
+          } else {
+            const live = connectPair(accept, peerId, coordinator.id);
+            expect(live.host.open).toBe(false);
+            expect(await live.host.getSentMessages()).toEqual([]);
+          }
           return;
+        }
+        if (hintForward) {
+          await vi.waitFor(() => expect(!pair.host.open || pair.host.sentRaw.length > 0).toBe(true));
+          const proof = (await pair.host.getSentMessages())[0];
+          expect(proof).toMatchObject({ ...(firstFrames[0] as object), type: "draft_room_proof" });
+          expect(await guestWire.getSentMessages()).toEqual(firstFrames);
+          await guestWire.simulateData(proof);
         }
         await vi.waitFor(() => expect(pair.host.sent).toContainEqual(expect.objectContaining({
           type: "kick", roomClosed: true,
@@ -314,8 +372,12 @@ it.each([
       ]);
       pair.host.close();
       if (delivery) {
-        host.dispose();
+        host!.dispose();
         await delivery;
+      }
+      if (startingMatch) {
+        await vi.advanceTimersByTimeAsync(501);
+        expect(await startingMatch).toBeNull();
       }
     } finally {
       recoveryAbort.abort();
@@ -325,9 +387,14 @@ it.each([
       guest?.dispose();
       host?.dispose();
       endpoint?.destroy();
+      if (startingMatch) {
+        await vi.advanceTimersByTimeAsync(2_000);
+        await startingMatch.catch(() => {});
+      }
       predecessor.dispose();
-      store.reset();
       vi.useRealTimers();
+      if (startingMatch) await store.leave();
+      else store.reset();
       await draftPersistence.clearActiveDraftGuest();
       await gamePersistence.clearP2PHostSession(gameId);
       await gamePersistence.clearGame(gameId);
@@ -1636,6 +1703,7 @@ it.each([
     return () => {};
   }, 2, FORMAT_DEFAULTS.Limited, hostLaunch.matchConfig, undefined, undefined, false, undefined,
   { gameId, roomCode: hostLaunch.matchRoomCode, resumeData }, undefined, undefined, hostLaunch.roomAdmission);
+  const predecessorStartedAt = Date.now();
   let host = openHost();
   const events = vi.fn();
   host.onEvent(events);
@@ -1688,6 +1756,11 @@ it.each([
       });
       expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toBeNull();
       if (!afterLease) {
+        if (closing) {
+          // Start the successor near expiry with both clocks already under test control.
+          vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+          vi.setSystemTime(predecessorStartedAt + P2P_SESSION_TTL_MS - 2 * connection.RECONNECT_DIAL_TIMEOUT_MS);
+        }
         takeover = store.startMatch(takeoverAbort.signal);
         await vi.waitFor(() => expect(openEndpoint).toHaveBeenCalledTimes(2));
         if (afterRead) await vi.waitFor(() => expect(observedRead).toHaveBeenCalledExactlyOnceWith(null));
@@ -1746,8 +1819,6 @@ it.each([
       expect(await gamePersistence.loadP2PHostSessionStrict(gameId)).toMatchObject({ draftRoom: { closed: true } });
       const closed = await gamePersistence.loadP2PHostSessionStrict(gameId);
       if (!closed?.draftRoom) throw new Error("Expected the closed room's recovery deadline");
-      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-      vi.setSystemTime(closed.draftRoom.recoverUntil - 2 * connection.RECONNECT_DIAL_TIMEOUT_MS);
       releaseSuccessor?.();
       await vi.waitFor(() => expect(subscribeSuccessor).toHaveBeenCalledOnce());
       if (expires) {

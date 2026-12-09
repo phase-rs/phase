@@ -4091,6 +4091,7 @@ describe("multiplayerDraftStore", () => {
         expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
           gameId: secondHost.gameId, roomCode: second.matchRoomCode,
           prepareDraftHostDeck: expect.any(Function),
+          draftRoomClock: { monotonic: expect.any(Number), wall: expect.any(Number) },
         });
 
         const checkpoint = (await wasmMatchAdapterMock.adapter.getSnapshot()).state as unknown as GameState;
@@ -4101,6 +4102,7 @@ describe("multiplayerDraftStore", () => {
         expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
           gameId: secondHost.gameId, roomCode: second.matchRoomCode,
           prepareDraftHostDeck: expect.any(Function),
+          draftRoomClock: { monotonic: expect.any(Number), wall: expect.any(Number) },
         });
       } finally {
         await clearGame(firstHost.gameId);

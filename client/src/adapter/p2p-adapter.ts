@@ -1835,6 +1835,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private authority: P2PAuthorityStamp;
   private readonly draftGameLease: P2PAuthorityStamp | null;
   private readonly prepareDraftHostDeck?: () => Promise<unknown>;
+  private readonly draftRoomClock?: Readonly<{ monotonic: number; wall: number }>;
   private isResume: boolean;
   private draftRoomUnavailable = false;
   /** A closed reservation can answer first contact without claiming the engine. */
@@ -1905,6 +1906,7 @@ export class P2PHostAdapter implements EngineAdapter {
       roomCode: string;
       hostDisplayName?: string;
       prepareDraftHostDeck?: () => Promise<unknown>;
+      draftRoomClock?: P2PHostAdapter["draftRoomClock"];
       resumeData?: {
         state?: PersistedGameState;
         session: PersistedP2PHostSession;
@@ -1946,6 +1948,7 @@ export class P2PHostAdapter implements EngineAdapter {
       : null;
     this.authority = this.draftGameLease ?? claimP2PHostLease(this.sessionKey);
     this.prepareDraftHostDeck = persistence?.prepareDraftHostDeck;
+    this.draftRoomClock = persistence?.draftRoomClock;
     this.hostDisplayName = persistence?.hostDisplayName ?? null;
     this.isResume = resumeData !== undefined;
     this.draftRoomDeadline = Date.now() + P2P_SESSION_TTL_MS;
@@ -2746,9 +2749,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private async initializeInner(): Promise<void> {
     if (this.draftRoom) {
       if (!this.gameId || !this.roomCode) throw new Error("Draft room has no persistence binding");
-      // Anchor the persisted deadline before the read that buffers guest arrivals.
-      const readStartedAt = performance.now();
-      const readStartedAtWallClock = Date.now();
+      const clock = this.draftRoomClock ?? { monotonic: performance.now(), wall: Date.now() };
       const start = await loadDraftRoomHostStartStrict(
         this.gameId, this.draftRoom, this.roomCode, () => this.ownsAuthority() && !this.disposed,
       );
@@ -2770,7 +2771,7 @@ export class P2PHostAdapter implements EngineAdapter {
         for (const [seat, token] of Object.entries(start.session?.playerTokens ?? {})) {
           if (seat !== "0") guestTokens.add(token);
         }
-        const acceptUntil = readStartedAt + (recoverUntil - readStartedAtWallClock);
+        const acceptUntil = clock.monotonic + (recoverUntil - clock.wall);
         this.draftCloseHandoff = { guestTokens, acceptUntil, admissions: new Map(), finished, finish };
       } else if (start.type === "resume") {
         const { session, state } = start;

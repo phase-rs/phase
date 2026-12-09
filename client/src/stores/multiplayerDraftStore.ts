@@ -4165,6 +4165,8 @@ export const useMultiplayerDraftStore = create<
         ]);
 
         assertCurrent();
+        // The endpoint can buffer a challenge while the session hint is pending.
+        const draftRoomClock = draftRoom ? { monotonic: performance.now(), wall: Date.now() } : undefined;
         const host = await hostRoom(abort.signal, {
           preferredRoomCode: endpoint?.roomId ?? matchPairing.matchRoomCode,
           bufferGuestFirstFrame: Boolean(draftRoom),
@@ -4198,6 +4200,7 @@ export const useMultiplayerDraftStore = create<
           draftRoom ? {
             gameId, roomCode: matchPairing.matchRoomCode,
             prepareDraftHostDeck: () => prepared ?? prepareHostDeck(),
+            draftRoomClock,
           } : undefined,
           undefined,
           {
